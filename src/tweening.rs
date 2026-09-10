@@ -312,18 +312,17 @@ pub(crate) fn add_tweening_module(lua: &Lua) -> mlua::Result<()> {
                 }
             }
 
-            let mut active = Vec::with_capacity(state.tweens.len());
-            for tween in state.tweens.drain(..) {
-                if tween.cancelled || tween.completed {
-                    lua.remove_registry_value(tween.target)?;
-                    if let Some(callback) = tween.on_complete {
-                        lua.remove_registry_value(callback)?;
-                    }
-                } else {
-                    active.push(tween);
+            // Remove finished entries in place, retaining order and capacity
+            // instead of allocating and moving every live tween each frame.
+            for tween in state
+                .tweens
+                .extract_if(.., |tween| tween.cancelled || tween.completed)
+            {
+                lua.remove_registry_value(tween.target)?;
+                if let Some(callback) = tween.on_complete {
+                    lua.remove_registry_value(callback)?;
                 }
             }
-            state.tweens = active;
         }
 
         for callback in completed_callbacks {
@@ -355,5 +354,41 @@ mod tests {
         let a = ease(EaseStyle::Cubic, EaseDirection::InOut, 0.25);
         let b = 1.0 - ease(EaseStyle::Cubic, EaseDirection::InOut, 0.75);
         assert!((a - b).abs() < 0.0001);
+    }
+
+    #[test]
+    fn tween_cleanup_preserves_order_and_allows_callbacks_to_create_tweens() -> mlua::Result<()> {
+        let lua = Lua::new();
+        add_tweening_module(&lua)?;
+        lua.load(
+            r#"
+            local target = {x = 0, y = 0, z = 0}
+            local calls = {}
+            local first = tweening.to(target, "x", 10, 1, "linear", "in", function()
+                table.insert(calls, "first")
+                tweening.to(target, "z", 8, 1)
+            end)
+            local cancelled = tweening.to(target, "y", 50, 0.5, nil, nil, function()
+                error("cancelled callback ran")
+            end)
+            local second = tweening.to(target, "x", 20, 2, "linear", "in", function()
+                table.insert(calls, "second")
+            end)
+            cancelled:cancel()
+            tweening.update(0.5)
+            assert(target.x == 5 and target.y == 0)
+            tweening.update(0.5)
+            assert(target.x == 10 and target.z == 0)
+            assert(first:isDone() and not second:isDone())
+            assert(#calls == 1 and calls[1] == "first")
+            tweening.update(1)
+            assert(target.x == 20 and target.z == 8)
+            assert(second:isDone())
+            assert(#calls == 2 and calls[2] == "second")
+            tweening.update(1)
+            assert(#calls == 2)
+        "#,
+        )
+        .exec()
     }
 }

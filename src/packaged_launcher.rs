@@ -123,10 +123,16 @@ fn ensure_runtime(compressed: &[u8]) -> Result<PathBuf, String> {
             .unwrap_or_default(),
         std::process::id()
     ));
-    let mut output = File::create(&temporary)
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
         .map_err(|error| format!("failed to create runtime cache: {error}"))?;
-    std::io::copy(&mut decoder, &mut output)
-        .map_err(|error| format!("failed to decompress game runtime: {error}"))?;
+    if let Err(error) = std::io::copy(&mut decoder, &mut output) {
+        drop(output);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("failed to decompress game runtime: {error}"));
+    }
     output
         .flush()
         .map_err(|error| format!("failed to finish runtime cache: {error}"))?;
@@ -159,6 +165,7 @@ fn run() -> Result<i32, String> {
     let runtime = ensure_runtime(&compressed)?;
     let mut command = Command::new(runtime);
     command.env("NEOLOVE_LAUNCHER_PATH", launcher);
+    command.args(std::env::args_os().skip(1));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

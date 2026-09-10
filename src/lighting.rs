@@ -1150,19 +1150,31 @@ fn blur_u8_field(data: &mut [u8], width: usize, height: usize, radius: usize) {
             }
         }
     }
-    for x in 0..width {
-        let mut sum: u32 = (0..=radius.min(height - 1))
-            .map(|y| u32::from(temp[y * width + x]))
-            .sum();
-        for y in 0..height {
-            let y0 = y.saturating_sub(radius);
-            let y1 = (y + radius).min(height - 1);
-            data[y * width + x] = (sum / (y1 - y0 + 1) as u32) as u8;
-            if y >= radius {
-                sum -= u32::from(temp[(y - radius) * width + x]);
+    // Stream rows through one running sum per column. The old column-major
+    // traversal repeatedly missed cache lines on large shadow fields.
+    let mut sums = vec![0u32; width];
+    for row in temp[..(radius.min(height - 1) + 1) * width].chunks_exact(width) {
+        for (sum, value) in sums.iter_mut().zip(row) {
+            *sum += u32::from(*value);
+        }
+    }
+    for (y, row) in data.chunks_exact_mut(width).enumerate() {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(height - 1);
+        let count = (y1 - y0 + 1) as u32;
+        for (value, sum) in row.iter_mut().zip(&sums) {
+            *value = (*sum / count) as u8;
+        }
+        if y >= radius {
+            let leaving = &temp[(y - radius) * width..][..width];
+            for (sum, value) in sums.iter_mut().zip(leaving) {
+                *sum -= u32::from(*value);
             }
-            if let Some(next) = y.checked_add(radius + 1).filter(|next| *next < height) {
-                sum += u32::from(temp[next * width + x]);
+        }
+        if let Some(next) = y.checked_add(radius + 1).filter(|next| *next < height) {
+            let entering = &temp[next * width..][..width];
+            for (sum, value) in sums.iter_mut().zip(entering) {
+                *sum += u32::from(*value);
             }
         }
     }
@@ -2710,5 +2722,48 @@ mod tests {
             },
         );
         measure("shadows + ambient occlusion", full_config);
+    }
+
+    #[test]
+    fn byte_shadow_blur_matches_naive_reference_at_edges_and_large_radii() {
+        for (width, height) in [
+            (0usize, 0usize),
+            (1, 1),
+            (1, 17),
+            (19, 1),
+            (13, 17),
+            (64, 33),
+        ] {
+            for radius in [0, 1, 2, 8, 64] {
+                let original: Vec<u8> = (0..width * height)
+                    .map(|index| (index * 37 + index / 11) as u8)
+                    .collect();
+                let mut actual = original.clone();
+                let mut expected = original.clone();
+                let mut horizontal = original.clone();
+                for y in 0..height {
+                    for x in 0..width {
+                        let left = x.saturating_sub(radius);
+                        let right = (x + radius).min(width - 1);
+                        let sum: u32 = (left..=right)
+                            .map(|xx| u32::from(original[y * width + xx]))
+                            .sum();
+                        horizontal[y * width + x] = (sum / (right - left + 1) as u32) as u8;
+                    }
+                }
+                for y in 0..height {
+                    let top = y.saturating_sub(radius);
+                    let bottom = (y + radius).min(height - 1);
+                    for x in 0..width {
+                        let sum: u32 = (top..=bottom)
+                            .map(|yy| u32::from(horizontal[yy * width + x]))
+                            .sum();
+                        expected[y * width + x] = (sum / (bottom - top + 1) as u32) as u8;
+                    }
+                }
+                blur_u8_field(&mut actual, width, height, radius);
+                assert_eq!(actual, expected, "{width}x{height}, radius {radius}");
+            }
+        }
     }
 }

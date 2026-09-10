@@ -1,0 +1,94 @@
+{
+  "date": "2026-09-07",
+  "baseline_commit": "b1c8f65",
+  "cpu": "AMD Ryzen 5 7500F",
+  "compiler": "rustc 1.93.1 (01f6ddf75 2026-02-11)",
+  "build": "Isolated post_process.rs compiled with rustc --edition=2024 -O; identical harness for baseline and modified source",
+  "framebuffer": [
+    1920,
+    1080
+  ],
+  "method": "Three sequential trials per version; each effect warmed once, then repeated for at least 500 ms with black_box. Buffers and runtime history reused. Values are milliseconds per frame.",
+  "samples_ms": {
+    "baseline": {
+      "tonemap": [
+        122.951,
+        122.833,
+        122.471
+      ],
+      "quantization": [
+        28.469,
+        28.386,
+        28.524
+      ],
+      "dither": [
+        28.54,
+        28.384,
+        28.5
+      ],
+      "pixelate": [
+        1.637,
+        1.634,
+        1.644
+      ],
+      "motion_blur": [
+        12.631,
+        12.658,
+        12.68
+      ],
+      "bloom": [
+        57.393,
+        57.365,
+        57.191
+      ]
+    },
+    "optimized": {
+      "tonemap": [
+        1.58,
+        1.58,
+        1.577
+      ],
+      "quantization": [
+        1.577,
+        1.577,
+        1.576
+      ],
+      "dither": [
+        1.626,
+        1.618,
+        1.626
+      ],
+      "pixelate": [
+        1.178,
+        1.171,
+        1.178
+      ],
+      "motion_blur": [
+        2.214,
+        2.204,
+        2.219
+      ],
+      "bloom": [
+        38.258,
+        38.426,
+        38.452
+      ]
+    }
+  },
+  "motion_blur_varied_frames": {
+    "strength": 0.3,
+    "method": "Alternate two random 1080p input buffers; include copying input before applying effect. Compare direct blending after history-copy removal with final production pair-table path. Median of three 500 ms trials.",
+    "samples_ms": {
+      "motion_direct_varied": [
+        20.898,
+        20.977,
+        20.88
+      ],
+      "motion_production_varied": [
+        3.172,
+        3.155,
+        3.184
+      ]
+    }
+  }
+}

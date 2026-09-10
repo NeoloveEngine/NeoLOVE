@@ -5,3 +5,6 @@ samples/**
 !samples/**/*.*
 /editor
 samples/demo
+
+# Installed executables, staged updates and recovery logs.
+/bin/

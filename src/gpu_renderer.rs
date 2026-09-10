@@ -108,6 +108,7 @@ layout(binding = 0) uniform texture2D HdrScene;
 layout(binding = 1) uniform sampler HdrSampler;
 layout(binding = 2) uniform TonemapUniforms {
     vec4 settings;
+    vec4 alpha_settings;
 };
 layout(binding = 3) uniform texture2D BloomScene;
 layout(binding = 4) uniform sampler BloomSampler;
@@ -118,6 +119,7 @@ layout(location = 0) out vec4 f_color;
 
 void main() {
     vec4 hdr = texture(sampler2D(HdrScene, HdrSampler), uv);
+    if (alpha_settings.y > 0.5) hdr.rgb = hdr.a > 0.00001 ? hdr.rgb / hdr.a : vec3(0.0);
     vec3 bloom = texture(sampler2D(BloomScene, BloomSampler), uv).rgb;
     vec3 mapped = max(hdr.rgb + bloom * max(settings.w, 0.0), vec3(0.0))
         * exp2(clamp(settings.x, -24.0, 24.0));
@@ -132,7 +134,9 @@ void main() {
         );
     }
     float gamma = clamp(settings.z, 0.1, 8.0);
-    f_color = vec4(pow(mapped, vec3(1.0 / gamma)), hdr.a);
+    vec3 output_rgb = pow(mapped, vec3(1.0 / gamma));
+    if (alpha_settings.x > 0.5) output_rgb *= hdr.a;
+    f_color = vec4(output_rgb, hdr.a);
 }
 "#;
 
@@ -203,10 +207,8 @@ const MAX_NATIVE_MESH_LIGHTS: usize = 64;
 const NATIVE_MESH_LIGHT_BASE_SLOT: usize = 16;
 const MAX_NATIVE_SKIN_JOINTS: usize = 256;
 const NATIVE_SHADOW_MAP_SIZE: u32 = 2048;
-const NATIVE_MESH_SKIN_BASE_SLOT: usize =
-    NATIVE_MESH_LIGHT_BASE_SLOT + MAX_NATIVE_MESH_LIGHTS * 4;
-const NATIVE_MESH_FOG_BASE_SLOT: usize =
-    NATIVE_MESH_SKIN_BASE_SLOT + MAX_NATIVE_SKIN_JOINTS * 4;
+const NATIVE_MESH_SKIN_BASE_SLOT: usize = NATIVE_MESH_LIGHT_BASE_SLOT + MAX_NATIVE_MESH_LIGHTS * 4;
+const NATIVE_MESH_FOG_BASE_SLOT: usize = NATIVE_MESH_SKIN_BASE_SLOT + MAX_NATIVE_SKIN_JOINTS * 4;
 const NATIVE_MESH_AO_CONFIG_SLOT: usize = NATIVE_MESH_FOG_BASE_SLOT + 2;
 const NATIVE_MESH_AO_OCCLUDER_BASE_SLOT: usize = NATIVE_MESH_AO_CONFIG_SLOT + 1;
 const NATIVE_MESH_REFLECTION_PROBE_SLOT: usize =
@@ -430,6 +432,7 @@ void main() {
     if (alpha_mode > 0.5 && alpha_mode < 1.5 && base.a < mesh_slots[11].y) {
         discard;
     }
+    if (alpha_mode < 1.5) base.a = tint.a;
 
     vec3 normal_value = world_normal_input
         * inversesqrt(max(dot(world_normal_input, world_normal_input), 0.00000001));
@@ -752,10 +755,7 @@ struct NativeMeshVertex {
 }
 
 impl NativeMeshVertex {
-    fn new(
-        vertex: crate::mesh::Vertex,
-        influences: Option<crate::mesh::SkinWeights>,
-    ) -> Self {
+    fn new(vertex: crate::mesh::Vertex, influences: Option<crate::mesh::SkinWeights>) -> Self {
         let influences = influences.unwrap_or_default();
         Self {
             position: vertex.position,
@@ -857,6 +857,8 @@ struct NativeMeshBatch {
     double_sided: bool,
     instances: Vec<NativeMeshInstance>,
     instancing_allowed: bool,
+    transparent: bool,
+    sort_depth: f32,
 }
 
 #[derive(Clone)]
@@ -930,6 +932,7 @@ struct CachedGpuMesh {
 }
 
 struct CachedTexture {
+    has_alpha: bool,
     revision: u64,
     view: Arc<ImageView>,
     descriptor_nearest: Arc<PersistentDescriptorSet>,
@@ -943,11 +946,12 @@ struct CachedCubemap {
 }
 
 fn native_gpu_skinning(snapshot: &crate::mesh::MeshSnapshot) -> bool {
-    snapshot.geometry_revision == 0 && snapshot.mesh.armature.as_ref().is_some_and(|armature| {
-        !armature.joints.is_empty()
-            && armature.joints.len() <= MAX_NATIVE_SKIN_JOINTS
-            && armature.pose_palette.len() == armature.joints.len()
-    })
+    snapshot.geometry_revision == 0
+        && snapshot.mesh.armature.as_ref().is_some_and(|armature| {
+            !armature.joints.is_empty()
+                && armature.joints.len() <= MAX_NATIVE_SKIN_JOINTS
+                && armature.pose_palette.len() == armature.joints.len()
+        })
 }
 
 fn native_mesh_upload_revision(snapshot: &crate::mesh::MeshSnapshot) -> u64 {
@@ -976,18 +980,31 @@ fn environment_clear_color(
     environment: &crate::environment3d::Environment3D,
     fallback: Color,
 ) -> Color {
-    if environment.enabled
-        && environment.mode == crate::environment3d::EnvironmentMode3D::Solid
-    {
+    if environment.enabled && environment.mode == crate::environment3d::EnvironmentMode3D::Solid {
         environment_scaled_color(environment.solid, environment.intensity)
     } else {
         fallback
     }
 }
 
-fn native_tonemap_settings(
+// The native HDR path implements only bloom and tone mapping. For ordinary
+// 2D scenes, run the shared RGBA8 stack so every effect and its authored order
+// are honored. Keep this path lazy when no passes are enabled.
+fn needs_2d_post_process(
+    commands: &[DrawCommand],
     stack: &crate::post_process::PostProcessStack,
-) -> NativeTonemapSettings {
+) -> bool {
+    stack.enabled
+        && stack.effects.iter().any(|pass| pass.enabled)
+        && !commands.iter().any(|command| {
+            matches!(
+                command,
+                DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
+            ) || renderer::command_uses_custom_shader(command)
+        })
+}
+
+fn native_tonemap_settings(stack: &crate::post_process::PostProcessStack) -> NativeTonemapSettings {
     if !stack.enabled {
         return NativeTonemapSettings::default();
     }
@@ -1096,8 +1113,16 @@ fn warn_light_composite_once(error: &str) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum DepthMode {
+    Disabled,
+    Opaque,
+    Transparent,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct BatchShaderState {
+    depth: DepthMode,
     pipeline_key: u64,
     fragment_source: Option<String>,
     uses_uniform_buffer: bool,
@@ -1109,6 +1134,7 @@ struct BatchShaderState {
 impl BatchShaderState {
     fn default_pipeline() -> Self {
         Self {
+            depth: DepthMode::Disabled,
             pipeline_key: 0,
             fragment_source: None,
             uses_uniform_buffer: false,
@@ -1130,6 +1156,7 @@ struct ShaderUniformBuffer {
 struct TonemapUniformBuffer {
     /// exposure stops, operator (0 none / 1 Reinhard / 2 ACES), gamma, unused
     settings: [f32; 4],
+    alpha_settings: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1157,6 +1184,8 @@ impl Default for NativeTonemapSettings {
 }
 
 pub(crate) struct VulkanPresenter {
+    transparent_window: bool,
+    premultiplied_window_alpha: bool,
     device: Arc<Device>,
     queue: Arc<Queue>,
     swapchain: Arc<Swapchain>,
@@ -1192,8 +1221,7 @@ pub(crate) struct VulkanPresenter {
     bloom_blur_pipeline: Arc<GraphicsPipeline>,
     bloom_extent: [u32; 2],
     pipeline: Arc<GraphicsPipeline>,
-    native_mesh_pipeline: Arc<GraphicsPipeline>,
-    native_mesh_double_sided_pipeline: Arc<GraphicsPipeline>,
+    native_mesh_pipelines: [[Arc<GraphicsPipeline>; 2]; 2],
     shadow_framebuffer: Arc<Framebuffer>,
     shadow_view: Arc<ImageView>,
     shadow_pipeline: Arc<GraphicsPipeline>,
@@ -1202,6 +1230,8 @@ pub(crate) struct VulkanPresenter {
     composite_pipeline: Option<Arc<GraphicsPipeline>>,
     light_map_cache: crate::lighting::LightMapCache,
     light_composite_cache: Option<CachedLightComposite>,
+    post_process_2d_renderer: Option<renderer::SoftwareRenderer>,
+    post_process_2d_texture: Option<TextureKey>,
     recreate_swapchain: bool,
     nearest_sampler: Arc<Sampler>,
     linear_sampler: Arc<Sampler>,
@@ -1212,7 +1242,7 @@ pub(crate) struct VulkanPresenter {
     texture_cache: HashMap<TextureKey, CachedTexture>,
     cubemap_cache: HashMap<CubemapTextureKey, CachedCubemap>,
     cubemap_cache_keys: HashMap<[usize; 6], CubemapTextureKey>,
-    shader_cache: HashMap<u64, Arc<GraphicsPipeline>>,
+    shader_cache: HashMap<(u64, DepthMode), Arc<GraphicsPipeline>>,
     image_cache_keys: HashMap<usize, TextureKey>,
     image_cache_last_used: HashMap<usize, u64>,
     text_cache: HashMap<u64, TextureKey>,
@@ -1228,6 +1258,14 @@ impl VulkanPresenter {
     pub(crate) fn new(
         event_loop: &EventLoop<()>,
         window: Arc<Window>,
+    ) -> Result<(Self, Arc<Surface>), String> {
+        Self::new_transparent(event_loop, window, false)
+    }
+
+    pub(crate) fn new_transparent(
+        event_loop: &EventLoop<()>,
+        window: Arc<Window>,
+        transparent: bool,
     ) -> Result<(Self, Arc<Surface>), String> {
         let library = VulkanLibrary::new().map_err(|e| e.to_string())?;
         let instance = vulkano::instance::Instance::new(
@@ -1333,6 +1371,15 @@ impl VulkanPresenter {
             PresentMode::Fifo
         };
 
+        use vulkano::swapchain::CompositeAlpha;
+        let composite_alpha = if transparent {
+            [CompositeAlpha::PreMultiplied, CompositeAlpha::PostMultiplied].into_iter()
+                .find(|candidate| surface_caps.supported_composite_alpha.into_iter().any(|alpha| alpha == *candidate))
+                .ok_or_else(|| "This Vulkan surface does not support transparent window compositing".to_string())?
+        } else {
+            surface_caps.supported_composite_alpha.into_iter().next()
+                .ok_or_else(|| "no supported composite alpha".to_string())?
+        };
         let (swapchain, images) = Swapchain::new(
             device.clone(),
             surface.clone(),
@@ -1341,11 +1388,7 @@ impl VulkanPresenter {
                 image_format,
                 image_extent: [size.width.max(1), size.height.max(1)],
                 image_usage,
-                composite_alpha: surface_caps
-                    .supported_composite_alpha
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| "no supported composite alpha".to_string())?,
+                composite_alpha,
                 present_mode,
                 pre_transform: surface_caps.current_transform,
                 ..Default::default()
@@ -1387,21 +1430,12 @@ impl VulkanPresenter {
             size.height,
             msaa_samples,
         )?;
-        let native_mesh_pipeline = Self::create_native_mesh_pipeline(
+        let native_mesh_pipelines = Self::create_native_mesh_pipelines(
             device.clone(),
             render_pass.clone(),
             size.width,
             size.height,
             msaa_samples,
-            false,
-        )?;
-        let native_mesh_double_sided_pipeline = Self::create_native_mesh_pipeline(
-            device.clone(),
-            render_pass.clone(),
-            size.width,
-            size.height,
-            msaa_samples,
-            true,
         )?;
         let present_pipeline = Self::create_present_pipeline(
             device.clone(),
@@ -1424,10 +1458,8 @@ impl VulkanPresenter {
         )?;
         let (shadow_render_pass, shadow_framebuffer, shadow_view) =
             Self::create_shadow_target(device.clone(), memory_allocator.clone())?;
-        let shadow_pipeline = Self::create_shadow_pipeline(
-            device.clone(),
-            shadow_render_pass.clone(),
-        )?;
+        let shadow_pipeline =
+            Self::create_shadow_pipeline(device.clone(), shadow_render_pass.clone())?;
 
         let nearest_sampler = Sampler::new(
             device.clone(),
@@ -1451,6 +1483,8 @@ impl VulkanPresenter {
         .map_err(|e| e.to_string())?;
 
         let mut presenter = Self {
+            transparent_window: transparent,
+            premultiplied_window_alpha: transparent && composite_alpha == CompositeAlpha::PreMultiplied,
             device: device.clone(),
             queue,
             swapchain,
@@ -1481,8 +1515,7 @@ impl VulkanPresenter {
             bloom_blur_pipeline,
             bloom_extent,
             pipeline,
-            native_mesh_pipeline,
-            native_mesh_double_sided_pipeline,
+            native_mesh_pipelines,
             shadow_framebuffer,
             shadow_view,
             shadow_pipeline,
@@ -1490,6 +1523,8 @@ impl VulkanPresenter {
             composite_pipeline: None,
             light_map_cache: crate::lighting::LightMapCache::default(),
             light_composite_cache: None,
+            post_process_2d_renderer: None,
+            post_process_2d_texture: None,
             recreate_swapchain: false,
             nearest_sampler,
             linear_sampler,
@@ -1740,12 +1775,8 @@ impl VulkanPresenter {
             },
         )
         .map_err(|error| format!("capture framebuffer creation failed: {error}"))?;
-        let pipeline = Self::create_present_pipeline(
-            self.device.clone(),
-            render_pass,
-            extent[0],
-            extent[1],
-        )?;
+        let pipeline =
+            Self::create_present_pipeline(self.device.clone(), render_pass, extent[0], extent[1])?;
         let byte_len = u64::from(extent[0])
             .checked_mul(u64::from(extent[1]))
             .and_then(|pixels| pixels.checked_mul(4))
@@ -2006,7 +2037,7 @@ impl VulkanPresenter {
             msaa_samples,
             BUILTIN_VERTEX_SHADER,
             BUILTIN_FRAGMENT_SHADER,
-            AttachmentBlend::alpha(),
+            Self::source_over_blend(),
         )
     }
 
@@ -2027,7 +2058,7 @@ impl VulkanPresenter {
             None,
             Self::gpu_vertex_input_state()?,
             RasterizationState::default(),
-            false,
+            DepthMode::Disabled,
         )
     }
 
@@ -2048,7 +2079,7 @@ impl VulkanPresenter {
             None,
             Self::gpu_vertex_input_state()?,
             RasterizationState::default(),
-            false,
+            DepthMode::Disabled,
         )
     }
 
@@ -2068,12 +2099,36 @@ impl VulkanPresenter {
                 ..Default::default()
             },
             [
-                GpuVertex { position: [-1.0, 1.0, 0.0, 1.0], color: white, uv: [0.0, 0.0] },
-                GpuVertex { position: [1.0, 1.0, 0.0, 1.0], color: white, uv: [1.0, 0.0] },
-                GpuVertex { position: [1.0, -1.0, 0.0, 1.0], color: white, uv: [1.0, 1.0] },
-                GpuVertex { position: [-1.0, 1.0, 0.0, 1.0], color: white, uv: [0.0, 0.0] },
-                GpuVertex { position: [1.0, -1.0, 0.0, 1.0], color: white, uv: [1.0, 1.0] },
-                GpuVertex { position: [-1.0, -1.0, 0.0, 1.0], color: white, uv: [0.0, 1.0] },
+                GpuVertex {
+                    position: [-1.0, 1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [0.0, 0.0],
+                },
+                GpuVertex {
+                    position: [1.0, 1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [1.0, 0.0],
+                },
+                GpuVertex {
+                    position: [1.0, -1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [1.0, 1.0],
+                },
+                GpuVertex {
+                    position: [-1.0, 1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [0.0, 0.0],
+                },
+                GpuVertex {
+                    position: [1.0, -1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [1.0, 1.0],
+                },
+                GpuVertex {
+                    position: [-1.0, -1.0, 0.0, 1.0],
+                    color: white,
+                    uv: [0.0, 1.0],
+                },
             ],
         )
         .map_err(|e| e.to_string())
@@ -2247,8 +2302,7 @@ impl VulkanPresenter {
                 },
             );
         for (location, name) in [
-            "model_0", "model_1", "model_2", "model_3", "normal_0", "normal_1", "normal_2",
-            "tint",
+            "model_0", "model_1", "model_2", "model_3", "normal_0", "normal_1", "normal_2", "tint",
         ]
         .into_iter()
         .enumerate()
@@ -2290,8 +2344,20 @@ impl VulkanPresenter {
             Some(blend),
             Self::gpu_vertex_input_state()?,
             RasterizationState::default(),
-            true,
+            DepthMode::Disabled,
         )
+    }
+
+    fn create_native_mesh_pipelines(
+        device: Arc<Device>, render_pass: Arc<RenderPass>, width: u32, height: u32,
+        samples: SampleCount,
+    ) -> Result<[[Arc<GraphicsPipeline>; 2]; 2], String> {
+        let create = |transparent, double_sided| Self::create_native_mesh_pipeline(
+            device.clone(), render_pass.clone(), width, height, samples, double_sided,
+            if transparent { DepthMode::Transparent } else { DepthMode::Opaque },
+        );
+        Ok([[create(false, false)?, create(false, true)?],
+            [create(true, false)?, create(true, true)?]])
     }
 
     fn create_native_mesh_pipeline(
@@ -2301,6 +2367,7 @@ impl VulkanPresenter {
         height: u32,
         msaa_samples: SampleCount,
         double_sided: bool,
+        depth: DepthMode,
     ) -> Result<Arc<GraphicsPipeline>, String> {
         let rasterization_state = native_mesh_rasterization_state(double_sided);
         Self::create_pipeline_with_sources_and_state(
@@ -2311,10 +2378,10 @@ impl VulkanPresenter {
             msaa_samples,
             NATIVE_MESH_VERTEX_SHADER,
             NATIVE_MESH_FRAGMENT_SHADER,
-            Some(AttachmentBlend::alpha()),
+            Some(Self::source_over_blend()),
             Self::native_mesh_vertex_input_state()?,
             rasterization_state,
-            true,
+            depth,
         )
     }
 
@@ -2329,7 +2396,7 @@ impl VulkanPresenter {
         blend: Option<AttachmentBlend>,
         vertex_input_state: VertexInputState,
         rasterization_state: RasterizationState,
-        depth_enabled: bool,
+        depth: DepthMode,
     ) -> Result<Arc<GraphicsPipeline>, String> {
         let vs = Self::compile_shader_module(
             device.clone(),
@@ -2387,9 +2454,9 @@ impl VulkanPresenter {
                     rasterization_samples: msaa_samples,
                     ..Default::default()
                 }),
-                depth_stencil_state: depth_enabled.then(|| DepthStencilState {
-                    depth: Some(DepthState {
-                        write_enable: true,
+                depth_stencil_state: render_pass.subpasses()[0].depth_stencil_attachment.as_ref().map(|_| DepthStencilState {
+                    depth: (depth != DepthMode::Disabled).then_some(DepthState {
+                        write_enable: depth == DepthMode::Opaque,
                         compare_op: CompareOp::LessOrEqual,
                     }),
                     ..Default::default()
@@ -2410,24 +2477,15 @@ impl VulkanPresenter {
         .map_err(|error| format!("graphics pipeline creation failed: {error:?}"))
     }
 
-    fn create_pipeline_with_fragment_source(
-        device: Arc<Device>,
-        render_pass: Arc<RenderPass>,
-        width: u32,
-        height: u32,
-        msaa_samples: SampleCount,
-        fragment_source: &str,
-    ) -> Result<Arc<GraphicsPipeline>, String> {
-        Self::create_pipeline_with_sources(
-            device,
-            render_pass,
-            width,
-            height,
-            msaa_samples,
-            BUILTIN_VERTEX_SHADER,
-            fragment_source,
-            AttachmentBlend::alpha(),
-        )
+    // RGB is accumulated premultiplied, while alpha tracks coverage. Vulkano's
+    // alpha() preset multiplies source alpha by itself, which makes translucent
+    // content too transparent when the desktop compositor consumes the result.
+    fn source_over_blend() -> AttachmentBlend {
+        use vulkano::pipeline::graphics::color_blend::BlendFactor;
+        AttachmentBlend {
+            src_alpha_blend_factor: BlendFactor::One,
+            ..AttachmentBlend::alpha()
+        }
     }
 
     /// The multiply blend used to composite the light map: `result = src * dst`,
@@ -2450,26 +2508,21 @@ impl VulkanPresenter {
         width: u32,
         height: u32,
     ) -> Result<Arc<GraphicsPipeline>, String> {
-        if shader.pipeline_key == 0 {
+        if shader.pipeline_key == 0 && shader.depth == DepthMode::Disabled {
             return Ok(self.pipeline.clone());
         }
-        if let Some(pipeline) = self.shader_cache.get(&shader.pipeline_key) {
+        if let Some(pipeline) = self.shader_cache.get(&(shader.pipeline_key, shader.depth)) {
             return Ok(pipeline.clone());
         }
 
-        let pipeline = Self::create_pipeline_with_fragment_source(
-            self.device.clone(),
-            self.render_pass.clone(),
-            width,
-            height,
-            self.msaa_samples,
-            shader
-                .fragment_source
-                .as_deref()
-                .ok_or_else(|| "missing fragment source for custom shader batch".to_string())?,
+        let pipeline = Self::create_pipeline_with_sources_and_state(
+            self.device.clone(), self.render_pass.clone(), width, height, self.msaa_samples,
+            BUILTIN_VERTEX_SHADER,
+            shader.fragment_source.as_deref().unwrap_or(BUILTIN_FRAGMENT_SHADER),
+            Some(Self::source_over_blend()), Self::gpu_vertex_input_state()?,
+            RasterizationState::default(), shader.depth,
         )?;
-        self.shader_cache
-            .insert(shader.pipeline_key, pipeline.clone());
+        self.shader_cache.insert((shader.pipeline_key, shader.depth), pipeline.clone());
         Ok(pipeline)
     }
 
@@ -2524,21 +2577,12 @@ impl VulkanPresenter {
             height.max(1),
             self.msaa_samples,
         )?;
-        self.native_mesh_pipeline = Self::create_native_mesh_pipeline(
+        self.native_mesh_pipelines = Self::create_native_mesh_pipelines(
             self.device.clone(),
             self.render_pass.clone(),
             width.max(1),
             height.max(1),
             self.msaa_samples,
-            false,
-        )?;
-        self.native_mesh_double_sided_pipeline = Self::create_native_mesh_pipeline(
-            self.device.clone(),
-            self.render_pass.clone(),
-            width.max(1),
-            height.max(1),
-            self.msaa_samples,
-            true,
         )?;
         self.present_pipeline = Self::create_present_pipeline(
             self.device.clone(),
@@ -2578,21 +2622,12 @@ impl VulkanPresenter {
             height.max(1),
             samples,
         )?;
-        self.native_mesh_pipeline = Self::create_native_mesh_pipeline(
+        self.native_mesh_pipelines = Self::create_native_mesh_pipelines(
             self.device.clone(),
             self.render_pass.clone(),
             width.max(1),
             height.max(1),
             samples,
-            false,
-        )?;
-        self.native_mesh_double_sided_pipeline = Self::create_native_mesh_pipeline(
-            self.device.clone(),
-            self.render_pass.clone(),
-            width.max(1),
-            height.max(1),
-            samples,
-            true,
         )?;
         self.shader_cache.clear();
         self.composite_pipeline = None;
@@ -2633,8 +2668,9 @@ impl VulkanPresenter {
             reflection_probes_3d,
             environment,
             camera_3d,
-            tonemap,
-            bloom,
+            mut tonemap,
+            mut bloom,
+            post_process_2d,
         ) = {
             let mut state = render_state
                 .lock()
@@ -2646,6 +2682,8 @@ impl VulkanPresenter {
             let camera_3d = state.camera_3d();
             let tonemap = native_tonemap_settings(state.post_process());
             let bloom = native_bloom_settings(state.post_process());
+            let post_process_2d =
+                !environment.enabled && needs_2d_post_process(&commands, state.post_process());
             (
                 config,
                 lights,
@@ -2656,6 +2694,7 @@ impl VulkanPresenter {
                 camera_3d,
                 tonemap,
                 bloom,
+                post_process_2d,
             )
         };
         #[cfg(not(neolove_2d))]
@@ -2669,23 +2708,27 @@ impl VulkanPresenter {
             logical_width.max(1) as f32 / logical_height.max(1) as f32,
         );
         #[cfg(not(neolove_2d))]
-        let batches = self.build_batches(
-            &commands,
-            logical_width.max(1),
-            logical_height.max(1),
-            &lights_3d,
-            &reflection_probes_3d,
-            &environment,
-            camera_3d,
-            shadow,
-        )
-        .map_err(|error| format!("3D batch preparation failed: {error}"))?;
+        let batches = if post_process_2d {
+            Vec::new()
+        } else {
+            self.build_batches(
+                &commands,
+                logical_width.max(1),
+                logical_height.max(1),
+                &lights_3d,
+                &reflection_probes_3d,
+                &environment,
+                camera_3d,
+                shadow,
+            )
+            .map_err(|error| format!("3D batch preparation failed: {error}"))?
+        };
         #[cfg(neolove_2d)]
-        let batches = self.build_batches_2d(
-            &commands,
-            logical_width.max(1),
-            logical_height.max(1),
-        )?;
+        let batches = if post_process_2d {
+            Vec::new()
+        } else {
+            self.build_batches_2d(&commands, logical_width.max(1), logical_height.max(1))?
+        };
         #[cfg(not(neolove_2d))]
         let shadow_batches = self
             .build_shadow_batches(&commands, shadow)
@@ -2698,19 +2741,92 @@ impl VulkanPresenter {
         let update_shadow_map = false;
         self.prune_gpu_mesh_cache();
         self.prune_dynamic_texture_caches();
+        let batches = if post_process_2d {
+            let width = logical_width.max(1);
+            let height = logical_height.max(1);
+            let software = self
+                .post_process_2d_renderer
+                .get_or_insert_with(|| renderer::SoftwareRenderer::new(width, height));
+            software.resize(width, height);
+            software.render_post_processed_2d(
+                platform,
+                render_state,
+                &commands,
+                &config,
+                &lights,
+                &occluders,
+            )?;
+            let mut image = RgbaImage::from_raw(width, height, software.pixels().to_vec())
+                .ok_or_else(|| "invalid 2D post-process framebuffer".to_string())?;
+            if self.transparent_window {
+                // The software frame is premultiplied; the texture shader takes straight RGBA.
+                for pixel in image.pixels_mut() {
+                    let alpha = pixel[3] as u32;
+                    for channel in &mut pixel.0[..3] {
+                        *channel = if alpha == 0 { 0 } else {
+                            ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8
+                        };
+                    }
+                }
+            }
+            let key = if let Some(key) = self.post_process_2d_texture {
+                key
+            } else {
+                let key = self.allocate_texture_key();
+                self.post_process_2d_texture = Some(key);
+                key
+            };
+            self.upload_rgba_texture(key, self.frame_serial, &image)?;
+            // The complete ordered stack and lighting have already been applied.
+            tonemap = NativeTonemapSettings::default();
+            bloom = None;
+            vec![RenderBatch::Transient(TextureBatch {
+                texture: key,
+                filter: TextureFilter::Nearest,
+                shader: BatchShaderState::default_pipeline(),
+                vertices: quad_vertices(
+                    width,
+                    height,
+                    [
+                        Vec2 { x: 0.0, y: 0.0 },
+                        Vec2 {
+                            x: width as f32,
+                            y: 0.0,
+                        },
+                        Vec2 {
+                            x: width as f32,
+                            y: height as f32,
+                        },
+                        Vec2 {
+                            x: 0.0,
+                            y: height as f32,
+                        },
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    Color::WHITE,
+                )
+                .to_vec(),
+            })]
+        } else {
+            batches
+        };
         renderer::remember_last_frame_commands(render_state, commands)?;
 
         // Build the per-pixel light map and prepare its GPU composite. Any
         // failure here is non-fatal: the scene simply renders unlit rather than
         // taking down the frame.
-        let light_map = crate::lighting::render_light_map_cached(
-            logical_width.max(1),
-            logical_height.max(1),
-            &config,
-            &lights,
-            &occluders,
-            &mut self.light_map_cache,
-        );
+        let light_map = if post_process_2d {
+            None
+        } else {
+            crate::lighting::render_light_map_cached(
+                logical_width.max(1),
+                logical_height.max(1),
+                &config,
+                &lights,
+                &occluders,
+                &mut self.light_map_cache,
+            )
+        };
         let light_composite = if let Some((generation, map)) = light_map {
             if let Some(cached) = self
                 .light_composite_cache
@@ -2749,19 +2865,20 @@ impl VulkanPresenter {
                 Err(error) => return Err(error.to_string()),
             };
 
-        let command_buffer = self.build_command_buffer(
-            image_index as usize,
-            surface_width.max(1),
-            surface_height.max(1),
-            clear_color,
-            update_shadow_map,
-            shadow_batches,
-            batches,
-            light_composite,
-            tonemap,
-            bloom,
-        )
-        .map_err(|error| format!("frame command recording failed: {error}"))?;
+        let command_buffer = self
+            .build_command_buffer(
+                image_index as usize,
+                surface_width.max(1),
+                surface_height.max(1),
+                clear_color,
+                update_shadow_map,
+                shadow_batches,
+                batches,
+                light_composite,
+                tonemap,
+                bloom,
+            )
+            .map_err(|error| format!("frame command recording failed: {error}"))?;
 
         let previous = self
             .previous_frame_end
@@ -2825,8 +2942,11 @@ impl VulkanPresenter {
     pub(crate) fn captured_pixels(&self) -> Option<(u32, u32, &[u8])> {
         let [width, height] = self.capture_extent;
         let expected = width as usize * height as usize * 4;
-        (self.capture_enabled && expected > 0 && self.capture_pixels.len() == expected)
-            .then_some((width, height, self.capture_pixels.as_slice()))
+        (self.capture_enabled && expected > 0 && self.capture_pixels.len() == expected).then_some((
+            width,
+            height,
+            self.capture_pixels.as_slice(),
+        ))
     }
 
     pub(crate) fn request_swapchain_recreate(&mut self) {
@@ -3007,26 +3127,26 @@ impl VulkanPresenter {
         if update_shadow_map {
             builder
                 .begin_render_pass(
-                RenderPassBeginInfo {
-                    clear_values: vec![Some(ClearValue::Depth(1.0))],
-                    ..RenderPassBeginInfo::framebuffer(self.shadow_framebuffer.clone())
-                },
-                SubpassBeginInfo {
-                    contents: SubpassContents::Inline,
-                    ..Default::default()
-                },
+                    RenderPassBeginInfo {
+                        clear_values: vec![Some(ClearValue::Depth(1.0))],
+                        ..RenderPassBeginInfo::framebuffer(self.shadow_framebuffer.clone())
+                    },
+                    SubpassBeginInfo {
+                        contents: SubpassContents::Inline,
+                        ..Default::default()
+                    },
                 )
                 .map_err(|error| error.to_string())?;
             builder
                 .set_viewport(
-                0,
-                [Viewport {
-                    offset: [0.0, 0.0],
-                    extent: [NATIVE_SHADOW_MAP_SIZE as f32; 2],
-                    depth_range: 0.0..=1.0,
-                }]
-                .into_iter()
-                .collect(),
+                    0,
+                    [Viewport {
+                        offset: [0.0, 0.0],
+                        extent: [NATIVE_SHADOW_MAP_SIZE as f32; 2],
+                        depth_range: 0.0..=1.0,
+                    }]
+                    .into_iter()
+                    .collect(),
                 )
                 .map_err(|error| error.to_string())?;
             for batch in shadow_batches {
@@ -3037,33 +3157,33 @@ impl VulkanPresenter {
                 let instance_count = u32::try_from(batch.instances.len())
                     .map_err(|_| "shadow instance count exceeds u32".to_string())?;
                 let instance_buffer = Buffer::from_iter(
-                self.memory_allocator.clone(),
-                BufferCreateInfo {
-                    usage: BufferUsage::VERTEX_BUFFER,
-                    ..Default::default()
-                },
-                AllocationCreateInfo {
-                    memory_type_filter: MemoryTypeFilter::PREFER_HOST
-                        | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
-                    ..Default::default()
-                },
-                batch.instances,
+                    self.memory_allocator.clone(),
+                    BufferCreateInfo {
+                        usage: BufferUsage::VERTEX_BUFFER,
+                        ..Default::default()
+                    },
+                    AllocationCreateInfo {
+                        memory_type_filter: MemoryTypeFilter::PREFER_HOST
+                            | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
+                        ..Default::default()
+                    },
+                    batch.instances,
                 )
                 .map_err(|error| error.to_string())?;
                 builder
                     .bind_pipeline_graphics(self.shadow_pipeline.clone())
-                .map_err(|error| error.to_string())?
-                .bind_descriptor_sets(
-                    PipelineBindPoint::Graphics,
-                    self.shadow_pipeline.layout().clone(),
-                    0,
-                    descriptor,
-                )
-                .map_err(|error| error.to_string())?
-                .bind_vertex_buffers(0, (batch.vertex_buffer, instance_buffer))
-                .map_err(|error| error.to_string())?
-                .bind_index_buffer(batch.index_buffer)
-                .map_err(|error| error.to_string())?
+                    .map_err(|error| error.to_string())?
+                    .bind_descriptor_sets(
+                        PipelineBindPoint::Graphics,
+                        self.shadow_pipeline.layout().clone(),
+                        0,
+                        descriptor,
+                    )
+                    .map_err(|error| error.to_string())?
+                    .bind_vertex_buffers(0, (batch.vertex_buffer, instance_buffer))
+                    .map_err(|error| error.to_string())?
+                    .bind_index_buffer(batch.index_buffer)
+                    .map_err(|error| error.to_string())?
                     .draw_indexed(batch.index_count, instance_count, batch.first_index, 0, 0)
                     .map_err(|error| error.to_string())?;
             }
@@ -3176,13 +3296,16 @@ impl VulkanPresenter {
                     let pipeline = self
                         .pipeline_for_batch(&batch.shader, width, height)
                         .map_err(|error| format!("transient pipeline creation failed: {error}"))?;
-                    let descriptor = self.descriptor_for_batch(
-                        pipeline.clone(),
-                        batch.texture,
-                        batch.filter,
-                        &batch.shader,
-                    )
-                    .map_err(|error| format!("transient descriptor creation failed: {error}"))?;
+                    let descriptor = self
+                        .descriptor_for_batch(
+                            pipeline.clone(),
+                            batch.texture,
+                            batch.filter,
+                            &batch.shader,
+                        )
+                        .map_err(|error| {
+                            format!("transient descriptor creation failed: {error}")
+                        })?;
                     let vertex_count = batch.vertices.len() as u32;
                     let vertex_end = transient_vertex_offset + vertex_count as u64;
                     let vertex_buffer = transient_vertex_buffer
@@ -3194,22 +3317,16 @@ impl VulkanPresenter {
 
                     builder
                         .bind_pipeline_graphics(pipeline.clone())
-                        .map_err(|error| {
-                            format!("transient pipeline bind failed: {error:?}")
-                        })?
+                        .map_err(|error| format!("transient pipeline bind failed: {error:?}"))?
                         .bind_descriptor_sets(
                             PipelineBindPoint::Graphics,
                             pipeline.layout().clone(),
                             0,
                             descriptor,
                         )
-                        .map_err(|error| {
-                            format!("transient descriptor bind failed: {error:?}")
-                        })?
+                        .map_err(|error| format!("transient descriptor bind failed: {error:?}"))?
                         .bind_vertex_buffers(0, vertex_buffer)
-                        .map_err(|error| {
-                            format!("transient vertex-buffer bind failed: {error:?}")
-                        })?
+                        .map_err(|error| format!("transient vertex-buffer bind failed: {error:?}"))?
                         .draw(vertex_count, 1, 0, 0)
                         .map_err(|error| format!("transient draw failed: {error:?}"))?;
                 }
@@ -3217,11 +3334,8 @@ impl VulkanPresenter {
                     if batch.index_count == 0 || batch.instances.is_empty() {
                         continue;
                     }
-                    let pipeline = if batch.double_sided {
-                        self.native_mesh_double_sided_pipeline.clone()
-                    } else {
-                        self.native_mesh_pipeline.clone()
-                    };
+                    let pipeline = self.native_mesh_pipelines[batch.transparent as usize]
+                        [batch.double_sided as usize].clone();
                     let descriptor = self.descriptor_for_native_mesh(
                         pipeline.clone(),
                         batch.texture,
@@ -3259,9 +3373,7 @@ impl VulkanPresenter {
                             0,
                             descriptor,
                         )
-                        .map_err(|error| {
-                            format!("native mesh descriptor bind failed: {error:?}")
-                        })?
+                        .map_err(|error| format!("native mesh descriptor bind failed: {error:?}"))?
                         .bind_vertex_buffers(0, (batch.vertex_buffer, instance_buffer))
                         .map_err(|error| {
                             format!("native mesh vertex-buffer bind failed: {error:?}")
@@ -3493,11 +3605,8 @@ impl VulkanPresenter {
                 self.capture_buffer.clone(),
             )
         {
-            let descriptor = self.descriptor_for_tonemap(
-                pipeline.clone(),
-                tonemap,
-                bloom_output.as_ref(),
-            )?;
+            let descriptor =
+                self.descriptor_for_tonemap(pipeline.clone(), tonemap, bloom_output.as_ref())?;
             builder
                 .begin_render_pass(
                     RenderPassBeginInfo {
@@ -3569,6 +3678,7 @@ impl VulkanPresenter {
                 ..Default::default()
             },
             TonemapUniformBuffer {
+                alpha_settings: [self.premultiplied_window_alpha as u8 as f32, self.transparent_window as u8 as f32, 0.0, 0.0],
                 settings: [
                     settings.exposure,
                     settings.operator,
@@ -3625,7 +3735,7 @@ impl VulkanPresenter {
                     | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
                 ..Default::default()
             },
-            TonemapUniformBuffer { settings },
+            TonemapUniformBuffer { settings, alpha_settings: [0.0; 4] },
         )
         .map_err(|e| e.to_string())?;
         PersistentDescriptorSet::new(
@@ -3706,17 +3816,15 @@ impl VulkanPresenter {
             writes.push(WriteDescriptorSet::sampler(*binding + 1, sampler.clone()));
         }
         for (binding, cubemap_key) in &shader.extra_cubemaps {
-            let cached = self.cubemap_cache.get(cubemap_key).ok_or_else(|| {
-                format!("missing cached cubemap for shader binding {binding}")
-            })?;
+            let cached = self
+                .cubemap_cache
+                .get(cubemap_key)
+                .ok_or_else(|| format!("missing cached cubemap for shader binding {binding}"))?;
             writes.push(WriteDescriptorSet::image_view(
                 *binding,
                 cached.view.clone(),
             ));
-            writes.push(WriteDescriptorSet::sampler(
-                *binding + 1,
-                sampler.clone(),
-            ));
+            writes.push(WriteDescriptorSet::sampler(*binding + 1, sampler.clone()));
         }
 
         PersistentDescriptorSet::new(&self.descriptor_set_allocator, layout, writes, [])
@@ -3746,27 +3854,30 @@ impl VulkanPresenter {
             .texture_cache
             .get(&texture)
             .ok_or_else(|| "native mesh texture is missing from the GPU cache".to_string())?;
-        let normal = self
-            .texture_cache
-            .get(&normal_texture)
-            .ok_or_else(|| "native mesh normal texture is missing from the GPU cache".to_string())?;
+        let normal = self.texture_cache.get(&normal_texture).ok_or_else(|| {
+            "native mesh normal texture is missing from the GPU cache".to_string()
+        })?;
         let metallic_roughness = self
             .texture_cache
             .get(&metallic_roughness_texture)
             .ok_or_else(|| {
                 "native mesh metallic/roughness texture is missing from the GPU cache".to_string()
             })?;
-        let emissive = self
-            .texture_cache
-            .get(&emissive_texture)
-            .ok_or_else(|| "native mesh emissive texture is missing from the GPU cache".to_string())?;
-        let environment = self.texture_cache.get(&environment_texture).ok_or_else(|| {
-            "native mesh environment texture is missing from the GPU cache".to_string()
+        let emissive = self.texture_cache.get(&emissive_texture).ok_or_else(|| {
+            "native mesh emissive texture is missing from the GPU cache".to_string()
         })?;
-        let environment_cubemap = self
-            .cubemap_cache
-            .get(&environment_cubemap)
-            .ok_or_else(|| "native mesh environment cubemap is missing from the GPU cache".to_string())?;
+        let environment = self
+            .texture_cache
+            .get(&environment_texture)
+            .ok_or_else(|| {
+                "native mesh environment texture is missing from the GPU cache".to_string()
+            })?;
+        let environment_cubemap =
+            self.cubemap_cache
+                .get(&environment_cubemap)
+                .ok_or_else(|| {
+                    "native mesh environment cubemap is missing from the GPU cache".to_string()
+                })?;
         let reflection_probe_cubemap = self
             .cubemap_cache
             .get(&reflection_probe_cubemap)
@@ -4119,8 +4230,11 @@ impl VulkanPresenter {
                 .and_then(|index| resolved_materials.get(index))
                 .and_then(Option::as_deref);
             let material_override = material_slot.and_then(|index| {
-                command.materials.get(index).and_then(Option::as_ref).map(
-                    |material| {
+                command
+                    .materials
+                    .get(index)
+                    .and_then(Option::as_ref)
+                    .map(|material| {
                         (
                             material.identity(),
                             material_overrides[index]
@@ -4128,8 +4242,7 @@ impl VulkanPresenter {
                                 .expect("material handle snapshot must exist")
                                 .revision,
                         )
-                    },
-                )
+                    })
             });
             let material_texture = material_slot
                 .and_then(|index| material_textures.get(index))
@@ -4200,13 +4313,22 @@ impl VulkanPresenter {
                     shadow,
                     environment,
                     gpu_skinning
-                        .then(|| mesh.armature.as_ref().map(|armature| armature.pose_palette.as_slice()))
+                        .then(|| {
+                            mesh.armature
+                                .as_ref()
+                                .map(|armature| armature.pose_palette.as_slice())
+                        })
                         .flatten(),
                     native_ambient_occlusion,
                 ),
                 double_sided,
                 instances: vec![native_mesh_instance(command)],
-                instancing_allowed: !gpu_skinning
+                transparent: command.tint.a < 255 || material.is_some_and(|material|
+                    matches!(material.alpha_mode, crate::mesh::AlphaMode::Blend))
+                    || (material.is_none() && self.texture_cache.get(&texture).is_some_and(|texture| texture.has_alpha)),
+                sort_depth: projected_mesh_depth(command, mesh.bounds.center),
+                instancing_allowed: command.tint.a == 255 && !gpu_skinning
+                    && !(material.is_none() && self.texture_cache.get(&texture).is_some_and(|texture| texture.has_alpha))
                     && native_ambient_occlusion.is_none()
                     && environment.is_none_or(|environment| environment.reflection_probe.is_none())
                     && material.is_none_or(|material| {
@@ -4301,18 +4423,15 @@ impl VulkanPresenter {
             .map(|entry| entry.0)
             .collect::<std::collections::HashSet<_>>();
         let mut retained_count = self.mesh_cache.len().saturating_sub(remove.len());
-        let mut retained_bytes = self
-            .mesh_cache_bytes
-            .saturating_sub(
-                entries
-                    .iter()
-                    .filter(|entry| remove.contains(&entry.0))
-                    .map(|entry| entry.2)
-                    .sum(),
-            );
+        let mut retained_bytes = self.mesh_cache_bytes.saturating_sub(
+            entries
+                .iter()
+                .filter(|entry| remove.contains(&entry.0))
+                .map(|entry| entry.2)
+                .sum(),
+        );
         for (identity, _, bytes) in entries {
-            if retained_count <= GPU_MESH_CACHE_LIMIT
-                && retained_bytes <= GPU_MESH_CACHE_BYTE_LIMIT
+            if retained_count <= GPU_MESH_CACHE_LIMIT && retained_bytes <= GPU_MESH_CACHE_BYTE_LIMIT
             {
                 break;
             }
@@ -4408,8 +4527,8 @@ impl VulkanPresenter {
                     color,
                     shader,
                 } => {
-                    let segments = ((radius * std::f32::consts::TAU / 4.0).ceil() as usize)
-                        .clamp(24, 128);
+                    let segments =
+                        ((radius * std::f32::consts::TAU / 4.0).ceil() as usize).clamp(24, 128);
                     let mut vertices = Vec::with_capacity(segments * 3);
                     for index in 0..segments {
                         let a0 = index as f32 / segments as f32 * std::f32::consts::TAU;
@@ -4527,10 +4646,8 @@ impl VulkanPresenter {
         let mut batches = Vec::with_capacity(commands.len().min(64));
         let mut current: Option<TextureBatch> = None;
         let mut native_batch_indices = HashMap::<NativeMeshBatchKey, usize>::new();
-        let mut native_mesh_snapshots =
-            HashMap::<usize, crate::mesh::MeshSnapshot>::new();
-        let mut native_mesh_reuse =
-            HashMap::<NativeMeshReuseKey, Vec<NativeMeshBatchKey>>::new();
+        let mut native_mesh_snapshots = HashMap::<usize, crate::mesh::MeshSnapshot>::new();
+        let mut native_mesh_reuse = HashMap::<NativeMeshReuseKey, Vec<NativeMeshBatchKey>>::new();
 
         let environment_intensity = if environment.intensity.is_finite() {
             environment.intensity.max(0.0)
@@ -4542,8 +4659,8 @@ impl VulkanPresenter {
         } else {
             0.0
         };
-        let fog = (environment.enabled && environment.fog.enabled)
-            .then(|| environment.fog.sanitized());
+        let fog =
+            (environment.enabled && environment.fog.enabled).then(|| environment.fog.sanitized());
         let ambient_occlusion = (environment.enabled && environment.ambient_occlusion.enabled)
             .then(|| environment.ambient_occlusion.sanitized());
         let ambient_occluders = ambient_occlusion
@@ -4601,9 +4718,7 @@ impl VulkanPresenter {
             })
         });
 
-        if let Some(background) = self.environment_batch(environment, camera_3d, width, height) {
-            batches.push(RenderBatch::Transient(background));
-        }
+        let background = self.environment_batch(environment, camera_3d, width, height);
 
         for (source_index, command) in commands.iter().enumerate() {
             if !renderer::command_intersects_viewport(&command, width, height) {
@@ -4734,10 +4849,8 @@ impl VulkanPresenter {
                         let snapshot = match native_mesh_snapshots.get(&mesh_identity) {
                             Some(snapshot) => snapshot.clone(),
                             None => {
-                                let snapshot = command
-                                    .mesh
-                                    .snapshot()
-                                    .map_err(|error| error.to_string())?;
+                                let snapshot =
+                                    command.mesh.snapshot().map_err(|error| error.to_string())?;
                                 native_mesh_snapshots.insert(mesh_identity, snapshot.clone());
                                 snapshot
                             }
@@ -4776,8 +4889,8 @@ impl VulkanPresenter {
                         let command_environment_lighting = selected_reflection_probe
                             .map(|selection| {
                                 let selected = &native_reflection_probes[selection.index];
-                                let mut lighting = environment_lighting.unwrap_or(
-                                    NativeEnvironmentLighting {
+                                let mut lighting =
+                                    environment_lighting.unwrap_or(NativeEnvironmentLighting {
                                         panorama_texture: self.white_texture,
                                         cubemap_texture: self.white_cubemap,
                                         mode: 0.0,
@@ -4785,8 +4898,7 @@ impl VulkanPresenter {
                                         rotation_radians: 0.0,
                                         fog,
                                         reflection_probe: None,
-                                    },
-                                );
+                                    });
                                 lighting.reflection_probe = Some(NativeReflectionProbeLighting {
                                     cubemap_texture: selected.cubemap_texture,
                                     intensity: selected.probe.intensity,
@@ -4797,6 +4909,7 @@ impl VulkanPresenter {
                             })
                             .or(environment_lighting);
                         if command.texture.is_none()
+                            && command.tint.a == 255
                             && selected_reflection_probe.is_none()
                             && !snapshot.mesh.indices.is_empty()
                             && crate::render3d::bounds_visible(
@@ -4819,23 +4932,22 @@ impl VulkanPresenter {
 
                         let mut reusable_keys = Vec::new();
                         let mut all_instancing_allowed = command.texture.is_none();
-                        for mut candidate in
-                            self.native_mesh_batches(
-                                command,
-                                lights_3d,
-                                camera_3d,
-                                shadow,
-                                command_environment_lighting,
-                                ambient_occlusion,
-                                &ambient_occluders,
-                                source_index,
-                                &snapshot,
-                            )?
-                        {
+                        for mut candidate in self.native_mesh_batches(
+                            command,
+                            lights_3d,
+                            camera_3d,
+                            shadow,
+                            command_environment_lighting,
+                            ambient_occlusion,
+                            &ambient_occluders,
+                            source_index,
+                            &snapshot,
+                        )? {
                             all_instancing_allowed &= candidate.instancing_allowed;
                             reusable_keys.push(candidate.key.clone());
                             if candidate.instancing_allowed
-                                && let Some(index) = native_batch_indices.get(&candidate.key).copied()
+                                && let Some(index) =
+                                    native_batch_indices.get(&candidate.key).copied()
                                 && let Some(RenderBatch::NativeMesh(existing)) =
                                     batches.get_mut(index)
                             {
@@ -4899,58 +5011,16 @@ impl VulkanPresenter {
                             fog,
                         );
                     }
-                    let mut group_texture = None;
-                    let mut group_vertices = Vec::new();
+                    if let Some(batch) = current.take() { batches.push(RenderBatch::Transient(batch)); }
                     for triangle in triangles {
-                        let texture = explicit_texture
-                            .or_else(|| {
-                                triangle
-                                    .material
-                                    .and_then(|index| material_textures.get(index))
-                                    .copied()
-                                    .flatten()
-                            })
+                        let texture = explicit_texture.or_else(|| triangle.material
+                            .and_then(|index| material_textures.get(index)).copied().flatten())
                             .unwrap_or(self.white_texture);
-                        if group_texture.is_some_and(|current| current != texture) {
-                            let previous = group_texture.expect("material group has a texture");
-                            let filter = if previous == self.white_texture {
-                                TextureFilter::Nearest
-                            } else {
-                                TextureFilter::Linear
-                            };
-                            push_vertices(
-                                &mut current,
-                                &mut batches,
-                                previous,
-                                filter,
-                                shader.clone(),
-                                std::mem::take(&mut group_vertices),
-                            );
-                        }
-                        group_texture = Some(texture);
-                        group_vertices.extend(triangle.vertices.into_iter().map(|vertex| GpuVertex {
-                            position: vertex.clip_position,
-                            color: vertex.color,
-                            uv: vertex.uv,
-                        }));
-                    }
-                    if let Some(texture) = group_texture {
-                        let filter = if texture == self.white_texture {
-                            TextureFilter::Nearest
-                        } else {
-                            TextureFilter::Linear
-                        };
-                        push_vertices(
-                            &mut current,
-                            &mut batches,
-                            texture,
-                            filter,
-                            shader,
-                            group_vertices,
-                        );
+                        push_transparent_triangle(&mut batches, triangle, texture, TextureFilter::Linear, shader.clone());
                     }
                 }
                 DrawCommand::Particles3D(command) => {
+                    if let Some(batch) = current.take() { batches.push(RenderBatch::Transient(batch)); }
                     let texture = match command.texture.as_ref() {
                         Some(image) => self.texture_for_image(image)?,
                         None => self.white_texture,
@@ -4958,27 +5028,13 @@ impl VulkanPresenter {
                     let mut triangles = crate::render3d::project_particles(command)?;
                     if let Some(fog) = fog {
                         crate::render3d::apply_fog_to_projected_triangles(
-                            &mut triangles,
-                            command.camera_position,
-                            fog,
+                            &mut triangles, command.camera_position, fog,
                         );
                     }
-                    let vertices = triangles.into_iter()
-                        .flat_map(|triangle| {
-                            triangle.vertices.into_iter().map(|vertex| GpuVertex {
-                                position: vertex.clip_position,
-                                color: vertex.color,
-                                uv: vertex.uv,
-                            })
-                        });
-                    push_vertices(
-                        &mut current,
-                        &mut batches,
-                        texture,
-                        command.filter,
-                        BatchShaderState::default_pipeline(),
-                        vertices,
-                    );
+                    for triangle in triangles {
+                        push_transparent_triangle(&mut batches, triangle, texture, command.filter,
+                            BatchShaderState::default_pipeline());
+                    }
                 }
                 DrawCommand::Text(request) => {
                     let Some(sprite) = renderer::rasterize_text_sprite(request) else {
@@ -5007,6 +5063,10 @@ impl VulkanPresenter {
 
         if let Some(batch) = current.take() {
             batches.push(RenderBatch::Transient(batch));
+        }
+        let mut batches = order_scene_batches(batches);
+        if let Some(background) = background {
+            batches.insert(0, RenderBatch::Transient(background));
         }
         Ok(batches)
     }
@@ -5124,6 +5184,7 @@ impl VulkanPresenter {
             filter: TextureFilter::Linear,
             vertices: fullscreen([1.0; 4], [1.0; 4]),
             shader: BatchShaderState {
+                depth: DepthMode::Disabled,
                 pipeline_key: hasher.finish(),
                 fragment_source: Some(fragment_source.to_string()),
                 uses_uniform_buffer: true,
@@ -5150,6 +5211,7 @@ impl VulkanPresenter {
         }
 
         Ok(BatchShaderState {
+            depth: DepthMode::Disabled,
             pipeline_key: snapshot.pipeline_key,
             fragment_source: Some(snapshot.fragment_source),
             uses_uniform_buffer: snapshot.uses_uniform_buffer,
@@ -5222,7 +5284,7 @@ impl VulkanPresenter {
                     (key != self.white_cubemap
                         && cached.last_used != frame
                         && !stale_cubemaps.iter().any(|(stale, _)| *stale == key))
-                        .then_some((key, cached.last_used))
+                    .then_some((key, cached.last_used))
                 })
                 .collect::<Vec<_>>();
             remaining.sort_unstable_by_key(|(_, last_used)| *last_used);
@@ -5321,10 +5383,7 @@ impl VulkanPresenter {
         key
     }
 
-    fn cubemap_for_handle(
-        &mut self,
-        cubemap: &CubemapHandle,
-    ) -> Result<CubemapTextureKey, String> {
+    fn cubemap_for_handle(&mut self, cubemap: &CubemapHandle) -> Result<CubemapTextureKey, String> {
         let snapshot = cubemap.snapshot().map_err(|error| error.to_string())?;
         if let Some(key) = self.cubemap_cache_keys.get(&snapshot.identities).copied()
             && let Some(cached) = self.cubemap_cache.get_mut(&key)
@@ -5392,10 +5451,7 @@ impl VulkanPresenter {
         .map_err(|error| format!("cubemap command allocation failed: {error:?}"))?;
         builder
             .copy_buffer_to_image(
-                vulkano::command_buffer::CopyBufferToImageInfo::buffer_image(
-                    upload,
-                    image.clone(),
-                ),
+                vulkano::command_buffer::CopyBufferToImageInfo::buffer_image(upload, image.clone()),
             )
             .map_err(|error| format!("cubemap buffer-to-image copy failed: {error:?}"))?;
         let command_buffer = builder
@@ -5510,6 +5566,7 @@ impl VulkanPresenter {
         self.texture_cache.insert(
             key,
             CachedTexture {
+                has_alpha: rgba.pixels().any(|pixel| pixel[3] < 255),
                 revision,
                 view,
                 descriptor_nearest,
@@ -5595,8 +5652,8 @@ fn native_shadow_config(
                 light.casts_shadows && light.kind == crate::render3d::LightKind3D::Spot
             })
         })?;
-    let view_projection = crate::render3d::shadow_projection_3d(*light, camera, aspect)?
-        .view_projection;
+    let view_projection =
+        crate::render3d::shadow_projection_3d(*light, camera, aspect)?.view_projection;
     Some(NativeShadowConfig {
         light_index,
         view_projection,
@@ -5672,7 +5729,7 @@ fn native_mesh_uniforms(
             .as_ref()
             .is_some_and(|binding| binding.tex_coord == 0 && binding.image.is_some())
     });
-    let alpha_mode = material.map_or(0.0, |material| match material.alpha_mode {
+    let alpha_mode = material.map_or(2.0, |material| match material.alpha_mode {
         crate::mesh::AlphaMode::Opaque => 0.0,
         crate::mesh::AlphaMode::Mask => 1.0,
         crate::mesh::AlphaMode::Blend => 2.0,
@@ -5803,6 +5860,69 @@ fn native_shadow_uniforms(
     NativeMeshUniformBuffer { slots }
 }
 
+fn projected_mesh_depth(command: &crate::render3d::Mesh3DCommand, center: [f32; 3]) -> f32 {
+    let clip = command.view_projection.mul(command.model).transform_vec4([center[0], center[1], center[2], 1.0]);
+    clip[2] / clip[3]
+}
+
+fn order_scene_batches(mut batches: Vec<RenderBatch>) -> Vec<RenderBatch> {
+    batches.sort_by(|a, b| {
+        let (a_phase, a_depth) = render_batch_order(a);
+        let (b_phase, b_depth) = render_batch_order(b);
+        a_phase.cmp(&b_phase).then_with(|| {
+            if a_phase == 1 { b_depth.total_cmp(&a_depth) } else { std::cmp::Ordering::Equal }
+        })
+    });
+    // Sorting needs individual particle/custom-shader triangles. Once ordered,
+    // adjacent compatible triangles can share a draw without changing blending.
+    let mut merged = Vec::with_capacity(batches.len());
+    for batch in batches {
+        if let RenderBatch::Transient(mut next) = batch {
+            if let Some(RenderBatch::Transient(previous)) = merged.last_mut() {
+                if previous.texture == next.texture && previous.filter == next.filter
+                    && previous.shader == next.shader {
+                    previous.vertices.append(&mut next.vertices);
+                    continue;
+                }
+            }
+            merged.push(RenderBatch::Transient(next));
+        } else {
+            merged.push(batch);
+        }
+    }
+    merged
+}
+
+// Opaque geometry establishes depth, translucency blends back to front, and
+// 2D commands preserve their relative order as an overlay on the 3D scene.
+fn render_batch_order(batch: &RenderBatch) -> (u8, f32) {
+    match batch {
+        RenderBatch::NativeMesh(batch) => (u8::from(batch.transparent), batch.sort_depth),
+        RenderBatch::Transient(batch) => match batch.shader.depth {
+            DepthMode::Disabled => (2, 0.0),
+            DepthMode::Opaque => (0, 0.0),
+            DepthMode::Transparent => {
+                let depth = batch.vertices.iter().map(|v| v.position[2] / v.position[3]).sum::<f32>()
+                    / batch.vertices.len().max(1) as f32;
+                (1, depth)
+            }
+        }
+    }
+}
+
+fn push_transparent_triangle(
+    batches: &mut Vec<RenderBatch>, triangle: crate::render3d::ProjectedTriangle,
+    texture: TextureKey, filter: TextureFilter, mut shader: BatchShaderState,
+) {
+    shader.depth = DepthMode::Transparent;
+    batches.push(RenderBatch::Transient(TextureBatch {
+        texture, filter, shader,
+        vertices: triangle.vertices.into_iter().map(|vertex| GpuVertex {
+            position: vertex.clip_position, color: vertex.color, uv: vertex.uv,
+        }).collect(),
+    }));
+}
+
 fn push_vertices(
     current: &mut Option<TextureBatch>,
     batches: &mut Vec<RenderBatch>,
@@ -5923,6 +6043,32 @@ mod environment_shader_tests {
     use super::*;
 
     #[test]
+    fn scene_passes_sort_translucency_and_preserve_overlay_order() {
+        let batch = |depth_mode, depth, marker| {
+            let mut shader = BatchShaderState::default_pipeline();
+            shader.depth = depth_mode;
+            RenderBatch::Transient(TextureBatch {
+                texture: TextureKey(0), filter: TextureFilter::Nearest, shader,
+                vertices: vec![GpuVertex { position: [0.0, 0.0, depth, 1.0],
+                    color: [marker, 0.0, 0.0, 1.0], uv: [0.0; 2] }; 3],
+            })
+        };
+        let batches = order_scene_batches(vec![
+            batch(DepthMode::Disabled, 0.0, 4.0),
+            batch(DepthMode::Transparent, 0.2, 3.0),
+            batch(DepthMode::Opaque, 0.9, 1.0),
+            batch(DepthMode::Transparent, 0.7, 2.0),
+            batch(DepthMode::Disabled, 0.0, 5.0),
+        ]);
+        assert_eq!(batches.len(), 3, "compatible particles merge after sorting");
+        let markers: Vec<_> = batches.iter().flat_map(|batch| match batch {
+            RenderBatch::Transient(batch) => batch.vertices.chunks_exact(3).map(|v| v[0].color[0]).collect(),
+            _ => Vec::new(),
+        }).collect();
+        assert_eq!(markers, vec![1.0, 2.0, 3.0, 4.0, 5.0]);
+    }
+
+    #[test]
     fn global_antialiasing_selects_supported_vulkan_msaa_samples() {
         let supported = SampleCounts::SAMPLE_1
             | SampleCounts::SAMPLE_2
@@ -6032,7 +6178,10 @@ mod environment_shader_tests {
             }
         );
         stack.enabled = false;
-        assert_eq!(native_tonemap_settings(&stack), NativeTonemapSettings::default());
+        assert_eq!(
+            native_tonemap_settings(&stack),
+            NativeTonemapSettings::default()
+        );
     }
 
     #[test]
@@ -6079,18 +6228,14 @@ mod environment_shader_tests {
     #[test]
     fn native_skin_palette_uses_bind_vertices_and_stable_geometry_revision() {
         let identity = [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            1.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ];
         let mut translated = identity;
         translated[12] = 2.5;
-        let source = crate::mesh::primitive_mesh(
-            "cube",
-            crate::mesh::PrimitiveOptions::default(),
-        )
-        .expect("cube mesh")
-        .snapshot()
-        .expect("cube snapshot");
+        let source = crate::mesh::primitive_mesh("cube", crate::mesh::PrimitiveOptions::default())
+            .expect("cube mesh")
+            .snapshot()
+            .expect("cube snapshot");
         let mut mesh = source.mesh.as_ref().clone();
         mesh.armature = Some(crate::mesh::Armature {
             nodes: vec![crate::mesh::ArmatureNode {
@@ -6154,7 +6299,8 @@ mod environment_shader_tests {
             .filter_map(|(_, variable)| variable.binding.as_ref().map(|binding| binding.binding))
             .collect::<Vec<_>>();
         bindings.sort_unstable();
-        assert_eq!(bindings, (0..=14).collect::<Vec<_>>());
+        // Includes reflection-probe texture/sampler bindings 15 and 16.
+        assert_eq!(bindings, (0..=16).collect::<Vec<_>>());
         Validator::new(ValidationFlags::all(), Capabilities::all())
             .validate(&module)
             .expect("native mesh PBR fragment shader should validate");
@@ -6185,18 +6331,21 @@ mod environment_shader_tests {
             casts_shadows: true,
             shadow_bias: 0.007,
         };
-        assert!(native_shadow_config(&[point], crate::render3d::Camera3D::default(), 1.0).is_none());
+        assert!(
+            native_shadow_config(&[point], crate::render3d::Camera3D::default(), 1.0).is_none()
+        );
         point.kind = crate::render3d::LightKind3D::Spot;
         let spot = native_shadow_config(&[point], crate::render3d::Camera3D::default(), 1.0)
             .expect("shadow-casting spot light");
         assert_eq!(spot.light_index, 0);
         assert_eq!(spot.bias, 0.007);
-        assert!(spot
-            .view_projection
-            .values
-            .into_iter()
-            .flatten()
-            .all(f32::is_finite));
+        assert!(
+            spot.view_projection
+                .values
+                .into_iter()
+                .flatten()
+                .all(f32::is_finite)
+        );
 
         let mut disabled = point;
         disabled.casts_shadows = false;
@@ -6215,21 +6364,20 @@ mod environment_shader_tests {
         .expect("directional shadow light should be preferred");
         assert_eq!(selected.light_index, 2);
         assert_eq!(selected.bias, 0.003);
-        assert!(selected
-            .view_projection
-            .values
-            .into_iter()
-            .flatten()
-            .all(f32::is_finite));
+        assert!(
+            selected
+                .view_projection
+                .values
+                .into_iter()
+                .flatten()
+                .all(f32::is_finite)
+        );
     }
 
     #[test]
     fn native_mesh_uniforms_preserve_transforms_materials_and_light_limit() {
-        let mesh = crate::mesh::primitive_mesh(
-            "cube",
-            crate::mesh::PrimitiveOptions::default(),
-        )
-        .expect("cube mesh");
+        let mesh = crate::mesh::primitive_mesh("cube", crate::mesh::PrimitiveOptions::default())
+            .expect("cube mesh");
         let mut command = crate::render3d::Mesh3DCommand {
             mesh,
             model: crate::render3d::Mat4::trs(
@@ -6403,15 +6551,17 @@ mod environment_shader_tests {
         );
         assert_eq!(skinned.slots[15][1], 1.0);
         assert_eq!(skinned.slots[15][2], 2.0);
-        assert_eq!(skinned.slots[NATIVE_MESH_SKIN_BASE_SLOT], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            skinned.slots[NATIVE_MESH_SKIN_BASE_SLOT],
+            [1.0, 0.0, 0.0, 0.0]
+        );
         assert_eq!(
             skinned.slots[NATIVE_MESH_SKIN_BASE_SLOT + 7],
             [4.0, 0.0, 0.0, 1.0]
         );
 
-        let shadow_matrix = crate::render3d::Mat4::translation(
-            crate::render3d::Vec3::new(1.0, 2.0, 3.0),
-        );
+        let shadow_matrix =
+            crate::render3d::Mat4::translation(crate::render3d::Vec3::new(1.0, 2.0, 3.0));
         let shadowed = native_mesh_uniforms(
             &command,
             Some(&material),
@@ -6444,5 +6594,19 @@ mod environment_shader_tests {
             None,
         );
         assert_eq!(non_receiver.slots[14][3], 0.0);
+    }
+
+    #[test]
+    fn two_d_post_process_selection_observes_stack_and_pass_switches() {
+        use crate::post_process::{Effect, InvertConfig, PostProcessStack};
+        let mut stack = PostProcessStack::new();
+        assert!(!needs_2d_post_process(&[], &stack));
+        stack.push(Effect::Invert(InvertConfig::default()));
+        assert!(needs_2d_post_process(&[], &stack));
+        stack.effects[0].enabled = false;
+        assert!(!needs_2d_post_process(&[], &stack));
+        stack.effects[0].enabled = true;
+        stack.enabled = false;
+        assert!(!needs_2d_post_process(&[], &stack));
     }
 }

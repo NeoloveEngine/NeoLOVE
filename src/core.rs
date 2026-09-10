@@ -97,6 +97,25 @@ fn shader_from_component(component: &Table) -> mlua::Result<Option<crate::shader
     Ok(Some(shader.clone()))
 }
 
+fn resolved_component_materials(
+    component: &Table, mesh: &crate::mesh::MeshHandle, textured: bool,
+) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
+    let mut materials = materials_from_component(component)?;
+    let cache = match component.raw_get::<AnyUserData>("__inline_material_cache") {
+        Ok(cache) => cache,
+        Err(_) => {
+            component.raw_set("__inline_material_cache", crate::render3d::InlineMeshMaterialCache::default())?;
+            component.raw_get::<AnyUserData>("__inline_material_cache")?
+        }
+    };
+    cache.borrow_mut::<crate::render3d::InlineMeshMaterialCache>()?.apply(
+        mesh, &mut materials, component.get::<f32>("metallic").unwrap_or(0.0),
+        component.get::<f32>("roughness").unwrap_or(1.0),
+        get_image_field(component, "normal_texture")?, textured,
+    ).map_err(mlua::Error::external)?;
+    Ok(materials)
+}
+
 fn materials_from_component(
     component: &Table,
 ) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
@@ -643,7 +662,7 @@ pub(crate) fn prepare_static_mesh_renderer_3d(
         Value::UserData(userdata) => Some(userdata.borrow::<ImageHandle>()?.clone()),
         _ => None,
     };
-    let materials = materials_from_component(component)?;
+    let materials = resolved_component_materials(component, &mesh, texture.is_some())?;
     let color = match component.get::<Table>("color") {
         Ok(color) => color4_to_color(color)?,
         Err(_) => Color::WHITE,
@@ -1186,7 +1205,7 @@ fn audio_source_3d_options(lua: &Lua, component: &Table, voice_id: i64) -> mlua:
     Ok(options)
 }
 
-fn environment_3d_from_component(
+pub(crate) fn environment_3d_from_component(
     lua: &Lua,
     component: &Table,
 ) -> mlua::Result<crate::environment3d::Environment3D> {
@@ -1272,7 +1291,7 @@ fn environment_3d_from_component(
     Ok(environment)
 }
 
-fn reflection_probe_cubemap_from_component(
+pub(crate) fn reflection_probe_cubemap_from_component(
     component: &Table,
 ) -> mlua::Result<Option<CubemapHandle>> {
     if let Some(cubemap) = get_cubemap_field(component, "cubemap")? {
@@ -1306,8 +1325,8 @@ fn reflection_probe_cubemap_from_component(
     )?))
 }
 
-fn reflection_probe_bounds_3d(
-    transform: crate::window::GlobalTransform3D,
+pub(crate) fn reflection_probe_bounds_3d(
+    model: crate::render3d::Mat4,
     component: &Table,
 ) -> (crate::render3d::Vec3, crate::render3d::Vec3) {
     use crate::render3d::Vec3;
@@ -1336,7 +1355,7 @@ fn reflection_probe_bounds_3d(
     for x in [-half.x, half.x] {
         for y in [-half.y, half.y] {
             for z in [-half.z, half.z] {
-                let point = transform.model.transform_point(Vec3::new(x, y, z));
+                let point = model.transform_point(Vec3::new(x, y, z));
                 minimum.x = minimum.x.min(point.x);
                 minimum.y = minimum.y.min(point.y);
                 minimum.z = minimum.z.min(point.z);
@@ -4485,7 +4504,7 @@ pub fn add_core_components(
                     return Ok(());
                 };
                 let transform = crate::window::get_global_transform_3d(&entity)?;
-                let (bounds_min, bounds_max) = reflection_probe_bounds_3d(transform, &component);
+                let (bounds_min, bounds_max) = reflection_probe_bounds_3d(transform.model, &component);
                 probe_state
                     .lock()
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?
@@ -5139,7 +5158,7 @@ pub fn add_core_components(
                     Value::UserData(userdata) => Some(userdata.borrow::<ImageHandle>()?.clone()),
                     _ => None,
                 };
-                let materials = materials_from_component(&component)?;
+                let materials = resolved_component_materials(&component, &mesh, texture.is_some())?;
                 let color = match component.get::<Table>("color") {
                     Ok(color) => color4_to_color(color)?,
                     Err(_) => Color::WHITE,
@@ -12831,6 +12850,55 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn mesh_inline_material_controls_update_both_runtime_paths_and_preserve_authored_materials() {
+        let (lua, state) = lua_with_core_components();
+        let entity = crate::window::create_entity_table(&lua, "inline", 0.0, 0.0, None).unwrap();
+        let primitive = crate::mesh::primitive_mesh("cube", Default::default()).unwrap();
+        let mesh = crate::mesh::MeshHandle::new((*primitive.snapshot().unwrap().mesh).clone()).unwrap();
+        let component = mesh_renderer_test_component(&lua, &entity, mesh.clone());
+        let normal = ImageHandle::from_rgba_image(image::RgbaImage::from_pixel(2, 2, image::Rgba([128, 128, 255, 255])));
+        component.set("normal_texture", normal.clone()).unwrap();
+        component.set("metallic", 0.7).unwrap();
+        component.set("roughness", 0.2).unwrap();
+        let prepare = || {
+            let result = prepare_static_mesh_renderer_3d(&component, Some(&entity),
+                crate::render3d::Mat4::identity(), crate::render3d::Camera3D::default(), 1.0).unwrap();
+            let StaticMeshRenderer3DUpdate::Handled(Some(DrawCommand::Mesh3D(command))) = result else { panic!("static command") };
+            command
+        };
+        let first = prepare();
+        let handle = first.materials[0].as_ref().unwrap();
+        let material = handle.snapshot().unwrap().material;
+        assert!((material.metallic - 0.7).abs() < 0.001);
+        assert!((material.roughness - 0.2).abs() < 0.001);
+        assert_eq!(material.normal_texture.as_ref().unwrap().image.as_ref(), Some(&normal));
+        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), handle.identity());
+
+        component.set("roughness", 0.8).unwrap();
+        let update: Function = lua.globals().get::<Table>("core").unwrap()
+            .get::<Table>("MeshRenderer3D").unwrap().get("update").unwrap();
+        update.call::<()>((entity.clone(), component.clone(), 0.016)).unwrap();
+        let commands = state.lock().unwrap().drain();
+        let DrawCommand::Mesh3D(updated) = &commands[0] else { panic!("updated mesh command") };
+        let updated_handle = updated.materials[0].as_ref().unwrap();
+        assert!((updated_handle.snapshot().unwrap().material.roughness - 0.8).abs() < 0.001);
+        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), updated_handle.identity());
+
+        let explicit = crate::mesh::MaterialHandle::new(crate::mesh::MeshMaterial::named("Authored")).unwrap();
+        component.set("material", explicit.clone()).unwrap();
+        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), explicit.identity());
+        component.set("material", Value::Nil).unwrap();
+        mesh.mutate(|mesh| {
+            mesh.materials.push(crate::mesh::MeshMaterial::named("Imported"));
+            mesh.submeshes[0].material = Some(0);
+            Ok(())
+        }).unwrap();
+        let imported = prepare();
+        assert!(imported.materials.is_empty());
+        assert_eq!(imported.resolved_materials().unwrap()[0].as_ref().unwrap().name, "Imported");
     }
 
     #[test]

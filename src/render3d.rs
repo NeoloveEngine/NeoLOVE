@@ -306,6 +306,7 @@ impl NormalMatrix {
         .normalized()
     }
 
+    #[cfg(feature = "vulkan")]
     pub(crate) fn values(self) -> [[f32; 3]; 3] {
         self.values
     }
@@ -805,6 +806,51 @@ pub(crate) fn shadow_projection_3d(
     }
 }
 
+/// Reusable PBR defaults for meshes with no authored material. Keeping handles
+/// stable avoids invalidating the native material/mesh caches every frame.
+#[derive(Default)]
+pub(crate) struct InlineMeshMaterialCache {
+    entries: Vec<((u32, u32, Option<usize>, bool), MaterialHandle)>,
+}
+
+impl mlua::UserData for InlineMeshMaterialCache {}
+
+impl InlineMeshMaterialCache {
+    pub(crate) fn apply(
+        &mut self, mesh: &MeshHandle, materials: &mut Vec<Option<MaterialHandle>>,
+        metallic: f32, roughness: f32, normal: Option<ImageHandle>, textured: bool,
+    ) -> Result<(), String> {
+        if materials.iter().any(Option::is_some)
+            || mesh.with_read(|mesh, _| !mesh.materials.is_empty()).map_err(|error| error.to_string())? {
+            return Ok(());
+        }
+        let metallic = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
+        let roughness = if roughness.is_finite() { roughness.clamp(0.0, 1.0) } else { 1.0 };
+        let normal_id = normal.as_ref().map(|image| image.id().map_err(|error| error.to_string())).transpose()?;
+        let key = (metallic.to_bits(), roughness.to_bits(), normal_id, textured);
+        let material = if let Some((_, material)) = self.entries.iter().find(|(cached, _)| *cached == key) {
+            material.clone()
+        } else {
+            let mut value = crate::mesh::MeshMaterial::named("MeshRenderer3D fallback");
+            value.metallic = metallic;
+            value.roughness = roughness;
+            value.normal_texture = normal.map(|image| crate::mesh::TextureBinding {
+                source: "component normal_texture".into(), tex_coord: 0, image: Some(image),
+            });
+            // Component textures historically retain their alpha without an
+            // authored PBR alpha mode. Preserve that behavior for inline materials.
+            value.alpha_mode = if textured { crate::mesh::AlphaMode::Blend } else { crate::mesh::AlphaMode::Opaque };
+            let material = MaterialHandle::new(value).map_err(|error| error.to_string())?;
+            if self.entries.len() >= 64 { self.entries.clear(); }
+            self.entries.push((key, material.clone()));
+            material
+        };
+        materials.clear();
+        materials.push(Some(material));
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Mesh3DCommand {
     pub mesh: MeshHandle,
@@ -839,6 +885,7 @@ impl Mesh3DCommand {
 
     /// Resolve imported base-color images once per draw command. The explicit
     /// component texture remains an override and is handled by each backend.
+    #[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
     pub(crate) fn material_base_color_textures(&self) -> Result<Vec<Option<ImageHandle>>, String> {
         let overrides = self.material_override_snapshots()?;
         self.mesh
@@ -1171,6 +1218,7 @@ pub(crate) fn apply_ambient_occlusion_srgb(mut color: [f32; 4], visibility: f32)
     color
 }
 
+#[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
 pub(crate) fn apply_ambient_occlusion_to_projected_triangles(
     triangles: &mut [ProjectedTriangle],
     settings: crate::environment3d::AmbientOcclusion3D,
@@ -1192,6 +1240,7 @@ pub(crate) fn apply_ambient_occlusion_to_projected_triangles(
     }
 }
 
+#[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
 pub(crate) fn apply_fog_to_projected_triangles(
     triangles: &mut [ProjectedTriangle],
     camera_position: Vec3,
@@ -1393,7 +1442,7 @@ pub(crate) fn shade_pbr_pixel(
     environment: Option<&PbrEnvironment>,
     ambient_visibility: f32,
 ) -> Option<[f32; 4]> {
-    let base = [
+    let mut base = [
         software_gamma_decode(base_sample[0]) * material.base_color[0],
         software_gamma_decode(base_sample[1]) * material.base_color[1],
         software_gamma_decode(base_sample[2]) * material.base_color[2],
@@ -1401,6 +1450,12 @@ pub(crate) fn shade_pbr_pixel(
     ];
     if material.alpha_mode == crate::mesh::AlphaMode::Mask && base[3] < material.alpha_cutoff {
         return None;
+    }
+
+    // Opaque materials ignore texture alpha; cutouts write full coverage after
+    // the cutoff test. Renderer tint can still fade either material deliberately.
+    if material.alpha_mode != crate::mesh::AlphaMode::Blend {
+        base[3] = tint[3];
     }
 
     let mut normal = Vec3::from_array(world_normal).normalized();
@@ -1918,6 +1973,7 @@ fn bounds_outside_clip(bounds: MeshBounds, model_view_projection: Mat4) -> bool 
 
 /// Conservative visibility query for GPU-native paths. It only rejects a mesh
 /// when every bounds corner lies outside the same clip plane.
+#[cfg(feature = "vulkan")]
 pub(crate) fn bounds_visible(bounds: MeshBounds, model_view_projection: Mat4) -> bool {
     !bounds_outside_clip(bounds, model_view_projection)
 }
@@ -2379,6 +2435,23 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn pbr_alpha_modes_distinguish_cutout_and_blending() {
+        let mut material = MeshMaterial::named("alpha modes");
+        let shade = |material: &MeshMaterial, alpha| shade_pbr_pixel(
+            material, [1.0; 4], [1.0, 1.0, 1.0, alpha], None, None, None,
+            [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0,
+            Vec3::new(0.0, 0.0, 5.0), &[], None, 1.0,
+        );
+        assert_eq!(shade(&material, 0.2).unwrap()[3], 1.0);
+        material.alpha_mode = crate::mesh::AlphaMode::Mask;
+        material.alpha_cutoff = 0.5;
+        assert!(shade(&material, 0.2).is_none());
+        assert_eq!(shade(&material, 0.8).unwrap()[3], 1.0);
+        material.alpha_mode = crate::mesh::AlphaMode::Blend;
+        assert_eq!(shade(&material, 0.2).unwrap()[3], 0.2);
     }
 
     #[test]

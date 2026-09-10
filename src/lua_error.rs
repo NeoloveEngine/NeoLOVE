@@ -54,7 +54,15 @@ fn flatten_lua_error(error: &mlua::Error) -> (String, Option<String>) {
             (join_context(context, message), traceback)
         }
         mlua::Error::ExternalError(err) => {
-            let message = err.to_string().trim().to_string();
+            let mut message = err.to_string().trim().to_string();
+            let mut source = err.source();
+            // Bound traversal: custom Error implementations can contain cycles.
+            for _ in 0..16 {
+                let Some(cause) = source else { break };
+                message.push_str("\nCaused by: ");
+                message.push_str(&cause.to_string());
+                source = cause.source();
+            }
             (message, None)
         }
         _ => {
@@ -96,5 +104,30 @@ where
             "Rust panic while {context}\nPanic: {}",
             describe_panic(payload.as_ref())
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[derive(Debug)]
+    struct Wrapped(std::io::Error);
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "opening save")
+        }
+    }
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+    #[test]
+    fn retains_external_error_sources() {
+        let error = mlua::Error::external(Wrapped(std::io::Error::other("disk unavailable")));
+        assert_eq!(
+            describe_lua_error(&error),
+            "opening save\nCaused by: disk unavailable"
+        );
     }
 }

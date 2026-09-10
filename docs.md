@@ -1839,6 +1839,8 @@ export type MediaVideoFormat = { width: number, height: number, frameRate: numbe
 export type MediaAudioSamples = MediaAudioFormat & {
     frameCount: number,
     droppedSamples: number,
+    peak: number,
+    rms: number,
     format: "f32le",
     samples: { number },
 }
@@ -1846,6 +1848,8 @@ export type MediaAudioSamples = MediaAudioFormat & {
 export type MediaAudioBytes = MediaAudioFormat & {
     frameCount: number,
     droppedSamples: number,
+    peak: number,
+    rms: number,
     format: "f32le",
     data: string,
 }
@@ -1874,6 +1878,8 @@ export type MediaVideoFrame = {
 
 Audio capture retains at most approximately five seconds. If the game does not
 read quickly enough, oldest interleaved samples are discarded.
+`peak` and `rms` are native-computed linear amplitude meters over all channel samples in the returned chunk. Both read formats include them; an empty buffer still returns nil.
+
 `droppedSamples` reports the number of individual channel samples discarded
 since the previous successful audio read (divide by `channels` for dropped
 frames); it resets when a non-empty chunk is returned. `frameCount` is the
@@ -2055,7 +2061,11 @@ Global: `fs`
 export type FsWalkEntry = {
     path: string,
     name: string,
-    kind: "file" | "directory",
+    kind: "file" | "directory" | "symlink",
+    isSymlink: boolean,
+    size: number,
+    readonly: boolean,
+    modified: number?,
     isFile: boolean,
     isDir: boolean,
     is_file: boolean,
@@ -2063,6 +2073,7 @@ export type FsWalkEntry = {
 }
 
 export type FsModule = {
+    stat: (path: string) -> FsWalkEntry?,
     isWebasm: () -> boolean,
     isWebAssembly: () -> boolean,
     isMobile: () -> boolean,
@@ -2101,11 +2112,12 @@ export type FsModule = {
 | `readBytes(path)` | Read path. | Byte-preserving Luau string. | Uses the same resolution order as `readFile`; missing/unreadable paths raise. Embedded NUL bytes are retained. |
 | `writeFile(path, content)` | Writable destination and replacement string bytes. | `()` | Replaces/creates a file and creates parent directories. Relative destinations use data, never overwrite packaged resources. Permission/I/O failures raise. |
 | `appendFile(path, content)` | Writable destination and bytes to append. | `()` | Creates the file/parents if absent; an empty string is a valid no-content append. I/O failures raise. |
+| `stat(path)` | Read path. | `FsWalkEntry?`. | Returns metadata (including byte size, modification Unix timestamp, and symlink status), or nil for missing paths. Other I/O failures raise. |
 | `exists(path)` | Read path. | `boolean`. | Tests data/resource resolution and returns `false` for missing/unresolvable targets rather than raising for ordinary absence. Either files or directories count. |
 | `isFile(path)` | Read path. | `boolean`. | `true` only for a resolved regular file; missing paths/directories return `false`. |
 | `isDir(path)` | Read path. | `boolean`. | `true` only for a resolved directory; missing paths/files return `false`. |
 | `createDir(path)` | Writable directory path. | `()` | Recursively creates parents and succeeds when the directory already exists; a conflicting file or I/O failure raises. |
-| `walk(path?, recursive?)` | Optional starting path (default data root) and optional recursion flag (default `true`). | Array of `FsWalkEntry` records. | Returns deterministic entries for the resolved directory. A file/nonexistent/unreadable start raises. Symlink handling follows the host filesystem and should not be used to assume sandboxing. |
+| `walk(path?, recursive?)` | Optional starting path (default data root) and optional recursion flag (default `true`). | Array of `FsWalkEntry` records. | Returns sorted entries for the resolved directory. A file or symlink start returns one entry; a nonexistent start returns an empty array. Unreadable paths raise. Lists symlinks without following them recursively. |
 | `rename(from, to)` | Two writable paths. | `()` | Renames and creates destination parents. Source absence, cross-device restrictions, destination conflicts, and I/O errors raise. Packaged-only resources cannot be renamed. |
 | `copy(from, to)` | Read-resolved source and writable destination. | `()` | Copies one file or a directory tree and creates destination parents. It does not mutate the source. Missing source/conflicts/I/O errors raise. |
 | `removeFile(path)` | Writable file path. | `true` if removed; `false` if absent. | Does not remove directories or packaged resources. Other failures, including a directory at the path, raise. |
@@ -5927,3 +5939,13 @@ Additional visible engine state is exhaustive below:
 
 Do not invoke or persist engine-managed names directly. They are listed so a
 full table inspection is not mistaken for an undocumented gameplay feature.
+
+## Platform API additions
+
+See [platform-diagnostics.md](docs/platform-diagnostics.md) for `fs.stat`, binary-safe writes/appends, symlink traversal behavior, microphone `peak`/`rms` fields, persistent crash reports, and updater recovery. Native Windows now returns false from `fs.isWebasm()` and `fs.isWebAssembly()`.
+
+See [window options and Viewport2D](docs/windows-and-viewports.md) for transparent/borderless windows, scripted window movement, and embedded scenes with input forwarding.
+
+See [2D and 3D pathfinding](docs/pathfinding.md) for navigation grids, obstacle edits, and world-space route queries.
+
+See [MeshRenderer3D material controls](docs/mesh-material-controls.md) for inline PBR settings and material precedence.

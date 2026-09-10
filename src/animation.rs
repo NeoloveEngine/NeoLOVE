@@ -169,23 +169,29 @@ fn sample(track: &Track, time: f64) -> f64 {
         return first.value;
     }
     let last = track.keys.last().expect("track is non-empty");
-    if time >= last.time {
+    if time >= last.time || time.is_nan() {
         return last.value;
     }
-    for pair in track.keys.windows(2) {
-        let from = &pair[0];
-        let to = &pair[1];
-        if time <= to.time {
-            let span = (to.time - from.time).max(f64::EPSILON);
-            let alpha = ((time - from.time) / span).clamp(0.0, 1.0);
-            return match track.interpolation {
-                Interpolation::Step => from.value,
-                Interpolation::Bezier => sample_bezier(from, to, alpha),
-                Interpolation::Linear => from.value + (to.value - from.value) * alpha,
-            };
-        }
+    // Short tracks favor a sequential scan. For longer sorted tracks, binary
+    // search avoids scanning every preceding key on every frame. Both choose
+    // the first upper endpoint, including at duplicate timestamps.
+    let upper = if track.keys.len() <= 32 {
+        1 + track.keys[1..]
+            .iter()
+            .position(|key| time <= key.time)
+            .expect("time is inside the track")
+    } else {
+        track.keys.partition_point(|key| key.time < time)
+    };
+    let from = &track.keys[upper - 1];
+    let to = &track.keys[upper];
+    let span = (to.time - from.time).max(f64::EPSILON);
+    let alpha = ((time - from.time) / span).clamp(0.0, 1.0);
+    match track.interpolation {
+        Interpolation::Step => from.value,
+        Interpolation::Bezier => sample_bezier(from, to, alpha),
+        Interpolation::Linear => from.value + (to.value - from.value) * alpha,
     }
-    last.value
 }
 
 #[derive(Deserialize)]
@@ -493,5 +499,95 @@ mod tests {
             "#,
         )
         .exec()
+    }
+    fn sample_linear_search(track: &Track, time: f64) -> f64 {
+        let first = &track.keys[0];
+        if time <= first.time {
+            return first.value;
+        }
+        let last = track.keys.last().expect("track is non-empty");
+        if time >= last.time {
+            return last.value;
+        }
+        for pair in track.keys.windows(2) {
+            let from = &pair[0];
+            let to = &pair[1];
+            if time <= to.time {
+                let span = (to.time - from.time).max(f64::EPSILON);
+                let alpha = ((time - from.time) / span).clamp(0.0, 1.0);
+                return match track.interpolation {
+                    Interpolation::Step => from.value,
+                    Interpolation::Bezier => sample_bezier(from, to, alpha),
+                    Interpolation::Linear => from.value + (to.value - from.value) * alpha,
+                };
+            }
+        }
+        last.value
+    }
+
+    fn long_track(count: usize, interpolation: Interpolation) -> Track {
+        Track {
+            property: "x".into(),
+            interpolation,
+            keys: (0..count)
+                .map(|index| Keyframe {
+                    time: (index / 2) as f64 * 0.25,
+                    value: (index * 37 % 101) as f64,
+                    out_x: 0.2,
+                    out_y: 0.1,
+                    in_x: 0.7,
+                    in_y: 0.9,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn binary_sampling_matches_linear_scan_with_duplicates_and_all_interpolations() {
+        for interpolation in [
+            Interpolation::Linear,
+            Interpolation::Step,
+            Interpolation::Bezier,
+        ] {
+            for count in [1, 2, 3, 17, 256] {
+                let track = long_track(count, interpolation);
+                let times = (0..count * 4).map(|index| index as f64 / 32.0).chain([
+                    -1.0,
+                    f64::NEG_INFINITY,
+                    f64::INFINITY,
+                    f64::NAN,
+                ]);
+                for time in times {
+                    assert_eq!(
+                        sample(&track, time),
+                        sample_linear_search(&track, time),
+                        "count {count}, time {time}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_keyframe_sampling() {
+        use std::{hint::black_box, time::Instant};
+        for count in [4, 32, 256, 4096] {
+            let track = long_track(count, Interpolation::Linear);
+            for (name, sampler) in [
+                ("linear", sample_linear_search as fn(&Track, f64) -> f64),
+                ("binary", sample),
+            ] {
+                let start = Instant::now();
+                for index in 0..100_000 {
+                    let time = (index * 37 % (count * 4)) as f64 / 32.0;
+                    black_box(sampler(black_box(&track), black_box(time)));
+                }
+                eprintln!(
+                    "{count} keys {name}: {:?} / sample",
+                    start.elapsed() / 100_000
+                );
+            }
+        }
     }
 }

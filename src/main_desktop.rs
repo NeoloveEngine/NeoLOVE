@@ -4,6 +4,7 @@ mod assets;
 mod audio_system;
 mod commands;
 mod core;
+mod pathfinding;
 #[cfg(not(neolove_packaged))]
 mod editor;
 #[cfg(not(neolove_packaged))]
@@ -450,6 +451,9 @@ struct ProjectSettings {
     window_height: Option<f32>,
     window_fullscreen: Option<bool>,
     window_resizable: Option<bool>,
+    window_transparent: Option<bool>,
+    window_decorations: Option<bool>,
+    window_allow_movement: Option<bool>,
 }
 
 fn resolve_from_cwd(user_path: &str) -> std::io::Result<PathBuf> {
@@ -890,6 +894,15 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
             }
             "window" if key == "fullscreen" => {
                 settings.window_fullscreen = parse_bool(value_raw);
+            }
+            "window" if key == "transparent" => {
+                settings.window_transparent = parse_bool(value_raw);
+            }
+            "window" if key == "decorations" => {
+                settings.window_decorations = parse_bool(value_raw);
+            }
+            "window" if key == "allow_movement" => {
+                settings.window_allow_movement = parse_bool(value_raw);
             }
             "window" if key == "resizable" => {
                 settings.window_resizable = parse_bool(value_raw);
@@ -1543,6 +1556,7 @@ fn build_packaged_runtime(
         .env("CARGO_TARGET_DIR", &cargo_target_dir)
         .arg("build")
         .arg("--release")
+        .arg("--locked")
         .arg("--bin")
         .arg(env!("CARGO_PKG_NAME"))
         .arg("--bin")
@@ -3788,10 +3802,38 @@ fn show_native_error(title: &str, message: &str) {
 #[cfg(not(windows))]
 fn show_native_error(_title: &str, _message: &str) {}
 
+fn persist_diagnostic(title: &str, message: &str) -> Option<PathBuf> {
+    let root = env::var_os("NEOLOVE_LOG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| env::temp_dir().join("neolove-logs"));
+    fs::create_dir_all(&root).ok()?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let path = root.join(format!("error-{timestamp}-{}.log", std::process::id()));
+    let report = format!(
+        "{title}\nUnix timestamp (ns): {timestamp}\nNeoLOVE: {} ({})\nPlatform: {} / {}\nVulkan compiled: {}\nExecutable: {}\nWorking directory: {}\n\n{message}\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("NEOLOVE_GIT_REVISION"),
+        env::consts::OS,
+        env::consts::ARCH,
+        cfg!(feature = "vulkan"),
+        env::current_exe().unwrap_or_default().display(),
+        env::current_dir().unwrap_or_default().display()
+    );
+    fs::write(&path, report).ok()?;
+    Some(path)
+}
+
 fn report_runtime_failure(title: &str, message: &str) {
+    let message = match persist_diagnostic(title, message) {
+        Some(path) => format!("{message}\nDiagnostic saved to {}", path.display()),
+        None => message.to_string(),
+    };
     eprintln!("\x1b[31m{title}\x1b[0m\n{message}");
     if native_error_dialogs_enabled() {
-        show_native_error(title, message);
+        show_native_error(title, &message);
     }
 }
 
@@ -3857,6 +3899,7 @@ fn install_desktop_panic_hook() {
             );
             // A panic hook must not cause a second panic if stderr has already
             // been closed by a launcher or pipe consumer.
+            let _ = persist_diagnostic("NeoLOVE internal panic", &message);
             let _ = writeln!(std::io::stderr().lock(), "{message}");
         }));
     });
@@ -4054,10 +4097,18 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     } else {
         (window_width, window_height, fullscreen, resizable)
     };
+    let settings = parse_project_settings(&project_root);
+    let transparent = settings.window_transparent.unwrap_or(false) && !editor_embedded;
     let mut runtime = match data_root {
         Some(data_root) => window::Runtime::with_data_root(project_root, data_root),
         None => window::Runtime::new(project_root),
     };
+    {
+        let state = runtime.platform_state();
+        let mut state = lock_platform_state(&state);
+        state.allow_window_movement = settings.window_allow_movement.unwrap_or(false) && !editor_embedded;
+        state.transparent_window = transparent;
+    }
     runtime.set_platform_window_state(window_width, window_height);
 
     // When launched by the editor, stream logs and live scene snapshots back to
@@ -4126,9 +4177,21 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     };
     let mut builder = WindowBuilder::new()
         .with_title(title)
+        .with_transparent(transparent)
+        .with_decorations(settings.window_decorations.unwrap_or(true))
         .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
         .with_resizable(resizable && !editor_embedded)
         .with_visible(!editor_embedded);
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::WindowBuilderExtMacOS;
+        builder = builder.with_has_shadow(settings.window_decorations.unwrap_or(true));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winit::platform::windows::WindowBuilderExtWindows;
+        builder = builder.with_undecorated_shadow(false);
+    }
     if fullscreen && !editor_embedded {
         builder = builder.with_fullscreen(Some(Fullscreen::Borderless(None)));
     }
@@ -4154,7 +4217,12 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
             logical_height,
         )?
     } else {
-        DesktopPresenter::new(&event_loop, &window)?
+        if transparent {
+            #[cfg(feature = "vulkan")]
+            { DesktopPresenter::Vulkan(VulkanPresenter::new_transparent(&event_loop, window.clone(), true)?.0) }
+            #[cfg(not(feature = "vulkan"))]
+            { return Err("Transparent windows require a build with the Vulkan feature; the software window presenter has no alpha channel".to_string()); }
+        } else { DesktopPresenter::new(&event_loop, &window)? }
     };
 
     let mut last_update = Instant::now();
@@ -4372,6 +4440,34 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                     #[cfg(not(neolove_packaged))]
                     if (0.001..=0.25).contains(&dt) {
                         runtime_fps = runtime_fps * 0.85 + dt.recip() * 0.15;
+                    }
+                    {
+                        let mut state = lock_platform_state(&platform_state);
+                        if !editor_embedded {
+                            if let Some(decorations) = state.requested_decorations.take() {
+                                window.set_decorations(decorations);
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use winit::platform::macos::WindowExtMacOS;
+                                    window.set_has_shadow(decorations);
+                                }
+                                #[cfg(target_os = "windows")]
+                                {
+                                    use winit::platform::windows::WindowExtWindows;
+                                    window.set_undecorated_shadow(false);
+                                }
+                            }
+                            if let Some((x, y)) = state.requested_window_position.take() {
+                                if state.allow_window_movement {
+                                    window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+                                }
+                            }
+                        }
+                        state.allow_window_movement &= window.outer_position().is_ok();
+                        state.window_position = window.outer_position().ok().map(|position| {
+                            let position = position.to_logical::<f64>(window.scale_factor());
+                            (position.x, position.y)
+                        });
                     }
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         runtime.update(dt)
@@ -5298,14 +5394,12 @@ fn run_cli() -> Result<(), String> {
                 editor::run_hub().map_err(|error| format!("hub failed: {error}"))?;
             }
             "update" => {
-                if args.len() != 2 {
-                    return Err(format!(
-                        "update failed: expected no arguments, got {}",
-                        args.len().saturating_sub(2)
-                    ));
+                let restart = args.len() == 3 && args[2] == "--restart";
+                if args.len() != 2 && !restart {
+                    return Err("update failed: expected update [--restart]".to_string());
                 }
-                let outcome =
-                    update::update_engine().map_err(|error| format!("update failed: {error}"))?;
+                let outcome = update::update_engine(restart)
+                    .map_err(|error| format!("update failed: {error}"))?;
                 println!("{outcome}");
             }
             "new" => {
@@ -5460,19 +5554,13 @@ fn main() -> ExitCode {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => {
-            eprintln!("{error}");
-            if native_error_dialogs_enabled() {
-                show_native_error("NeoLOVE", &error);
-            }
+            report_runtime_failure("NeoLOVE", &error);
             ExitCode::FAILURE
         }
         Err(payload) => {
             let message =
                 describe_desktop_panic("neolove encountered an internal panic", payload.as_ref());
-            eprintln!("{message}");
-            if native_error_dialogs_enabled() {
-                show_native_error("NeoLOVE", &message);
-            }
+            report_runtime_failure("NeoLOVE internal panic", &message);
             ExitCode::FAILURE
         }
     }
@@ -5549,7 +5637,7 @@ mod build_compression_tests {
         std::fs::create_dir_all(&root).expect("create temp project");
         std::fs::write(
             root.join("neolove.toml"),
-            "[project]\nstart_scene = \"levels/title.neoscene\"\n\n[window]\nwidth = 800\nheight = 600\nfullscreen = false\nresizable = false\n",
+            "[project]\nstart_scene = \"levels/title.neoscene\"\n\n[window]\nwidth = 800\nheight = 600\nfullscreen = false\nresizable = false\ntransparent = true\ndecorations = false\nallow_movement = true\n",
         )
         .expect("write settings");
 
@@ -5563,6 +5651,9 @@ mod build_compression_tests {
         assert_eq!(settings.window_height, Some(600.0));
         assert_eq!(settings.window_fullscreen, Some(false));
         assert_eq!(settings.window_resizable, Some(false));
+        assert_eq!(settings.window_transparent, Some(true));
+        assert_eq!(settings.window_decorations, Some(false));
+        assert_eq!(settings.window_allow_movement, Some(true));
 
         let (_, _, _, _, _, resizable) = window_options_for_project(&root);
         assert!(!resizable);

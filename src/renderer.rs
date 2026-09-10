@@ -584,8 +584,8 @@ fn text_sprite_cache() -> &'static Mutex<HashMap<TextSpriteCacheKey, CachedRaste
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn text_layout_cache() -> &'static Mutex<HashMap<TextSpriteCacheKey, PreparedTextLayout>> {
-    static CACHE: OnceLock<Mutex<HashMap<TextSpriteCacheKey, PreparedTextLayout>>> =
+fn text_layout_cache() -> &'static Mutex<HashMap<TextSpriteCacheKey, Arc<PreparedTextLayout>>> {
+    static CACHE: OnceLock<Mutex<HashMap<TextSpriteCacheKey, Arc<PreparedTextLayout>>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -800,7 +800,7 @@ pub(crate) fn last_frame_lighting(
         .map(|state| state.last_frame_lighting())
 }
 
-fn command_uses_custom_shader(command: &DrawCommand) -> bool {
+pub(crate) fn command_uses_custom_shader(command: &DrawCommand) -> bool {
     match command {
         DrawCommand::Rect { shader, .. }
         | DrawCommand::Triangle { shader, .. }
@@ -880,23 +880,29 @@ fn horizontal_kern(font: &Font, previous: char, ch: char, px: f32) -> f32 {
     }
 }
 
-fn measure_line_width(font: &Font, text: &str, px: f32, letter_spacing: f32, tab_size: f32) -> f32 {
-    let mut width = 0.0f32;
-    let mut previous = None;
-    let spacing = letter_spacing;
+#[derive(Clone, Copy, Default)]
+struct TextWidthAccumulator {
+    width: f32,
+    previous: Option<char>,
+}
 
-    for (index, ch) in text.chars().enumerate() {
-        if index > 0 {
-            width += spacing;
+impl TextWidthAccumulator {
+    fn extend(&mut self, font: &Font, text: &str, px: f32, letter_spacing: f32, tab_size: f32) {
+        for ch in text.chars() {
+            if let Some(previous) = self.previous {
+                self.width += letter_spacing;
+                self.width += horizontal_kern(font, previous, ch, px);
+            }
+            self.width += glyph_advance_width(font, ch, px, tab_size);
+            self.previous = Some(ch);
         }
-        if let Some(prev) = previous {
-            width += horizontal_kern(font, prev, ch, px);
-        }
-        width += glyph_advance_width(font, ch, px, tab_size);
-        previous = Some(ch);
     }
+}
 
-    width.max(0.0)
+fn measure_line_width(font: &Font, text: &str, px: f32, letter_spacing: f32, tab_size: f32) -> f32 {
+    let mut measured = TextWidthAccumulator::default();
+    measured.extend(font, text, px, letter_spacing, tab_size);
+    measured.width.max(0.0)
 }
 
 fn wrap_paragraph_char(
@@ -998,26 +1004,34 @@ fn wrap_paragraph_word(
 
     let mut lines = Vec::new();
     let mut current = String::new();
+    let mut measured = TextWidthAccumulator::default();
 
     for token in tokens {
-        let mut candidate = String::with_capacity(current.len() + token.len());
-        candidate.push_str(&current);
-        candidate.push_str(token);
-        let candidate_width = measure_line_width(font, &candidate, px, letter_spacing, tab_size);
-        if !current.is_empty() && candidate_width > limit {
-            lines.push(current);
-            current = String::new();
+        // Extend the running measurement in the same floating-point order as
+        // measuring the concatenated string, without rescanning the whole line.
+        let mut candidate = measured;
+        candidate.extend(font, token, px, letter_spacing, tab_size);
+        if !current.is_empty() && candidate.width.max(0.0) > limit {
+            lines.push(std::mem::take(&mut current));
         }
 
-        let token_width = measure_line_width(font, token, px, letter_spacing, tab_size);
-        let token_is_word = token.chars().any(|ch| !ch.is_whitespace());
-        if current.is_empty() && token_is_word && token_width > limit {
-            let mut wrapped = wrap_paragraph_char(font, token, px, limit, letter_spacing, tab_size);
-            current = wrapped.pop().unwrap_or_default();
-            lines.extend(wrapped);
+        if current.is_empty() {
+            measured = TextWidthAccumulator::default();
+            measured.extend(font, token, px, letter_spacing, tab_size);
+            let token_is_word = token.chars().any(|ch| !ch.is_whitespace());
+            if token_is_word && measured.width.max(0.0) > limit {
+                let mut wrapped =
+                    wrap_paragraph_char(font, token, px, limit, letter_spacing, tab_size);
+                current = wrapped.pop().unwrap_or_default();
+                lines.extend(wrapped);
+                measured = TextWidthAccumulator::default();
+                measured.extend(font, &current, px, letter_spacing, tab_size);
+                continue;
+            }
         } else {
-            current.push_str(token);
+            measured = candidate;
         }
+        current.push_str(token);
     }
 
     if current.is_empty() {
@@ -1313,7 +1327,7 @@ fn prepare_text_layout_uncached(request: &TextRenderRequest) -> Option<PreparedT
     })
 }
 
-fn prepare_text_layout(request: &TextRenderRequest) -> Option<PreparedTextLayout> {
+fn prepare_text_layout(request: &TextRenderRequest) -> Option<Arc<PreparedTextLayout>> {
     let cache_key = text_sprite_cache_key(request);
     if let Ok(cache) = text_layout_cache().lock() {
         if let Some(layout) = cache.get(&cache_key) {
@@ -1321,7 +1335,7 @@ fn prepare_text_layout(request: &TextRenderRequest) -> Option<PreparedTextLayout
         }
     }
 
-    let layout = prepare_text_layout_uncached(request)?;
+    let layout = Arc::new(prepare_text_layout_uncached(request)?);
     if let Ok(mut cache) = text_layout_cache().lock() {
         if cache.len() >= TEXT_SPRITE_CACHE_LIMIT {
             cache.clear();
@@ -1358,7 +1372,7 @@ pub(crate) fn measure_text(request: &TextRenderRequest) -> Option<TextMetrics> {
             letter_bounds: Vec::new(),
         })
     } else {
-        Some(prepare_text_layout(request)?.metrics)
+        Some(prepare_text_layout(request)?.metrics.clone())
     }
 }
 
@@ -1367,7 +1381,7 @@ pub(crate) fn text_letter_bounds(request: &TextRenderRequest) -> Vec<Rect> {
         return Vec::new();
     }
     prepare_text_layout(request)
-        .map(|layout| layout.metrics.letter_bounds)
+        .map(|layout| layout.metrics.letter_bounds.clone())
         .unwrap_or_default()
 }
 
@@ -1476,7 +1490,7 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
         Rgba([0, 0, 0, 0]),
     );
 
-    for glyph in layout.glyphs {
+    for glyph in &layout.glyphs {
         let glyph_font = load_font(&glyph.style.font).unwrap_or_else(|| font.clone());
         let layout_metrics = glyph_font.metrics(glyph.ch, glyph.style.scale.max(1.0));
         let (metrics, bitmap) =
@@ -1975,6 +1989,19 @@ pub(crate) struct SoftwareRenderer {
     light_cache: crate::lighting::LightMapCache,
     environment_cache_key: Option<crate::environment3d::SoftwareEnvironmentCacheKey>,
     environment_cache_pixels: Vec<u8>,
+    texture_alpha_cache: HashMap<usize, (std::sync::Weak<RgbaImage>, bool)>,
+}
+
+struct TransparentTriangle {
+    triangle: crate::render3d::ProjectedTriangle,
+    texture: Option<Arc<RgbaImage>>,
+    material: Option<Arc<SoftwarePbrMaterial>>,
+    tint: [f32; 4],
+    camera: crate::render3d::Vec3,
+    environment: Option<Arc<crate::render3d::PbrEnvironment>>,
+    ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
+    occluders: Arc<Vec<crate::render3d::AmbientOccluder3D>>,
+    lit: bool,
 }
 
 struct SoftwarePbrMaterial {
@@ -2066,6 +2093,7 @@ impl SoftwareRenderer {
             light_cache: crate::lighting::LightMapCache::default(),
             environment_cache_key: None,
             environment_cache_pixels: Vec::new(),
+            texture_alpha_cache: HashMap::new(),
         }
     }
 
@@ -2193,6 +2221,21 @@ impl SoftwareRenderer {
             .map_err(|_| "render state lock poisoned".to_string())?
             .apply_post_process(self.width as usize, self.height as usize, &mut self.pixels)
             .map_err(|error| error.to_string())
+    }
+
+    /// Shared full-stack path used when presenting post-processed 2D frames.
+    pub(crate) fn render_post_processed_2d(
+        &mut self,
+        platform: &SharedPlatformState,
+        render_state: &SharedRenderState,
+        commands: &[DrawCommand],
+        lighting: &crate::lighting::LightConfig,
+        lights: &[crate::lighting::Light],
+        occluders: &[crate::lighting::Occluder],
+    ) -> Result<(), String> {
+        self.render_commands(platform, commands)?;
+        self.apply_lighting_pass(lighting, lights, occluders);
+        self.apply_post_process_pass(render_state)
     }
 
     pub(crate) fn render_commands(
@@ -2436,6 +2479,7 @@ impl SoftwareRenderer {
         let ambient_occluders = ambient_occlusion
             .map(|_| crate::render3d::gather_ambient_occluders_3d(commands.iter()))
             .unwrap_or_default();
+        let mut transparent = Vec::new();
         // Opaque 3D geometry owns the depth buffer and is rendered before the
         // existing 2D command stream. This makes canvas/UI components natural
         // overlays without changing their long-standing z/order behavior.
@@ -2467,16 +2511,23 @@ impl SoftwareRenderer {
                 ambient_occlusion,
                 &ambient_occluders,
                 source_index,
+                &mut transparent,
             )?;
         }
-        // Transparent billboards are submitted after all opaque meshes. Each
-        // emitter's projected triangles are sorted back-to-front while the
-        // existing depth buffer still rejects particles hidden by geometry.
+        // Include billboards in the same ordering as translucent meshes.
         for command in commands {
-            let DrawCommand::Particles3D(particles) = command else {
-                continue;
-            };
-            self.draw_particles_3d(particles, fog)?;
+            if let DrawCommand::Particles3D(particles) = command {
+                self.prepare_particles_3d(particles, &mut transparent)?;
+            }
+        }
+        transparent.sort_by(|a, b| b.triangle.depth.total_cmp(&a.triangle.depth));
+        for draw in transparent {
+            self.rasterize_projected_triangle(
+                &draw.triangle, draw.texture.as_deref(), draw.material.as_deref(),
+                draw.tint, draw.camera, if draw.lit { lights_3d } else { &[] },
+                draw.environment.as_deref(), fog, draw.ambient_occlusion,
+                &draw.occluders, false,
+            );
         }
         if has_3d {
             self.apply_3d_antialiasing();
@@ -2725,6 +2776,21 @@ impl SoftwareRenderer {
         Ok(())
     }
 
+    fn texture_has_alpha(&mut self, image: &Arc<RgbaImage>) -> bool {
+        let key = Arc::as_ptr(image) as usize;
+        if let Some((owner, alpha)) = self.texture_alpha_cache.get(&key)
+            && owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, image)) {
+            return *alpha;
+        }
+        if self.texture_alpha_cache.len() >= 1024 {
+            self.texture_alpha_cache.retain(|_, (owner, _)| owner.strong_count() > 0);
+            if self.texture_alpha_cache.len() >= 1024 { self.texture_alpha_cache.clear(); }
+        }
+        let alpha = image.pixels().any(|pixel| pixel[3] < 255);
+        self.texture_alpha_cache.insert(key, (Arc::downgrade(image), alpha));
+        alpha
+    }
+
     fn draw_mesh_3d(
         &mut self,
         command: &crate::render3d::Mesh3DCommand,
@@ -2734,6 +2800,7 @@ impl SoftwareRenderer {
         ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
         ambient_occluders: &[crate::render3d::AmbientOccluder3D],
         source_index: usize,
+        transparent: &mut Vec<TransparentTriangle>,
     ) -> Result<(), String> {
         let triangles = crate::render3d::project_mesh(command, lights)?;
         let selected_occluders = if command.receives_shadows {
@@ -2766,7 +2833,7 @@ impl SoftwareRenderer {
             .map(|material| {
                 material
                     .map(|material| {
-                        Ok(SoftwarePbrMaterial {
+                        Ok(Arc::new(SoftwarePbrMaterial {
                             base_color: software_image_pixels(
                                 material
                                     .base_color_texture
@@ -2798,11 +2865,14 @@ impl SoftwareRenderer {
                             .map(SoftwarePbrTexture::new)
                             .filter(|texture| !texture.is_white_emissive()),
                             material,
-                        })
+                        }))
                     })
                     .transpose()
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let selected_occluders = Arc::new(selected_occluders);
+        let deferred_environment = environment.cloned().map(Arc::new);
+        let texture_has_alpha = texture.as_ref().is_some_and(|image| self.texture_has_alpha(image));
         let tint = [
             command.tint.r as f32 / 255.0,
             command.tint.g as f32 / 255.0,
@@ -2810,37 +2880,34 @@ impl SoftwareRenderer {
             command.tint.a as f32 / 255.0,
         ];
         for triangle in triangles {
-            let material = triangle
-                .material
-                .and_then(|index| materials.get(index))
-                .and_then(Option::as_ref);
-            let base_texture = texture.as_deref().or_else(|| {
-                triangle
-                    .material
-                    .and_then(|index| materials.get(index))
-                    .and_then(Option::as_ref)
-                    .and_then(|material| material.base_color.as_deref())
-            });
-            self.rasterize_projected_triangle(
-                &triangle,
-                base_texture,
-                material,
-                tint,
-                command.camera_position,
-                lights,
-                environment,
-                fog,
-                ambient_occlusion,
-                &selected_occluders,
-            );
+            let material = triangle.material.and_then(|index| materials.get(index)).and_then(Option::as_ref);
+            let base_texture = texture.as_ref().or_else(|| material.and_then(|material| material.base_color.as_ref()));
+            let blended = if let Some(material) = material {
+                material.material.alpha_mode == crate::mesh::AlphaMode::Blend || command.tint.a < 255
+            } else {
+                texture_has_alpha || triangle.vertices.iter().any(|vertex| vertex.color[3] < 1.0)
+            };
+            if blended {
+                transparent.push(TransparentTriangle {
+                    triangle, texture: base_texture.cloned(), material: material.cloned(),
+                    tint, camera: command.camera_position, environment: deferred_environment.clone(),
+                    ambient_occlusion, occluders: selected_occluders.clone(), lit: true,
+                });
+            } else {
+                self.rasterize_projected_triangle(
+                    &triangle, base_texture.map(AsRef::as_ref), material.map(AsRef::as_ref),
+                    tint, command.camera_position, lights, environment, fog, ambient_occlusion,
+                    &selected_occluders, true,
+                );
+            }
         }
         Ok(())
     }
 
-    fn draw_particles_3d(
+    fn prepare_particles_3d(
         &mut self,
         command: &crate::particles3d::ParticleSystem3DCommand,
-        fog: Option<crate::environment3d::Fog3D>,
+        transparent: &mut Vec<TransparentTriangle>,
     ) -> Result<(), String> {
         let triangles = crate::render3d::project_particles(command)?;
         let texture = command
@@ -2853,19 +2920,13 @@ impl SoftwareRenderer {
                     .map_err(|error| error.to_string())
             })
             .transpose()?;
+        let occluders = Arc::new(Vec::new());
         for triangle in triangles {
-            self.rasterize_projected_triangle(
-                &triangle,
-                texture.as_deref(),
-                None,
-                [1.0; 4],
-                command.camera_position,
-                &[],
-                None,
-                fog,
-                None,
-                &[],
-            );
+            transparent.push(TransparentTriangle {
+                triangle, texture: texture.clone(), material: None, tint: [1.0; 4],
+                camera: command.camera_position, environment: None, ambient_occlusion: None,
+                occluders: occluders.clone(), lit: false,
+            });
         }
         Ok(())
     }
@@ -2882,6 +2943,7 @@ impl SoftwareRenderer {
         fog: Option<crate::environment3d::Fog3D>,
         ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
         ambient_occluders: &[crate::render3d::AmbientOccluder3D],
+        write_depth: bool,
     ) {
         let to_screen = |ndc: [f32; 3]| -> [f32; 3] {
             [
@@ -3064,7 +3126,7 @@ impl SoftwareRenderer {
                 );
                 let offset = pixel_index * 4;
                 blend(&mut self.pixels[offset..offset + 4], source);
-                if source.a > 0 {
+                if write_depth && source.a > 0 {
                     self.depth[pixel_index] = depth;
                 }
             }
@@ -4134,6 +4196,40 @@ mod tests {
     }
 
     #[test]
+    fn translucent_meshes_blend_after_opaque_independent_of_submission_order() {
+        use crate::mesh::{MeshData, MeshHandle, Submesh, Vertex};
+        let mesh = MeshHandle::new(MeshData::new("layers", vec![
+            Vertex::from_position([-1.0, -1.0, 0.0]),
+            Vertex::from_position([1.0, -1.0, 0.0]),
+            Vertex::from_position([0.0, 1.0, 0.0]),
+        ], vec![0, 1, 2], vec![Submesh { name: "layer".into(), first_index: 0, index_count: 3, material: None }], Vec::new(), true).unwrap()).unwrap();
+        let camera = crate::render3d::Camera3D::default();
+        let layer = |z, tint| DrawCommand::Mesh3D(crate::render3d::Mesh3DCommand {
+            mesh: mesh.clone(), model: crate::render3d::Mat4::translation(crate::render3d::Vec3::new(0.0, 0.0, z)),
+            view_projection: camera.view_projection(1.0), camera_position: camera.position,
+            tint, texture: None, materials: Vec::new(), shader: None, double_sided: true,
+            casts_shadows: false, receives_shadows: false,
+        });
+        let platform = crate::platform::new_shared_platform_state();
+        lock_platform_state(&platform).set_clear_color(Color::rgba(0, 0, 0, 0));
+        lock_platform_state(&platform).set_antialiasing(Antialiasing::Off);
+        let near = layer(2.0, Color::rgba(255, 0, 0, 128));
+        let middle = layer(1.0, Color::rgba(0, 0, 255, 128));
+        let far = layer(0.0, Color::rgba(0, 255, 0, 255));
+        let mut a = SoftwareRenderer::new(64, 64);
+        let mut b = SoftwareRenderer::new(64, 64);
+        a.render_commands(&platform, &[near.clone(), far.clone(), middle.clone()]).unwrap();
+        b.render_commands(&platform, &[middle.clone(), far.clone(), near.clone()]).unwrap();
+        assert_eq!(a.pixels(), b.pixels(), "layer ordering must not depend on entity creation order");
+        let pixel = &a.pixels()[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
+        assert!(pixel[0] > pixel[2] && pixel[2] > 0 && pixel[1] > 0, "all three layers must contribute: {pixel:?}");
+        assert_eq!(pixel[3], 255);
+        a.render_commands(&platform, &[near, middle]).unwrap();
+        assert!((190..=193).contains(&a.pixels()[(32 * 64 + 32) * 4 + 3]), "two half-alpha layers have three-quarter coverage");
+        assert!(a.depth[32 * 64 + 32].is_infinite(), "translucent fragments must not write opaque depth");
+    }
+
+    #[test]
     fn software_renderer_draws_projected_mesh_with_depth() {
         use crate::mesh::{MeshData, MeshHandle, Submesh, Vertex};
 
@@ -4536,5 +4632,224 @@ mod tests {
             .render_commands(&platform, &[command])
             .expect("render edited green material");
         assert!(renderer.pixels()[center + 1] > renderer.pixels()[center]);
+    }
+
+    #[test]
+    fn cached_text_layout_is_shared_and_public_metrics_remain_independent() {
+        let request = TextRenderRequest {
+            text: "Cached layout identity".repeat(8),
+            bounds: Rect::default(),
+            rotation: 0.0,
+            pivot: Vec2::default(),
+            color: Color::WHITE,
+            font: FontHandle::Default,
+            scale: 19.0,
+            min_scale: 19.0,
+            text_scale: TextScaleMode::None,
+            align_x: TextAlignX::Left,
+            align_y: TextAlignY::Top,
+            wrap: TextWrapMode::None,
+            padding_x: 0.0,
+            padding_y: 0.0,
+            line_spacing: 1.0,
+            letter_spacing: 0.0,
+            tab_size: 4.0,
+            stretch_width: 0.0,
+            stretch_height: 0.0,
+            rich_text: Vec::new(),
+            antialiasing: TextAntialiasing::Off,
+        };
+        let first = prepare_text_layout(&request).expect("first layout");
+        let second = prepare_text_layout(&request).expect("cached layout");
+        assert!(Arc::ptr_eq(&first, &second));
+        let mut metrics = measure_text(&request).expect("metrics");
+        metrics.letter_bounds.clear();
+        assert!(!first.metrics.letter_bounds.is_empty());
+        assert_eq!(
+            text_letter_bounds(&request).len(),
+            first.metrics.letter_bounds.len()
+        );
+        let mut changed = request.clone();
+        changed.scale += 1.0;
+        let changed_layout = prepare_text_layout(&changed).expect("changed layout");
+        assert!(!Arc::ptr_eq(&first, &changed_layout));
+        rasterize_text_sprite(&request).expect("render shared layout");
+        assert!(Arc::ptr_eq(&first, &prepare_text_layout(&request).unwrap()));
+    }
+    fn wrap_paragraph_word_reference(
+        font: &Font,
+        text: &str,
+        px: f32,
+        limit: f32,
+        letter_spacing: f32,
+        tab_size: f32,
+    ) -> Vec<String> {
+        if limit <= 0.0 || !limit.is_finite() {
+            return vec![text.to_string()];
+        }
+
+        let tokens = whitespace_preserving_tokens(text);
+        if tokens.is_empty() {
+            return vec![String::new()];
+        }
+
+        let mut lines = Vec::new();
+        let mut current = String::new();
+
+        for token in tokens {
+            let mut candidate = String::with_capacity(current.len() + token.len());
+            candidate.push_str(&current);
+            candidate.push_str(token);
+            let candidate_width =
+                measure_line_width(font, &candidate, px, letter_spacing, tab_size);
+            if !current.is_empty() && candidate_width > limit {
+                lines.push(current);
+                current = String::new();
+            }
+
+            let token_width = measure_line_width(font, token, px, letter_spacing, tab_size);
+            let token_is_word = token.chars().any(|ch| !ch.is_whitespace());
+            if current.is_empty() && token_is_word && token_width > limit {
+                let mut wrapped =
+                    wrap_paragraph_char(font, token, px, limit, letter_spacing, tab_size);
+                current = wrapped.pop().unwrap_or_default();
+                lines.extend(wrapped);
+            } else {
+                current.push_str(token);
+            }
+        }
+
+        if current.is_empty() {
+            lines.push(String::new());
+        } else {
+            lines.push(current);
+        }
+
+        lines
+    }
+
+    #[test]
+    fn incremental_word_wrap_matches_full_measurement_with_kerning_and_whitespace() {
+        let font = load_font(&FontHandle::Default).expect("default font");
+        for text in [
+            "",
+            " ",
+            "AV AVATAR To Wa",
+            "  a\t b   c  ",
+            "é漢字 test café 🌍",
+            "averylongwordwithoutspaces next",
+            "one two three four five six seven",
+        ] {
+            for limit in [0.0, 1.0, 19.0, 53.5, 200.0, 1000.0, f32::INFINITY, f32::NAN] {
+                for spacing in [-20.0, -0.7, 0.0, 2.3] {
+                    for tab_size in [1.0, 4.0, f32::NAN] {
+                        assert_eq!(
+                            wrap_paragraph_word(&font, text, 19.0, limit, spacing, tab_size),
+                            wrap_paragraph_word_reference(
+                                &font, text, 19.0, limit, spacing, tab_size
+                            ),
+                            "{text:?}, limit {limit}, spacing {spacing}, tab {tab_size}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_word_wrapping() {
+        use std::{hint::black_box, time::Instant};
+        let font = load_font(&FontHandle::Default).expect("default font");
+        let text = "AVATAR and To with Unicode café text ".repeat(200);
+        for limit in [300.0, 1920.0, 100_000.0] {
+            for (name, wrap) in [
+                (
+                    "full measurement",
+                    wrap_paragraph_word_reference
+                        as fn(&Font, &str, f32, f32, f32, f32) -> Vec<String>,
+                ),
+                ("incremental", wrap_paragraph_word),
+            ] {
+                let start = Instant::now();
+                for _ in 0..100 {
+                    black_box(wrap(&font, black_box(&text), 19.0, limit, 0.0, 4.0));
+                }
+                eprintln!(
+                    "word wrap limit {limit}, {name}: {:?}/layout",
+                    start.elapsed() / 100
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn two_d_post_process_applies_ordered_effects_and_keeps_frame_history() {
+        use crate::post_process::{Effect, InvertConfig, MotionBlurConfig, QuantizationConfig};
+        let platform = crate::platform::new_shared_platform_state();
+        let state = new_shared_render_state();
+        let lighting = crate::lighting::LightConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let mut renderer = SoftwareRenderer::new(2, 2);
+        lock_platform_state(&platform).set_clear_color(Color::rgba(100, 20, 10, 255));
+        state.lock().unwrap().edit_post_process(|stack| {
+            stack.push(Effect::Invert(InvertConfig::default()));
+            stack.push(Effect::Quantization(QuantizationConfig {
+                levels: 3,
+                dither_strength: 0.0,
+            }));
+        });
+        renderer
+            .render_post_processed_2d(&platform, &state, &[], &lighting, &[], &[])
+            .unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel == [128, 255, 255, 255])
+        );
+        state.lock().unwrap().edit_post_process(|stack| {
+            stack.effects.clear();
+            stack.push(Effect::MotionBlur(MotionBlurConfig { strength: 0.5 }));
+        });
+        renderer
+            .render_post_processed_2d(&platform, &state, &[], &lighting, &[], &[])
+            .unwrap();
+        lock_platform_state(&platform).set_clear_color(Color::rgba(200, 40, 30, 255));
+        renderer
+            .render_post_processed_2d(&platform, &state, &[], &lighting, &[], &[])
+            .unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel == [150, 30, 20, 255])
+        );
+        renderer.resize(3, 2);
+        renderer
+            .render_post_processed_2d(&platform, &state, &[], &lighting, &[], &[])
+            .unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel == [200, 40, 30, 255])
+        );
+        state
+            .lock()
+            .unwrap()
+            .edit_post_process(|stack| stack.enabled = false);
+        lock_platform_state(&platform).set_clear_color(Color::rgba(1, 2, 3, 255));
+        renderer
+            .render_post_processed_2d(&platform, &state, &[], &lighting, &[], &[])
+            .unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel == [1, 2, 3, 255])
+        );
     }
 }

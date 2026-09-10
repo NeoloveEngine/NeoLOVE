@@ -1,5 +1,4 @@
 use std::fmt;
-#[cfg(unix)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -207,18 +206,40 @@ fn powershell_literal(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn schedule_executable_replacement(artifact: &Path, destination: &Path) -> Result<(), String> {
+fn schedule_executable_replacement(
+    artifact: &Path,
+    destination: &Path,
+    restart: bool,
+) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let source = powershell_literal(artifact);
+    // Stage beside the destination before waiting; future builds cannot change
+    // this candidate, and File.Replace requires a single filesystem volume.
+    let staged = destination.with_extension(format!("update-{}.exe", std::process::id()));
+    fs::copy(artifact, &staged)
+        .map_err(|error| format!("failed to stage update at {}: {error}", staged.display()))?;
+    let source = powershell_literal(&staged);
+    let backup = powershell_literal(&destination.with_extension("previous.exe"));
+    let log = powershell_literal(&destination.with_extension("update.log"));
     let destination = powershell_literal(destination);
+    let restart_command = if restart {
+        format!("Start-Process -FilePath '{destination}' -ArgumentList 'editor'; ")
+    } else {
+        String::new()
+    };
     let parent = std::process::id();
     let script = format!(
         "$ErrorActionPreference='Stop'; Wait-Process -Id {parent} -ErrorAction SilentlyContinue; \
-         $deadline=(Get-Date).AddMinutes(2); do {{ try {{ Copy-Item -LiteralPath '{source}' \
-         -Destination '{destination}' -Force; exit 0 }} catch {{ Start-Sleep -Milliseconds 250 }} }} \
-         while ((Get-Date) -lt $deadline); exit 1"
+         $deadline=(Get-Date).AddMinutes(2); $installed=$false; do {{ try {{ \
+         [System.IO.File]::Replace('{source}', '{destination}', '{backup}'); \
+         $installed=$true; break \
+         }} catch {{ $failure=$_.Exception.ToString(); Start-Sleep -Milliseconds 250 }} }} \
+         while ((Get-Date) -lt $deadline); \
+         if (-not $installed) {{ Set-Content -LiteralPath '{log}' -Value $failure; exit 1 }}; \
+         Set-Content -LiteralPath '{log}' -Value 'Update installed successfully' -ErrorAction SilentlyContinue; \
+         try {{ {restart_command}exit 0 }} catch {{ \
+         Set-Content -LiteralPath '{log}' -Value ('Update installed; restart failed: '+$_.Exception.ToString()); exit 1 }}"
     );
     Command::new("powershell")
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
@@ -228,10 +249,13 @@ fn schedule_executable_replacement(artifact: &Path, destination: &Path) -> Resul
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("failed to schedule the executable replacement: {error}"))
+        .map_err(|error| {
+            let _ = fs::remove_file(&staged);
+            format!("failed to schedule the executable replacement: {error}")
+        })
 }
 
-pub(crate) fn update_engine() -> Result<UpdateOutcome, String> {
+pub(crate) fn update_engine(restart: bool) -> Result<UpdateOutcome, String> {
     let root = source_root()?;
     let changes = git_output(
         &root,
@@ -259,6 +283,12 @@ pub(crate) fn update_engine() -> Result<UpdateOutcome, String> {
         "reading the updated revision",
     )?;
     if revision == BUILD_REVISION {
+        if restart {
+            Command::new(std::env::current_exe().map_err(|error| error.to_string())?)
+                .arg("editor")
+                .spawn()
+                .map_err(|error| format!("failed to reopen editor: {error}"))?;
+        }
         return Ok(UpdateOutcome::UpToDate);
     }
 
@@ -269,12 +299,20 @@ pub(crate) fn update_engine() -> Result<UpdateOutcome, String> {
     #[cfg(unix)]
     {
         replace_executable(&artifact, &destination)?;
+        if restart {
+            Command::new(&destination)
+                .arg("editor")
+                .spawn()
+                .map_err(|error| {
+                    format!("update installed, but failed to reopen editor: {error}")
+                })?;
+        }
         Ok(UpdateOutcome::Updated { revision })
     }
 
     #[cfg(windows)]
     {
-        schedule_executable_replacement(&artifact, &destination)?;
+        schedule_executable_replacement(&artifact, &destination, restart)?;
         Ok(UpdateOutcome::Scheduled { revision })
     }
 }

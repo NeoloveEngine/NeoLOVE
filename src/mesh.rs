@@ -173,6 +173,8 @@ fn validate_material(material: &MeshMaterial, context: &str) -> MeshResult<()> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MaterialSnapshot {
+    // Retained in shared snapshots for native GPU cache invalidation.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub revision: u64,
     pub material: Arc<MeshMaterial>,
 }
@@ -354,6 +356,7 @@ impl MeshData {
     }
 
     /// Validate topology, attributes, metadata, and the cached bounds.
+    #[cfg(test)]
     pub(crate) fn validate(&self) -> MeshResult<()> {
         self.validate_core()?;
         let expected = calculate_bounds(&self.vertices)?;
@@ -363,11 +366,6 @@ impl MeshData {
             ));
         }
         Ok(())
-    }
-
-    /// Recompute area-weighted smooth normals and refresh bounds.
-    pub(crate) fn recompute_normals(&mut self) -> MeshResult<()> {
-        self.finish_mutation(true)
     }
 
     fn finish_mutation(&mut self, recompute_normals: bool) -> MeshResult<()> {
@@ -607,8 +605,12 @@ pub(crate) struct MeshSnapshot {
     pub revision: u64,
     /// Changes only when uploaded bind/static geometry may have changed. Pose
     /// and material revisions can advance without forcing a GPU mesh upload.
+    // Retained in shared snapshots for native GPU cache invalidation.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub geometry_revision: u64,
     /// Stable across detached pose clones until one clone edits geometry.
+    // Retained in shared snapshots for native GPU cache invalidation.
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
     pub geometry_identity: u64,
     /// Cheap immutable snapshot; cloning it does not clone vertex/index buffers.
     pub mesh: Arc<MeshData>,
@@ -679,6 +681,7 @@ impl MeshHandle {
     }
 
     /// Apply a transaction to a cloned candidate and commit only if valid.
+    #[cfg(test)]
     pub(crate) fn mutate(
         &self,
         edit: impl FnOnce(&mut MeshData) -> MeshResult<()>,
@@ -956,6 +959,7 @@ pub(crate) fn import_from_path(path: impl AsRef<Path>) -> MeshResult<MeshHandle>
 
 /// Import an in-memory model. External glTF buffer URIs require
 /// [`import_from_path`] and are rejected here.
+#[cfg(test)]
 pub(crate) fn import_from_bytes(bytes: &[u8], format: MeshFormat) -> MeshResult<MeshHandle> {
     MeshHandle::new(parse_mesh_bytes(bytes, format, None)?)
 }

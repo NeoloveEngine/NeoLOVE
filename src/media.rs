@@ -279,6 +279,15 @@ fn audio_read_table(lua: &Lua, read: AudioRead, include_samples: bool) -> mlua::
     )?;
     chunk.set("droppedSamples", read.dropped_samples)?;
     chunk.set("format", "f32le")?;
+    // Compute meters in native code, avoiding a Lua table traversal per frame.
+    let (mut peak, mut energy) = (0.0_f32, 0.0_f64);
+    for &sample in &read.samples {
+        let sample = if sample.is_finite() { sample } else { 0.0 };
+        peak = peak.max(sample.abs());
+        energy += f64::from(sample) * f64::from(sample);
+    }
+    chunk.set("peak", peak)?;
+    chunk.set("rms", (energy / read.samples.len().max(1) as f64).sqrt())?;
     if include_samples {
         let samples = lua.create_table_with_capacity(read.samples.len(), 0)?;
         for (index, sample) in read.samples.into_iter().enumerate() {
@@ -2346,6 +2355,27 @@ mod backend {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn audio_meters_match_samples_for_both_read_formats() -> mlua::Result<()> {
+        let lua = Lua::new();
+        for include_samples in [true, false] {
+            let chunk = audio_read_table(
+                &lua,
+                AudioRead {
+                    samples: vec![-0.5, 0.5, -0.5, 0.5],
+                    sample_rate: 48000,
+                    channels: 2,
+                    dropped_samples: 0,
+                },
+                include_samples,
+            )?;
+            assert_eq!(chunk.get::<f64>("peak")?, 0.5);
+            assert_eq!(chunk.get::<f64>("rms")?, 0.5);
+            assert_eq!(chunk.get::<usize>("frameCount")?, 2);
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_track_aliases_and_constraints() -> mlua::Result<()> {

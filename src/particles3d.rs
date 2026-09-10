@@ -233,29 +233,39 @@ impl ParticleEmitter3D {
         let requested = automatic.saturating_add(std::mem::take(&mut self.pending_emission));
         let available = self.capacity.saturating_sub(self.particles.len());
         let spawn_count = requested.min(available);
+        if spawn_count == 0 {
+            return;
+        }
         let rotation = Mat4::rotation_euler_degrees(euler);
+        let base_direction = normalize(config.direction, Vec3::new(0.0, 1.0, 0.0));
+        let angle = if config.shape == EmissionShape3D::Cone {
+            config.cone_angle_degrees.abs()
+        } else {
+            config.spread_degrees
+        };
+        // Point, box and cone bursts share the same basis and angular limit.
+        let cone = PreparedCone::new(base_direction, angle);
         for _ in 0..spawn_count {
-            self.spawn(origin, rotation, config);
+            self.spawn(origin, rotation, config, &cone);
         }
     }
 
-    fn spawn(&mut self, origin: Vec3, rotation: Mat4, config: &ParticleConfig3D) {
-        let base_direction = normalize(config.direction, Vec3::new(0.0, 1.0, 0.0));
+    fn spawn(
+        &mut self,
+        origin: Vec3,
+        rotation: Mat4,
+        config: &ParticleConfig3D,
+        cone: &PreparedCone,
+    ) {
         let (local_offset, local_direction) = match config.shape {
-            EmissionShape3D::Point => (
-                Vec3::ZERO,
-                random_cone_direction(self, base_direction, config.spread_degrees),
-            ),
+            EmissionShape3D::Point => (Vec3::ZERO, cone.sample(self)),
             EmissionShape3D::Box => {
                 let offset = Vec3::new(
                     self.random_range(-config.box_extents.x.abs(), config.box_extents.x.abs()),
                     self.random_range(-config.box_extents.y.abs(), config.box_extents.y.abs()),
                     self.random_range(-config.box_extents.z.abs(), config.box_extents.z.abs()),
                 );
-                (
-                    offset,
-                    random_cone_direction(self, base_direction, config.spread_degrees),
-                )
+                (offset, cone.sample(self))
             }
             EmissionShape3D::Sphere => {
                 let direction = random_unit_vector(self);
@@ -266,8 +276,7 @@ impl ParticleEmitter3D {
                 )
             }
             EmissionShape3D::Cone => {
-                let direction =
-                    random_cone_direction(self, base_direction, config.cone_angle_degrees.abs());
+                let direction = cone.sample(self);
                 let distance = self.random().cbrt() * config.cone_length.max(0.0);
                 (mul(direction, distance), direction)
             }
@@ -388,6 +397,8 @@ pub(crate) struct ParticleSystem3DCommand {
     pub camera_position: Vec3,
     pub camera_euler: Vec3,
     pub texture: Option<ImageHandle>,
+    // Native/web presenters use this sampler preference; software samples on the CPU.
+    #[cfg_attr(not(any(feature = "vulkan", target_arch = "wasm32")), allow(dead_code))]
     pub filter: TextureFilter,
 }
 
@@ -427,32 +438,61 @@ fn random_unit_vector(emitter: &mut ParticleEmitter3D) -> Vec3 {
     Vec3::new(radius * angle.cos(), z, radius * angle.sin())
 }
 
-fn random_cone_direction(emitter: &mut ParticleEmitter3D, axis: Vec3, angle_degrees: f32) -> Vec3 {
-    let axis = normalize(axis, Vec3::new(0.0, 1.0, 0.0));
-    let maximum = angle_degrees.clamp(0.0, 179.0).to_radians();
-    if maximum <= f32::EPSILON {
-        return axis;
+struct PreparedCone {
+    axis: Vec3,
+    tangent: Vec3,
+    bitangent: Vec3,
+    spread: Option<f32>,
+}
+
+impl PreparedCone {
+    fn new(axis: Vec3, angle_degrees: f32) -> Self {
+        let axis = normalize(axis, Vec3::new(0.0, 1.0, 0.0));
+        let maximum = angle_degrees.clamp(0.0, 179.0).to_radians();
+        if maximum <= f32::EPSILON {
+            return Self {
+                axis,
+                tangent: Vec3::ZERO,
+                bitangent: Vec3::ZERO,
+                spread: None,
+            };
+        }
+        let reference = if axis.y.abs() < 0.999 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let tangent = normalize(cross(reference, axis), Vec3::new(1.0, 0.0, 0.0));
+        Self {
+            axis,
+            tangent,
+            bitangent: cross(axis, tangent),
+            spread: Some(1.0 - maximum.cos()),
+        }
     }
-    let reference = if axis.y.abs() < 0.999 {
-        Vec3::new(0.0, 1.0, 0.0)
-    } else {
-        Vec3::new(1.0, 0.0, 0.0)
-    };
-    let tangent = normalize(cross(reference, axis), Vec3::new(1.0, 0.0, 0.0));
-    let bitangent = cross(axis, tangent);
-    let cos_theta = 1.0 - emitter.random() * (1.0 - maximum.cos());
-    let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
-    let azimuth = emitter.random() * std::f32::consts::TAU;
-    normalize(
-        add(
-            mul(axis, cos_theta),
+
+    fn sample(&self, emitter: &mut ParticleEmitter3D) -> Vec3 {
+        let Some(spread) = self.spread else {
+            return self.axis;
+        };
+        let cos_theta = 1.0 - emitter.random() * spread;
+        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+        let azimuth = emitter.random() * std::f32::consts::TAU;
+        normalize(
             add(
-                mul(tangent, sin_theta * azimuth.cos()),
-                mul(bitangent, sin_theta * azimuth.sin()),
+                mul(self.axis, cos_theta),
+                add(
+                    mul(self.tangent, sin_theta * azimuth.cos()),
+                    mul(self.bitangent, sin_theta * azimuth.sin()),
+                ),
             ),
-        ),
-        axis,
-    )
+            self.axis,
+        )
+    }
+}
+
+fn random_cone_direction(emitter: &mut ParticleEmitter3D, axis: Vec3, angle_degrees: f32) -> Vec3 {
+    PreparedCone::new(axis, angle_degrees).sample(emitter)
 }
 
 fn lerp_color(start: Color, end: Color, amount: f32) -> Color {
@@ -565,5 +605,103 @@ mod tests {
         assert!(particle.position.y < 0.0);
         assert!((particle.size - 1.75).abs() < 0.001);
         assert!(particle.color.r < 255 && particle.color.b > 0);
+    }
+    fn random_cone_direction_reference(
+        emitter: &mut ParticleEmitter3D,
+        axis: Vec3,
+        angle_degrees: f32,
+    ) -> Vec3 {
+        let axis = normalize(axis, Vec3::new(0.0, 1.0, 0.0));
+        let maximum = angle_degrees.clamp(0.0, 179.0).to_radians();
+        if maximum <= f32::EPSILON {
+            return axis;
+        }
+        let reference = if axis.y.abs() < 0.999 {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        let tangent = normalize(cross(reference, axis), Vec3::new(1.0, 0.0, 0.0));
+        let bitangent = cross(axis, tangent);
+        let cos_theta = 1.0 - emitter.random() * (1.0 - maximum.cos());
+        let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+        let azimuth = emitter.random() * std::f32::consts::TAU;
+        normalize(
+            add(
+                mul(axis, cos_theta),
+                add(
+                    mul(tangent, sin_theta * azimuth.cos()),
+                    mul(bitangent, sin_theta * azimuth.sin()),
+                ),
+            ),
+            axis,
+        )
+    }
+
+    #[test]
+    fn prepared_cones_preserve_direction_bits_and_random_sequence() {
+        for axis in [
+            Vec3::ZERO,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.0, -1.0, 0.0),
+        ] {
+            for angle in [
+                -30.0,
+                0.0,
+                12.0,
+                90.0,
+                179.0,
+                360.0,
+                f32::NAN,
+                f32::INFINITY,
+            ] {
+                let cone = PreparedCone::new(axis, angle);
+                let mut original = ParticleEmitter3D::new(1, 12345);
+                let mut prepared = ParticleEmitter3D::new(1, 12345);
+                for _ in 0..256 {
+                    let expected = random_cone_direction_reference(&mut original, axis, angle);
+                    let actual = cone.sample(&mut prepared);
+                    assert_eq!(
+                        [actual.x.to_bits(), actual.y.to_bits(), actual.z.to_bits()],
+                        [
+                            expected.x.to_bits(),
+                            expected.y.to_bits(),
+                            expected.z.to_bits()
+                        ]
+                    );
+                    assert_eq!(original.seed, prepared.seed);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_prepared_cone_sampling() {
+        use std::{hint::black_box, time::Instant};
+        let axis = Vec3::new(0.2, 1.0, 0.3);
+        let cone = PreparedCone::new(axis, 30.0);
+        let mut emitter = ParticleEmitter3D::new(1, 12345);
+        let start = Instant::now();
+        for _ in 0..1_000_000 {
+            black_box(random_cone_direction_reference(
+                &mut emitter,
+                black_box(axis),
+                black_box(30.0),
+            ));
+        }
+        eprintln!(
+            "cone sampling with per-particle setup: {:?}/sample",
+            start.elapsed() / 1_000_000
+        );
+        let start = Instant::now();
+        for _ in 0..1_000_000 {
+            black_box(black_box(&cone).sample(&mut emitter));
+        }
+        eprintln!(
+            "cone sampling with shared setup: {:?}/sample",
+            start.elapsed() / 1_000_000
+        );
     }
 }

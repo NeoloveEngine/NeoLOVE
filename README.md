@@ -1002,3 +1002,9 @@ as well.
 ## License
 
 NeoLOVE is licensed under the [GNU AGPL v3](LICENSE).
+
+## Platform diagnostics and new samples
+
+See [platform APIs, crash reports, installation and samples](docs/platform-diagnostics.md) for binary filesystem I/O, metadata, microphone meters, and Windows update recovery.
+
+The standalone empty Vulkan export currently exceeds 512 KB. See the [measured size breakdown and repeatable check](docs/desktop-size.md).

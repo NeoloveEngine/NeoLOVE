@@ -1077,6 +1077,7 @@ enum Action {
     AddEntity(Option<u64>),
     /// Add an entity at a specific world position (viewport context menu).
     AddEntityAt(f32, f32),
+    AddEntityAt3D(Vec3),
     Rename(u64),
     Duplicate(u64),
     Copy(u64),
@@ -1196,6 +1197,9 @@ struct ProjectWindowSettings {
     height: f32,
     fullscreen: bool,
     resizable: bool,
+    transparent: bool,
+    decorations: bool,
+    allow_movement: bool,
 }
 
 impl Default for ProjectWindowSettings {
@@ -1206,6 +1210,9 @@ impl Default for ProjectWindowSettings {
             height: PREVIEW_ROOT_HEIGHT,
             fullscreen: false,
             resizable: true,
+            transparent: false,
+            decorations: true,
+            allow_movement: false,
         }
     }
 }
@@ -1915,6 +1922,9 @@ enum Popup {
         height: String,
         fullscreen: bool,
         resizable: bool,
+        transparent: bool,
+        decorations: bool,
+        allow_movement: bool,
     },
     MobileEmulator {
         enabled: bool,
@@ -2002,6 +2012,7 @@ pub struct EditorApp {
     /// Runtime Camera3D components remain scene data and never steal editor
     /// navigation state.
     viewport_camera_3d: RenderCamera3D,
+    viewport_3d_cursor: Option<(f32, f32)>,
     viewport_3d_orbit_target: Option<Vec3>,
     viewport_3d_orbit: Option<Viewport3DOrbit>,
     viewport_3d_look: Option<Viewport3DLook>,
@@ -2014,6 +2025,11 @@ pub struct EditorApp {
     viewport_3d_triangle_hits: Vec<Viewport3DHit>,
     viewport_3d_proxy_hits: Vec<Viewport3DProxyHit>,
     viewport_3d_depth: Vec<f32>,
+    viewport_3d_renderer: Option<renderer::SoftwareRenderer>,
+    viewport_3d_assets: Option<AssetManager>,
+    viewport_3d_lua: mlua::Lua,
+    viewport_inline_materials: crate::render3d::InlineMeshMaterialCache,
+    viewport_lighting_tables: Vec<(Vec<Prop>, mlua::Table)>,
     /// Anchor captured when a middle-mouse pan begins: (mouse x, mouse y, cam x,
     /// cam y). Panning relative to a fixed anchor avoids the camera jumping by
     /// accumulated hover movement.
@@ -2178,6 +2194,7 @@ impl EditorApp {
             cam_y: 0.0,
             cam_zoom: 1.0,
             viewport_camera_3d: default_editor_camera_3d(60.0),
+            viewport_3d_cursor: None,
             viewport_3d_orbit_target: None,
             viewport_3d_orbit: None,
             viewport_3d_look: None,
@@ -2188,6 +2205,11 @@ impl EditorApp {
             viewport_3d_triangle_hits: Vec::new(),
             viewport_3d_proxy_hits: Vec::new(),
             viewport_3d_depth: Vec::new(),
+            viewport_3d_renderer: None,
+            viewport_3d_assets: None,
+            viewport_3d_lua: mlua::Lua::new(),
+            viewport_inline_materials: Default::default(),
+            viewport_lighting_tables: Vec::new(),
             pan_anchor: None,
             last_viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             hierarchy_filter: String::new(),
@@ -2500,9 +2522,9 @@ impl EditorApp {
                 return;
             }
         };
-        match std::process::Command::new(executable).arg("update").spawn() {
+        match std::process::Command::new(executable).args(["update", "--restart"]).spawn() {
             Ok(_) => {
-                self.status = "Updating NeoLOVE; the editor will restart when reopened".to_string();
+                self.status = "Updating NeoLOVE; the editor will reopen after installation".to_string();
                 self.should_quit = true;
             }
             Err(error) => {
@@ -3832,6 +3854,8 @@ impl EditorApp {
     }
 
     fn refresh_project_browser(&mut self) {
+        self.viewport_3d_assets = None;
+        self.viewport_lighting_tables.clear();
         self.image_cache.borrow_mut().clear();
         self.waveform_cache.borrow_mut().clear();
         self.project_directory_cache.borrow_mut().clear();
@@ -5836,6 +5860,9 @@ impl EditorApp {
         let previous_clip = ui.painter.push_clip(area);
         ui.set_input_clip(area);
         let inside = area.contains(ui.input.mouse_x, ui.input.mouse_y);
+        if inside && self.popup.is_none() {
+            self.viewport_3d_cursor = Some((ui.input.mouse_x, ui.input.mouse_y));
+        }
         let display_scale = viewport_display_scale(ui.input.display_scale);
 
         let now = Instant::now();
@@ -6077,7 +6104,19 @@ impl EditorApp {
 
         ui.painter.fill_rect(area, self.config.theme.viewport_bg);
         let background = self.scene.background;
-        if !self.draw_environment_preview_3d(ui, area.shrink(1.0)) {
+        let viewport_environment = self.viewport_environment_3d();
+        if let Some(environment) = &viewport_environment {
+            let width = area.w.round().max(1.0) as u32;
+            let height = area.h.round().max(1.0) as u32;
+            let renderer = self.viewport_3d_renderer.get_or_insert_with(||
+                renderer::SoftwareRenderer::new(width, height));
+            renderer.resize(width, height);
+            renderer.draw_environment_background(environment, self.viewport_camera_3d,
+                Color::rgba(background[0], background[1], background[2], 255));
+            if let Some(image) = image::RgbaImage::from_raw(width, height, renderer.pixels().to_vec()) {
+                ui.painter.draw_image(&image, area, None, [255; 4]);
+            }
+        } else {
             ui.painter.fill_rect(
                 area.shrink(1.0),
                 [background[0], background[1], background[2], 255],
@@ -6091,8 +6130,11 @@ impl EditorApp {
         }
 
         let lights = self.gather_viewport_lights_3d();
-        let viewport_fog = self.viewport_fog_3d();
-        let viewport_ambient_occlusion = self.viewport_ambient_occlusion_3d();
+        let reflection_probes = self.gather_viewport_reflection_probes_3d();
+        let viewport_fog = viewport_environment.as_ref().map(|environment| environment.fog)
+            .filter(|fog| fog.enabled);
+        let viewport_ambient_occlusion = viewport_environment.as_ref()
+            .map(|environment| environment.ambient_occlusion).filter(|ao| ao.enabled);
         let mut viewport_ambient_occluders = Vec::new();
         let mut viewport_ambient_receivers = HashMap::new();
         let mut triangles = std::mem::take(&mut self.viewport_3d_triangles);
@@ -6100,6 +6142,7 @@ impl EditorApp {
         let mut proxy_hits = std::mem::take(&mut self.viewport_3d_proxy_hits);
         let mut mesh_bounds = Vec::new();
         let mut mesh_draws = 0usize;
+        let mut scene_commands = Vec::new();
         triangles.clear();
         triangle_hits.clear();
         proxy_hits.clear();
@@ -6317,18 +6360,42 @@ impl EditorApp {
                 let rgba = prop_color(props, "color").unwrap_or([255, 255, 255, 255]);
                 let casts_shadows = prop_bool(props, &["casts_shadows"]).unwrap_or(true);
                 let receives_shadows = prop_bool(props, &["receives_shadows"]).unwrap_or(true);
+                let assets = self.viewport_3d_assets.get_or_insert_with(||
+                    AssetManager::with_data_root(self.project_root.clone(), self.project_root.clone()));
+                let texture = prop_string_like(props, &["texture"])
+                    .filter(|path| !path.trim().is_empty())
+                    .and_then(|path| match assets.load_image(&path) {
+                        Ok(image) => Some(image),
+                        Err(error) => { self.status = format!("Scene texture: {error}"); None }
+                    });
+                let mut materials = prop_string_like(props, &["material"])
+                    .filter(|path| !path.trim().is_empty())
+                    .and_then(|path| match assets.load_material(&path) {
+                        Ok(material) => Some(material),
+                        Err(error) => { self.status = format!("Scene material: {error}"); None }
+                    }).map(|material| vec![Some(material)]).unwrap_or_default();
+                let normal = prop_string_like(props, &["normal_texture"])
+                    .filter(|path| !path.trim().is_empty())
+                    .and_then(|path| match assets.load_image(&path) {
+                        Ok(image) => Some(image),
+                        Err(error) => { self.status = format!("Scene normal map: {error}"); None }
+                    });
+                if let Err(error) = self.viewport_inline_materials.apply(
+                    &mesh, &mut materials, prop_number(props, &["metallic"]).unwrap_or(0.0),
+                    prop_number(props, &["roughness"]).unwrap_or(1.0), normal, texture.is_some(),
+                ) {
+                    self.status = format!("Scene material: {error}");
+                }
                 let command = Mesh3DCommand {
                     mesh,
                     model,
                     view_projection,
                     camera_position: self.viewport_camera_3d.position,
                     tint: Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
-                    texture: None,
-                    materials: Vec::new(),
+                    texture,
+                    materials,
                     shader: None,
-                    // Asset inspection should remain useful even when an
-                    // imported file has inconsistent winding.
-                    double_sided: true,
+                    double_sided: prop_bool(props, &["double_sided"]).unwrap_or(false),
                     casts_shadows,
                     receives_shadows,
                 };
@@ -6341,6 +6408,13 @@ impl EditorApp {
                         viewport_ambient_occluders.push(bounds);
                     }
                 }
+                let mut rendered_command = command.clone();
+                if !active {
+                    rendered_command.tint.r /= 3;
+                    rendered_command.tint.g /= 3;
+                    rendered_command.tint.b /= 3;
+                }
+                scene_commands.push(renderer::DrawCommand::Mesh3D(rendered_command));
                 let Ok(projected) = project_mesh(&command, &lights) else {
                     continue;
                 };
@@ -6470,6 +6544,27 @@ impl EditorApp {
             }
         }
 
+        // Render material textures and PBR per pixel through the same software
+        // scene renderer used by games. Projected triangles remain picking and
+        // wireframe data, never a replacement flat-color material preview.
+        let target_width = area.w.round().max(1.0) as u32;
+        let target_height = area.h.round().max(1.0) as u32;
+        let scene_renderer = self.viewport_3d_renderer.get_or_insert_with(||
+            renderer::SoftwareRenderer::new(target_width, target_height));
+        scene_renderer.resize(target_width, target_height);
+        scene_renderer.clear_transparent();
+        let rendered = match scene_renderer.draw_commands_with_3d_scene(
+            &scene_commands, &lights, &reflection_probes, viewport_environment.as_ref(),
+        ) {
+            Ok(()) => {
+                if let Some(image) = image::RgbaImage::from_raw(target_width, target_height, scene_renderer.pixels().to_vec()) {
+                    ui.painter.draw_image(&image, area, None, [255; 4]);
+                }
+                true
+            }
+            Err(error) => { self.status = format!("Scene rendering: {error}"); false }
+        };
+
         // Resolve geometry exactly like a real 3D renderer: adjacent and
         // intersecting faces compete per pixel. Average-depth painter sorting
         // caused large close-up cubes to cut triangular holes into themselves.
@@ -6479,12 +6574,14 @@ impl EditorApp {
             .resize(framebuffer_pixels, f32::INFINITY);
         self.viewport_3d_depth.fill(f32::INFINITY);
         for triangle in &triangles {
-            ui.painter.fill_triangle_depth_tested(
-                triangle.points,
-                triangle.depths,
-                triangle.color,
-                &mut self.viewport_3d_depth,
-            );
+            if !rendered {
+                ui.painter.fill_triangle_depth_tested(
+                    triangle.points,
+                    triangle.depths,
+                    triangle.color,
+                    &mut self.viewport_3d_depth,
+                );
+            }
             if self.config.layout.show_wireframe_3d {
                 let wire = [170, 215, 255, 150];
                 ui.painter
@@ -6971,240 +7068,128 @@ impl EditorApp {
     /// runtime performs perspective-correct environment sampling; the editor
     /// uses a lightweight yaw-scrolled panorama or camera-facing cube face so
     /// inspector edits remain immediate without another full-frame CPU ray pass.
-    fn draw_environment_preview_3d(&self, ui: &mut Ui, area: Rect) -> bool {
-        let environment = self.scene.entities.iter().find_map(|entity| {
+    fn gather_viewport_reflection_probes_3d(&mut self) -> Vec<crate::render3d::ReflectionProbe3D> {
+        let authored: Vec<_> = self.scene.entities.iter().filter_map(|entity| {
             if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
                 return None;
             }
             let policy = viewport_render_policy_3d(
-                &self.scene,
-                entity,
-                self.viewport_camera_3d.render_mask,
+                &self.scene, entity, self.viewport_camera_3d.render_mask,
             );
             if !policy.visibility.effective_visible || !policy.layer_match {
                 return None;
             }
-            entity
-                .components
-                .iter()
-                .find_map(|component| match component {
-                    Component::Core { name, props }
-                        if matches!(name.as_str(), "Environment3D" | "Skybox3D")
-                            && prop_bool(props, &["enabled"]).unwrap_or(true) =>
-                    {
-                        Some(props.as_slice())
-                    }
+            let model = self.entity_world_model_3d(entity.id)?;
+            Some(entity.components.iter().enumerate().filter_map(|(index, component)| {
+                match component {
+                    Component::Core { name, props } if name == "ReflectionProbe3D"
+                        && prop_bool(props, &["enabled"]).unwrap_or(true) =>
+                        Some((entity.id, index, model, props.clone())),
                     _ => None,
-                })
-        });
-        let Some(props) = environment else {
-            return false;
-        };
-        let intensity = prop_number(props, &["intensity"]).unwrap_or(1.0).max(0.0);
-        let scaled = |color: Rgba| {
-            [
-                (color[0] as f32 * intensity).clamp(0.0, 255.0) as u8,
-                (color[1] as f32 * intensity).clamp(0.0, 255.0) as u8,
-                (color[2] as f32 * intensity).clamp(0.0, 255.0) as u8,
-                color[3],
-            ]
-        };
-        match prop_string_like(props, &["mode"])
-            .unwrap_or_else(|| "gradient".to_string())
-            .to_ascii_lowercase()
-            .as_str()
+                }
+            }).collect::<Vec<_>>())
+        }).flatten().collect();
+        let mut probes = Vec::new();
+        for (id, index, model, props) in authored {
+            let result = self.preview_lighting_component_table(&props).and_then(|table| {
+                let Some(cubemap) = crate::core::reflection_probe_cubemap_from_component(&table)? else {
+                    return Ok(None);
+                };
+                let (bounds_min, bounds_max) = crate::core::reflection_probe_bounds_3d(model, &table);
+                Ok(Some(crate::render3d::ReflectionProbe3D {
+                    source_id: (id as usize).wrapping_mul(31).wrapping_add(index),
+                    cubemap, bounds_min, bounds_max,
+                    priority: table.get::<i32>("priority").unwrap_or(0),
+                    intensity: table.get::<f32>("intensity").unwrap_or(1.0),
+                    rotation_degrees: table.get::<f32>("rotation").unwrap_or(0.0),
+                    blend_distance: table.get::<f32>("blend_distance").unwrap_or(1.0),
+                }))
+            });
+            match result {
+                Ok(Some(probe)) => probes.push(probe),
+                Ok(None) => {}
+                Err(error) => self.status = format!("Scene reflection probe: {error}"),
+            }
+        }
+        probes
+    }
+
+    fn viewport_environment_3d(&mut self) -> Option<crate::environment3d::Environment3D> {
+        let props = self.scene.entities.iter().find_map(|entity| {
+            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
+                return None;
+            }
+            let policy = viewport_render_policy_3d(
+                &self.scene, entity, self.viewport_camera_3d.render_mask,
+            );
+            if !policy.visibility.effective_visible || !policy.layer_match {
+                return None;
+            }
+            entity.components.iter().find_map(|component| match component {
+                Component::Core { name, props }
+                    if matches!(name.as_str(), "Environment3D" | "Skybox3D")
+                        && prop_bool(props, &["enabled"]).unwrap_or(true) => Some(props.clone()),
+                _ => None,
+            })
+        })?;
+        let result = self.preview_lighting_component_table(&props)
+            .and_then(|table| crate::core::environment_3d_from_component(&self.viewport_3d_lua, &table));
+        match result {
+            Ok(environment) => Some(environment),
+            Err(error) => { self.status = format!("Scene environment: {error}"); None }
+        }
+    }
+
+    // Convert authored properties without executing scene scripts. The runtime
+    // parser then supplies the same defaults, aliases and sanitization as games.
+    fn preview_lighting_component_table(&mut self, props: &[Prop]) -> mlua::Result<mlua::Table> {
+        if let Some((_, table)) = self.viewport_lighting_tables.iter().find(|(cached, _)| cached == props) {
+            return Ok(table.clone());
+        }
+        let lua = &self.viewport_3d_lua;
+        let table = lua.create_table()?;
+        let assets = self.viewport_3d_assets.get_or_insert_with(||
+            AssetManager::with_data_root(self.project_root.clone(), self.project_root.clone()));
+        for prop in props {
+            let key = prop.name.as_str();
+            match &prop.value {
+                PropValue::Number(value) => table.set(key, *value)?,
+                PropValue::Int(value) => table.set(key, *value)?,
+                PropValue::Bool(value) => table.set(key, *value)?,
+                PropValue::Text(value) | PropValue::Enum { value, .. } => table.set(key, value.as_str())?,
+                PropValue::Color(value) => {
+                    let color = lua.create_table()?;
+                    for (key, channel) in ["r", "g", "b", "a"].into_iter().zip(value.iter()) {
+                        color.set(key, *channel)?;
+                    }
+                    table.set(key, color)?;
+                }
+                PropValue::Image(path) if !path.trim().is_empty() => {
+                    table.set(key, assets.load_image(path).map_err(mlua::Error::external)?)?;
+                }
+                _ => {}
+            }
+        }
+        // Legacy scenes may store a panorama path rather than an image field.
+        if table.get::<mlua::Value>("texture")?.is_nil() {
+            let path = table.get::<String>("texture_path").unwrap_or_default();
+            if !path.trim().is_empty() {
+                table.set("texture", assets.load_image(&path).map_err(mlua::Error::external)?)?;
+            }
+        }
+        // Keep cubemap identity stable so background and IBL caches survive redraws.
+        if ["positive_x", "negative_x", "positive_y", "negative_y", "positive_z", "negative_z"]
+            .iter().all(|key| table.get::<mlua::AnyUserData>(*key).is_ok())
         {
-            "solid" | "color" | "colour" => {
-                ui.painter.fill_rect(
-                    area,
-                    scaled(prop_color(props, "color").unwrap_or([20, 24, 32, 255])),
-                );
+            if let Some(cubemap) = crate::core::reflection_probe_cubemap_from_component(&table)? {
+                table.set("cubemap", cubemap)?;
             }
-            "equirectangular" | "panorama" | "skybox" | "texture" => {
-                let path = prop_string_like(props, &["texture", "texture_path"])
-                    .filter(|path| !path.trim().is_empty());
-                let Some(image) = path.as_deref().and_then(|path| self.load_image(path)) else {
-                    return self.draw_environment_gradient_preview(ui, area, props, intensity);
-                };
-                let yaw = (self.viewport_camera_3d.euler.y
-                    + prop_number(props, &["rotation"]).unwrap_or(0.0))
-                .rem_euclid(360.0)
-                    / 360.0;
-                let split = (1.0 - yaw).clamp(0.0, 1.0);
-                let image_width = image.width() as f32;
-                let image_height = image.height() as f32;
-                let first_width = area.w * split;
-                if first_width > 0.0 {
-                    ui.painter.draw_image(
-                        &image,
-                        Rect::new(area.x, area.y, first_width, area.h),
-                        Some(Rect::new(
-                            yaw * image_width,
-                            0.0,
-                            split * image_width,
-                            image_height,
-                        )),
-                        scaled([255, 255, 255, 255]),
-                    );
-                }
-                if first_width < area.w {
-                    ui.painter.draw_image(
-                        &image,
-                        Rect::new(area.x + first_width, area.y, area.w - first_width, area.h),
-                        Some(Rect::new(0.0, 0.0, yaw * image_width, image_height)),
-                        scaled([255, 255, 255, 255]),
-                    );
-                }
-            }
-            "cubemap" | "cube" | "six_face" | "sixface" => {
-                let mut camera_euler = self.viewport_camera_3d.euler;
-                camera_euler.y += prop_number(props, &["rotation"]).unwrap_or(0.0);
-                let direction = Mat4::rotation_euler_degrees(camera_euler)
-                    .transform_direction(Vec3::new(0.0, 0.0, -1.0));
-                let face = if direction.x.abs() >= direction.y.abs()
-                    && direction.x.abs() >= direction.z.abs()
-                {
-                    if direction.x >= 0.0 {
-                        "positive_x"
-                    } else {
-                        "negative_x"
-                    }
-                } else if direction.y.abs() >= direction.z.abs() {
-                    if direction.y >= 0.0 {
-                        "positive_y"
-                    } else {
-                        "negative_y"
-                    }
-                } else if direction.z >= 0.0 {
-                    "positive_z"
-                } else {
-                    "negative_z"
-                };
-                let path = prop_string_like(props, &[face])
-                    .filter(|path| !path.trim().is_empty());
-                let Some(image) = path.as_deref().and_then(|path| self.load_image(path)) else {
-                    return self.draw_environment_gradient_preview(ui, area, props, intensity);
-                };
-                ui.painter.draw_image(
-                    &image,
-                    area,
-                    None,
-                    scaled([255, 255, 255, 255]),
-                );
-            }
-            _ => return self.draw_environment_gradient_preview(ui, area, props, intensity),
         }
-        true
-    }
-
-    fn draw_environment_gradient_preview(
-        &self,
-        ui: &mut Ui,
-        area: Rect,
-        props: &[Prop],
-        intensity: f32,
-    ) -> bool {
-        let top = prop_color(props, "top_color").unwrap_or([30, 47, 78, 255]);
-        let bottom = prop_color(props, "bottom_color").unwrap_or([8, 10, 16, 255]);
-        let rows = area.h.ceil().max(1.0) as usize;
-        for row in 0..rows {
-            let amount = row as f32 / rows.saturating_sub(1).max(1) as f32;
-            let channel = |index: usize| {
-                ((top[index] as f32 + (bottom[index] as f32 - top[index] as f32) * amount)
-                    * intensity)
-                    .clamp(0.0, 255.0) as u8
-            };
-            ui.painter.fill_rect(
-                Rect::new(area.x, area.y + row as f32, area.w, 1.0),
-                [channel(0), channel(1), channel(2), 255],
-            );
+        if self.viewport_lighting_tables.len() >= 128 {
+            self.viewport_lighting_tables.clear();
         }
-        true
-    }
-
-    fn viewport_fog_3d(&self) -> Option<crate::environment3d::Fog3D> {
-        let props = self.scene.entities.iter().find_map(|entity| {
-            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
-                return None;
-            }
-            let policy = viewport_render_policy_3d(
-                &self.scene,
-                entity,
-                self.viewport_camera_3d.render_mask,
-            );
-            if !policy.visibility.effective_visible || !policy.layer_match {
-                return None;
-            }
-            entity.components.iter().find_map(|component| match component {
-                Component::Core { name, props }
-                    if matches!(name.as_str(), "Environment3D" | "Skybox3D")
-                        && prop_bool(props, &["enabled"]).unwrap_or(true)
-                        && prop_bool(props, &["fog_enabled"]).unwrap_or(false) =>
-                {
-                    Some(props.as_slice())
-                }
-                _ => None,
-            })
-        })?;
-        let fog_color = prop_color(props, "fog_color").unwrap_or([110, 125, 145, 255]);
-        Some(
-            crate::environment3d::Fog3D {
-                enabled: true,
-                mode: match prop_string_like(props, &["fog_mode"])
-                    .unwrap_or_else(|| "linear".to_string())
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "exponential" | "exp" => crate::environment3d::FogMode3D::Exponential,
-                    "exponential_squared" | "exponential-squared" | "exp2" => {
-                        crate::environment3d::FogMode3D::ExponentialSquared
-                    }
-                    _ => crate::environment3d::FogMode3D::Linear,
-                },
-                color: Color::rgba(fog_color[0], fog_color[1], fog_color[2], fog_color[3]),
-                start_distance: prop_number(props, &["fog_start"]).unwrap_or(10.0),
-                end_distance: prop_number(props, &["fog_end"]).unwrap_or(100.0),
-                density: prop_number(props, &["fog_density"]).unwrap_or(0.02),
-            }
-            .sanitized(),
-        )
-    }
-
-    fn viewport_ambient_occlusion_3d(
-        &self,
-    ) -> Option<crate::environment3d::AmbientOcclusion3D> {
-        let props = self.scene.entities.iter().find_map(|entity| {
-            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
-                return None;
-            }
-            let policy = viewport_render_policy_3d(
-                &self.scene,
-                entity,
-                self.viewport_camera_3d.render_mask,
-            );
-            if !policy.visibility.effective_visible || !policy.layer_match {
-                return None;
-            }
-            entity.components.iter().find_map(|component| match component {
-                Component::Core { name, props }
-                    if matches!(name.as_str(), "Environment3D" | "Skybox3D")
-                        && prop_bool(props, &["enabled"]).unwrap_or(true)
-                        && prop_bool(props, &["ao_enabled"]).unwrap_or(false) =>
-                {
-                    Some(props.as_slice())
-                }
-                _ => None,
-            })
-        })?;
-        Some(
-            crate::environment3d::AmbientOcclusion3D {
-                enabled: true,
-                radius: prop_number(props, &["ao_radius"]).unwrap_or(2.5),
-                intensity: prop_number(props, &["ao_intensity"]).unwrap_or(0.65),
-                bias: prop_number(props, &["ao_bias"]).unwrap_or(0.025),
-            }
-            .sanitized(),
-        )
+        self.viewport_lighting_tables.push((props.to_vec(), table.clone()));
+        Ok(table)
     }
 
     fn draw_entity_proxies_3d(
@@ -8282,11 +8267,10 @@ impl EditorApp {
                         ui.input.mouse_x,
                         ui.input.mouse_y,
                     );
-                    self.open_viewport_menu(
+                    self.open_creation_menu(
                         ui.input.mouse_x,
                         ui.input.mouse_y,
-                        position.x,
-                        position.y,
+                        Action::AddEntityAt3D(position),
                     );
                 }
             }
@@ -15300,9 +15284,13 @@ impl EditorApp {
     }
 
     fn open_viewport_menu(&mut self, x: f32, y: f32, world_x: f32, world_y: f32) {
+        self.open_creation_menu(x, y, Action::AddEntityAt(world_x, world_y));
+    }
+
+    fn open_creation_menu(&mut self, x: f32, y: f32, action: Action) {
         let items = vec![
             MenuItem {
-                action: Action::AddEntityAt(world_x, world_y),
+                action,
                 glyph: icon::ADD,
                 label: "Add Entity".into(),
                 danger: false,
@@ -15576,6 +15564,9 @@ impl EditorApp {
                 height,
                 fullscreen,
                 resizable,
+                transparent,
+                decorations,
+                allow_movement,
             } => self.draw_project_window_settings(
                 ui,
                 start_scene,
@@ -15583,6 +15574,9 @@ impl EditorApp {
                 height,
                 fullscreen,
                 resizable,
+                transparent,
+                decorations,
+                allow_movement,
                 w,
                 h,
                 interactive,
@@ -18222,6 +18216,9 @@ impl EditorApp {
         mut height: String,
         mut fullscreen: bool,
         mut resizable: bool,
+        mut transparent: bool,
+        mut decorations: bool,
+        mut allow_movement: bool,
         w: f32,
         h: f32,
         interactive: bool,
@@ -18229,7 +18226,7 @@ impl EditorApp {
         ui.painter
             .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
         let panel_w = 452.0;
-        let panel_h = 252.0;
+        let panel_h = 352.0;
         let px = (w - panel_w) * 0.5;
         let py = (h - panel_h) * 0.5;
         let panel = Rect::new(px, py, panel_w, panel_h);
@@ -18294,6 +18291,18 @@ impl EditorApp {
             resizable = next;
         }
 
+        for (label, value) in [
+            ("Transparent", &mut transparent),
+            ("Decorations", &mut decorations),
+            ("Allow Movement", &mut allow_movement),
+        ] {
+            y += FIELD_H + 8.0;
+            self.inspector_label(ui, px + 18.0, y + 4.0, label, LABEL_W - 6.0);
+            if let Some(next) = ui.checkbox(Rect::new(px + LABEL_W, y, FIELD_H, FIELD_H), *value) {
+                *value = next;
+            }
+        }
+
         let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
         let cancel = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
         let save_clicked = interactive
@@ -18324,6 +18333,9 @@ impl EditorApp {
                     self.project_window.height = height.clamp(1.0, 16384.0);
                     self.project_window.fullscreen = fullscreen;
                     self.project_window.resizable = resizable;
+                    self.project_window.transparent = transparent;
+                    self.project_window.decorations = decorations;
+                    self.project_window.allow_movement = allow_movement;
                     match save_project_window_settings(&self.project_root, &self.project_window) {
                         Ok(()) => {
                             self.status = "Saved project settings".to_string();
@@ -18342,6 +18354,9 @@ impl EditorApp {
                         height,
                         fullscreen,
                         resizable,
+                        transparent,
+                        decorations,
+                        allow_movement,
                     });
                 }
                 _ => {
@@ -18352,6 +18367,9 @@ impl EditorApp {
                         height,
                         fullscreen,
                         resizable,
+                        transparent,
+                        decorations,
+                        allow_movement,
                     });
                 }
             }
@@ -18362,6 +18380,9 @@ impl EditorApp {
                 height,
                 fullscreen,
                 resizable,
+                transparent,
+                decorations,
+                allow_movement,
             });
         }
     }
@@ -18682,6 +18703,8 @@ impl EditorApp {
         if save_clicked {
             match self.save_material_document(&path, &material) {
                 Ok(()) => {
+                    self.viewport_3d_assets = None;
+                    self.viewport_lighting_tables.clear();
                     dirty = false;
                     preview_error = None;
                     self.status = format!("Saved 3D material {}", path.display());
@@ -19250,6 +19273,7 @@ impl EditorApp {
             }
             Action::AddEntity(parent) => self.add_entity(parent),
             Action::AddEntityAt(x, y) => self.add_entity_at(None, x, y),
+            Action::AddEntityAt3D(position) => self.add_entity_at_3d(None, position),
             Action::Rename(id) => {
                 let cur = self
                     .scene
@@ -19352,6 +19376,9 @@ impl EditorApp {
                     height: format_num(self.project_window.height),
                     fullscreen: self.project_window.fullscreen,
                     resizable: self.project_window.resizable,
+                    transparent: self.project_window.transparent,
+                    decorations: self.project_window.decorations,
+                    allow_movement: self.project_window.allow_movement,
                 });
             }
             Action::BuildProject => self.open_build_target(),
@@ -19659,7 +19686,34 @@ impl EditorApp {
     }
 
     fn add_entity(&mut self, parent: Option<u64>) {
-        self.add_entity_at(parent, 96.0, 96.0);
+        if self.scene.kind == SceneKind::ThreeD {
+            let area = self.last_viewport;
+            let (x, y) = self.viewport_3d_cursor
+                .filter(|&(x, y)| area.contains(x, y))
+                .unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
+            let position = viewport_surface_hit_3d(
+                &self.viewport_3d_triangle_hits, x, y, &HashSet::new(), false, 1.0,
+            ).map(|hit| hit.position).unwrap_or_else(||
+                viewport_drop_position_3d(self.viewport_camera_3d, area, x, y));
+            self.add_entity_at_3d(parent, position);
+        } else {
+            self.add_entity_at(parent, 96.0, 96.0);
+        }
+    }
+
+    fn add_entity_at_3d(&mut self, parent: Option<u64>, world: Vec3) {
+        let local = if let Some(model) = parent.and_then(|id| self.entity_world_model_3d(id)) {
+            let Some(local) = inverse_transform_direction_3d(model, sub_vec3(world, model.transform_point(Vec3::ZERO))) else {
+                self.status = "Cannot place a child under a parent with zero scale".to_string();
+                return;
+            };
+            local
+        } else { world };
+        self.add_entity_at(parent, local.x, local.y);
+        if let Some(entity) = self.selected.and_then(|id| self.scene.entity_mut(id)) {
+            entity.position_z = local.z;
+        }
+        self.status = "Added entity at scene cursor".to_string();
     }
 
     fn add_entity_at(&mut self, parent: Option<u64>, x: f32, y: f32) {
@@ -24817,6 +24871,15 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
                     settings.fullscreen = value;
                 }
             }
+            ("window", "transparent") => {
+                if let Some(value) = parse_toml_bool(value) { settings.transparent = value; }
+            }
+            ("window", "decorations") => {
+                if let Some(value) = parse_toml_bool(value) { settings.decorations = value; }
+            }
+            ("window", "allow_movement") => {
+                if let Some(value) = parse_toml_bool(value) { settings.allow_movement = value; }
+            }
             ("window", "resizable") => {
                 if let Some(value) = parse_toml_bool(value) {
                     settings.resizable = value;
@@ -24854,6 +24917,9 @@ fn save_project_window_settings(
         ("height", format!("{}", settings.height.round() as i32)),
         ("fullscreen", settings.fullscreen.to_string()),
         ("resizable", settings.resizable.to_string()),
+        ("transparent", settings.transparent.to_string()),
+        ("decorations", settings.decorations.to_string()),
+        ("allow_movement", settings.allow_movement.to_string()),
     ] {
         upsert_toml_section_key(&mut lines, "window", key, &value);
     }
@@ -25751,12 +25817,19 @@ mod tests {
             height: 768.0,
             fullscreen: true,
             resizable: true,
+            transparent: true,
+            decorations: false,
+            allow_movement: true,
         };
         save_project_window_settings(&dir, &updated).expect("save project settings");
         let saved = std::fs::read_to_string(dir.join("neolove.toml")).expect("read saved settings");
         assert!(saved.contains("start_scene = \"scene.neoscene\""));
         assert!(saved.contains("resizable = true"));
-        assert!(load_project_window_settings(&dir).resizable);
+        let loaded = load_project_window_settings(&dir);
+        assert!(loaded.resizable);
+        assert!(loaded.transparent);
+        assert!(!loaded.decorations);
+        assert!(loaded.allow_movement);
 
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -29982,6 +30055,165 @@ mod tests {
         camera.orthographic_size = 50.0;
         let zoomed_out = grid_3d_layout(camera, area);
         assert!(zoomed_out.fine_step > distant.fine_step);
+    }
+
+    #[test]
+    fn three_d_scene_view_renders_authored_material_color() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Material cube", 0.0, 0.0).id;
+        let mut component = Component::core("MeshRenderer3D");
+        if let Component::Core { props, .. } = &mut component {
+            props.iter_mut().find(|prop| prop.name == "material").unwrap().value =
+                PropValue::Material("test.neomaterial".into());
+        }
+        scene.entity_mut(id).unwrap().components.push(component);
+        let mut harness = Harness::new(scene);
+        let path = harness.app.project_root.join("test.neomaterial");
+        let material = Material3DFile {
+            base_color: [1.0, 0.0, 0.0, 1.0],
+            emissive: [0.5, 0.0, 0.0],
+            ..Default::default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&material).unwrap()).unwrap();
+        harness.frame(FrameInput::default());
+        let pixels = harness.app.viewport_3d_renderer.as_ref().expect("shared scene renderer").pixels();
+        assert!(pixels.chunks_exact(4).filter(|p| p[0] > 80 && p[1] < 30 && p[2] < 30 && p[3] == 255).count() > 20,
+            "Scene View must show the authored red material, not a flat white preview");
+    }
+
+    #[test]
+    fn three_d_scene_view_uses_cubemap_environment_and_local_reflections() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        scene.entities.clear();
+        let cube = scene.add_entity("Reflective cube", 0.0, 0.0).id;
+        let mut mesh = Component::core("MeshRenderer3D");
+        if let Component::Core { props, .. } = &mut mesh {
+            props.iter_mut().find(|prop| prop.name == "material").unwrap().value =
+                PropValue::Material("mirror.neomaterial".into());
+        }
+        scene.entity_mut(cube).unwrap().components.push(mesh);
+        let probe_id = scene.add_entity("Local reflections", 0.0, 0.0).id;
+        scene.entity_mut(probe_id).unwrap().components.push(Component::core("ReflectionProbe3D"));
+        let mut harness = Harness::new(scene);
+        for (name, color) in [("red.png", [255, 0, 0, 255]), ("blue.png", [0, 0, 255, 255])] {
+            image::RgbaImage::from_pixel(8, 8, image::Rgba(color))
+                .save(harness.app.project_root.join(name)).unwrap();
+        }
+        std::fs::write(harness.app.project_root.join("mirror.neomaterial"),
+            serde_json::to_vec(&Material3DFile {
+                metallic: 1.0, roughness: 0.4, ..Default::default()
+            }).unwrap()).unwrap();
+        let mut sums = Vec::new();
+        for path in ["red.png", "blue.png"] {
+            if let Component::Core { props, .. } = &mut harness.app.scene.entity_mut(probe_id).unwrap().components[0] {
+                for prop in props {
+                    if crate::assets::CUBEMAP_FACE_NAMES.contains(&prop.name.as_str()) {
+                        prop.value = PropValue::Image(path.into());
+                    } else if ["size_x", "size_y", "size_z"].contains(&prop.name.as_str()) {
+                        prop.value = PropValue::Number(1000.0);
+                    }
+                }
+            }
+            harness.frame(FrameInput::default());
+            let scene_renderer = harness.app.viewport_3d_renderer.as_ref().unwrap();
+            let pixels = scene_renderer.pixels();
+            if let Some(directory) = std::env::var_os("NEOLOVE_TEST_RENDER_DIR") {
+                let directory = PathBuf::from(directory);
+                std::fs::create_dir_all(&directory).unwrap();
+                image::save_buffer(directory.join(format!("probe-{path}")), pixels,
+                    harness.app.last_viewport.w.round().max(1.0) as u32,
+                    harness.app.last_viewport.h.round().max(1.0) as u32,
+                    image::ColorType::Rgba8).unwrap();
+            }
+            sums.push(pixels.chunks_exact(4).fold([0u64; 3], |mut sum, pixel| {
+                for channel in 0..3 { sum[channel] += pixel[channel] as u64; }
+                sum
+            }));
+        }
+        assert!(sums[0][0] > sums[0][2] + 1000, "red probe must light the mesh: {sums:?}");
+        assert!(sums[1][2] > sums[1][0] + 1000, "changing probe assets must change reflections: {sums:?}");
+
+        let mut environment = Component::core("Environment3D");
+        if let Component::Core { props, .. } = &mut environment {
+            for prop in props {
+                if prop.name == "mode" {
+                    if let PropValue::Enum { value, .. } = &mut prop.value { *value = "cubemap".into(); }
+                } else if crate::assets::CUBEMAP_FACE_NAMES.contains(&prop.name.as_str()) {
+                    prop.value = PropValue::Image("red.png".into());
+                }
+            }
+        }
+        harness.app.scene.entity_mut(probe_id).unwrap().components.push(environment);
+        let environment = harness.app.viewport_environment_3d().expect("authored environment");
+        assert!(environment.cubemap.is_some());
+        let mut renderer = renderer::SoftwareRenderer::new(32, 24);
+        renderer.draw_environment_background(&environment, harness.app.viewport_camera_3d, Color::rgba(0, 0, 0, 255));
+        assert!(renderer.pixels().chunks_exact(4).all(|p| p[0] > 100 && p[1] == 0 && p[2] == 0));
+        harness.app.hidden_ids.insert(probe_id);
+        assert!(harness.app.viewport_environment_3d().is_none());
+        assert!(harness.app.gather_viewport_reflection_probes_3d().is_empty());
+    }
+
+    #[test]
+    fn three_d_scene_view_resolves_inline_pbr_controls() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Inline material", 0.0, 0.0).id;
+        let mut mesh = Component::core("MeshRenderer3D");
+        if let Component::Core { props, .. } = &mut mesh {
+            for prop in props {
+                match prop.name.as_str() {
+                    "metallic" => prop.value = PropValue::Number(0.8),
+                    "roughness" => prop.value = PropValue::Number(0.25),
+                    "normal_texture" => prop.value = PropValue::Image("normal.png".into()),
+                    _ => {}
+                }
+            }
+        }
+        scene.entity_mut(id).unwrap().components.push(mesh);
+        let mut harness = Harness::new(scene);
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 255]))
+            .save(harness.app.project_root.join("normal.png")).unwrap();
+        harness.frame(FrameInput::default());
+        assert!(harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().chunks_exact(4).any(|p| p[3] > 0));
+        assert!(!harness.app.status.starts_with("Scene material:"));
+        assert!(!harness.app.status.starts_with("Scene normal map:"));
+        let first = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().to_vec();
+        if let Component::Core { props, .. } = &mut harness.app.scene.entity_mut(id).unwrap().components[0] {
+            for prop in props {
+                if prop.name == "metallic" { prop.value = PropValue::Number(0.0); }
+                if prop.name == "roughness" { prop.value = PropValue::Number(1.0); }
+            }
+        }
+        harness.frame(FrameInput::default());
+        assert_ne!(first, harness.app.viewport_3d_renderer.as_ref().unwrap().pixels(),
+            "changing fallback PBR settings must change Scene View pixels");
+    }
+
+    #[test]
+    fn three_d_creation_preserves_cursor_depth_and_parent_space() {
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let cursor = (area.x + area.w * 0.7, area.y + area.h * 0.65);
+        harness.app.viewport_3d_cursor = Some(cursor);
+        harness.app.viewport_3d_triangle_hits.clear();
+        let expected = viewport_drop_position_3d(harness.app.viewport_camera_3d, area, cursor.0, cursor.1);
+        harness.app.add_entity(None);
+        let id = harness.app.selected.expect("new entity");
+        let actual = harness.app.entity_world_model_3d(id).unwrap().transform_point(Vec3::ZERO);
+        assert!(length_vec3(sub_vec3(actual, expected)) < 0.001);
+        let parent = harness.app.scene.add_entity("Parent", 5.0, 3.0).id;
+        let entity = harness.app.scene.entity_mut(parent).unwrap();
+        entity.position_z = -8.0;
+        entity.rotation_y = 35.0;
+        entity.scale_x = 2.0;
+        harness.app.add_entity_at_3d(Some(parent), expected);
+        let id = harness.app.selected.unwrap();
+        let actual = harness.app.entity_world_model_3d(id).unwrap().transform_point(Vec3::ZERO);
+        assert!(length_vec3(sub_vec3(actual, expected)) < 0.001);
+        harness.app.perform(Action::AddEntityAt3D(Vec3::new(1.0, 2.0, 7.0)));
+        let entity = harness.app.scene.entity(harness.app.selected.unwrap()).unwrap();
+        assert_eq!((entity.x, entity.y, entity.position_z), (1.0, 2.0, 7.0));
     }
 
     #[test]

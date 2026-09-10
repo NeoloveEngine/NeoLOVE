@@ -282,7 +282,7 @@ Install-VisualCppBuildTools
 Install-Rust
 Refresh-ProcessPath
 
-$cargoArguments = @("run", "--release", "--locked")
+$cargoArguments = @("build", "--release", "--locked", "--bin", "neolove")
 $enableVulkan = switch ($Vulkan) {
     "On" { $true }
     "Off" { $false }
@@ -296,7 +296,6 @@ if ($enableVulkan) {
     Write-Step "No working Vulkan runtime detected; using the software renderer"
 }
 
-$cargoArguments += @("--", "editor")
 Write-Step "Compiling and launching NeoLOVE in release mode"
 Push-Location $InstallDirectory
 try {
@@ -304,6 +303,27 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "NeoLOVE failed to compile or run (exit code $LASTEXITCODE)."
     }
+    $binDirectory = Join-Path $InstallDirectory "bin"
+    New-Item -ItemType Directory -Force -Path $binDirectory | Out-Null
+    $executable = Join-Path $binDirectory "neolove.exe"
+    $staged = Join-Path $binDirectory "neolove.install-$PID.exe"
+    Copy-Item -LiteralPath (Join-Path $InstallDirectory "target\release\neolove.exe") -Destination $staged
+    try {
+        if (Test-Path -LiteralPath $executable) {
+            [System.IO.File]::Replace($staged, $executable, (Join-Path $binDirectory "neolove.previous.exe"))
+        } else {
+            Move-Item -LiteralPath $staged -Destination $executable
+        }
+    } catch {
+        Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue
+        throw "Could not replace NeoLOVE. Close all NeoLOVE windows and rerun the installer. The previous installation is preserved. $_"
+    }
+    & $executable setup-path
+    if ($LASTEXITCODE -ne 0) { throw "Could not register NeoLOVE on PATH." }
+    & $executable setup-start-menu
+    if ($LASTEXITCODE -ne 0) { throw "Could not register the NeoLOVE application shortcut." }
+    & $executable editor
+    if ($LASTEXITCODE -ne 0) { throw "NeoLOVE exited with code $LASTEXITCODE." }
 } finally {
     Pop-Location
 }

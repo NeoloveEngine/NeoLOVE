@@ -4,6 +4,7 @@ mod animation;
 mod audio_system;
 mod commands;
 mod core;
+mod pathfinding;
 mod environment3d;
 mod fs_module;
 pub mod hierarchy;

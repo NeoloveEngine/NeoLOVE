@@ -241,6 +241,7 @@ pub(crate) struct Aabb3D {
 }
 
 impl Aabb3D {
+    #[cfg(test)]
     pub(crate) fn new(min: Vec3, max: Vec3) -> Physics3dResult<Self> {
         if !vec3_is_finite(min) || !vec3_is_finite(max) {
             return Err(Physics3dError::InvalidShape(
@@ -460,14 +461,17 @@ impl MeshCollider3D {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
 
+    #[cfg(test)]
     pub(crate) fn triangle_count(&self) -> usize {
         self.geometry.triangles.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn bvh_node_count(&self) -> usize {
         self.geometry.nodes.len()
     }
@@ -968,6 +972,7 @@ impl Collider3D {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn raycast(
         &self,
         ray: Ray3D,

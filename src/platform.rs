@@ -86,6 +86,11 @@ impl Default for FrameState {
 
 #[derive(Debug, Default)]
 pub(crate) struct PlatformState {
+    pub(crate) allow_window_movement: bool,
+    pub(crate) requested_window_position: Option<(f64, f64)>,
+    pub(crate) window_position: Option<(f64, f64)>,
+    pub(crate) requested_decorations: Option<bool>,
+    pub(crate) transparent_window: bool,
     mouse: MouseState,
     window: WindowState,
     input: InputState,

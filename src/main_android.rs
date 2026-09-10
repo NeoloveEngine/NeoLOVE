@@ -11,6 +11,8 @@ mod commands;
 #[cfg(target_os = "android")]
 mod core;
 #[cfg(target_os = "android")]
+mod pathfinding;
+#[cfg(target_os = "android")]
 mod environment3d;
 #[cfg(target_os = "android")]
 mod fs_module;

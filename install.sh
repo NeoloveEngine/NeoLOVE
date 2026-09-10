@@ -237,7 +237,7 @@ main() {
     clone_or_update_repository "$install_directory"
     install_rust
 
-    local -a cargo_args=(run --release --locked)
+    local -a cargo_args=(build --release --locked --bin neolove)
     case "${NEOLOVE_VULKAN:-auto}" in
         1|on|true)
             cargo_args+=(--features vulkan)
@@ -259,10 +259,19 @@ main() {
             ;;
     esac
 
-    cargo_args+=(-- editor)
     log "Compiling and launching NeoLOVE in release mode"
     cd "$install_directory"
     cargo "${cargo_args[@]}"
+    # Keep the installed program separate from Cargo's build output so updating
+    # or rebuilding never overwrites the currently running executable.
+    mkdir -p bin
+    local staged_executable="bin/neolove.install-$$"
+    cp target/release/neolove "$staged_executable"
+    chmod +x "$staged_executable"
+    mv -f "$staged_executable" bin/neolove
+    bin/neolove setup-path
+    bin/neolove setup-start-menu
+    exec bin/neolove editor
 }
 
 main "$@"

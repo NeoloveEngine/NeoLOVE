@@ -550,6 +550,8 @@ export type MediaVideoFormat = {
 export type MediaAudioSamples = MediaAudioFormat & {
 	frameCount: number,
 	droppedSamples: number,
+	peak: number,
+	rms: number,
 	format: "f32le",
 	samples: { number },
 }
@@ -557,6 +559,8 @@ export type MediaAudioSamples = MediaAudioFormat & {
 export type MediaAudioBytes = MediaAudioFormat & {
 	frameCount: number,
 	droppedSamples: number,
+	peak: number,
+	rms: number,
 	format: "f32le",
 	data: string,
 }
@@ -627,7 +631,11 @@ export type MediaModule = {
 export type FsWalkEntry = {
 	path: string,
 	name: string,
-	kind: "file" | "directory",
+	kind: "file" | "directory" | "symlink",
+	isSymlink: boolean,
+	size: number,
+	readonly: boolean,
+	modified: number?,
 	isFile: boolean,
 	isDir: boolean,
 	is_file: boolean,
@@ -635,6 +643,7 @@ export type FsWalkEntry = {
 }
 
 export type FsModule = {
+	stat: (path: string) -> FsWalkEntry?,
 	isWebasm: () -> boolean,
 	isWebAssembly: () -> boolean,
 	isMobile: () -> boolean,
@@ -1265,6 +1274,7 @@ export type MeshRenderer3D = ComponentInstance & {
 	material: Material3DHandle?,
 	materials: { Material3DHandle? },
 	-- Legacy authoring metadata. Use material:setTexture("normal", image).
+	-- Fallback PBR settings: used only when no assigned/imported material exists.
 	normal_texture: ImageHandle?,
 	color: Color4Value,
 	-- Legacy authoring metadata. Use Material3D PBR factors for native shading.
@@ -2082,6 +2092,20 @@ export type SpriteSheet2D = BaseDrawableComponent & {
 	set_frame: (self: SpriteSheet2D, frame: number) -> (),
 }
 
+export type Viewport2D = ComponentInstance & {
+    __neolove_component: "Viewport2D",
+    scene: string,
+    visible: boolean,
+    paused: boolean,
+    resolution_x: number,
+    resolution_y: number,
+    input_enabled: boolean,
+    mouse_input: boolean,
+    keyboard_input: boolean,
+    focus_on_click: boolean,
+    focused: boolean,
+}
+
 export type NineSliceSprite2D = BaseDrawableComponent & {
 	__neolove_component: "NineSliceSprite2D",
 	image: ImageHandle?,
@@ -2607,6 +2631,7 @@ export type CoreModule = {
 	Sprite2D: Sprite2D,
 	SpriteSheet2D: SpriteSheet2D,
 	Image2D: Image2D,
+	Viewport2D: Viewport2D,
 	NineSliceSprite2D: NineSliceSprite2D,
 	["9SliceSprite2D"]: NineSliceSprite2D,
 	TileTexture2D: TileTexture2D,
@@ -2704,6 +2729,29 @@ declare Rng: RngModule
 declare async: AsyncModule
 
 declare mouse: Vec2
-declare window: Vec2
+declare window: Vec2 & {
+    -- Desktop logical screen coordinates. Returns false when movement is disabled/unsupported.
+    setPosition: (x: number, y: number) -> boolean,
+    getPosition: () -> (number?, number?),
+    setDecorations: (enabled: boolean) -> (),
+}
 
 return nil
+
+-- A* over axis-adjacent cells. Cell coordinates are zero-based; paths use world coordinates.
+export type NavigationPoint = { x: number, y: number, z: number? }
+export type NavigationGrid = {
+    setBlocked: (self: NavigationGrid, cell: NavigationPoint, blocked: boolean) -> (),
+    blockBox: (self: NavigationGrid, minimum: NavigationPoint, maximum: NavigationPoint, blocked: boolean) -> (),
+    isWalkable: (self: NavigationGrid, position: NavigationPoint) -> boolean,
+    revision: (self: NavigationGrid) -> number,
+    findPath: (self: NavigationGrid, start: NavigationPoint, goal: NavigationPoint, maxVisited: number?) -> ({NavigationPoint}?, string),
+}
+export type NavigationGridOptions = {
+    width: number, height: number, depth: number?, cellSize: number?,
+    originX: number?, originY: number?, originZ: number?,
+}
+declare pathfinding: {
+    newGrid2D: (options: NavigationGridOptions) -> NavigationGrid,
+    newGrid3D: (options: NavigationGridOptions) -> NavigationGrid,
+}

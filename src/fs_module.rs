@@ -32,7 +32,10 @@ fn resolve_path(root: &Path, input: &str) -> mlua::Result<PathBuf> {
 
 fn resolve_read_path(resource_root: &Path, data_root: &Path, input: &str) -> mlua::Result<PathBuf> {
     let data_path = resolve_path(data_root, input)?;
-    if data_path.exists() || Path::new(input).is_absolute() || data_root == resource_root {
+    if !matches!(fs::symlink_metadata(&data_path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+        || Path::new(input).is_absolute()
+        || data_root == resource_root
+    {
         return Ok(data_path);
     }
     resolve_path(resource_root, input)
@@ -96,10 +99,7 @@ fn picked_path_to_string(path: PathBuf) -> String {
 }
 
 fn is_webasm_target() -> bool {
-    // Windows builds run inside the same web-style sandbox semantics as the
-    // wasm runtime (no terminal, bundled assets), so games detect them the same
-    // way through `fs.isWebasm()`.
-    cfg!(target_arch = "wasm32") || cfg!(target_os = "windows")
+    cfg!(target_arch = "wasm32")
 }
 
 fn is_mobile_target() -> bool {
@@ -135,11 +135,28 @@ fn pick_folder() -> Option<String> {
 }
 
 fn create_walk_entry(lua: &Lua, root: &Path, path: &Path) -> mlua::Result<Table> {
-    let metadata = fs::metadata(path).map_err(|error| io_error("stat", path, &error))?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| io_error("stat", path, &error))?;
     let entry = lua.create_table()?;
     let is_file = metadata.is_file();
     let is_dir = metadata.is_dir();
-    let kind = if is_dir { "directory" } else { "file" };
+    let kind = if metadata.is_symlink() {
+        "symlink"
+    } else if is_dir {
+        "directory"
+    } else {
+        "file"
+    };
+    entry.set("isSymlink", metadata.is_symlink())?;
+    entry.set("size", metadata.len())?;
+    entry.set("readonly", metadata.permissions().readonly())?;
+    entry.set(
+        "modified",
+        metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_secs_f64()),
+    )?;
     entry.set("path", path_to_project_string(root, path))?;
     entry.set(
         "name",
@@ -160,10 +177,12 @@ fn collect_walk_entries(
     recursive: bool,
     entries: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    if path.is_file() {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(contextual_io_error("inspect walk path", path, error)),
+    };
+    if metadata.is_symlink() || metadata.is_file() {
         entries.push(path.to_path_buf());
         return Ok(());
     }
@@ -180,7 +199,7 @@ fn collect_walk_entries(
 
     for child in children {
         entries.push(child.clone());
-        if recursive && child.is_dir() {
+        if recursive && fs::symlink_metadata(&child)?.is_dir() {
             collect_walk_entries(&child, true, entries)?;
         }
     }
@@ -188,12 +207,47 @@ fn collect_walk_entries(
     Ok(())
 }
 
+fn canonical_destination(path: &Path) -> std::io::Result<PathBuf> {
+    if path.exists() {
+        return fs::canonicalize(path);
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("destination has no existing ancestor"))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::other("destination has no file name"))?;
+    Ok(canonical_destination(parent)?.join(name))
+}
+
 fn copy_path(source: &Path, destination: &Path) -> std::io::Result<()> {
     if source == destination {
         return Err(std::io::Error::other("source and destination are the same"));
     }
+    if destination.exists() && fs::canonicalize(source)? == fs::canonicalize(destination)? {
+        return Err(std::io::Error::other(
+            "source and destination resolve to the same path",
+        ));
+    }
+    #[cfg(unix)]
+    if let Ok(target_metadata) = fs::metadata(destination) {
+        use std::os::unix::fs::MetadataExt;
+        let source_metadata = fs::metadata(source)?;
+        if source_metadata.dev() == target_metadata.dev()
+            && source_metadata.ino() == target_metadata.ino()
+        {
+            return Err(std::io::Error::other(
+                "source and destination refer to the same file",
+            ));
+        }
+    }
+    if fs::symlink_metadata(source)?.is_symlink() {
+        return Err(std::io::Error::other(
+            "copying symlinks is unsupported; copy their explicit target instead",
+        ));
+    }
     if source.is_dir() {
-        if destination.starts_with(source) {
+        if canonical_destination(destination)?.starts_with(fs::canonicalize(source)?) {
             return Err(std::io::Error::other("cannot copy a directory into itself"));
         }
         fs::create_dir_all(destination).map_err(|error| {
@@ -281,6 +335,20 @@ pub(crate) fn add_fs_module_with_data_root(
         })?,
     )?;
 
+    let stat_resources = resource_root.clone();
+    let stat_data = data_root.clone();
+    module.set(
+        "stat",
+        lua.create_function(move |lua, input: String| {
+            let path = resolve_read_path(&stat_resources, &stat_data, &input)?;
+            match fs::symlink_metadata(&path) {
+                Ok(_) => create_walk_entry(lua, &stat_data, &path).map(Some),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(io_error("stat", &path, &error)),
+            }
+        })?,
+    )?;
+
     let read_resource_root = resource_root.clone();
     let read_data_root = data_root.clone();
     module.set(
@@ -305,20 +373,21 @@ pub(crate) fn add_fs_module_with_data_root(
     let write_root = data_root.clone();
     module.set(
         "writeFile",
-        lua.create_function(move |_lua, (path, content): (String, String)| {
+        lua.create_function(move |_lua, (path, content): (String, mlua::String)| {
             let path = resolve_path(&write_root, &path)?;
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|error| io_error("create directory", parent, &error))?;
             }
-            fs::write(&path, content).map_err(|error| io_error("write file", &path, &error))
+            fs::write(&path, content.as_bytes())
+                .map_err(|error| io_error("write file", &path, &error))
         })?,
     )?;
 
     let append_root = data_root.clone();
     module.set(
         "appendFile",
-        lua.create_function(move |_lua, (path, content): (String, String)| {
+        lua.create_function(move |_lua, (path, content): (String, mlua::String)| {
             let path = resolve_path(&append_root, &path)?;
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent)
@@ -329,7 +398,7 @@ pub(crate) fn add_fs_module_with_data_root(
                 .create(true)
                 .open(&path)
                 .map_err(|error| io_error("open file for append", &path, &error))?;
-            file.write_all(content.as_bytes())
+            file.write_all(&content.as_bytes())
                 .map_err(|error| io_error("append file", &path, &error))
         })?,
     )?;
@@ -453,6 +522,62 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         std::env::temp_dir().join(format!("neolove_{name}_{unique}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_rejects_file_aliases_and_stat_preserves_broken_links() -> mlua::Result<()> {
+        let root = temp_root("file_alias");
+        fs::create_dir_all(root.join("resources")).map_err(mlua::Error::external)?;
+        fs::write(root.join("original"), "keep me").map_err(mlua::Error::external)?;
+        fs::hard_link(root.join("original"), root.join("alias")).map_err(mlua::Error::external)?;
+        assert!(copy_path(&root.join("original"), &root.join("alias")).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("original")).map_err(mlua::Error::external)?,
+            "keep me"
+        );
+        std::os::unix::fs::symlink(root.join("missing"), root.join("broken"))
+            .map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        add_fs_module_with_data_root(&lua, root.join("resources"), root.clone())?;
+        lua.load("assert(fs.stat('broken').isSymlink)").exec()?;
+        fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycles_are_listed_without_recursing_and_copy_aliases_rejected() -> std::io::Result<()>
+    {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("symlink_cycle");
+        fs::create_dir_all(root.join("source"))?;
+        symlink(root.join("source"), root.join("source/loop"))?;
+        symlink(root.join("source"), root.join("alias"))?;
+        let mut entries = Vec::new();
+        collect_walk_entries(&root.join("source"), true, &mut entries)?;
+        assert_eq!(entries.len(), 1);
+        assert!(copy_path(&root.join("source"), &root.join("alias/copy")).is_err());
+        assert!(!root.join("source/copy").exists());
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn stat_reports_binary_file_size_and_missing_paths() -> mlua::Result<()> {
+        let root = temp_root("stat");
+        fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        add_fs_module(&lua, root.clone())?;
+        lua.load(
+            r#"
+            fs.writeFile("binary.bin", "a\0b\255")
+            local info = fs.stat("binary.bin")
+            assert(info.size == 4 and info.isFile and not info.isSymlink)
+            assert(fs.stat("missing") == nil)
+            assert(fs.readBytes("binary.bin") == "a\0b\255")
+        "#,
+        )
+        .exec()?;
+        fs::remove_dir_all(root).map_err(mlua::Error::external)
     }
 
     #[test]

@@ -29,6 +29,8 @@ use crate::platform::{
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
 pub struct Runtime {
+    viewport_scene: Option<String>,
+    viewport_depth: usize,
     entities: Rc<RefCell<HashMap<hierarchy::EntityId, hierarchy::Entity>>>,
     entity_listeners: Rc<RefCell<HashMap<u64, EntityListener>>>,
     next_entity_listener_id: Rc<RefCell<u64>>,
@@ -62,6 +64,17 @@ pub struct Runtime {
     /// (the editor's live logger window). `None` for a normal standalone run.
     log_sink: Rc<RefCell<Option<std::sync::mpsc::Sender<RuntimeLogLine>>>>,
 }
+
+struct ViewportScene {
+    owner: usize,
+    path: String,
+    runtime: Runtime,
+    renderer: crate::renderer::SoftwareRenderer,
+    image: crate::assets::ImageHandle,
+    rendered: bool,
+}
+
+impl mlua::UserData for ViewportScene {}
 
 struct PendingComponentAwake {
     entity: Table,
@@ -2197,6 +2210,8 @@ impl Runtime {
 
     pub fn with_data_root(env: PathBuf, data_root: PathBuf) -> Runtime {
         Runtime {
+            viewport_scene: None,
+            viewport_depth: 0,
             entities: Rc::new(RefCell::new(HashMap::new())),
             entity_listeners: Rc::new(RefCell::new(HashMap::new())),
             next_entity_listener_id: Rc::new(RefCell::new(1)),
@@ -2475,6 +2490,215 @@ impl Runtime {
         Ok(())
     }
 
+    fn install_window_controls(&self) -> mlua::Result<()> {
+        let window: Table = self.lua.globals().get("window")?;
+        window.set_readonly(false);
+        let platform = self.platform.clone();
+        window.set(
+            "setPosition",
+            self.lua.create_function(move |_, (x, y): (f64, f64)| {
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || x.abs() > i32::MAX as f64
+                    || y.abs() > i32::MAX as f64
+                {
+                    return Err(mlua::Error::external(
+                        "window position must contain finite screen coordinates",
+                    ));
+                }
+                let mut state = lock_platform_state(&platform);
+                if !state.allow_window_movement {
+                    return Ok(false);
+                }
+                state.requested_window_position = Some((x, y));
+                Ok(true)
+            })?,
+        )?;
+        let platform = self.platform.clone();
+        window.set(
+            "getPosition",
+            self.lua.create_function(move |_, ()| {
+                let position = lock_platform_state(&platform).window_position;
+                Ok((position.map(|p| p.0), position.map(|p| p.1)))
+            })?,
+        )?;
+        let platform = self.platform.clone();
+        window.set(
+            "setDecorations",
+            self.lua.create_function(move |_, enabled: bool| {
+                lock_platform_state(&platform).requested_decorations = Some(enabled);
+                Ok(())
+            })?,
+        )?;
+        #[cfg(target_os = "emscripten")]
+        window.set_readonly(true);
+        Ok(())
+    }
+
+    fn install_viewport_component(&self) -> mlua::Result<()> {
+        let component = self.lua.create_table()?;
+        component.set("__neolove_core_component", true)?;
+        component.set("NEOLOVE_RENDERING", true)?;
+        component.set(
+            "awake",
+            self.lua
+                .create_function(|_, (_, component): (Table, Table)| {
+                    component.set("__neolove_component", "Viewport2D")?;
+                    component.set("scene", "")?;
+                    component.set("visible", true)?;
+                    component.set("paused", false)?;
+                    component.set("input_enabled", false)?;
+                    component.set("mouse_input", true)?;
+                    component.set("keyboard_input", true)?;
+                    component.set("focus_on_click", true)?;
+                    component.set("focused", false)?;
+                    component.set("resolution_x", 320.0)?;
+                    component.set("resolution_y", 180.0)?;
+                    component.raw_set("__viewport_state", Value::Nil)?;
+                    Ok(())
+                })?,
+        )?;
+        let root = self.environment.clone();
+        let data_root = self.data_root.clone();
+        let depth = self.viewport_depth;
+        let platform = self.platform.clone();
+        let render_state = self.render_state.clone();
+        component.set("update", self.lua.create_function(move |lua, (entity, component, dt): (Table, Table, f32)| {
+            use crate::renderer::{DrawCommand, Rect, Vec2, TextureFilter};
+            let scene = component.get::<String>("scene")?;
+            if scene.trim().is_empty() {
+                component.raw_set("__viewport_state", Value::Nil)?;
+                return Ok(());
+            }
+            if !component.get::<bool>("visible").unwrap_or(true) { return Ok(()); }
+            let (w, h) = get_global_size(&entity)?;
+            if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 { return Ok(()); }
+            let resolution = |key| -> mlua::Result<u32> {
+                let value = component.get::<f32>(key)?;
+                if !value.is_finite() { return Err(mlua::Error::external("Viewport2D resolution must be finite")); }
+                Ok(value.clamp(1.0, 2048.0).round() as u32)
+            };
+            let rw = resolution("resolution_x")?;
+            let rh = resolution("resolution_y")?;
+            let mut stored = component.raw_get::<Option<mlua::AnyUserData>>("__viewport_state")?;
+            let reload = match &stored {
+                Some(value) => {
+                    let state = value.borrow::<ViewportScene>()?;
+                    state.path != scene || state.owner != component.to_pointer() as usize
+                },
+                None => true,
+            };
+            if reload {
+                if depth >= 8 { return Err(mlua::Error::external("Viewport2D scene nesting exceeds 8 levels (check for recursive scenes)")); }
+                let mut runtime = Runtime::with_data_root(root.clone(), data_root.clone());
+                runtime.viewport_scene = Some(scene.clone());
+                runtime.viewport_depth = depth + 1;
+                runtime.set_platform_window_state(rw as f32, rh as f32);
+                runtime.start()?;
+                let value = lua.create_userdata(ViewportScene {
+                    owner: component.to_pointer() as usize,
+                    path: scene,
+                    runtime,
+                    renderer: crate::renderer::SoftwareRenderer::new(rw, rh),
+                    image: crate::assets::ImageHandle::from_rgba_image(image::RgbaImage::new(rw, rh)),
+                    rendered: false,
+                })?;
+                component.raw_set("__viewport_state", value.clone())?;
+                stored = Some(value);
+            }
+            let stored = stored.expect("viewport initialized");
+            let mut viewport = stored.borrow_mut::<ViewportScene>()?;
+            let (x, y, rotation) = get_global_transform(&entity)?;
+            let (px, py) = get_global_rotation_pivot(&entity)?;
+            let (x, y, pivot) = if uses_middle_pivot(&entity) {
+                (px - w * 0.5, py - h * 0.5, Vec2 { x: px, y: py })
+            } else { (x, y, Vec2 { x, y }) };
+            let paused = component.get::<bool>("paused").unwrap_or(false);
+            let resized = viewport.renderer.dimensions() != (rw, rh);
+            let advance = !paused || !viewport.rendered || resized;
+            let (mouse, input, offset) = {
+                let state = lock_platform_state(&platform);
+                let offset = render_state.lock().map_err(|_| mlua::Error::external("render lock poisoned"))?.camera_offset();
+                (state.mouse(), state.input().clone(), offset)
+            };
+            // Undo the parent camera and entity rotation before scaling into scene coordinates.
+            let dx = mouse.x - offset.x - pivot.x;
+            let dy = mouse.y - offset.y - pivot.y;
+            let (sin, cos) = rotation.sin_cos();
+            let lx = dx * cos + dy * sin + pivot.x - x;
+            let ly = -dx * sin + dy * cos + pivot.y - y;
+            let inside = lx >= 0.0 && ly >= 0.0 && lx < w && ly < h;
+            let enabled = component.get::<bool>("input_enabled").unwrap_or(false);
+            let mut focused = component.get::<bool>("focused").unwrap_or(false);
+            if component.get::<bool>("focus_on_click").unwrap_or(true) && !input.mouse_pressed.is_empty() {
+                focused = inside && enabled;
+                component.set("focused", focused)?;
+            }
+            let pointer = enabled && inside && component.get::<bool>("mouse_input").unwrap_or(true);
+            let keyboard = enabled && focused && component.get::<bool>("keyboard_input").unwrap_or(true);
+            if advance {
+                let mut state = lock_platform_state(&viewport.runtime.platform);
+                let previous = state.input().clone();
+                state.begin_frame();
+                state.set_mouse_position(if pointer { lx * rw as f32 / w } else { -1.0 }, if pointer { ly * rh as f32 / h } else { -1.0 });
+                let target = state.input_mut();
+                *target = crate::platform::InputState::default();
+                if pointer {
+                    target.mouse_down = input.mouse_down.clone();
+                    target.mouse_pressed = input.mouse_pressed.clone();
+                    target.wheel_x = input.wheel_x;
+                    target.wheel_y = input.wheel_y;
+                }
+                if keyboard {
+                    target.keys_down = input.keys_down.clone();
+                    target.keys_pressed = input.keys_pressed.clone();
+                    target.last_key_pressed = input.last_key_pressed.clone();
+                    target.char_pressed = input.char_pressed.clone();
+                }
+                target.mouse_released = previous.mouse_down.difference(&target.mouse_down).cloned().collect();
+                target.keys_released = previous.keys_down.difference(&target.keys_down).cloned().collect();
+                if pointer { target.mouse_released.extend(input.mouse_released.iter().cloned()); }
+                if keyboard { target.keys_released.extend(input.keys_released.iter().cloned()); }
+            }
+            viewport.runtime.set_platform_window_state(rw as f32, rh as f32);
+            if advance {
+                viewport.runtime.update(if paused { 0.0 } else { dt }).map_err(mlua::Error::external)?;
+                viewport.renderer.resize(rw, rh);
+                let child_platform = viewport.runtime.platform_state();
+                let child_render = viewport.runtime.render_state();
+                {
+                    let mut state = lock_platform_state(&child_platform);
+                    let clear = state.clear_color();
+                    let premultiply = |value: u8| ((value as u16 * clear.a as u16 + 127) / 255) as u8;
+                    state.set_clear_color(PlatformColor::rgba(premultiply(clear.r), premultiply(clear.g), premultiply(clear.b), clear.a));
+                }
+                viewport.renderer.render(&child_platform, &child_render).map_err(mlua::Error::external)?;
+                // Software blending produces premultiplied pixels; image commands expect straight RGBA.
+                let mut pixels = viewport.renderer.pixels().to_vec();
+                for pixel in pixels.chunks_exact_mut(4) {
+                    let alpha = pixel[3] as u32;
+                    for channel in &mut pixel[..3] {
+                        *channel = if alpha == 0 { 0 } else { ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8 };
+                    }
+                }
+                let pixels = image::RgbaImage::from_raw(rw, rh, pixels).expect("RGBA viewport buffer");
+                viewport.image.replace_rgba_image(pixels)?;
+                viewport.rendered = true;
+            }
+            render_state.lock().map_err(|_| mlua::Error::external("render lock poisoned"))?.queue(DrawCommand::Image {
+                image: viewport.image.clone(), dest: Rect { x, y, w, h }, source: None,
+                rotation, pivot, tint: PlatformColor::rgba(255, 255, 255, 255),
+                filter: TextureFilter::Nearest, shader: None,
+            });
+            Ok(())
+        })?)?;
+        self.lua
+            .globals()
+            .get::<Table>("core")?
+            .set("Viewport2D", component)?;
+        Ok(())
+    }
+
     fn set_window_table(&mut self) -> mlua::Result<()> {
         #[cfg(target_os = "emscripten")]
         self.install_window_table_proxy()?;
@@ -2515,6 +2739,9 @@ impl Runtime {
     }
 
     fn resolve_app_clear_color(&self) -> mlua::Result<PlatformColor> {
+        if lock_platform_state(&self.platform).transparent_window {
+            return Ok(PlatformColor::rgba(0, 0, 0, 0));
+        }
         let app = self.app_table()?;
         let bg = match app.raw_get::<Value>("bg")? {
             Value::Table(bg) => Some(bg),
@@ -2785,9 +3012,11 @@ impl Runtime {
         self.lua.globals().set("require", require)?;
 
         self.install_log_forwarder()?;
+        crate::pathfinding::install(&self.lua)?;
 
         self.set_mouse_table()?;
         self.set_window_table()?;
+        self.install_window_controls()?;
 
         // App
         {
@@ -3560,6 +3789,7 @@ impl Runtime {
                 self.render_state.clone(),
                 self.environment.clone(),
             )?; // a lot of heavy lifting
+            self.install_viewport_component()?;
 
             let table_remove: Function = self.lua.globals().get::<Table>("table")?.get("remove")?;
 
@@ -3741,10 +3971,15 @@ impl Runtime {
         self.lua.globals().set("transforms", transforms)?;
         crate::prefabs::add_prefab_module(&self.lua, &env_root)?;
 
+        if let Some(scene) = &self.viewport_scene {
+            let ecs: Table = self.lua.globals().get("ecs")?;
+            ecs.get::<Function>("loadScene")?.call::<()>(scene.clone())?;
+        } else {
         self.lua
             .load(entry_file.as_path())
             .set_name(format!("@{}", entry_module.display()))
             .exec()?;
+        }
 
         if let Ok(clear) = self.resolve_app_clear_color() {
             let mut platform = lock_platform_state(&self.platform);
@@ -5729,6 +5964,112 @@ mod tests {
         runtime.set_platform_window_state(640.0, 480.0);
         runtime.start()?;
         Ok((runtime, root))
+    }
+
+    #[test]
+    fn window_controls_validate_and_queue_requests() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("window_controls")?;
+        runtime.lua.load("assert(window.setPosition(20, 30) == false)").exec()?;
+        lock_platform_state(&runtime.platform).allow_window_movement = true;
+        runtime.lua.load(r#"
+            assert(window.setPosition(-20, 30))
+            window.setDecorations(false)
+            assert(not pcall(window.setPosition, 0/0, 0))
+        "#).exec()?;
+        {
+            let state = lock_platform_state(&runtime.platform);
+            assert_eq!(state.requested_window_position, Some((-20.0, 30.0)));
+            assert_eq!(state.requested_decorations, Some(false));
+        }
+        lock_platform_state(&runtime.platform).transparent_window = true;
+        assert_eq!(runtime.resolve_app_clear_color()?.a, 0);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn viewport_scene_is_isolated_and_maps_and_releases_input() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("viewport_input")?;
+        let mut scene = crate::scene::Scene::default();
+        scene.entities[0].name = "InsideViewport".into();
+        scene.entities[0].x = 0.0;
+        scene.entities[0].y = 0.0;
+        scene.entities[0].size_x = 10.0;
+        scene.entities[0].size_y = 10.0;
+        scene.entities[0].components.push(crate::scene::Component::core("Rect2D"));
+        scene.save(&root.join("inside.neoscene")).map_err(mlua::Error::external)?;
+        // The nested scene must never run the host entry point.
+        std::fs::write(root.join("main.luau"), "error('host entry point rerun')").map_err(mlua::Error::external)?;
+        runtime.lua.load(r#"
+            local entity = ecs.newEntity("Viewport", ecs.root, 100, 50)
+            entity.size_x = 200
+            entity.size_y = 100
+            view = ecs.addComponent(entity, core.Viewport2D)
+            view.scene = "inside.neoscene"
+            view.resolution_x = 80
+            view.resolution_y = 40
+            view.input_enabled = true
+        "#).exec()?;
+        runtime.set_platform_mouse_state(150.0, 75.0);
+        {
+            let mut state = lock_platform_state(&runtime.platform);
+            state.input_mut().mouse_pressed.insert("left".into());
+            state.input_mut().mouse_down.insert("left".into());
+            state.input_mut().keys_down.insert("a".into());
+        }
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        let view: Table = runtime.lua.globals().get("view")?;
+        assert!(view.get::<bool>("focused")?);
+        let data: mlua::AnyUserData = view.raw_get("__viewport_state")?;
+        {
+            let child = data.borrow::<ViewportScene>()?;
+            assert_eq!(child.renderer.dimensions(), (80, 40));
+            let pixels = child.renderer.pixels();
+            assert_ne!(&pixels[0..4], &pixels[(39 * 80 + 79) * 4..(39 * 80 + 80) * 4]);
+            let state = lock_platform_state(&child.runtime.platform);
+            assert_close(state.mouse().x, 20.0);
+            assert_close(state.mouse().y, 10.0);
+            assert!(state.input().mouse_down.contains("left"));
+            assert!(state.input().keys_down.contains("a"));
+            assert!(child.runtime.snapshot_entities().iter().any(|e| e.name == "InsideViewport"));
+        }
+        assert!(!runtime.snapshot_entities().iter().any(|e| e.name == "InsideViewport"));
+        let commands = crate::renderer::drain_commands(&runtime.render_state()).map_err(mlua::Error::external)?;
+        assert!(commands.iter().any(|command| matches!(command, crate::renderer::DrawCommand::Image { dest, .. } if dest.w == 200.0 && dest.h == 100.0)));
+        view.set("paused", true)?;
+        view.set("input_enabled", false)?;
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        view.set("paused", false)?;
+        view.set("input_enabled", false)?;
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        {
+            let child = data.borrow::<ViewportScene>()?;
+            let state = lock_platform_state(&child.runtime.platform);
+            assert!(state.input().mouse_down.is_empty());
+            assert!(state.input().keys_down.is_empty());
+            assert!(state.input().mouse_released.contains("left"));
+            assert!(state.input().keys_released.contains("a"));
+        }
+        // A rotated panel still maps screen input to the same scene coordinates.
+        runtime.lua.load("view.entity.rotation = math.pi / 2; view.input_enabled = true").exec()?;
+        runtime.set_platform_mouse_state(75.0, 100.0);
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        {
+            let child = data.borrow::<ViewportScene>()?;
+            let state = lock_platform_state(&child.runtime.platform);
+            assert_close(state.mouse().x, 20.0);
+            assert_close(state.mouse().y, 10.0);
+        }
+        runtime.lua.load("copy = view.entity:Duplicate(); copyView = copy.components[1]").exec()?;
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        let copy: Table = runtime.lua.globals().get("copyView")?;
+        let copy_data: mlua::AnyUserData = copy.raw_get("__viewport_state")?;
+        assert_ne!(copy_data.to_pointer(), data.to_pointer());
+        view.set("scene", "")?;
+        runtime.update(0.016).map_err(mlua::Error::external)?;
+        assert!(view.raw_get::<Value>("__viewport_state")?.is_nil());
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
     }
 
     #[test]
