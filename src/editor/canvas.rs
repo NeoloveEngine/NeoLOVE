@@ -406,7 +406,7 @@ impl Canvas {
                 ));
             }
         }
-        let image = self.scene_image.as_ref().unwrap().0.clone();
+        let image = self.scene_image.as_ref().expect("made above").0.clone();
         self.scenes.push(SceneFrame {
             image: image.clone(),
             platform,

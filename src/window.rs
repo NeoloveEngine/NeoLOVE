@@ -2429,7 +2429,9 @@ impl PhysicsWorld {
                         }
                     }
                     if authored != data {
-                        self.impulse_joints.get_mut(handle, true).unwrap().data = data;
+                        if let Some(joint) = self.impulse_joints.get_mut(handle, true) {
+                            joint.data = data;
+                        }
                         self.joint_handles.insert(key, (handle, data));
                     }
                     return handle;
@@ -5700,7 +5702,10 @@ impl Runtime {
                         bodies[owner_handle].position().inverse() * bodies[child_handle].position();
                     let handles = bodies[child_handle].colliders().to_vec();
                     for handle in handles {
-                        let shape_pose = *colliders[handle].position_wrt_parent().unwrap();
+                        let shape_pose = colliders[handle]
+                            .position_wrt_parent()
+                            .copied()
+                            .unwrap_or_default();
                         colliders.set_parent(handle, Some(owner_handle), &mut bodies);
                         colliders[handle].set_position_wrt_parent(child_to_owner * shape_pose);
                         if let Some(index) = collider_map.get(&handle) {
@@ -5986,10 +5991,9 @@ impl Runtime {
                     for handle in body.colliders() {
                         let collider = &world.colliders[*handle];
                         if !collider.is_sensor() {
-                            props += collider
-                                .shape()
-                                .mass_properties(1.0)
-                                .transform_by(collider.position_wrt_parent().unwrap());
+                            props += collider.shape().mass_properties(1.0).transform_by(
+                                &collider.position_wrt_parent().copied().unwrap_or_default(),
+                            );
                         }
                     }
                     if props.mass() > 0.0 {

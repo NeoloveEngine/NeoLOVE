@@ -686,7 +686,7 @@ impl Docs {
             }
             self.layout = Some((self.location.page, font, theme.clone(), next));
         }
-        let (_, _, _, layout) = self.layout.as_ref().unwrap();
+        let (_, _, _, layout) = self.layout.as_ref().expect("laid out above");
         let mut jumped = false;
         let before = self.article_scroll;
         if std::mem::take(&mut self.jump) {

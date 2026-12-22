@@ -212,10 +212,10 @@ uniform vec2 neolove_InvFragScale;\n\
     );
     for (name, arity) in &layout.floats {
         let ty = ["", "float", "vec2", "vec3", "vec4"][*arity];
-        writeln!(out, "uniform {ty} {name};").unwrap();
+        out.push_str(&format!("uniform {ty} {name};\n"));
     }
     for name in &layout.textures {
-        writeln!(out, "uniform sampler2D {name};").unwrap();
+        out.push_str(&format!("uniform sampler2D {name};\n"));
     }
     // High antialiasing may double the WebGL drawing surface. Keep screen
     // coordinates in logical framebuffer pixels in every AA mode.
@@ -364,7 +364,9 @@ impl PortableFragment {
                                     true
                                 }
                                 Some("uniform") if uniform_arity(ty).is_some() => {
-                                    floats.push((name.to_owned(), uniform_arity(ty).unwrap()));
+                                    floats.extend(
+                                        uniform_arity(ty).map(|arity| (name.to_owned(), arity)),
+                                    );
                                     true
                                 }
                                 Some("varying") => matches!(name, "uv" | "color"),

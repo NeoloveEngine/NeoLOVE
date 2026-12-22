@@ -399,7 +399,8 @@ mod native {
             frame.push(0x80 | 127);
             frame.extend_from_slice(&(length as u64).to_be_bytes());
         }
-        let mask: [u8; 4] = uuid::Uuid::new_v4().as_bytes()[..4].try_into().unwrap();
+        let [a, b, c, d, ..] = uuid::Uuid::new_v4().into_bytes();
+        let mask = [a, b, c, d];
         frame.extend_from_slice(&mask);
         frame.extend(
             payload
@@ -431,7 +432,9 @@ mod native {
             if buffer.len() < 10 {
                 return Ok(None);
             }
-            let wide = u64::from_be_bytes(buffer[2..10].try_into().unwrap());
+            let wide = buffer[2..10]
+                .iter()
+                .fold(0u64, |wide, byte| wide << 8 | u64::from(*byte));
             if wide > MAX_MESSAGE as u64 {
                 return Err("the server sent a message that is too large".into());
             }

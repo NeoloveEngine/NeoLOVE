@@ -889,7 +889,7 @@ fn write_linux_start_menu_entry(data_home: &Path, exe: &Path) -> Result<bool, St
     let icon = desktop_icon::LOGO_PNG;
     let icon_changed = fs::read(&icon_path).ok().as_deref() != Some(icon);
     if icon_changed {
-        fs::create_dir_all(icon_path.parent().unwrap()).map_err(|error| error.to_string())?;
+        fs::create_dir_all(data_home.join("icons")).map_err(|error| error.to_string())?;
         fs::write(&icon_path, icon)
             .map_err(|error| format!("failed to write launcher icon: {error}"))?;
     }
@@ -1860,7 +1860,7 @@ fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> 
     report_build_progress(0.08, "Compiling native code");
     let library = native_module::build(project_root)?;
     let destination = native_module::packaged_library(project_root);
-    fs::create_dir_all(destination.parent().unwrap())
+    fs::create_dir_all(destination.parent().unwrap_or(project_root))
         .map_err(|e| format!("failed to create {}: {e}", destination.display()))?;
     fs::copy(&library, &destination)
         .map_err(|e| format!("failed to copy native library to {}: {e}", destination.display()))?;
@@ -5439,7 +5439,7 @@ resizable = true
 
 [dependencies]
 ",
-        serde_json::to_string(project_name).unwrap(),
+        serde_json::Value::from(project_name).to_string(),
         project_kind.as_str(),
         language.as_str(),
         if project_kind == ProjectKind::Native {
@@ -5448,13 +5448,13 @@ resizable = true
         } else {
             "start_scene = \"scene.neoscene\"\n"
         },
-        serde_json::to_string(project_name).unwrap()
+        serde_json::Value::from(project_name).to_string()
     );
     fs::write(&toml_path, contents)
         .map_err(|error| format!("failed to write {}: {error}", toml_path.display()))?;
 
     let entry_path = project_path.join(language.entry());
-    let greeting = serde_json::to_string(&format!("Hello, {project_name}!")).unwrap();
+    let greeting = serde_json::Value::from(format!("Hello, {project_name}!")).to_string();
     let header = match language {
         ProjectLanguage::Python => "#",
         ProjectLanguage::Luau => "--",

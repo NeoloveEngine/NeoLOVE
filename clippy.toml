@@ -1,0 +1,3 @@
+# CI denies unwrap() so that the engine explains its failures. In a test, a
+# panic is the explanation.
+allow-unwrap-in-tests = true

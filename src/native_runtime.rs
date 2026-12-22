@@ -408,7 +408,11 @@ impl NativeRuntime {
                 let key = (pointer != 0).then(|| (value.type_name(), pointer));
                 let existing = key.and_then(|key| self.object_ids.borrow().get(&key).copied());
                 let id = if let Some(id) = existing {
-                    self.values.borrow_mut().get_mut(&id).unwrap().leases += 1;
+                    self.values
+                        .borrow_mut()
+                        .get_mut(&id)
+                        .expect("an object id lives as long as its handle")
+                        .leases += 1;
                     id
                 } else {
                     let inserted = self.values.borrow_mut().insert(Handle {
@@ -568,8 +572,8 @@ impl NativeRuntime {
                     let mut small = [NativeValue::default(); 8];
                     let large;
                     let data = if length <= small.len() {
-                        for slot in &mut small[..length] {
-                            *slot = encode(args.pop_front().unwrap())?;
+                        for (slot, value) in small.iter_mut().zip(args.drain(..)) {
+                            *slot = encode(value)?;
                         }
                         small.as_ptr()
                     } else {
@@ -633,8 +637,10 @@ impl NativeRuntime {
     }
     fn result(&self, values: MultiValue, arena: &mut Arena) -> mlua::Result<NativeValue> {
         match values.len() {
-            0 => Ok(NativeValue::default()),
-            1 => self.encode(values.into_iter().next().unwrap(), arena),
+            0 | 1 => values
+                .into_iter()
+                .next()
+                .map_or_else(|| Ok(NativeValue::default()), |value| self.encode(value, arena)),
             _ => {
                 let values = values
                     .into_iter()
@@ -685,11 +691,12 @@ impl NativeRuntime {
                     if let Some(handle) = values.get_mut(&id) {
                         handle.leases -= 1;
                         if handle.leases == 0 {
-                            let handle = values.remove(&id).unwrap();
-                            if let Some(key) = handle.key {
+                            let handle = values.remove(&id);
+                            if let Some(key) = handle.as_ref().and_then(|handle| handle.key) {
                                 self.object_ids.borrow_mut().remove(&key);
                             }
-                            removed.push(handle);
+                            // Dropped after the borrow, as dropping runs code.
+                            removed.extend(handle);
                         }
                     }
                 }

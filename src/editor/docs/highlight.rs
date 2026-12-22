@@ -67,8 +67,7 @@ impl<'a> Highlighter<'a> {
         if self.language.is_empty() || matches!(self.language, "text" | "plain") {
             return vec![(line, Token::Plain)];
         }
-        while !line.is_empty() {
-            let first = line.chars().next().unwrap();
+        while let Some(first) = line.chars().next() {
             let (len, kind) = if let Some((end, kind)) = self.block_end {
                 self.delimited(line, 0, end, kind)
             } else if (luau && line.starts_with("--[[")) || (slash && line.starts_with("/*")) {

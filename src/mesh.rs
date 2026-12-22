@@ -3209,8 +3209,7 @@ fn finish_obj_material(
         .as_deref()
         .map(|source| load_obj_image(source, &definition.texture_directory, cache))
         .transpose()?;
-    if roughness.is_some() || metallic.is_some() {
-        let reference = roughness.as_ref().or(metallic.as_ref()).unwrap();
+    if let Some(reference) = roughness.as_ref().or(metallic.as_ref()) {
         let (width, height) = reference
             .dimensions()
             .map_err(|error| MeshError::InvalidData(error.to_string()))?;

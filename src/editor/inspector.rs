@@ -185,11 +185,10 @@ fn javascript_declaration(source: &str) -> Result<String, String> {
                 }
             }
         } else if c.is_alphanumeric() || c == '_' {
-            while chars
-                .peek()
-                .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            while let Some(c) =
+                chars.next_if(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
             {
-                token.push(chars.next().unwrap());
+                token.push(c);
             }
         }
         tokens.push(token);
@@ -214,7 +213,7 @@ fn javascript_declaration(source: &str) -> Result<String, String> {
         let key = if key.starts_with('"') || key.starts_with('\'') {
             key.clone()
         } else if key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-            serde_json::to_string(key).unwrap()
+            serde_json::Value::from(key.as_str()).to_string()
         } else {
             return Err("Inspector fields must have literal names".into());
         };
@@ -369,7 +368,7 @@ pub(crate) fn parse_inspector_module(
         child
             .stdin
             .take()
-            .unwrap()
+            .ok_or("Python took no input")?
             .write_all(source.as_bytes())
             .map_err(|e| e.to_string())?;
         let output = child.wait_with_output().map_err(|e| e.to_string())?;

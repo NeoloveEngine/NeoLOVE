@@ -376,7 +376,7 @@ fn weld_polygon_positions(polygons: &mut [Polygon]) {
     for polygon in polygons {
         polygon.vertices.dedup_by(|a, b| a.position == b.position);
         if polygon.vertices.len() >= 2
-            && polygon.vertices[0].position == polygon.vertices.last().unwrap().position
+            && polygon.vertices[0].position == polygon.vertices[polygon.vertices.len() - 1].position
         {
             polygon.vertices.pop();
         }
@@ -418,7 +418,7 @@ fn stitch_edges(polygons: &mut [Polygon]) -> MeshResult<()> {
             }
             let axis = (0..3)
                 .max_by(|&i, &j| array(delta)[i].abs().total_cmp(&array(delta)[j].abs()))
-                .unwrap();
+                .unwrap_or(0);
             let low = a.position[axis].min(b.position[axis]) - EPSILON;
             let high = a.position[axis].max(b.position[axis]) + EPSILON;
             let points = &sorted[axis];

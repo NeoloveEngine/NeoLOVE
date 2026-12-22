@@ -362,8 +362,8 @@ impl ScriptRuntime {
             namespaces.insert(table.to_pointer() as usize, shapes.intern(names));
         }
         let runtime = Rc::new(Self {
-            input: RefCell::new(BufWriter::new(child.stdin.take().unwrap())),
-            output: RefCell::new(BufReader::new(child.stdout.take().unwrap())),
+            input: RefCell::new(BufWriter::new(child.stdin.take().expect("stdin is piped"))),
+            output: RefCell::new(BufReader::new(child.stdout.take().expect("stdout is piped"))),
             read_buffer: RefCell::new(String::with_capacity(1024)),
             child: RefCell::new(child),
             values: RefCell::new(HashMap::new()),
@@ -472,8 +472,7 @@ impl ScriptRuntime {
                     if let Some(handle) = values.get_mut(&id) {
                         handle.leases -= 1;
                         if handle.leases == 0 {
-                            let handle = values.remove(&id).unwrap();
-                            if let Some(key) = handle.key {
+                            if let Some(key) = values.remove(&id).and_then(|handle| handle.key) {
                                 self.object_ids.borrow_mut().remove(&key);
                             }
                         }
@@ -522,7 +521,11 @@ impl ScriptRuntime {
                 let key = (pointer != 0).then(|| (value.type_name(), pointer));
                 let existing = key.and_then(|key| self.object_ids.borrow().get(&key).copied());
                 let id = if let Some(id) = existing {
-                    self.values.borrow_mut().get_mut(&id).unwrap().leases += 1;
+                    self.values
+                        .borrow_mut()
+                        .get_mut(&id)
+                        .expect("an object id lives as long as its handle")
+                        .leases += 1;
                     id
                 } else {
                     let id = self.next_id.get();
@@ -559,7 +562,7 @@ impl ScriptRuntime {
                 if let Some(v) = v.as_i64() {
                     Value::Integer(v)
                 } else {
-                    Value::Number(v.as_f64().unwrap())
+                    Value::Number(v.as_f64().unwrap_or(f64::NAN))
                 }
             }
             Json::String(v) => Value::String(lua.create_string(v)?),
@@ -722,7 +725,7 @@ impl ScriptRuntime {
                 .iter()
                 .map(|row| {
                     row.as_array()
-                        .unwrap()
+                        .ok_or_else(|| mlua::Error::external("every row must be a list"))?
                         .iter()
                         .map(|value| self.decode(lua, value))
                         .collect::<mlua::Result<Vec<_>>>()
@@ -803,7 +806,7 @@ impl ScriptRuntime {
                 .iter()
                 .map(|row| {
                     row.as_array()
-                        .unwrap()
+                        .ok_or_else(|| mlua::Error::external("every row must be a list"))?
                         .iter()
                         .map(|value| self.decode(lua, value))
                         .collect::<mlua::Result<MultiValue>>()

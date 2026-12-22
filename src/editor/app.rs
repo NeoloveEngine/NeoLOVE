@@ -22806,7 +22806,7 @@ impl EditorApp {
         let csharp_template;
         let template =
             if name.ends_with(".cs") {
-                let class = path.file_stem().unwrap().to_string_lossy();
+                let class = path.file_stem().unwrap_or_default().to_string_lossy();
                 if !class.chars().enumerate().all(|(i, c)| {
                     c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
                 }) {
@@ -22816,7 +22816,7 @@ impl EditorApp {
                 csharp_template = Self::csharp_component_template(&class);
                 &csharp_template
             } else if native {
-                let module = path.file_stem().unwrap().to_string_lossy();
+                let module = path.file_stem().unwrap_or_default().to_string_lossy();
                 if module.is_empty()
                     || !module.chars().enumerate().all(|(i, c)| {
                         c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
@@ -22837,7 +22837,7 @@ impl EditorApp {
                     crate::ProjectLanguage::C
                 };
                 native_template = crate::native_module::component_template(language, &module);
-                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap())
+                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&self.project_root))
                     .and_then(|()| crate::native_module::write_sdk(&self.project_root))
                 {
                     self.status = format!("Create script failed: {e}");

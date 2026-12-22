@@ -48,22 +48,23 @@ impl Grid {
         let count = size
             .into_iter()
             .try_fold(1usize, |n, axis| n.checked_mul(axis));
-        if size.contains(&0)
-            || count.is_none_or(|n| n > MAX_CELLS)
-            || !cell_size.is_finite()
-            || cell_size <= 0.0
-            || origin.iter().any(|v| !v.is_finite())
-        {
+        // No cells, too many or too many to count, or a place that is not one.
+        let Some(count) = count.filter(|count| {
+            (1..=MAX_CELLS).contains(count)
+                && cell_size.is_finite()
+                && cell_size > 0.0
+                && origin.iter().all(|v| v.is_finite())
+        }) else {
             return Err(mlua::Error::external(
                 "navigation grid needs positive dimensions, at most 1,000,000 cells, finite origin and positive finite cellSize",
             ));
-        }
+        };
         Ok(Self {
             size,
             origin,
             cell_size,
             dimensions,
-            costs: vec![1.0; count.unwrap()],
+            costs: vec![1.0; count],
             revision: 0,
         })
     }
@@ -136,8 +137,10 @@ impl Grid {
             }
             if current.index == goal {
                 let mut path = vec![goal];
-                while *path.last().unwrap() != start {
-                    path.push(parents[*path.last().unwrap()]);
+                let mut cell = goal;
+                while cell != start {
+                    cell = parents[cell];
+                    path.push(cell);
                 }
                 path.reverse();
                 return Ok(path);
@@ -218,7 +221,7 @@ impl UserData for Grid {
                 }
                 indices[axis] = cell[axis] as usize;
             }
-            let index = grid.index(indices).unwrap();
+            let index = grid.index(indices).expect("checked against the size above");
             let cost = if blocked { 0.0 } else { 1.0 };
             if grid.costs[index] != cost {
                 grid.costs[index] = cost;
@@ -256,7 +259,7 @@ impl UserData for Grid {
                 for z in low[2]..high[2] {
                     for y in low[1]..high[1] {
                         for x in low[0]..high[0] {
-                            let index = grid.index([x, y, z]).unwrap();
+                            let index = grid.index([x, y, z]).expect("clamped to the size above");
                             grid.costs[index] = if blocked { 0.0 } else { 1.0 };
                         }
                     }

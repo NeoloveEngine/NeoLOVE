@@ -153,11 +153,11 @@ impl EmbeddedPython {
             let support = PyDict::new(py);
             support.set_item("__name__", "_neolove_embedded_support")?;
             py.run(
-                &CString::new(concat!(include_str!("python_component.py"), include_str!("python_embedded.py"))).unwrap(),
+                &CString::new(concat!(include_str!("python_component.py"), include_str!("python_embedded.py"))).expect("no null bytes"),
                 Some(&support),
                 None,
             )?;
-            let environment = support.get_item("Environment")?.unwrap().call1((
+            let environment = support.get_item("Environment")?.expect("python_embedded.py defines it").call1((
                 runtime.to_python(py, Value::Table(lua.globals()))?,
                 Py::new(
                     py,
@@ -181,7 +181,7 @@ impl EmbeddedPython {
         })
     }
     fn environment(&self, py: Python<'_>) -> Py<PyAny> {
-        self.environment.borrow().as_ref().unwrap().clone_ref(py)
+        self.environment.borrow().as_ref().expect("set when it started").clone_ref(py)
     }
     pub(crate) fn run(self: &Rc<Self>, path: &Path) -> mlua::Result<()> {
         self.collect();
@@ -461,8 +461,10 @@ impl EmbeddedPython {
     }
     fn python_results(&self, py: Python<'_>, values: MultiValue) -> PyResult<Py<PyAny>> {
         match values.len() {
-            0 => Ok(py.None()),
-            1 => self.to_python(py, values.into_iter().next().unwrap()),
+            0 | 1 => values
+                .into_iter()
+                .next()
+                .map_or_else(|| Ok(py.None()), |value| self.to_python(py, value)),
             _ => {
                 let values = values
                     .into_iter()

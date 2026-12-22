@@ -243,11 +243,15 @@ impl EditorSurface {
                 Ok(())
             }
             Backend::Software { surface, .. } => {
+                // A minimized window has no size and nothing to show.
+                let (Some(physical_width), Some(physical_height)) = (
+                    std::num::NonZeroU32::new(physical_w),
+                    std::num::NonZeroU32::new(physical_h),
+                ) else {
+                    return Ok(());
+                };
                 surface
-                    .resize(
-                        std::num::NonZeroU32::new(physical_w).unwrap(),
-                        std::num::NonZeroU32::new(physical_h).unwrap(),
-                    )
+                    .resize(physical_width, physical_height)
                     .map_err(|error| error.to_string())?;
                 let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
                 blit_editor_frame(

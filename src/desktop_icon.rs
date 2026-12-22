@@ -37,11 +37,13 @@ pub(crate) fn set_windows_executable_icon(
     executable: &mut [u8],
     icon: &DynamicImage,
 ) -> Result<(), String> {
-    let count = u16::from_le_bytes(WINDOWS_ICON[4..6].try_into().unwrap()) as usize;
+    let number =
+        |bytes: &[u8]| bytes.iter().rev().fold(0, |number, byte| number << 8 | usize::from(*byte));
+    let count = number(&WINDOWS_ICON[4..6]);
     for entry in WINDOWS_ICON[6..6 + count * 16].chunks_exact(16) {
         let size = u32::from(entry[0]);
-        let length = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
-        let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+        let length = number(&entry[8..12]);
+        let offset = number(&entry[12..16]);
         let frame = &WINDOWS_ICON[offset..offset + length];
         let header = &frame[..40];
         let position = executable

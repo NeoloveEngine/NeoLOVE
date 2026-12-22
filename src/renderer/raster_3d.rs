@@ -65,7 +65,7 @@ impl SoftwareRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         if lanes > 1 {
             std::thread::scope(|scope| {
-                let (main, others) = workers.split_first_mut().unwrap();
+                let (main, others) = workers.split_first_mut().expect("one worker per lane");
                 let handles: Vec<_> = others
                     .iter_mut()
                     .map(|worker| scope.spawn(move || draw(worker)))

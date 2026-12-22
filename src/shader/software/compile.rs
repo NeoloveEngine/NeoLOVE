@@ -634,7 +634,7 @@ impl FunctionCompiler<'_, '_> {
                     let loop_start = self.emit(Instruction::Loop);
                     self.block(body)?;
                     let continuing_start = self.function.code.len();
-                    for jump in self.control.last_mut().unwrap().continues.take().unwrap() {
+                    for jump in self.innermost().continues.take().unwrap_or_default() {
                         self.patch_jump(jump, continuing_start);
                     }
                     self.block(continuing)?;
@@ -666,7 +666,7 @@ impl FunctionCompiler<'_, '_> {
                         self.block(&case.body)?;
                         if !case.fall_through {
                             let jump = self.emit(Instruction::Jump(0));
-                            self.control.last_mut().unwrap().breaks.push(jump);
+                            self.innermost().breaks.push(jump);
                         }
                     }
                     self.function.code[branch] = Instruction::Switch {
@@ -728,9 +728,14 @@ impl FunctionCompiler<'_, '_> {
         Ok(())
     }
 
+    /// The loop or switch being compiled.
+    fn innermost(&mut self) -> &mut Control {
+        self.control.last_mut().expect("only used inside one")
+    }
+
     fn end_control(&mut self) {
         let end = self.function.code.len();
-        for jump in self.control.pop().unwrap().breaks {
+        for jump in self.control.pop().expect("begun and ended in pairs").breaks {
             self.patch_jump(jump, end);
         }
     }
