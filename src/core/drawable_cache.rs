@@ -100,6 +100,7 @@ local function check(components_to_check: number)
                 and color.r == copy[9] and color.g == copy[10] and color.b == copy[11] and color.a == copy[12]
                 and (copy[13] == nil or component.image == copy[13] and component.filter == copy[14]
                     and same_source(component, copy[15]))
+                and component.enabled == copy[16]
             then
                 index = place(entity, 0)
             end
@@ -136,6 +137,7 @@ local function capture(slot, entity, component, is_image)
         list, index, component.update, component.NEOLOVE_RENDERING, component.NEOLOVE_CAMERA,
         component.visible, component.shader, color, color.r, color.g, color.b, color.a,
         if is_image then component.image else nil, component.filter, source,
+        component.enabled,
     }
     return true
 end
@@ -565,6 +567,8 @@ mod tests {
                 ("component.color = { r = 1, g = 2, b = 3, a = 4 }", false),
                 ("component.visible = false", false),
                 ("component.visible = true", false),
+                ("component.enabled = false", false),
+                ("component.enabled = true", false),
                 ("component.unrelated = 5", true),
             ] {
                 lua.load(edit).exec().expect(edit);

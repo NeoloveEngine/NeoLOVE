@@ -132,5 +132,15 @@ declare function requireJavaScript(path: string): Component;
     for name in ('addComponent', 'AddComponent'):
         text=text.replace(f'    {name}: (component: Component) => ComponentInstance;',
                           f'    {name}: <C extends Component = ComponentInstance>(component: C) => C extends ComponentInstance ? C : ComponentInstance;')
+    # So does looking one up; a name or a script's own component gives the general type.
+    for name in ('getComponent', 'getComponentInChildren', 'getComponents', 'getComponentsInChildren'):
+        many=name.startswith('getComponents')
+        for name in (name, 'G'+name[1:]):
+            old,found=((f'(component?: ((Component | string) | null | undefined)) => EngineSequence<ComponentInstance>', 'EngineSequence<{}>') if many else
+                       (f'(component: Component | string) => (ComponentInstance | null | undefined)', '({} | null | undefined)'))
+            optional='component?: C | null' if many else 'component: C'
+            new=f'<C extends Component | string = ComponentInstance>({optional}) => '+found.format('(C extends ComponentInstance ? C : ComponentInstance)')
+            if f'    {name}: {old};' not in text: raise ValueError(f'{name} changed; update its typed form here')
+            text=text.replace(f'    {name}: {old};', f'    {name}: {new};')
     (ROOT/'src/project_template/neolove.d.ts').write_text(text)
 if __name__=='__main__': generate()

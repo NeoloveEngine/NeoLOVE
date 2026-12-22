@@ -2003,6 +2003,8 @@ pub struct FrameInput {
     /// Complete runtime key state from the editor window. Scene View ignores
     /// this; the embedded 3D Game View forwards it to the isolated runtime.
     pub runtime_keys_down: Vec<String>,
+    /// Mouse motion while the game preview holds the mouse.
+    pub locked_motion: [f32; 2],
     /// Physical pixels per logical window point. Viewport interaction divides
     /// pointer travel by this so camera sensitivity is DPI-independent.
     pub display_scale: f32,

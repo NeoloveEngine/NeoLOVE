@@ -206,24 +206,24 @@ typedef enum NeoApiPrimitiveMeshKind {
     NEO_API_PRIMITIVE_MESH_KIND_QUAD,
 } NeoApiPrimitiveMeshKind;
 typedef struct NeoApiTerrainMeshOptions {
-    // - Uniform width/depth in world units (default 64).
+    // Uniform width/depth in world units (default 64).
     NeoApiOptionalNumber size;
     NeoApiOptionalNumber width;
     NeoApiOptionalNumber depth;
-    // - Grid cells per side, 1..1024 (default 128).
+    // Grid cells per side, 1..1024 (default 128).
     NeoApiOptionalNumber resolution;
     NeoApiOptionalNumber resolution_x;
     NeoApiOptionalNumber resolution_z;
-    // - World height of a fully white / maximum sample (default 8).
+    // World height of a fully white / maximum sample (default 8).
     NeoApiOptionalNumber height;
-    // - Sample value that sits at y = 0 (default 0).
+    // Sample value that sits at y = 0 (default 0).
     NeoApiOptionalNumber midlevel;
-    // - Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
+    // Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
     NeoValue heightmap;
     NeoApiOptionalNumber seed;
-    // - Noise features per world unit (default 0.05).
+    // Noise features per world unit (default 0.05).
     NeoApiOptionalNumber frequency;
-    // - Noise detail layers, 1..12 (default 5).
+    // Noise detail layers, 1..12 (default 5).
     NeoApiOptionalNumber octaves;
     NeoApiOptionalNumber persistence;
     NeoApiOptionalNumber lacunarity;
@@ -580,6 +580,7 @@ typedef enum NeoApiEnvironment3DMode {
     NEO_API_ENVIRONMENT_3D_MODE_UNKNOWN = 0,
     NEO_API_ENVIRONMENT_3D_MODE_SOLID,
     NEO_API_ENVIRONMENT_3D_MODE_GRADIENT,
+    NEO_API_ENVIRONMENT_3D_MODE_SKY,
     NEO_API_ENVIRONMENT_3D_MODE_EQUIRECTANGULAR,
     NEO_API_ENVIRONMENT_3D_MODE_CUBEMAP,
 } NeoApiEnvironment3DMode;
@@ -928,29 +929,69 @@ typedef struct NeoApiLightingModule { NeoValue raw; } NeoApiLightingModule;
 typedef enum NeoApiPostProcessEffectName {
     NEO_API_POST_PROCESS_EFFECT_NAME_UNKNOWN = 0,
     NEO_API_POST_PROCESS_EFFECT_NAME_BLOOM,
-    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE,
-    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED,
-    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION,
-    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION,
-    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION,
-    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC,
-    NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR,
-    NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR,
-    NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION,
-    NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE,
-    NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE,
-    NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_LIGHT_SHAFTS,
+    NEO_API_POST_PROCESS_EFFECT_NAME_GOD_RAYS,
+    NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP,
+    NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP,
+    NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_GRADE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST,
+    NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_BCS,
+    NEO_API_POST_PROCESS_EFFECT_NAME_DUOTONE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_SEPIA,
+    NEO_API_POST_PROCESS_EFFECT_NAME_GRADIENT_MAP,
     NEO_API_POST_PROCESS_EFFECT_NAME_GRAYSCALE,
     NEO_API_POST_PROCESS_EFFECT_NAME_GREYSCALE,
     NEO_API_POST_PROCESS_EFFECT_NAME_INVERT,
     NEO_API_POST_PROCESS_EFFECT_NAME_NEGATIVE,
-    NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST,
-    NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION,
-    NEO_API_POST_PROCESS_EFFECT_NAME_BCS,
-    NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE,
-    NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP,
-    NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP,
+    NEO_API_POST_PROCESS_EFFECT_NAME_FXAA,
+    NEO_API_POST_PROCESS_EFFECT_NAME_ANTIALIAS,
+    NEO_API_POST_PROCESS_EFFECT_NAME_SHARPEN,
+    NEO_API_POST_PROCESS_EFFECT_NAME_BLUR,
+    NEO_API_POST_PROCESS_EFFECT_NAME_DEPTH_OF_FIELD,
+    NEO_API_POST_PROCESS_EFFECT_NAME_DOF,
+    NEO_API_POST_PROCESS_EFFECT_NAME_TILT_SHIFT,
+    NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR,
+    NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR,
+    NEO_API_POST_PROCESS_EFFECT_NAME_RADIAL_BLUR,
+    NEO_API_POST_PROCESS_EFFECT_NAME_ZOOM_BLUR,
+    NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC,
+    NEO_API_POST_PROCESS_EFFECT_NAME_LENS_DISTORTION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_FISHEYE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_FILM_GRAIN,
+    NEO_API_POST_PROCESS_EFFECT_NAME_GRAIN,
+    NEO_API_POST_PROCESS_EFFECT_NAME_NOISE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_OUTLINE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_HALFTONE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED,
+    NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_PALETTE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION,
+    NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE,
+    NEO_API_POST_PROCESS_EFFECT_NAME_CRT,
+    NEO_API_POST_PROCESS_EFFECT_NAME_GLITCH,
+    NEO_API_POST_PROCESS_EFFECT_NAME_WAVE,
 } NeoApiPostProcessEffectName;
+typedef enum NeoApiPostProcessPresetName {
+    NEO_API_POST_PROCESS_PRESET_NAME_UNKNOWN = 0,
+    NEO_API_POST_PROCESS_PRESET_NAME_CINEMATIC,
+    NEO_API_POST_PROCESS_PRESET_NAME_VIVID,
+    NEO_API_POST_PROCESS_PRESET_NAME_DREAM,
+    NEO_API_POST_PROCESS_PRESET_NAME_NOIR,
+    NEO_API_POST_PROCESS_PRESET_NAME_HORROR,
+    NEO_API_POST_PROCESS_PRESET_NAME_VINTAGE,
+    NEO_API_POST_PROCESS_PRESET_NAME_COMIC,
+    NEO_API_POST_PROCESS_PRESET_NAME_RETRO_CRT,
+    NEO_API_POST_PROCESS_PRESET_NAME_VHS,
+    NEO_API_POST_PROCESS_PRESET_NAME_HANDHELD,
+    NEO_API_POST_PROCESS_PRESET_NAME_MINIATURE,
+} NeoApiPostProcessPresetName;
 typedef struct NeoApiPostProcessOptions {
     NeoApiOptionalBoolean soft;
     NeoApiOptionalBoolean enabled;
@@ -971,8 +1012,47 @@ typedef struct NeoApiPostProcessOptions {
     NeoApiOptionalNumber exposure;
     const char * operator;
     NeoApiOptionalNumber gamma;
+    NeoApiOptionalNumber size;
+    NeoApiOptionalBoolean colored;
+    NeoApiOptionalNumber temperature;
+    NeoApiOptionalNumber tint;
+    NeoApiOptionalNumber hue_degrees;
+    NeoApiOptionalNumber vibrance;
+    NeoApiOptionalNumber lift;
+    NeoApiOptionalNumber midtones;
+    NeoApiOptionalNumber gain;
+    NeoApiOptionalColor4Value shadow_color;
+    NeoApiOptionalColor4Value highlight_color;
+    NeoApiOptionalNumber thickness;
+    NeoApiOptionalColor4Value color;
+    NeoApiOptionalNumber curvature;
+    NeoApiOptionalNumber scanlines;
+    NeoApiOptionalNumber line_size;
+    NeoApiOptionalNumber mask;
+    NeoApiOptionalNumber zoom;
+    NeoApiOptionalNumber amplitude;
+    NeoApiOptionalNumber wavelength;
+    NeoApiOptionalNumber speed;
+    // Positions as fractions of the window: 0.5, 0.5 is its middle.
+    NeoApiOptionalNumber center_x;
+    NeoApiOptionalNumber center_y;
+    NeoApiOptionalNumber length;
+    NeoApiOptionalNumber focus_distance;
+    NeoApiOptionalNumber focus_range;
+    const char * palette;
 } NeoApiPostProcessOptions;
 typedef struct NeoApiPostProcessModule { NeoValue raw; } NeoApiPostProcessModule;
+typedef struct NeoApiSkyOptions {
+    NeoApiOptionalBoolean sun_from_light;
+    NeoApiOptionalNumber sun_elevation;
+    NeoApiOptionalNumber sun_azimuth;
+    NeoApiOptionalNumber sun_size;
+    NeoApiOptionalColor4Value sky_color;
+    NeoApiOptionalColor4Value ground_color;
+    NeoApiOptionalNumber haze;
+    NeoApiOptionalNumber clouds;
+    NeoApiOptionalNumber stars;
+} NeoApiSkyOptions;
 typedef struct NeoApiEnvironment3DModule { NeoValue raw; } NeoApiEnvironment3DModule;
 typedef struct NeoApiScreenSpace { NeoValue raw; } NeoApiScreenSpace;
 typedef struct NeoApiCoreModule { NeoValue raw; } NeoApiCoreModule;
@@ -1228,6 +1308,7 @@ typedef struct NeoApiResultColor4ValueNumber {
     double item_2;
 } NeoApiResultColor4ValueNumber;
 typedef struct NeoApiOptionalPostProcessOptions { bool has_value; NeoApiPostProcessOptions value; } NeoApiOptionalPostProcessOptions;
+typedef struct NeoApiOptionalSkyOptions { bool has_value; NeoApiSkyOptions value; } NeoApiOptionalSkyOptions;
 typedef struct NeoApiOptionalFog3DMode { bool has_value; NeoApiFog3DMode value; } NeoApiOptionalFog3DMode;
 typedef struct NeoApiEnvironment3DModuleSetFogOptionsRecord {
     NeoApiOptionalFog3DMode mode;
@@ -1236,6 +1317,8 @@ typedef struct NeoApiEnvironment3DModuleSetFogOptionsRecord {
     NeoApiOptionalNumber start;
     NeoApiOptionalNumber end;
     NeoApiOptionalNumber density;
+    NeoApiOptionalNumber height;
+    NeoApiOptionalNumber height_falloff;
 } NeoApiEnvironment3DModuleSetFogOptionsRecord;
 typedef struct NeoApiOptionalEnvironment3DModuleSetFogOptionsRecord { bool has_value; NeoApiEnvironment3DModuleSetFogOptionsRecord value; } NeoApiOptionalEnvironment3DModuleSetFogOptionsRecord;
 typedef struct NeoApiEnvironment3DModuleSetAmbientOcclusionOptionsRecord {
@@ -4321,6 +4404,7 @@ static inline NeoValue neo_api_environment_3d_mode_to_value(NeoApiEnvironment3DM
     switch (value) {
     case NEO_API_ENVIRONMENT_3D_MODE_SOLID: return neo_string("solid");
     case NEO_API_ENVIRONMENT_3D_MODE_GRADIENT: return neo_string("gradient");
+    case NEO_API_ENVIRONMENT_3D_MODE_SKY: return neo_string("sky");
     case NEO_API_ENVIRONMENT_3D_MODE_EQUIRECTANGULAR: return neo_string("equirectangular");
     case NEO_API_ENVIRONMENT_3D_MODE_CUBEMAP: return neo_string("cubemap");
     default: neo_raise("invalid Environment3DMode"); return neo_nil();
@@ -4330,6 +4414,7 @@ static inline NeoApiEnvironment3DMode neo_api_environment_3d_mode_from_value(Neo
     const char *text = neo_to_string(value);
     if (strcmp(text, "solid") == 0) return NEO_API_ENVIRONMENT_3D_MODE_SOLID;
     if (strcmp(text, "gradient") == 0) return NEO_API_ENVIRONMENT_3D_MODE_GRADIENT;
+    if (strcmp(text, "sky") == 0) return NEO_API_ENVIRONMENT_3D_MODE_SKY;
     if (strcmp(text, "equirectangular") == 0) return NEO_API_ENVIRONMENT_3D_MODE_EQUIRECTANGULAR;
     if (strcmp(text, "cubemap") == 0) return NEO_API_ENVIRONMENT_3D_MODE_CUBEMAP;
     return NEO_API_ENVIRONMENT_3D_MODE_UNKNOWN;
@@ -6130,57 +6215,141 @@ static inline void neo_api_lighting_module_release(NeoApiLightingModule value) {
 static inline NeoValue neo_api_post_process_effect_name_to_value(NeoApiPostProcessEffectName value) {
     switch (value) {
     case NEO_API_POST_PROCESS_EFFECT_NAME_BLOOM: return neo_string("bloom");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE: return neo_string("pixelate");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED: return neo_string("pixelated");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION: return neo_string("pixelation");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION: return neo_string("chromatic_aberration");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION: return neo_string("chromatic_abberation");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC: return neo_string("chromatic");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR: return neo_string("motion_blur");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR: return neo_string("motionblur");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION: return neo_string("quantization");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE: return neo_string("quantize");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE: return neo_string("posterize");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE: return neo_string("vignette");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_LIGHT_SHAFTS: return neo_string("light_shafts");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_GOD_RAYS: return neo_string("god_rays");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP: return neo_string("exposure_tonemap");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE: return neo_string("exposure");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP: return neo_string("tonemap");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_GRADE: return neo_string("color_grade");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST: return neo_string("color_adjust");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION: return neo_string("brightness_contrast_saturation");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_BCS: return neo_string("bcs");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_DUOTONE: return neo_string("duotone");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_SEPIA: return neo_string("sepia");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_GRADIENT_MAP: return neo_string("gradient_map");
     case NEO_API_POST_PROCESS_EFFECT_NAME_GRAYSCALE: return neo_string("grayscale");
     case NEO_API_POST_PROCESS_EFFECT_NAME_GREYSCALE: return neo_string("greyscale");
     case NEO_API_POST_PROCESS_EFFECT_NAME_INVERT: return neo_string("invert");
     case NEO_API_POST_PROCESS_EFFECT_NAME_NEGATIVE: return neo_string("negative");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST: return neo_string("color_adjust");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION: return neo_string("brightness_contrast_saturation");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_BCS: return neo_string("bcs");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE: return neo_string("exposure");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP: return neo_string("tonemap");
-    case NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP: return neo_string("exposure_tonemap");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_FXAA: return neo_string("fxaa");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_ANTIALIAS: return neo_string("antialias");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_SHARPEN: return neo_string("sharpen");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_BLUR: return neo_string("blur");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_DEPTH_OF_FIELD: return neo_string("depth_of_field");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_DOF: return neo_string("dof");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_TILT_SHIFT: return neo_string("tilt_shift");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR: return neo_string("motion_blur");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR: return neo_string("motionblur");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_RADIAL_BLUR: return neo_string("radial_blur");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_ZOOM_BLUR: return neo_string("zoom_blur");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE: return neo_string("vignette");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION: return neo_string("chromatic_aberration");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION: return neo_string("chromatic_abberation");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC: return neo_string("chromatic");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_LENS_DISTORTION: return neo_string("lens_distortion");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_FISHEYE: return neo_string("fisheye");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_FILM_GRAIN: return neo_string("film_grain");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_GRAIN: return neo_string("grain");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_NOISE: return neo_string("noise");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_OUTLINE: return neo_string("outline");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_HALFTONE: return neo_string("halftone");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE: return neo_string("pixelate");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED: return neo_string("pixelated");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION: return neo_string("pixelation");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_PALETTE: return neo_string("palette");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION: return neo_string("quantization");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE: return neo_string("quantize");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE: return neo_string("posterize");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_CRT: return neo_string("crt");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_GLITCH: return neo_string("glitch");
+    case NEO_API_POST_PROCESS_EFFECT_NAME_WAVE: return neo_string("wave");
     default: neo_raise("invalid PostProcessEffectName"); return neo_nil();
     }
 }
 static inline NeoApiPostProcessEffectName neo_api_post_process_effect_name_from_value(NeoValue value) {
     const char *text = neo_to_string(value);
     if (strcmp(text, "bloom") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BLOOM;
-    if (strcmp(text, "pixelate") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE;
-    if (strcmp(text, "pixelated") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED;
-    if (strcmp(text, "pixelation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION;
-    if (strcmp(text, "chromatic_aberration") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION;
-    if (strcmp(text, "chromatic_abberation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION;
-    if (strcmp(text, "chromatic") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC;
-    if (strcmp(text, "motion_blur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR;
-    if (strcmp(text, "motionblur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR;
-    if (strcmp(text, "quantization") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION;
-    if (strcmp(text, "quantize") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE;
-    if (strcmp(text, "posterize") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE;
-    if (strcmp(text, "vignette") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE;
+    if (strcmp(text, "light_shafts") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_LIGHT_SHAFTS;
+    if (strcmp(text, "god_rays") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GOD_RAYS;
+    if (strcmp(text, "exposure_tonemap") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP;
+    if (strcmp(text, "exposure") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE;
+    if (strcmp(text, "tonemap") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP;
+    if (strcmp(text, "color_grade") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_GRADE;
+    if (strcmp(text, "color_adjust") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST;
+    if (strcmp(text, "brightness_contrast_saturation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION;
+    if (strcmp(text, "bcs") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BCS;
+    if (strcmp(text, "duotone") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_DUOTONE;
+    if (strcmp(text, "sepia") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_SEPIA;
+    if (strcmp(text, "gradient_map") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GRADIENT_MAP;
     if (strcmp(text, "grayscale") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GRAYSCALE;
     if (strcmp(text, "greyscale") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GREYSCALE;
     if (strcmp(text, "invert") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_INVERT;
     if (strcmp(text, "negative") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_NEGATIVE;
-    if (strcmp(text, "color_adjust") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_COLOR_ADJUST;
-    if (strcmp(text, "brightness_contrast_saturation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BRIGHTNESS_CONTRAST_SATURATION;
-    if (strcmp(text, "bcs") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BCS;
-    if (strcmp(text, "exposure") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE;
-    if (strcmp(text, "tonemap") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_TONEMAP;
-    if (strcmp(text, "exposure_tonemap") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_EXPOSURE_TONEMAP;
+    if (strcmp(text, "fxaa") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_FXAA;
+    if (strcmp(text, "antialias") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_ANTIALIAS;
+    if (strcmp(text, "sharpen") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_SHARPEN;
+    if (strcmp(text, "blur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_BLUR;
+    if (strcmp(text, "depth_of_field") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_DEPTH_OF_FIELD;
+    if (strcmp(text, "dof") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_DOF;
+    if (strcmp(text, "tilt_shift") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_TILT_SHIFT;
+    if (strcmp(text, "motion_blur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_MOTION_BLUR;
+    if (strcmp(text, "motionblur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_MOTIONBLUR;
+    if (strcmp(text, "radial_blur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_RADIAL_BLUR;
+    if (strcmp(text, "zoom_blur") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_ZOOM_BLUR;
+    if (strcmp(text, "vignette") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_VIGNETTE;
+    if (strcmp(text, "chromatic_aberration") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABERRATION;
+    if (strcmp(text, "chromatic_abberation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC_ABBERATION;
+    if (strcmp(text, "chromatic") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CHROMATIC;
+    if (strcmp(text, "lens_distortion") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_LENS_DISTORTION;
+    if (strcmp(text, "fisheye") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_FISHEYE;
+    if (strcmp(text, "film_grain") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_FILM_GRAIN;
+    if (strcmp(text, "grain") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GRAIN;
+    if (strcmp(text, "noise") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_NOISE;
+    if (strcmp(text, "outline") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_OUTLINE;
+    if (strcmp(text, "halftone") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_HALFTONE;
+    if (strcmp(text, "pixelate") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATE;
+    if (strcmp(text, "pixelated") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATED;
+    if (strcmp(text, "pixelation") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PIXELATION;
+    if (strcmp(text, "palette") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_PALETTE;
+    if (strcmp(text, "quantization") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZATION;
+    if (strcmp(text, "quantize") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_QUANTIZE;
+    if (strcmp(text, "posterize") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_POSTERIZE;
+    if (strcmp(text, "crt") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_CRT;
+    if (strcmp(text, "glitch") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_GLITCH;
+    if (strcmp(text, "wave") == 0) return NEO_API_POST_PROCESS_EFFECT_NAME_WAVE;
     return NEO_API_POST_PROCESS_EFFECT_NAME_UNKNOWN;
+}
+
+static inline NeoValue neo_api_post_process_preset_name_to_value(NeoApiPostProcessPresetName value) {
+    switch (value) {
+    case NEO_API_POST_PROCESS_PRESET_NAME_CINEMATIC: return neo_string("cinematic");
+    case NEO_API_POST_PROCESS_PRESET_NAME_VIVID: return neo_string("vivid");
+    case NEO_API_POST_PROCESS_PRESET_NAME_DREAM: return neo_string("dream");
+    case NEO_API_POST_PROCESS_PRESET_NAME_NOIR: return neo_string("noir");
+    case NEO_API_POST_PROCESS_PRESET_NAME_HORROR: return neo_string("horror");
+    case NEO_API_POST_PROCESS_PRESET_NAME_VINTAGE: return neo_string("vintage");
+    case NEO_API_POST_PROCESS_PRESET_NAME_COMIC: return neo_string("comic");
+    case NEO_API_POST_PROCESS_PRESET_NAME_RETRO_CRT: return neo_string("retro_crt");
+    case NEO_API_POST_PROCESS_PRESET_NAME_VHS: return neo_string("vhs");
+    case NEO_API_POST_PROCESS_PRESET_NAME_HANDHELD: return neo_string("handheld");
+    case NEO_API_POST_PROCESS_PRESET_NAME_MINIATURE: return neo_string("miniature");
+    default: neo_raise("invalid PostProcessPresetName"); return neo_nil();
+    }
+}
+static inline NeoApiPostProcessPresetName neo_api_post_process_preset_name_from_value(NeoValue value) {
+    const char *text = neo_to_string(value);
+    if (strcmp(text, "cinematic") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_CINEMATIC;
+    if (strcmp(text, "vivid") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_VIVID;
+    if (strcmp(text, "dream") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_DREAM;
+    if (strcmp(text, "noir") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_NOIR;
+    if (strcmp(text, "horror") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_HORROR;
+    if (strcmp(text, "vintage") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_VINTAGE;
+    if (strcmp(text, "comic") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_COMIC;
+    if (strcmp(text, "retro_crt") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_RETRO_CRT;
+    if (strcmp(text, "vhs") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_VHS;
+    if (strcmp(text, "handheld") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_HANDHELD;
+    if (strcmp(text, "miniature") == 0) return NEO_API_POST_PROCESS_PRESET_NAME_MINIATURE;
+    return NEO_API_POST_PROCESS_PRESET_NAME_UNKNOWN;
 }
 
 static inline NeoApiPostProcessOptions neo_api_post_process_options_from_value(NeoValue value) {
@@ -6205,10 +6374,37 @@ static inline NeoApiPostProcessOptions neo_api_post_process_options_from_value(N
     result.exposure = neo_api_optional_number_from_value(neo_get(value, "exposure"));
     result.operator = neo_api_string_from_value(neo_get(value, "operator"));
     result.gamma = neo_api_optional_number_from_value(neo_get(value, "gamma"));
+    result.size = neo_api_optional_number_from_value(neo_get(value, "size"));
+    result.colored = neo_api_optional_boolean_from_value(neo_get(value, "colored"));
+    result.temperature = neo_api_optional_number_from_value(neo_get(value, "temperature"));
+    result.tint = neo_api_optional_number_from_value(neo_get(value, "tint"));
+    result.hue_degrees = neo_api_optional_number_from_value(neo_get(value, "hue_degrees"));
+    result.vibrance = neo_api_optional_number_from_value(neo_get(value, "vibrance"));
+    result.lift = neo_api_optional_number_from_value(neo_get(value, "lift"));
+    result.midtones = neo_api_optional_number_from_value(neo_get(value, "midtones"));
+    result.gain = neo_api_optional_number_from_value(neo_get(value, "gain"));
+    result.shadow_color = neo_api_optional_color4_value_from_value(neo_get(value, "shadow_color"));
+    result.highlight_color = neo_api_optional_color4_value_from_value(neo_get(value, "highlight_color"));
+    result.thickness = neo_api_optional_number_from_value(neo_get(value, "thickness"));
+    result.color = neo_api_optional_color4_value_from_value(neo_get(value, "color"));
+    result.curvature = neo_api_optional_number_from_value(neo_get(value, "curvature"));
+    result.scanlines = neo_api_optional_number_from_value(neo_get(value, "scanlines"));
+    result.line_size = neo_api_optional_number_from_value(neo_get(value, "line_size"));
+    result.mask = neo_api_optional_number_from_value(neo_get(value, "mask"));
+    result.zoom = neo_api_optional_number_from_value(neo_get(value, "zoom"));
+    result.amplitude = neo_api_optional_number_from_value(neo_get(value, "amplitude"));
+    result.wavelength = neo_api_optional_number_from_value(neo_get(value, "wavelength"));
+    result.speed = neo_api_optional_number_from_value(neo_get(value, "speed"));
+    result.center_x = neo_api_optional_number_from_value(neo_get(value, "center_x"));
+    result.center_y = neo_api_optional_number_from_value(neo_get(value, "center_y"));
+    result.length = neo_api_optional_number_from_value(neo_get(value, "length"));
+    result.focus_distance = neo_api_optional_number_from_value(neo_get(value, "focus_distance"));
+    result.focus_range = neo_api_optional_number_from_value(neo_get(value, "focus_range"));
+    result.palette = neo_api_string_from_value(neo_get(value, "palette"));
     return result;
 }
 static inline NeoValue neo_api_post_process_options_to_value(NeoApiPostProcessOptions value) {
-    NeoValue pairs[38];
+    NeoValue pairs[92];
     size_t count = 0;
     NeoValue soft_value = neo_api_optional_boolean_to_value(value.soft);
     if (!neo_is_nil(soft_value)) {
@@ -6305,6 +6501,141 @@ static inline NeoValue neo_api_post_process_options_to_value(NeoApiPostProcessOp
         pairs[count++] = neo_string("gamma");
         pairs[count++] = gamma_value;
     }
+    NeoValue size_value = neo_api_optional_number_to_value(value.size);
+    if (!neo_is_nil(size_value)) {
+        pairs[count++] = neo_string("size");
+        pairs[count++] = size_value;
+    }
+    NeoValue colored_value = neo_api_optional_boolean_to_value(value.colored);
+    if (!neo_is_nil(colored_value)) {
+        pairs[count++] = neo_string("colored");
+        pairs[count++] = colored_value;
+    }
+    NeoValue temperature_value = neo_api_optional_number_to_value(value.temperature);
+    if (!neo_is_nil(temperature_value)) {
+        pairs[count++] = neo_string("temperature");
+        pairs[count++] = temperature_value;
+    }
+    NeoValue tint_value = neo_api_optional_number_to_value(value.tint);
+    if (!neo_is_nil(tint_value)) {
+        pairs[count++] = neo_string("tint");
+        pairs[count++] = tint_value;
+    }
+    NeoValue hue_degrees_value = neo_api_optional_number_to_value(value.hue_degrees);
+    if (!neo_is_nil(hue_degrees_value)) {
+        pairs[count++] = neo_string("hue_degrees");
+        pairs[count++] = hue_degrees_value;
+    }
+    NeoValue vibrance_value = neo_api_optional_number_to_value(value.vibrance);
+    if (!neo_is_nil(vibrance_value)) {
+        pairs[count++] = neo_string("vibrance");
+        pairs[count++] = vibrance_value;
+    }
+    NeoValue lift_value = neo_api_optional_number_to_value(value.lift);
+    if (!neo_is_nil(lift_value)) {
+        pairs[count++] = neo_string("lift");
+        pairs[count++] = lift_value;
+    }
+    NeoValue midtones_value = neo_api_optional_number_to_value(value.midtones);
+    if (!neo_is_nil(midtones_value)) {
+        pairs[count++] = neo_string("midtones");
+        pairs[count++] = midtones_value;
+    }
+    NeoValue gain_value = neo_api_optional_number_to_value(value.gain);
+    if (!neo_is_nil(gain_value)) {
+        pairs[count++] = neo_string("gain");
+        pairs[count++] = gain_value;
+    }
+    NeoValue shadow_color_value = neo_api_optional_color4_value_to_value(value.shadow_color);
+    if (!neo_is_nil(shadow_color_value)) {
+        pairs[count++] = neo_string("shadow_color");
+        pairs[count++] = shadow_color_value;
+    }
+    NeoValue highlight_color_value = neo_api_optional_color4_value_to_value(value.highlight_color);
+    if (!neo_is_nil(highlight_color_value)) {
+        pairs[count++] = neo_string("highlight_color");
+        pairs[count++] = highlight_color_value;
+    }
+    NeoValue thickness_value = neo_api_optional_number_to_value(value.thickness);
+    if (!neo_is_nil(thickness_value)) {
+        pairs[count++] = neo_string("thickness");
+        pairs[count++] = thickness_value;
+    }
+    NeoValue color_value = neo_api_optional_color4_value_to_value(value.color);
+    if (!neo_is_nil(color_value)) {
+        pairs[count++] = neo_string("color");
+        pairs[count++] = color_value;
+    }
+    NeoValue curvature_value = neo_api_optional_number_to_value(value.curvature);
+    if (!neo_is_nil(curvature_value)) {
+        pairs[count++] = neo_string("curvature");
+        pairs[count++] = curvature_value;
+    }
+    NeoValue scanlines_value = neo_api_optional_number_to_value(value.scanlines);
+    if (!neo_is_nil(scanlines_value)) {
+        pairs[count++] = neo_string("scanlines");
+        pairs[count++] = scanlines_value;
+    }
+    NeoValue line_size_value = neo_api_optional_number_to_value(value.line_size);
+    if (!neo_is_nil(line_size_value)) {
+        pairs[count++] = neo_string("line_size");
+        pairs[count++] = line_size_value;
+    }
+    NeoValue mask_value = neo_api_optional_number_to_value(value.mask);
+    if (!neo_is_nil(mask_value)) {
+        pairs[count++] = neo_string("mask");
+        pairs[count++] = mask_value;
+    }
+    NeoValue zoom_value = neo_api_optional_number_to_value(value.zoom);
+    if (!neo_is_nil(zoom_value)) {
+        pairs[count++] = neo_string("zoom");
+        pairs[count++] = zoom_value;
+    }
+    NeoValue amplitude_value = neo_api_optional_number_to_value(value.amplitude);
+    if (!neo_is_nil(amplitude_value)) {
+        pairs[count++] = neo_string("amplitude");
+        pairs[count++] = amplitude_value;
+    }
+    NeoValue wavelength_value = neo_api_optional_number_to_value(value.wavelength);
+    if (!neo_is_nil(wavelength_value)) {
+        pairs[count++] = neo_string("wavelength");
+        pairs[count++] = wavelength_value;
+    }
+    NeoValue speed_value = neo_api_optional_number_to_value(value.speed);
+    if (!neo_is_nil(speed_value)) {
+        pairs[count++] = neo_string("speed");
+        pairs[count++] = speed_value;
+    }
+    NeoValue center_x_value = neo_api_optional_number_to_value(value.center_x);
+    if (!neo_is_nil(center_x_value)) {
+        pairs[count++] = neo_string("center_x");
+        pairs[count++] = center_x_value;
+    }
+    NeoValue center_y_value = neo_api_optional_number_to_value(value.center_y);
+    if (!neo_is_nil(center_y_value)) {
+        pairs[count++] = neo_string("center_y");
+        pairs[count++] = center_y_value;
+    }
+    NeoValue length_value = neo_api_optional_number_to_value(value.length);
+    if (!neo_is_nil(length_value)) {
+        pairs[count++] = neo_string("length");
+        pairs[count++] = length_value;
+    }
+    NeoValue focus_distance_value = neo_api_optional_number_to_value(value.focus_distance);
+    if (!neo_is_nil(focus_distance_value)) {
+        pairs[count++] = neo_string("focus_distance");
+        pairs[count++] = focus_distance_value;
+    }
+    NeoValue focus_range_value = neo_api_optional_number_to_value(value.focus_range);
+    if (!neo_is_nil(focus_range_value)) {
+        pairs[count++] = neo_string("focus_range");
+        pairs[count++] = focus_range_value;
+    }
+    NeoValue palette_value = neo_api_string_to_value(value.palette);
+    if (!neo_is_nil(palette_value)) {
+        pairs[count++] = neo_string("palette");
+        pairs[count++] = palette_value;
+    }
     return neo_record(pairs, count / 2);
 }
 
@@ -6316,6 +6647,71 @@ static inline NeoApiPostProcessModule neo_api_post_process_module_none(void) { r
 static inline bool neo_api_post_process_module_is_nil(NeoApiPostProcessModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiPostProcessModule neo_api_post_process_module_keep(NeoApiPostProcessModule value) { return neo_api_post_process_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_post_process_module_release(NeoApiPostProcessModule value) { neo_release(value.raw); }
+
+static inline NeoApiSkyOptions neo_api_sky_options_from_value(NeoValue value) {
+    NeoApiSkyOptions result = {0};
+    if (neo_is_nil(value)) return result;
+    result.sun_from_light = neo_api_optional_boolean_from_value(neo_get(value, "sun_from_light"));
+    result.sun_elevation = neo_api_optional_number_from_value(neo_get(value, "sun_elevation"));
+    result.sun_azimuth = neo_api_optional_number_from_value(neo_get(value, "sun_azimuth"));
+    result.sun_size = neo_api_optional_number_from_value(neo_get(value, "sun_size"));
+    result.sky_color = neo_api_optional_color4_value_from_value(neo_get(value, "sky_color"));
+    result.ground_color = neo_api_optional_color4_value_from_value(neo_get(value, "ground_color"));
+    result.haze = neo_api_optional_number_from_value(neo_get(value, "haze"));
+    result.clouds = neo_api_optional_number_from_value(neo_get(value, "clouds"));
+    result.stars = neo_api_optional_number_from_value(neo_get(value, "stars"));
+    return result;
+}
+static inline NeoValue neo_api_sky_options_to_value(NeoApiSkyOptions value) {
+    NeoValue pairs[18];
+    size_t count = 0;
+    NeoValue sun_from_light_value = neo_api_optional_boolean_to_value(value.sun_from_light);
+    if (!neo_is_nil(sun_from_light_value)) {
+        pairs[count++] = neo_string("sun_from_light");
+        pairs[count++] = sun_from_light_value;
+    }
+    NeoValue sun_elevation_value = neo_api_optional_number_to_value(value.sun_elevation);
+    if (!neo_is_nil(sun_elevation_value)) {
+        pairs[count++] = neo_string("sun_elevation");
+        pairs[count++] = sun_elevation_value;
+    }
+    NeoValue sun_azimuth_value = neo_api_optional_number_to_value(value.sun_azimuth);
+    if (!neo_is_nil(sun_azimuth_value)) {
+        pairs[count++] = neo_string("sun_azimuth");
+        pairs[count++] = sun_azimuth_value;
+    }
+    NeoValue sun_size_value = neo_api_optional_number_to_value(value.sun_size);
+    if (!neo_is_nil(sun_size_value)) {
+        pairs[count++] = neo_string("sun_size");
+        pairs[count++] = sun_size_value;
+    }
+    NeoValue sky_color_value = neo_api_optional_color4_value_to_value(value.sky_color);
+    if (!neo_is_nil(sky_color_value)) {
+        pairs[count++] = neo_string("sky_color");
+        pairs[count++] = sky_color_value;
+    }
+    NeoValue ground_color_value = neo_api_optional_color4_value_to_value(value.ground_color);
+    if (!neo_is_nil(ground_color_value)) {
+        pairs[count++] = neo_string("ground_color");
+        pairs[count++] = ground_color_value;
+    }
+    NeoValue haze_value = neo_api_optional_number_to_value(value.haze);
+    if (!neo_is_nil(haze_value)) {
+        pairs[count++] = neo_string("haze");
+        pairs[count++] = haze_value;
+    }
+    NeoValue clouds_value = neo_api_optional_number_to_value(value.clouds);
+    if (!neo_is_nil(clouds_value)) {
+        pairs[count++] = neo_string("clouds");
+        pairs[count++] = clouds_value;
+    }
+    NeoValue stars_value = neo_api_optional_number_to_value(value.stars);
+    if (!neo_is_nil(stars_value)) {
+        pairs[count++] = neo_string("stars");
+        pairs[count++] = stars_value;
+    }
+    return neo_record(pairs, count / 2);
+}
 
 static inline NeoApiEnvironment3DModule neo_api_environment_3d_module_from_value(NeoValue value) {
     return (NeoApiEnvironment3DModule){value};
@@ -6980,6 +7376,35 @@ static inline bool neo_api_entity_remove_component(NeoApiEntity object, NeoValue
     return neo_api_boolean_from_value(result);
 }
 
+// The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.
+static inline NeoApiComponentInstance neo_api_entity_get_component(NeoApiEntity object, NeoValue arg_0_component) {
+    NeoValue fixed[] = { arg_0_component };
+    NeoValue result = neo_invoke(object.raw, "getComponent", fixed, 1);
+    return neo_api_component_instance_from_value(result);
+}
+
+static inline bool neo_api_entity_has_component(NeoApiEntity object, NeoValue arg_0_component) {
+    NeoValue fixed[] = { arg_0_component };
+    NeoValue result = neo_invoke(object.raw, "hasComponent", fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// Like `getComponent`, but searches the entity and then everything below it.
+static inline NeoApiComponentInstance neo_api_entity_get_component_in_children(NeoApiEntity object, NeoValue arg_0_component) {
+    NeoValue fixed[] = { arg_0_component };
+    NeoValue result = neo_invoke(object.raw, "getComponentInChildren", fixed, 1);
+    return neo_api_component_instance_from_value(result);
+}
+
+// Like `getComponents`, but searches the entity and everything below it.
+static inline NeoApiComponentInstanceList neo_api_entity_get_components_in_children(NeoApiEntity object, NeoValue arg_0_component) {
+    NeoValue fixed[] = { arg_0_component };
+    size_t count = 1;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_invoke(object.raw, "getComponentsInChildren", fixed, count);
+    return neo_api_component_instance_list_from_value(result);
+}
+
 static inline NeoApiEntity neo_api_entity_duplicate(NeoApiEntity object, NeoApiEntity arg_0_parent) {
     NeoValue fixed[] = { neo_api_entity_to_value(arg_0_parent) };
     size_t count = 1;
@@ -7134,6 +7559,9 @@ static inline bool neo_api_collider_2d_set_name(NeoApiCollider2D object, const c
 static inline const char * neo_api_collider_2d_get_neolove_component(NeoApiCollider2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_collider_2d_set_neolove_component(NeoApiCollider2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_collider_2d_get_enabled(NeoApiCollider2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_collider_2d_set_enabled(NeoApiCollider2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_collider_2d_awake_callback_from_value(NeoValue value) {
     return (NeoApiCollider2DAwakeCallback){value};
 }
@@ -7205,9 +7633,6 @@ static inline bool neo_api_collider_2d_remove(NeoApiCollider2D object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_collider_2d_get_enabled(NeoApiCollider2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_collider_2d_set_enabled(NeoApiCollider2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline bool neo_api_collider_2d_get_is_trigger(NeoApiCollider2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "is_trigger")); }
 static inline bool neo_api_collider_2d_set_is_trigger(NeoApiCollider2D object, bool value) { return neo_set(object.raw, "is_trigger", neo_api_boolean_to_value(value)) != 0; }
 
@@ -7274,6 +7699,9 @@ static inline bool neo_api_component_set_name(NeoApiComponent object, const char
 static inline const char * neo_api_component_get_neolove_component(NeoApiComponent object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_component_set_neolove_component(NeoApiComponent object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline NeoApiOptionalBoolean neo_api_component_get_enabled(NeoApiComponent object) { return neo_api_optional_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_component_set_enabled(NeoApiComponent object, NeoApiOptionalBoolean value) { return neo_set(object.raw, "enabled", neo_api_optional_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_component_get_awake(NeoApiComponent object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_component_set_awake(NeoApiComponent object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -7294,6 +7722,10 @@ static inline bool neo_api_component_instance_set_name(NeoApiComponentInstance o
 
 static inline const char * neo_api_component_instance_get_neolove_component(NeoApiComponentInstance object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_component_instance_set_neolove_component(NeoApiComponentInstance object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_component_instance_get_enabled(NeoApiComponentInstance object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_component_instance_set_enabled(NeoApiComponentInstance object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_component_instance_get_awake(NeoApiComponentInstance object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_component_instance_set_awake(NeoApiComponentInstance object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -7720,8 +8152,8 @@ static inline NeoApiMeshHandleDisplaceHeightmapCallback neo_api_mesh_handle_disp
     return neo_api_mesh_handle_displace_heightmap_callback_from_value(neo_function_ex(neo_api_mesh_handle_displace_heightmap_callback_dispatch, context, free));
 }
 
-// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
 static inline double neo_api_mesh_handle_displace(NeoApiMeshHandle object, NeoValue arg_0_heightmap, double arg_1_strength, NeoApiOptionalNumber arg_2_midlevel) {
     NeoValue fixed[] = { arg_0_heightmap, neo_api_number_to_value(arg_1_strength), neo_api_optional_number_to_value(arg_2_midlevel) };
     size_t count = 3;
@@ -7737,7 +8169,7 @@ static inline void neo_api_mesh_handle_cross_fade_animation(NeoApiMeshHandle obj
     (void)neo_invoke(object.raw, "crossFadeAnimation", fixed, count);
 }
 
-// - Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
+// Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
 static inline NeoApiOptionalNumber neo_api_mesh_handle_animation_blend_weight(NeoApiMeshHandle object) {
     NeoValue result = neo_invoke(object.raw, "animationBlendWeight", NULL, 0);
     return neo_api_optional_number_from_value(result);
@@ -7937,7 +8369,7 @@ static inline bool neo_api_input_module_is_mouse_locked(NeoApiInputModule object
     return neo_api_boolean_from_value(result);
 }
 
-// - Player preference for MouseLook3D: flips each component's own invert settings.
+// Player preference for MouseLook3D: flips each component's own invert settings.
 static inline void neo_api_input_module_set_invert_mouse(NeoApiInputModule object, bool arg_0_invert_x, bool arg_1_invert_y) {
     NeoValue fixed[] = { neo_api_boolean_to_value(arg_0_invert_x), neo_api_boolean_to_value(arg_1_invert_y) };
     (void)neo_call(neo_get(object.raw, "setInvertMouse"), fixed, 2);
@@ -8088,7 +8520,7 @@ static inline NeoApiOptionalTerrainMeshOptions neo_api_optional_terrain_mesh_opt
     return neo_is_nil(value) ? neo_api_optional_terrain_mesh_options_none() : neo_api_optional_terrain_mesh_options_some(neo_api_terrain_mesh_options_from_value(value));
 }
 
-// - Build an independent heightmap or procedural-noise terrain grid centered on the origin.
+// Build an independent heightmap or procedural-noise terrain grid centered on the origin.
 static inline NeoApiMeshHandle neo_api_assets_module_terrain_mesh(NeoApiAssetsModule object, NeoApiOptionalTerrainMeshOptions arg_0_options) {
     NeoValue fixed[] = { neo_api_optional_terrain_mesh_options_to_value(arg_0_options) };
     size_t count = 1;
@@ -10540,6 +10972,10 @@ static inline bool neo_api_base_drawable_component_set_name(NeoApiBaseDrawableCo
 static inline const char * neo_api_base_drawable_component_get_neolove_component(NeoApiBaseDrawableComponent object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_base_drawable_component_set_neolove_component(NeoApiBaseDrawableComponent object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_base_drawable_component_get_enabled(NeoApiBaseDrawableComponent object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_base_drawable_component_set_enabled(NeoApiBaseDrawableComponent object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_base_drawable_component_get_awake(NeoApiBaseDrawableComponent object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_base_drawable_component_set_awake(NeoApiBaseDrawableComponent object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -10578,6 +11014,9 @@ static inline bool neo_api_entity_scaler_set_name(NeoApiEntityScaler object, con
 static inline const char * neo_api_entity_scaler_get_neolove_component(NeoApiEntityScaler object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_entity_scaler_set_neolove_component(NeoApiEntityScaler object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_entity_scaler_get_enabled(NeoApiEntityScaler object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_entity_scaler_set_enabled(NeoApiEntityScaler object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_entity_scaler_get_awake(NeoApiEntityScaler object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_entity_scaler_set_awake(NeoApiEntityScaler object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -10600,9 +11039,6 @@ static inline bool neo_api_entity_scaler_remove(NeoApiEntityScaler object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_entity_scaler_get_enabled(NeoApiEntityScaler object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_entity_scaler_set_enabled(NeoApiEntityScaler object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_entity_scaler_get_edit_with_percent(NeoApiEntityScaler object) { return neo_api_boolean_from_value(neo_get(object.raw, "edit_with_percent")); }
 static inline bool neo_api_entity_scaler_set_edit_with_percent(NeoApiEntityScaler object, bool value) { return neo_set(object.raw, "edit_with_percent", neo_api_boolean_to_value(value)) != 0; }
@@ -10643,6 +11079,9 @@ static inline bool neo_api_camera_set_name(NeoApiCamera object, const char * val
 static inline const char * neo_api_camera_get_neolove_component(NeoApiCamera object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_camera_set_neolove_component(NeoApiCamera object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_camera_get_enabled(NeoApiCamera object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_camera_set_enabled(NeoApiCamera object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_camera_get_awake(NeoApiCamera object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_camera_set_awake(NeoApiCamera object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -10666,9 +11105,6 @@ static inline bool neo_api_camera_remove(NeoApiCamera object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_camera_get_enabled(NeoApiCamera object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_camera_set_enabled(NeoApiCamera object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 // Returns false only when the component is disabled or detached.
 static inline bool neo_api_camera_set_active(NeoApiCamera object) {
     NeoValue result = neo_invoke(object.raw, "SetActive", NULL, 0);
@@ -10685,6 +11121,9 @@ static inline bool neo_api_camera_3d_set_name(NeoApiCamera3D object, const char 
 
 static inline const char * neo_api_camera_3d_get_neolove_component(NeoApiCamera3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_camera_3d_set_neolove_component(NeoApiCamera3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_camera_3d_get_enabled(NeoApiCamera3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_camera_3d_set_enabled(NeoApiCamera3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_camera_3d_get_awake(NeoApiCamera3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_camera_3d_set_awake(NeoApiCamera3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -10708,9 +11147,6 @@ static inline bool neo_api_camera_3d_remove(NeoApiCamera3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_camera_3d_get_enabled(NeoApiCamera3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_camera_3d_set_enabled(NeoApiCamera3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline const char * neo_api_camera_3d_get_projection(NeoApiCamera3D object) { return neo_api_string_from_value(neo_get(object.raw, "projection")); }
 static inline bool neo_api_camera_3d_set_projection(NeoApiCamera3D object, const char * value) { return neo_set(object.raw, "projection", neo_api_string_to_value(value)) != 0; }
@@ -10768,6 +11204,9 @@ static inline bool neo_api_environment_3d_set_name(NeoApiEnvironment3D object, c
 static inline const char * neo_api_environment_3d_get_neolove_component(NeoApiEnvironment3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_environment_3d_set_neolove_component(NeoApiEnvironment3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_environment_3d_get_enabled(NeoApiEnvironment3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_environment_3d_set_enabled(NeoApiEnvironment3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_environment_3d_get_awake(NeoApiEnvironment3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_environment_3d_set_awake(NeoApiEnvironment3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -10790,9 +11229,6 @@ static inline bool neo_api_environment_3d_remove(NeoApiEnvironment3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_environment_3d_get_enabled(NeoApiEnvironment3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_environment_3d_set_enabled(NeoApiEnvironment3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiEnvironment3DMode neo_api_environment_3d_get_mode(NeoApiEnvironment3D object) { return neo_api_environment_3d_mode_from_value(neo_get(object.raw, "mode")); }
 static inline bool neo_api_environment_3d_set_mode(NeoApiEnvironment3D object, NeoApiEnvironment3DMode value) { return neo_set(object.raw, "mode", neo_api_environment_3d_mode_to_value(value)) != 0; }
@@ -10867,6 +11303,43 @@ static inline bool neo_api_environment_3d_set_fog_end(NeoApiEnvironment3D object
 static inline double neo_api_environment_3d_get_fog_density(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "fog_density")); }
 static inline bool neo_api_environment_3d_set_fog_density(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "fog_density", neo_api_number_to_value(value)) != 0; }
 
+// World height above which fog thins out.
+static inline double neo_api_environment_3d_get_fog_height(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "fog_height")); }
+static inline bool neo_api_environment_3d_set_fog_height(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "fog_height", neo_api_number_to_value(value)) != 0; }
+
+// How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.
+static inline double neo_api_environment_3d_get_fog_height_falloff(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "fog_height_falloff")); }
+static inline bool neo_api_environment_3d_set_fog_height_falloff(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "fog_height_falloff", neo_api_number_to_value(value)) != 0; }
+
+// Sky mode: put the sun where the first directional light shines from.
+static inline bool neo_api_environment_3d_get_sun_from_light(NeoApiEnvironment3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "sun_from_light")); }
+static inline bool neo_api_environment_3d_set_sun_from_light(NeoApiEnvironment3D object, bool value) { return neo_set(object.raw, "sun_from_light", neo_api_boolean_to_value(value)) != 0; }
+
+static inline double neo_api_environment_3d_get_sun_elevation(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "sun_elevation")); }
+static inline bool neo_api_environment_3d_set_sun_elevation(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "sun_elevation", neo_api_number_to_value(value)) != 0; }
+
+// Degrees around the horizon: 0 is -Z, 90 is +X.
+static inline double neo_api_environment_3d_get_sun_azimuth(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "sun_azimuth")); }
+static inline bool neo_api_environment_3d_set_sun_azimuth(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "sun_azimuth", neo_api_number_to_value(value)) != 0; }
+
+static inline double neo_api_environment_3d_get_sun_size(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "sun_size")); }
+static inline bool neo_api_environment_3d_set_sun_size(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "sun_size", neo_api_number_to_value(value)) != 0; }
+
+static inline NeoApiColor4Value neo_api_environment_3d_get_sky_color(NeoApiEnvironment3D object) { return neo_api_color4_value_from_value(neo_get(object.raw, "sky_color")); }
+static inline bool neo_api_environment_3d_set_sky_color(NeoApiEnvironment3D object, NeoApiColor4Value value) { return neo_set(object.raw, "sky_color", neo_api_color4_value_to_value(value)) != 0; }
+
+static inline NeoApiColor4Value neo_api_environment_3d_get_ground_color(NeoApiEnvironment3D object) { return neo_api_color4_value_from_value(neo_get(object.raw, "ground_color")); }
+static inline bool neo_api_environment_3d_set_ground_color(NeoApiEnvironment3D object, NeoApiColor4Value value) { return neo_set(object.raw, "ground_color", neo_api_color4_value_to_value(value)) != 0; }
+
+static inline double neo_api_environment_3d_get_haze(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "haze")); }
+static inline bool neo_api_environment_3d_set_haze(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "haze", neo_api_number_to_value(value)) != 0; }
+
+static inline double neo_api_environment_3d_get_clouds(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "clouds")); }
+static inline bool neo_api_environment_3d_set_clouds(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "clouds", neo_api_number_to_value(value)) != 0; }
+
+static inline double neo_api_environment_3d_get_stars(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "stars")); }
+static inline bool neo_api_environment_3d_set_stars(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "stars", neo_api_number_to_value(value)) != 0; }
+
 static inline bool neo_api_environment_3d_get_ao_enabled(NeoApiEnvironment3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "ao_enabled")); }
 static inline bool neo_api_environment_3d_set_ao_enabled(NeoApiEnvironment3D object, bool value) { return neo_set(object.raw, "ao_enabled", neo_api_boolean_to_value(value)) != 0; }
 
@@ -10879,11 +11352,11 @@ static inline bool neo_api_environment_3d_set_ao_intensity(NeoApiEnvironment3D o
 static inline double neo_api_environment_3d_get_ao_bias(NeoApiEnvironment3D object) { return neo_api_number_from_value(neo_get(object.raw, "ao_bias")); }
 static inline bool neo_api_environment_3d_set_ao_bias(NeoApiEnvironment3D object, double value) { return neo_set(object.raw, "ao_bias", neo_api_number_to_value(value)) != 0; }
 
-// - What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+// What occluded surfaces fade towards. Black (default) darkens; a colour tints.
 static inline NeoApiColor4Value neo_api_environment_3d_get_ao_color(NeoApiEnvironment3D object) { return neo_api_color4_value_from_value(neo_get(object.raw, "ao_color")); }
 static inline bool neo_api_environment_3d_set_ao_color(NeoApiEnvironment3D object, NeoApiColor4Value value) { return neo_set(object.raw, "ao_color", neo_api_color4_value_to_value(value)) != 0; }
 
-// - What shadowed light fades towards. Black (default) is a full shadow.
+// What shadowed light fades towards. Black (default) is a full shadow.
 static inline NeoApiColor4Value neo_api_environment_3d_get_shadow_color(NeoApiEnvironment3D object) { return neo_api_color4_value_from_value(neo_get(object.raw, "shadow_color")); }
 static inline bool neo_api_environment_3d_set_shadow_color(NeoApiEnvironment3D object, NeoApiColor4Value value) { return neo_set(object.raw, "shadow_color", neo_api_color4_value_to_value(value)) != 0; }
 
@@ -10892,6 +11365,9 @@ static inline bool neo_api_reflection_probe_3d_set_name(NeoApiReflectionProbe3D 
 
 static inline const char * neo_api_reflection_probe_3d_get_neolove_component(NeoApiReflectionProbe3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_reflection_probe_3d_set_neolove_component(NeoApiReflectionProbe3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_reflection_probe_3d_get_enabled(NeoApiReflectionProbe3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_reflection_probe_3d_set_enabled(NeoApiReflectionProbe3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_reflection_probe_3d_get_awake(NeoApiReflectionProbe3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_reflection_probe_3d_set_awake(NeoApiReflectionProbe3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -10915,9 +11391,6 @@ static inline bool neo_api_reflection_probe_3d_remove(NeoApiReflectionProbe3D ob
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_reflection_probe_3d_get_enabled(NeoApiReflectionProbe3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_reflection_probe_3d_set_enabled(NeoApiReflectionProbe3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_reflection_probe_3d_get_visible(NeoApiReflectionProbe3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "visible")); }
 static inline bool neo_api_reflection_probe_3d_set_visible(NeoApiReflectionProbe3D object, bool value) { return neo_set(object.raw, "visible", neo_api_boolean_to_value(value)) != 0; }
@@ -10970,6 +11443,9 @@ static inline bool neo_api_visibility_3d_set_name(NeoApiVisibility3D object, con
 static inline const char * neo_api_visibility_3d_get_neolove_component(NeoApiVisibility3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_visibility_3d_set_neolove_component(NeoApiVisibility3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_visibility_3d_get_enabled(NeoApiVisibility3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_visibility_3d_set_enabled(NeoApiVisibility3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_visibility_3d_get_awake(NeoApiVisibility3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_visibility_3d_set_awake(NeoApiVisibility3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -10993,9 +11469,6 @@ static inline bool neo_api_visibility_3d_remove(NeoApiVisibility3D object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_visibility_3d_get_enabled(NeoApiVisibility3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_visibility_3d_set_enabled(NeoApiVisibility3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline bool neo_api_visibility_3d_get_visible(NeoApiVisibility3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "visible")); }
 static inline bool neo_api_visibility_3d_set_visible(NeoApiVisibility3D object, bool value) { return neo_set(object.raw, "visible", neo_api_boolean_to_value(value)) != 0; }
 
@@ -11015,6 +11488,9 @@ static inline bool neo_api_render_layer_3d_set_name(NeoApiRenderLayer3D object, 
 
 static inline const char * neo_api_render_layer_3d_get_neolove_component(NeoApiRenderLayer3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_render_layer_3d_set_neolove_component(NeoApiRenderLayer3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_render_layer_3d_get_enabled(NeoApiRenderLayer3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_render_layer_3d_set_enabled(NeoApiRenderLayer3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_render_layer_3d_get_awake(NeoApiRenderLayer3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_render_layer_3d_set_awake(NeoApiRenderLayer3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11039,9 +11515,6 @@ static inline bool neo_api_render_layer_3d_remove(NeoApiRenderLayer3D object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_render_layer_3d_get_enabled(NeoApiRenderLayer3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_render_layer_3d_set_enabled(NeoApiRenderLayer3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline double neo_api_render_layer_3d_get_mask(NeoApiRenderLayer3D object) { return neo_api_number_from_value(neo_get(object.raw, "mask")); }
 static inline bool neo_api_render_layer_3d_set_mask(NeoApiRenderLayer3D object, double value) { return neo_set(object.raw, "mask", neo_api_number_to_value(value)) != 0; }
 
@@ -11056,6 +11529,9 @@ static inline bool neo_api_tag_set_name(NeoApiTag object, const char * value) { 
 
 static inline const char * neo_api_tag_get_neolove_component(NeoApiTag object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_tag_set_neolove_component(NeoApiTag object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_tag_get_enabled(NeoApiTag object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_tag_set_enabled(NeoApiTag object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_tag_get_awake(NeoApiTag object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_tag_set_awake(NeoApiTag object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11080,9 +11556,6 @@ static inline bool neo_api_tag_remove(NeoApiTag object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_tag_get_enabled(NeoApiTag object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_tag_set_enabled(NeoApiTag object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline const char * neo_api_tag_get_tag(NeoApiTag object) { return neo_api_string_from_value(neo_get(object.raw, "tag")); }
 static inline bool neo_api_tag_set_tag(NeoApiTag object, const char * value) { return neo_set(object.raw, "tag", neo_api_string_to_value(value)) != 0; }
 
@@ -11097,6 +11570,9 @@ static inline bool neo_api_layer_set_name(NeoApiLayer object, const char * value
 
 static inline const char * neo_api_layer_get_neolove_component(NeoApiLayer object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_layer_set_neolove_component(NeoApiLayer object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_layer_get_enabled(NeoApiLayer object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_layer_set_enabled(NeoApiLayer object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_layer_get_awake(NeoApiLayer object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_layer_set_awake(NeoApiLayer object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11121,9 +11597,6 @@ static inline bool neo_api_layer_remove(NeoApiLayer object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_layer_get_enabled(NeoApiLayer object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_layer_set_enabled(NeoApiLayer object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline double neo_api_layer_get_layer(NeoApiLayer object) { return neo_api_number_from_value(neo_get(object.raw, "layer")); }
 static inline bool neo_api_layer_set_layer(NeoApiLayer object, double value) { return neo_set(object.raw, "layer", neo_api_number_to_value(value)) != 0; }
 
@@ -11138,6 +11611,9 @@ static inline bool neo_api_lod_group_3d_set_name(NeoApiLODGroup3D object, const 
 
 static inline const char * neo_api_lod_group_3d_get_neolove_component(NeoApiLODGroup3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_lod_group_3d_set_neolove_component(NeoApiLODGroup3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_lod_group_3d_get_enabled(NeoApiLODGroup3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_lod_group_3d_set_enabled(NeoApiLODGroup3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_lod_group_3d_get_awake(NeoApiLODGroup3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_lod_group_3d_set_awake(NeoApiLODGroup3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11161,9 +11637,6 @@ static inline bool neo_api_lod_group_3d_remove(NeoApiLODGroup3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_lod_group_3d_get_enabled(NeoApiLODGroup3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_lod_group_3d_set_enabled(NeoApiLODGroup3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline const char * neo_api_lod_group_3d_get_lod0_mesh(NeoApiLODGroup3D object) { return neo_api_string_from_value(neo_get(object.raw, "lod0_mesh")); }
 static inline bool neo_api_lod_group_3d_set_lod0_mesh(NeoApiLODGroup3D object, const char * value) { return neo_set(object.raw, "lod0_mesh", neo_api_string_to_value(value)) != 0; }
@@ -11198,6 +11671,10 @@ static inline bool neo_api_mesh_renderer_3d_set_name(NeoApiMeshRenderer3D object
 
 static inline const char * neo_api_mesh_renderer_3d_get_neolove_component(NeoApiMeshRenderer3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_mesh_renderer_3d_set_neolove_component(NeoApiMeshRenderer3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_mesh_renderer_3d_get_enabled(NeoApiMeshRenderer3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_mesh_renderer_3d_set_enabled(NeoApiMeshRenderer3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_mesh_renderer_3d_get_awake(NeoApiMeshRenderer3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_mesh_renderer_3d_set_awake(NeoApiMeshRenderer3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11290,7 +11767,7 @@ static inline bool neo_api_mesh_renderer_3d_set_csg_scale_y(NeoApiMeshRenderer3D
 static inline double neo_api_mesh_renderer_3d_get_csg_scale_z(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "csg_scale_z")); }
 static inline bool neo_api_mesh_renderer_3d_set_csg_scale_z(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "csg_scale_z", neo_api_number_to_value(value)) != 0; }
 
-// - `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
+// `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
 static inline double neo_api_mesh_renderer_3d_get_terrain_size_x(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "terrain_size_x")); }
 static inline bool neo_api_mesh_renderer_3d_set_terrain_size_x(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "terrain_size_x", neo_api_number_to_value(value)) != 0; }
 
@@ -11315,14 +11792,14 @@ static inline bool neo_api_mesh_renderer_3d_set_terrain_frequency(NeoApiMeshRend
 static inline double neo_api_mesh_renderer_3d_get_terrain_octaves(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "terrain_octaves")); }
 static inline bool neo_api_mesh_renderer_3d_set_terrain_octaves(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "terrain_octaves", neo_api_number_to_value(value)) != 0; }
 
-// - Displace any managed (non-terrain) mesh along its normals by a heightmap.
+// Displace any managed (non-terrain) mesh along its normals by a heightmap.
 static inline NeoValue neo_api_mesh_renderer_3d_get_displacement_map(NeoApiMeshRenderer3D object) { return neo_get(object.raw, "displacement_map"); }
 static inline bool neo_api_mesh_renderer_3d_set_displacement_map(NeoApiMeshRenderer3D object, NeoValue value) { return neo_set(object.raw, "displacement_map", value) != 0; }
 
 static inline double neo_api_mesh_renderer_3d_get_displacement_strength(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "displacement_strength")); }
 static inline bool neo_api_mesh_renderer_3d_set_displacement_strength(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "displacement_strength", neo_api_number_to_value(value)) != 0; }
 
-// - Heightmap value left in place; also the zero level for terrain.
+// Heightmap value left in place; also the zero level for terrain.
 static inline double neo_api_mesh_renderer_3d_get_displacement_midlevel(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "displacement_midlevel")); }
 static inline bool neo_api_mesh_renderer_3d_set_displacement_midlevel(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "displacement_midlevel", neo_api_number_to_value(value)) != 0; }
 
@@ -11417,7 +11894,7 @@ static inline bool neo_api_mesh_renderer_3d_set_animation_playing(NeoApiMeshRend
 static inline double neo_api_mesh_renderer_3d_get_animation_speed(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "animation_speed")); }
 static inline bool neo_api_mesh_renderer_3d_set_animation_speed(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "animation_speed", neo_api_number_to_value(value)) != 0; }
 
-// - Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
+// Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
 static inline double neo_api_mesh_renderer_3d_get_animation_blend_time(NeoApiMeshRenderer3D object) { return neo_api_number_from_value(neo_get(object.raw, "animation_blend_time")); }
 static inline bool neo_api_mesh_renderer_3d_set_animation_blend_time(NeoApiMeshRenderer3D object, double value) { return neo_set(object.raw, "animation_blend_time", neo_api_number_to_value(value)) != 0; }
 
@@ -11428,7 +11905,7 @@ static inline void neo_api_mesh_renderer_3d_play_animation(NeoApiMeshRenderer3D 
     (void)neo_invoke(object.raw, "playAnimation", fixed, count);
 }
 
-// - Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
+// Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
 static inline void neo_api_mesh_renderer_3d_cross_fade(NeoApiMeshRenderer3D object, const char * arg_0_clip, NeoApiOptionalNumber arg_1_duration) {
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_clip), neo_api_optional_number_to_value(arg_1_duration) };
     size_t count = 2;
@@ -11449,6 +11926,10 @@ static inline bool neo_api_light_3d_set_name(NeoApiLight3D object, const char * 
 
 static inline const char * neo_api_light_3d_get_neolove_component(NeoApiLight3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_light_3d_set_neolove_component(NeoApiLight3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_light_3d_get_enabled(NeoApiLight3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_light_3d_set_enabled(NeoApiLight3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_light_3d_get_awake(NeoApiLight3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_light_3d_set_awake(NeoApiLight3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -11530,6 +12011,9 @@ static inline bool neo_api_particle_system_3d_set_name(NeoApiParticleSystem3D ob
 static inline const char * neo_api_particle_system_3d_get_neolove_component(NeoApiParticleSystem3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_particle_system_3d_set_neolove_component(NeoApiParticleSystem3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_particle_system_3d_get_enabled(NeoApiParticleSystem3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_particle_system_3d_set_enabled(NeoApiParticleSystem3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_particle_system_3d_get_awake(NeoApiParticleSystem3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_particle_system_3d_set_awake(NeoApiParticleSystem3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -11555,9 +12039,6 @@ static inline bool neo_api_particle_system_3d_remove(NeoApiParticleSystem3D obje
 
 static inline const char * neo_api_particle_system_3d_get_filter(NeoApiParticleSystem3D object) { return neo_api_string_from_value(neo_get(object.raw, "filter")); }
 static inline bool neo_api_particle_system_3d_set_filter(NeoApiParticleSystem3D object, const char * value) { return neo_set(object.raw, "filter", neo_api_string_to_value(value)) != 0; }
-
-static inline bool neo_api_particle_system_3d_get_enabled(NeoApiParticleSystem3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_particle_system_3d_set_enabled(NeoApiParticleSystem3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_particle_system_3d_get_visible(NeoApiParticleSystem3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "visible")); }
 static inline bool neo_api_particle_system_3d_set_visible(NeoApiParticleSystem3D object, bool value) { return neo_set(object.raw, "visible", neo_api_boolean_to_value(value)) != 0; }
@@ -11692,6 +12173,9 @@ static inline bool neo_api_rigidbody_3d_set_name(NeoApiRigidbody3D object, const
 static inline const char * neo_api_rigidbody_3d_get_neolove_component(NeoApiRigidbody3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_rigidbody_3d_set_neolove_component(NeoApiRigidbody3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_rigidbody_3d_get_enabled(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_rigidbody_3d_set_enabled(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_rigidbody_3d_get_awake(NeoApiRigidbody3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_rigidbody_3d_set_awake(NeoApiRigidbody3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -11714,9 +12198,6 @@ static inline bool neo_api_rigidbody_3d_remove(NeoApiRigidbody3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_rigidbody_3d_get_enabled(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_rigidbody_3d_set_enabled(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_rigidbody_3d_get_is_static(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "is_static")); }
 static inline bool neo_api_rigidbody_3d_set_is_static(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "is_static", neo_api_boolean_to_value(value)) != 0; }
@@ -11859,6 +12340,9 @@ static inline bool neo_api_collider_3d_set_name(NeoApiCollider3D object, const c
 static inline const char * neo_api_collider_3d_get_neolove_component(NeoApiCollider3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_collider_3d_set_neolove_component(NeoApiCollider3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_collider_3d_get_enabled(NeoApiCollider3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_collider_3d_set_enabled(NeoApiCollider3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_collider_3d_get_awake(NeoApiCollider3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_collider_3d_set_awake(NeoApiCollider3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -11881,9 +12365,6 @@ static inline bool neo_api_collider_3d_remove(NeoApiCollider3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_collider_3d_get_enabled(NeoApiCollider3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_collider_3d_set_enabled(NeoApiCollider3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_collider_3d_get_is_trigger(NeoApiCollider3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "is_trigger")); }
 static inline bool neo_api_collider_3d_set_is_trigger(NeoApiCollider3D object, bool value) { return neo_set(object.raw, "is_trigger", neo_api_boolean_to_value(value)) != 0; }
@@ -11954,6 +12435,9 @@ static inline bool neo_api_trigger_3d_set_name(NeoApiTrigger3D object, const cha
 static inline const char * neo_api_trigger_3d_get_neolove_component(NeoApiTrigger3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_trigger_3d_set_neolove_component(NeoApiTrigger3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_trigger_3d_get_enabled(NeoApiTrigger3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_trigger_3d_set_enabled(NeoApiTrigger3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_trigger_3d_get_awake(NeoApiTrigger3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_trigger_3d_set_awake(NeoApiTrigger3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -11976,9 +12460,6 @@ static inline bool neo_api_trigger_3d_remove(NeoApiTrigger3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_trigger_3d_get_enabled(NeoApiTrigger3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_trigger_3d_set_enabled(NeoApiTrigger3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_trigger_3d_get_is_trigger(NeoApiTrigger3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "is_trigger")); }
 static inline bool neo_api_trigger_3d_set_is_trigger(NeoApiTrigger3D object, bool value) { return neo_set(object.raw, "is_trigger", neo_api_boolean_to_value(value)) != 0; }
@@ -12049,6 +12530,9 @@ static inline bool neo_api_character_controller_3d_set_name(NeoApiCharacterContr
 static inline const char * neo_api_character_controller_3d_get_neolove_component(NeoApiCharacterController3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_character_controller_3d_set_neolove_component(NeoApiCharacterController3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_character_controller_3d_get_enabled(NeoApiCharacterController3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_character_controller_3d_set_enabled(NeoApiCharacterController3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_character_controller_3d_get_awake(NeoApiCharacterController3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_character_controller_3d_set_awake(NeoApiCharacterController3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12071,9 +12555,6 @@ static inline bool neo_api_character_controller_3d_remove(NeoApiCharacterControl
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_character_controller_3d_get_enabled(NeoApiCharacterController3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_character_controller_3d_set_enabled(NeoApiCharacterController3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline double neo_api_character_controller_3d_get_radius(NeoApiCharacterController3D object) { return neo_api_number_from_value(neo_get(object.raw, "radius")); }
 static inline bool neo_api_character_controller_3d_set_radius(NeoApiCharacterController3D object, double value) { return neo_set(object.raw, "radius", neo_api_number_to_value(value)) != 0; }
@@ -12214,6 +12695,9 @@ static inline bool neo_api_raycast_3d_set_name(NeoApiRaycast3D object, const cha
 static inline const char * neo_api_raycast_3d_get_neolove_component(NeoApiRaycast3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_raycast_3d_set_neolove_component(NeoApiRaycast3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_raycast_3d_get_enabled(NeoApiRaycast3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_raycast_3d_set_enabled(NeoApiRaycast3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_raycast_3d_get_awake(NeoApiRaycast3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_raycast_3d_set_awake(NeoApiRaycast3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12236,9 +12720,6 @@ static inline bool neo_api_raycast_3d_remove(NeoApiRaycast3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_raycast_3d_get_enabled(NeoApiRaycast3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_raycast_3d_set_enabled(NeoApiRaycast3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline double neo_api_raycast_3d_get_offset_x(NeoApiRaycast3D object) { return neo_api_number_from_value(neo_get(object.raw, "offset_x")); }
 static inline bool neo_api_raycast_3d_set_offset_x(NeoApiRaycast3D object, double value) { return neo_set(object.raw, "offset_x", neo_api_number_to_value(value)) != 0; }
@@ -12347,6 +12828,10 @@ static inline bool neo_api_shape_2d_set_name(NeoApiShape2D object, const char * 
 static inline const char * neo_api_shape_2d_get_neolove_component(NeoApiShape2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_shape_2d_set_neolove_component(NeoApiShape2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_shape_2d_get_enabled(NeoApiShape2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_shape_2d_set_enabled(NeoApiShape2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_shape_2d_get_awake(NeoApiShape2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_shape_2d_set_awake(NeoApiShape2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12402,6 +12887,10 @@ static inline bool neo_api_light_2d_set_name(NeoApiLight2D object, const char * 
 
 static inline const char * neo_api_light_2d_get_neolove_component(NeoApiLight2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_light_2d_set_neolove_component(NeoApiLight2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_light_2d_get_enabled(NeoApiLight2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_light_2d_set_enabled(NeoApiLight2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_light_2d_get_awake(NeoApiLight2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_light_2d_set_awake(NeoApiLight2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -12473,6 +12962,10 @@ static inline bool neo_api_light_occluder_2d_set_name(NeoApiLightOccluder2D obje
 static inline const char * neo_api_light_occluder_2d_get_neolove_component(NeoApiLightOccluder2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_light_occluder_2d_set_neolove_component(NeoApiLightOccluder2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_light_occluder_2d_get_enabled(NeoApiLightOccluder2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_light_occluder_2d_set_enabled(NeoApiLightOccluder2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_light_occluder_2d_get_awake(NeoApiLightOccluder2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_light_occluder_2d_set_awake(NeoApiLightOccluder2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12507,6 +13000,10 @@ static inline bool neo_api_particle_system_2d_set_name(NeoApiParticleSystem2D ob
 
 static inline const char * neo_api_particle_system_2d_get_neolove_component(NeoApiParticleSystem2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_particle_system_2d_set_neolove_component(NeoApiParticleSystem2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_particle_system_2d_get_enabled(NeoApiParticleSystem2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_particle_system_2d_set_enabled(NeoApiParticleSystem2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_particle_system_2d_get_awake(NeoApiParticleSystem2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_particle_system_2d_set_awake(NeoApiParticleSystem2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -12693,6 +13190,10 @@ static inline bool neo_api_animation_controller_set_name(NeoApiAnimationControll
 static inline const char * neo_api_animation_controller_get_neolove_component(NeoApiAnimationController object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_animation_controller_set_neolove_component(NeoApiAnimationController object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_animation_controller_get_enabled(NeoApiAnimationController object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_animation_controller_set_enabled(NeoApiAnimationController object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_animation_controller_get_awake(NeoApiAnimationController object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_animation_controller_set_awake(NeoApiAnimationController object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12749,6 +13250,10 @@ static inline bool neo_api_spatial_sound_2d_set_name(NeoApiSpatialSound2D object
 static inline const char * neo_api_spatial_sound_2d_get_neolove_component(NeoApiSpatialSound2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_spatial_sound_2d_set_neolove_component(NeoApiSpatialSound2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_spatial_sound_2d_get_enabled(NeoApiSpatialSound2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_spatial_sound_2d_set_enabled(NeoApiSpatialSound2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_spatial_sound_2d_get_awake(NeoApiSpatialSound2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_spatial_sound_2d_set_awake(NeoApiSpatialSound2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12799,6 +13304,9 @@ static inline bool neo_api_audio_source_3d_set_name(NeoApiAudioSource3D object, 
 static inline const char * neo_api_audio_source_3d_get_neolove_component(NeoApiAudioSource3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_audio_source_3d_set_neolove_component(NeoApiAudioSource3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_audio_source_3d_get_enabled(NeoApiAudioSource3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_audio_source_3d_set_enabled(NeoApiAudioSource3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_audio_source_3d_get_awake(NeoApiAudioSource3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_audio_source_3d_set_awake(NeoApiAudioSource3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12821,9 +13329,6 @@ static inline bool neo_api_audio_source_3d_remove(NeoApiAudioSource3D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_audio_source_3d_get_enabled(NeoApiAudioSource3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_audio_source_3d_set_enabled(NeoApiAudioSource3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiSoundHandle neo_api_audio_source_3d_get_sound(NeoApiAudioSource3D object) { return neo_api_sound_handle_from_value(neo_get(object.raw, "sound")); }
 static inline bool neo_api_audio_source_3d_set_sound(NeoApiAudioSource3D object, NeoApiSoundHandle value) { return neo_set(object.raw, "sound", neo_api_sound_handle_to_value(value)) != 0; }
@@ -12864,6 +13369,9 @@ static inline bool neo_api_mouse_look_3d_set_name(NeoApiMouseLook3D object, cons
 static inline const char * neo_api_mouse_look_3d_get_neolove_component(NeoApiMouseLook3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_mouse_look_3d_set_neolove_component(NeoApiMouseLook3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_mouse_look_3d_get_enabled(NeoApiMouseLook3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_mouse_look_3d_set_enabled(NeoApiMouseLook3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_mouse_look_3d_get_awake(NeoApiMouseLook3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_mouse_look_3d_set_awake(NeoApiMouseLook3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -12887,10 +13395,7 @@ static inline bool neo_api_mouse_look_3d_remove(NeoApiMouseLook3D object) {
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_mouse_look_3d_get_enabled(NeoApiMouseLook3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_mouse_look_3d_set_enabled(NeoApiMouseLook3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
-// - Degrees per pixel of mouse motion.
+// Degrees per pixel of mouse motion.
 static inline double neo_api_mouse_look_3d_get_sensitivity(NeoApiMouseLook3D object) { return neo_api_number_from_value(neo_get(object.raw, "sensitivity")); }
 static inline bool neo_api_mouse_look_3d_set_sensitivity(NeoApiMouseLook3D object, double value) { return neo_set(object.raw, "sensitivity", neo_api_number_to_value(value)) != 0; }
 
@@ -12900,7 +13405,7 @@ static inline bool neo_api_mouse_look_3d_set_invert_x(NeoApiMouseLook3D object, 
 static inline bool neo_api_mouse_look_3d_get_invert_y(NeoApiMouseLook3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "invert_y")); }
 static inline bool neo_api_mouse_look_3d_set_invert_y(NeoApiMouseLook3D object, bool value) { return neo_set(object.raw, "invert_y", neo_api_boolean_to_value(value)) != 0; }
 
-// - "both", or "yaw"/"pitch" to split body and head rotation across entities.
+// "both", or "yaw"/"pitch" to split body and head rotation across entities.
 static inline const char * neo_api_mouse_look_3d_get_axes(NeoApiMouseLook3D object) { return neo_api_string_from_value(neo_get(object.raw, "axes")); }
 static inline bool neo_api_mouse_look_3d_set_axes(NeoApiMouseLook3D object, const char * value) { return neo_set(object.raw, "axes", neo_api_string_to_value(value)) != 0; }
 
@@ -12910,7 +13415,7 @@ static inline bool neo_api_mouse_look_3d_set_min_pitch(NeoApiMouseLook3D object,
 static inline double neo_api_mouse_look_3d_get_max_pitch(NeoApiMouseLook3D object) { return neo_api_number_from_value(neo_get(object.raw, "max_pitch")); }
 static inline bool neo_api_mouse_look_3d_set_max_pitch(NeoApiMouseLook3D object, double value) { return neo_set(object.raw, "max_pitch", neo_api_number_to_value(value)) != 0; }
 
-// - Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
+// Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
 static inline bool neo_api_mouse_look_3d_get_lock_cursor(NeoApiMouseLook3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "lock_cursor")); }
 static inline bool neo_api_mouse_look_3d_set_lock_cursor(NeoApiMouseLook3D object, bool value) { return neo_set(object.raw, "lock_cursor", neo_api_boolean_to_value(value)) != 0; }
 
@@ -12919,6 +13424,9 @@ static inline bool neo_api_audio_listener_3d_set_name(NeoApiAudioListener3D obje
 
 static inline const char * neo_api_audio_listener_3d_get_neolove_component(NeoApiAudioListener3D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_audio_listener_3d_set_neolove_component(NeoApiAudioListener3D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_audio_listener_3d_get_enabled(NeoApiAudioListener3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_audio_listener_3d_set_enabled(NeoApiAudioListener3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_audio_listener_3d_get_awake(NeoApiAudioListener3D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_audio_listener_3d_set_awake(NeoApiAudioListener3D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -12943,9 +13451,6 @@ static inline bool neo_api_audio_listener_3d_remove(NeoApiAudioListener3D object
     return neo_api_boolean_from_value(result);
 }
 
-static inline bool neo_api_audio_listener_3d_get_enabled(NeoApiAudioListener3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_audio_listener_3d_set_enabled(NeoApiAudioListener3D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
-
 static inline double neo_api_audio_listener_3d_get_ear_distance(NeoApiAudioListener3D object) { return neo_api_number_from_value(neo_get(object.raw, "ear_distance")); }
 static inline bool neo_api_audio_listener_3d_set_ear_distance(NeoApiAudioListener3D object, double value) { return neo_set(object.raw, "ear_distance", neo_api_number_to_value(value)) != 0; }
 
@@ -12964,6 +13469,10 @@ static inline bool neo_api_text_box_set_name(NeoApiTextBox object, const char * 
 
 static inline const char * neo_api_text_box_get_neolove_component(NeoApiTextBox object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_text_box_set_neolove_component(NeoApiTextBox object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_text_box_get_enabled(NeoApiTextBox object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_text_box_set_enabled(NeoApiTextBox object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_text_box_get_awake(NeoApiTextBox object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_text_box_set_awake(NeoApiTextBox object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -13171,6 +13680,9 @@ static inline bool neo_api_text_input_set_name(NeoApiTextInput object, const cha
 static inline const char * neo_api_text_input_get_neolove_component(NeoApiTextInput object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_text_input_set_neolove_component(NeoApiTextInput object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_text_input_get_enabled(NeoApiTextInput object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_text_input_set_enabled(NeoApiTextInput object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_text_input_get_awake(NeoApiTextInput object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_text_input_set_awake(NeoApiTextInput object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -13253,9 +13765,6 @@ static inline bool neo_api_text_input_set_text(NeoApiTextInput object, const cha
 
 static inline const char * neo_api_text_input_get_placeholder(NeoApiTextInput object) { return neo_api_string_from_value(neo_get(object.raw, "placeholder")); }
 static inline bool neo_api_text_input_set_placeholder(NeoApiTextInput object, const char * value) { return neo_set(object.raw, "placeholder", neo_api_string_to_value(value)) != 0; }
-
-static inline bool neo_api_text_input_get_enabled(NeoApiTextInput object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_text_input_set_enabled(NeoApiTextInput object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_text_input_get_locked(NeoApiTextInput object) { return neo_api_boolean_from_value(neo_get(object.raw, "locked")); }
 static inline bool neo_api_text_input_set_locked(NeoApiTextInput object, bool value) { return neo_set(object.raw, "locked", neo_api_boolean_to_value(value)) != 0; }
@@ -13479,6 +13988,10 @@ static inline bool neo_api_panel_set_name(NeoApiPanel object, const char * value
 static inline const char * neo_api_panel_get_neolove_component(NeoApiPanel object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_panel_set_neolove_component(NeoApiPanel object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_panel_get_enabled(NeoApiPanel object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_panel_set_enabled(NeoApiPanel object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_panel_get_awake(NeoApiPanel object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_panel_set_awake(NeoApiPanel object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -13546,6 +14059,9 @@ static inline bool neo_api_button_set_name(NeoApiButton object, const char * val
 
 static inline const char * neo_api_button_get_neolove_component(NeoApiButton object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_button_set_neolove_component(NeoApiButton object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+static inline bool neo_api_button_get_enabled(NeoApiButton object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_button_set_enabled(NeoApiButton object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_button_get_awake(NeoApiButton object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_button_set_awake(NeoApiButton object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -13626,9 +14142,6 @@ static inline bool neo_api_button_set_antialiasing(NeoApiButton object, const ch
 
 static inline const char * neo_api_button_get_text(NeoApiButton object) { return neo_api_string_from_value(neo_get(object.raw, "text")); }
 static inline bool neo_api_button_set_text(NeoApiButton object, const char * value) { return neo_set(object.raw, "text", neo_api_string_to_value(value)) != 0; }
-
-static inline bool neo_api_button_get_enabled(NeoApiButton object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_button_set_enabled(NeoApiButton object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_button_get_hovered(NeoApiButton object) { return neo_api_boolean_from_value(neo_get(object.raw, "hovered")); }
 static inline bool neo_api_button_set_hovered(NeoApiButton object, bool value) { return neo_set(object.raw, "hovered", neo_api_boolean_to_value(value)) != 0; }
@@ -13771,6 +14284,9 @@ static inline bool neo_api_slider_set_name(NeoApiSlider object, const char * val
 static inline const char * neo_api_slider_get_neolove_component(NeoApiSlider object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_slider_set_neolove_component(NeoApiSlider object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_slider_get_enabled(NeoApiSlider object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_slider_set_enabled(NeoApiSlider object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_slider_get_awake(NeoApiSlider object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_slider_set_awake(NeoApiSlider object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -13802,9 +14318,6 @@ static inline bool neo_api_slider_set_shader(NeoApiSlider object, NeoApiShaderHa
 
 static inline bool neo_api_slider_get_visible(NeoApiSlider object) { return neo_api_boolean_from_value(neo_get(object.raw, "visible")); }
 static inline bool neo_api_slider_set_visible(NeoApiSlider object, bool value) { return neo_set(object.raw, "visible", neo_api_boolean_to_value(value)) != 0; }
-
-static inline bool neo_api_slider_get_enabled(NeoApiSlider object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_slider_set_enabled(NeoApiSlider object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_slider_get_hovered(NeoApiSlider object) { return neo_api_boolean_from_value(neo_get(object.raw, "hovered")); }
 static inline bool neo_api_slider_set_hovered(NeoApiSlider object, bool value) { return neo_set(object.raw, "hovered", neo_api_boolean_to_value(value)) != 0; }
@@ -13971,6 +14484,9 @@ static inline bool neo_api_dropdown_set_name(NeoApiDropdown object, const char *
 static inline const char * neo_api_dropdown_get_neolove_component(NeoApiDropdown object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_dropdown_set_neolove_component(NeoApiDropdown object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_dropdown_get_enabled(NeoApiDropdown object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_dropdown_set_enabled(NeoApiDropdown object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_dropdown_get_awake(NeoApiDropdown object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_dropdown_set_awake(NeoApiDropdown object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -14047,9 +14563,6 @@ static inline bool neo_api_dropdown_set_font(NeoApiDropdown object, NeoValue val
 
 static inline const char * neo_api_dropdown_get_antialiasing(NeoApiDropdown object) { return neo_api_string_from_value(neo_get(object.raw, "antialiasing")); }
 static inline bool neo_api_dropdown_set_antialiasing(NeoApiDropdown object, const char * value) { return neo_set(object.raw, "antialiasing", neo_api_string_to_value(value)) != 0; }
-
-static inline bool neo_api_dropdown_get_enabled(NeoApiDropdown object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_dropdown_set_enabled(NeoApiDropdown object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_dropdown_get_open(NeoApiDropdown object) { return neo_api_boolean_from_value(neo_get(object.raw, "open")); }
 static inline bool neo_api_dropdown_set_open(NeoApiDropdown object, bool value) { return neo_set(object.raw, "open", neo_api_boolean_to_value(value)) != 0; }
@@ -14264,6 +14777,9 @@ static inline bool neo_api_scroll_list_set_name(NeoApiScrollList object, const c
 static inline const char * neo_api_scroll_list_get_neolove_component(NeoApiScrollList object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_scroll_list_set_neolove_component(NeoApiScrollList object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_scroll_list_get_enabled(NeoApiScrollList object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_scroll_list_set_enabled(NeoApiScrollList object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_scroll_list_get_awake(NeoApiScrollList object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_scroll_list_set_awake(NeoApiScrollList object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -14340,9 +14856,6 @@ static inline bool neo_api_scroll_list_set_font(NeoApiScrollList object, NeoValu
 
 static inline const char * neo_api_scroll_list_get_antialiasing(NeoApiScrollList object) { return neo_api_string_from_value(neo_get(object.raw, "antialiasing")); }
 static inline bool neo_api_scroll_list_set_antialiasing(NeoApiScrollList object, const char * value) { return neo_set(object.raw, "antialiasing", neo_api_string_to_value(value)) != 0; }
-
-static inline bool neo_api_scroll_list_get_enabled(NeoApiScrollList object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_scroll_list_set_enabled(NeoApiScrollList object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_scroll_list_get_hovered(NeoApiScrollList object) { return neo_api_boolean_from_value(neo_get(object.raw, "hovered")); }
 static inline bool neo_api_scroll_list_set_hovered(NeoApiScrollList object, bool value) { return neo_set(object.raw, "hovered", neo_api_boolean_to_value(value)) != 0; }
@@ -14550,6 +15063,10 @@ static inline bool neo_api_sprite_2d_set_name(NeoApiSprite2D object, const char 
 static inline const char * neo_api_sprite_2d_get_neolove_component(NeoApiSprite2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_sprite_2d_set_neolove_component(NeoApiSprite2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_sprite_2d_get_enabled(NeoApiSprite2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_sprite_2d_set_enabled(NeoApiSprite2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_sprite_2d_get_awake(NeoApiSprite2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_sprite_2d_set_awake(NeoApiSprite2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -14612,6 +15129,10 @@ static inline bool neo_api_sprite_sheet_2d_set_name(NeoApiSpriteSheet2D object, 
 
 static inline const char * neo_api_sprite_sheet_2d_get_neolove_component(NeoApiSpriteSheet2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_sprite_sheet_2d_set_neolove_component(NeoApiSpriteSheet2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_sprite_sheet_2d_get_enabled(NeoApiSpriteSheet2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_sprite_sheet_2d_set_enabled(NeoApiSpriteSheet2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_sprite_sheet_2d_get_awake(NeoApiSpriteSheet2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_sprite_sheet_2d_set_awake(NeoApiSpriteSheet2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -14700,6 +15221,10 @@ static inline bool neo_api_viewport_2d_set_name(NeoApiViewport2D object, const c
 static inline const char * neo_api_viewport_2d_get_neolove_component(NeoApiViewport2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_viewport_2d_set_neolove_component(NeoApiViewport2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_viewport_2d_get_enabled(NeoApiViewport2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_viewport_2d_set_enabled(NeoApiViewport2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_viewport_2d_get_awake(NeoApiViewport2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_viewport_2d_set_awake(NeoApiViewport2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -14762,6 +15287,10 @@ static inline bool neo_api_nine_slice_sprite_2d_set_name(NeoApiNineSliceSprite2D
 
 static inline const char * neo_api_nine_slice_sprite_2d_get_neolove_component(NeoApiNineSliceSprite2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_nine_slice_sprite_2d_set_neolove_component(NeoApiNineSliceSprite2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_nine_slice_sprite_2d_get_enabled(NeoApiNineSliceSprite2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_nine_slice_sprite_2d_set_enabled(NeoApiNineSliceSprite2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_nine_slice_sprite_2d_get_awake(NeoApiNineSliceSprite2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_nine_slice_sprite_2d_set_awake(NeoApiNineSliceSprite2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -14838,6 +15367,10 @@ static inline bool neo_api_tile_texture_2d_set_name(NeoApiTileTexture2D object, 
 static inline const char * neo_api_tile_texture_2d_get_neolove_component(NeoApiTileTexture2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_tile_texture_2d_set_neolove_component(NeoApiTileTexture2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_tile_texture_2d_get_enabled(NeoApiTileTexture2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_tile_texture_2d_set_enabled(NeoApiTileTexture2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_tile_texture_2d_get_awake(NeoApiTileTexture2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_tile_texture_2d_set_awake(NeoApiTileTexture2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -14894,6 +15427,10 @@ static inline bool neo_api_tilemap_2d_set_name(NeoApiTilemap2D object, const cha
 
 static inline const char * neo_api_tilemap_2d_get_neolove_component(NeoApiTilemap2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_tilemap_2d_set_neolove_component(NeoApiTilemap2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_tilemap_2d_get_enabled(NeoApiTilemap2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_tilemap_2d_set_enabled(NeoApiTilemap2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_tilemap_2d_get_awake(NeoApiTilemap2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_tilemap_2d_set_awake(NeoApiTilemap2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -14961,6 +15498,10 @@ static inline bool neo_api_spritebox_2d_set_name(NeoApiSpritebox2D object, const
 static inline const char * neo_api_spritebox_2d_get_neolove_component(NeoApiSpritebox2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_spritebox_2d_set_neolove_component(NeoApiSpritebox2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_spritebox_2d_get_enabled(NeoApiSpritebox2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_spritebox_2d_set_enabled(NeoApiSpritebox2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_spritebox_2d_get_awake(NeoApiSpritebox2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_spritebox_2d_set_awake(NeoApiSpritebox2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -15027,6 +15568,10 @@ static inline bool neo_api_rigidbody_2d_set_name(NeoApiRigidbody2D object, const
 
 static inline const char * neo_api_rigidbody_2d_get_neolove_component(NeoApiRigidbody2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_rigidbody_2d_set_neolove_component(NeoApiRigidbody2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_rigidbody_2d_get_enabled(NeoApiRigidbody2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_rigidbody_2d_set_enabled(NeoApiRigidbody2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_rigidbody_2d_get_awake(NeoApiRigidbody2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_rigidbody_2d_set_awake(NeoApiRigidbody2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
@@ -15185,6 +15730,9 @@ static inline bool neo_api_bolt_2d_set_name(NeoApiBolt2D object, const char * va
 static inline const char * neo_api_bolt_2d_get_neolove_component(NeoApiBolt2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_bolt_2d_set_neolove_component(NeoApiBolt2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_bolt_2d_get_enabled(NeoApiBolt2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_bolt_2d_set_enabled(NeoApiBolt2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_bolt_2d_get_awake(NeoApiBolt2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_bolt_2d_set_awake(NeoApiBolt2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -15207,9 +15755,6 @@ static inline bool neo_api_bolt_2d_remove(NeoApiBolt2D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_bolt_2d_get_enabled(NeoApiBolt2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_bolt_2d_set_enabled(NeoApiBolt2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiEntity neo_api_bolt_2d_get_target_entity(NeoApiBolt2D object) { return neo_api_entity_from_value(neo_get(object.raw, "target_entity")); }
 static inline bool neo_api_bolt_2d_set_target_entity(NeoApiBolt2D object, NeoApiEntity value) { return neo_set(object.raw, "target_entity", neo_api_entity_to_value(value)) != 0; }
@@ -15257,6 +15802,9 @@ static inline bool neo_api_legacy_bolt_2d_set_name(NeoApiLegacyBolt2D object, co
 static inline const char * neo_api_legacy_bolt_2d_get_neolove_component(NeoApiLegacyBolt2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_legacy_bolt_2d_set_neolove_component(NeoApiLegacyBolt2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_legacy_bolt_2d_get_enabled(NeoApiLegacyBolt2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_legacy_bolt_2d_set_enabled(NeoApiLegacyBolt2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_legacy_bolt_2d_get_awake(NeoApiLegacyBolt2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_legacy_bolt_2d_set_awake(NeoApiLegacyBolt2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -15279,9 +15827,6 @@ static inline bool neo_api_legacy_bolt_2d_remove(NeoApiLegacyBolt2D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_legacy_bolt_2d_get_enabled(NeoApiLegacyBolt2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_legacy_bolt_2d_set_enabled(NeoApiLegacyBolt2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiEntity neo_api_legacy_bolt_2d_get_target_entity(NeoApiLegacyBolt2D object) { return neo_api_entity_from_value(neo_get(object.raw, "target_entity")); }
 static inline bool neo_api_legacy_bolt_2d_set_target_entity(NeoApiLegacyBolt2D object, NeoApiEntity value) { return neo_set(object.raw, "target_entity", neo_api_entity_to_value(value)) != 0; }
@@ -15329,6 +15874,9 @@ static inline bool neo_api_rope_2d_set_name(NeoApiRope2D object, const char * va
 static inline const char * neo_api_rope_2d_get_neolove_component(NeoApiRope2D object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_rope_2d_set_neolove_component(NeoApiRope2D object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
 
+static inline bool neo_api_rope_2d_get_enabled(NeoApiRope2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_rope_2d_set_enabled(NeoApiRope2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
+
 static inline NeoApiCollider2DAwakeCallback neo_api_rope_2d_get_awake(NeoApiRope2D object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_rope_2d_set_awake(NeoApiRope2D object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }
 
@@ -15351,9 +15899,6 @@ static inline bool neo_api_rope_2d_remove(NeoApiRope2D object) {
     NeoValue result = neo_invoke(object.raw, "remove", NULL, 0);
     return neo_api_boolean_from_value(result);
 }
-
-static inline bool neo_api_rope_2d_get_enabled(NeoApiRope2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
-static inline bool neo_api_rope_2d_set_enabled(NeoApiRope2D object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiEntity neo_api_rope_2d_get_entity_a(NeoApiRope2D object) { return neo_api_entity_from_value(neo_get(object.raw, "entity_a")); }
 static inline bool neo_api_rope_2d_set_entity_a(NeoApiRope2D object, NeoApiEntity value) { return neo_set(object.raw, "entity_a", neo_api_entity_to_value(value)) != 0; }
@@ -15669,6 +16214,25 @@ static inline double neo_api_post_process_module_add(NeoApiPostProcessModule obj
     return neo_api_number_from_value(result);
 }
 
+// Change some settings of the effect at a one-based index. False if there is none.
+static inline bool neo_api_post_process_module_set_options(NeoApiPostProcessModule object, double arg_0_index, NeoApiPostProcessOptions arg_1_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_index), neo_api_post_process_options_to_value(arg_1_options) };
+    NeoValue result = neo_call(neo_get(object.raw, "setOptions"), fixed, 2);
+    return neo_api_boolean_from_value(result);
+}
+
+// Replace the whole stack with a ready-made look.
+static inline void neo_api_post_process_module_apply_preset(NeoApiPostProcessModule object, NeoApiPostProcessPresetName arg_0_name) {
+    NeoValue fixed[] = { neo_api_post_process_preset_name_to_value(arg_0_name) };
+    (void)neo_call(neo_get(object.raw, "applyPreset"), fixed, 1);
+}
+
+// The names `applyPreset` accepts.
+static inline NeoApiStringList neo_api_post_process_module_get_presets(NeoApiPostProcessModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "getPresets"), NULL, 0);
+    return neo_api_string_list_from_value(result);
+}
+
 static inline bool neo_api_post_process_module_remove(NeoApiPostProcessModule object, double arg_0_index) {
     NeoValue fixed[] = { neo_api_number_to_value(arg_0_index) };
     NeoValue result = neo_call(neo_get(object.raw, "remove"), fixed, 1);
@@ -15724,6 +16288,23 @@ static inline void neo_api_environment_3d_module_set_cubemap(NeoApiEnvironment3D
     (void)neo_call(neo_get(object.raw, "setCubemap"), fixed, count);
 }
 
+static inline NeoApiOptionalSkyOptions neo_api_optional_sky_options_some(NeoApiSkyOptions value) { return (NeoApiOptionalSkyOptions){true, value}; }
+static inline NeoApiOptionalSkyOptions neo_api_optional_sky_options_none(void) { return (NeoApiOptionalSkyOptions){0}; }
+static inline NeoValue neo_api_optional_sky_options_to_value(NeoApiOptionalSkyOptions value) {
+    return value.has_value ? neo_api_sky_options_to_value(value.value) : neo_nil();
+}
+static inline NeoApiOptionalSkyOptions neo_api_optional_sky_options_from_value(NeoValue value) {
+    return neo_is_nil(value) ? neo_api_optional_sky_options_none() : neo_api_optional_sky_options_some(neo_api_sky_options_from_value(value));
+}
+
+// Show a generated sky. Options left out keep their value.
+static inline void neo_api_environment_3d_module_set_sky(NeoApiEnvironment3DModule object, NeoApiOptionalSkyOptions arg_0_options) {
+    NeoValue fixed[] = { neo_api_optional_sky_options_to_value(arg_0_options) };
+    size_t count = 1;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "setSky"), fixed, count);
+}
+
 static inline void neo_api_environment_3d_module_set_enabled(NeoApiEnvironment3DModule object, bool arg_0_enabled) {
     NeoValue fixed[] = { neo_api_boolean_to_value(arg_0_enabled) };
     (void)neo_call(neo_get(object.raw, "setEnabled"), fixed, 1);
@@ -15763,10 +16344,12 @@ static inline NeoApiEnvironment3DModuleSetFogOptionsRecord neo_api_environment_3
     result.start = neo_api_optional_number_from_value(neo_get(value, "start"));
     result.end = neo_api_optional_number_from_value(neo_get(value, "end"));
     result.density = neo_api_optional_number_from_value(neo_get(value, "density"));
+    result.height = neo_api_optional_number_from_value(neo_get(value, "height"));
+    result.height_falloff = neo_api_optional_number_from_value(neo_get(value, "height_falloff"));
     return result;
 }
 static inline NeoValue neo_api_environment_3d_module_set_fog_options_record_to_value(NeoApiEnvironment3DModuleSetFogOptionsRecord value) {
-    NeoValue pairs[12];
+    NeoValue pairs[16];
     size_t count = 0;
     NeoValue mode_value = neo_api_optional_fog_3d_mode_to_value(value.mode);
     if (!neo_is_nil(mode_value)) {
@@ -15797,6 +16380,16 @@ static inline NeoValue neo_api_environment_3d_module_set_fog_options_record_to_v
     if (!neo_is_nil(density_value)) {
         pairs[count++] = neo_string("density");
         pairs[count++] = density_value;
+    }
+    NeoValue height_value = neo_api_optional_number_to_value(value.height);
+    if (!neo_is_nil(height_value)) {
+        pairs[count++] = neo_string("height");
+        pairs[count++] = height_value;
+    }
+    NeoValue height_falloff_value = neo_api_optional_number_to_value(value.height_falloff);
+    if (!neo_is_nil(height_falloff_value)) {
+        pairs[count++] = neo_string("height_falloff");
+        pairs[count++] = height_falloff_value;
     }
     return neo_record(pairs, count / 2);
 }
@@ -15885,6 +16478,10 @@ static inline bool neo_api_screen_space_set_name(NeoApiScreenSpace object, const
 
 static inline const char * neo_api_screen_space_get_neolove_component(NeoApiScreenSpace object) { return neo_api_string_from_value(neo_get(object.raw, "__neolove_component")); }
 static inline bool neo_api_screen_space_set_neolove_component(NeoApiScreenSpace object, const char * value) { return neo_set(object.raw, "__neolove_component", neo_api_string_to_value(value)) != 0; }
+
+// True unless something switches the component off; while it is off it neither updates nor draws.
+static inline bool neo_api_screen_space_get_enabled(NeoApiScreenSpace object) { return neo_api_boolean_from_value(neo_get(object.raw, "enabled")); }
+static inline bool neo_api_screen_space_set_enabled(NeoApiScreenSpace object, bool value) { return neo_set(object.raw, "enabled", neo_api_boolean_to_value(value)) != 0; }
 
 static inline NeoApiCollider2DAwakeCallback neo_api_screen_space_get_awake(NeoApiScreenSpace object) { return neo_api_collider_2d_awake_callback_from_value(neo_get(object.raw, "awake")); }
 static inline bool neo_api_screen_space_set_awake(NeoApiScreenSpace object, NeoApiCollider2DAwakeCallback value) { return neo_set(object.raw, "awake", neo_api_collider_2d_awake_callback_to_value(value)) != 0; }

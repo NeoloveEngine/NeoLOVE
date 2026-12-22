@@ -402,6 +402,7 @@ fn new_component(operation: &Json, project: &Project) -> Result<Component, Strin
         .map_err(|e| format!("invalid script variables: {e}"))?;
         Ok(Component::Script {
             path: script.replace('\\', "/"),
+            enabled: true,
             variables,
         })
     } else {

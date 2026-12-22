@@ -1620,11 +1620,9 @@ postprocess.setPassEnabled(bloom, false);
 ```
 :::
 
-Available effects are bloom, pixelation, chromatic aberration (the legacy
-`chromatic_abberation` spelling is accepted), motion blur, quantization with
-dithering, vignette, grayscale, invert, brightness/contrast/saturation, and
-exposure tonemapping (`none`, `reinhard`, or `aces`). Motion blur history can be
-discarded with `postprocess.resetHistory()`.
+There are 27 effects and 11 ready-made looks, such as
+`postprocess.applyPreset("cinematic")`. See the
+[manual page](docs/manual/post-processing.md) for all of them.
 
 ### Current 3D/backend limits
 

@@ -10,6 +10,7 @@
 //! as a PNG, to compare images before and after a renderer change.
 
 use super::VulkanPresenter;
+use crate::platform::Color;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::event_loop::EventLoopBuilder;
@@ -342,4 +343,232 @@ fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, Stri
         drop(presenter);
         std::fs::remove_dir_all(root).expect("remove benchmark project");
     }
+}
+
+const EFFECT_SCENE: &str = r#"
+local function add(x, y, z)
+    local entity = ecs.newEntity("Thing", ecs.root, x, y)
+    entity.position_z = z
+    return entity
+end
+local function part(x, y, z, primitive, color, sx, sy, sz)
+    local entity = add(x, y, z)
+    entity.scale_x, entity.scale_y, entity.scale_z = sx or 1, sy or 1, sz or 1
+    local mesh = entity:AddComponent(core.MeshRenderer3D)
+    mesh.primitive = primitive
+    mesh.color = color
+end
+local camera = add(0, 3, 9)
+camera.rotation_x = -12
+camera:AddComponent(core.Camera3D)
+part(0, -0.1, -20, "cube", Color4(120, 160, 90), 80, 0.2, 80)
+for i = 0, 6 do
+    part(i * 2.4 - 7, 1, -i * 4, i % 2 == 0 and "cube" or "sphere",
+        Color4(230 - i * 28, 80 + i * 20, 60 + i * 25), 2, 2, 2)
+end
+local sun = add(0, 10, 0)
+sun.rotation_x, sun.rotation_y = -35, 30
+local light = sun:AddComponent(core.Light3D)
+light.kind, light.intensity = "directional", 2
+local sky = add(0, 0, 0):AddComponent(core.Environment3D)
+sky.top_color, sky.bottom_color = Color4(70, 120, 200), Color4(250, 235, 215)
+sky.ambient_intensity = 0.4
+"#;
+
+/// Renders `source` off screen and hands over the means to change and
+/// capture it.
+fn with_captures(
+    source: &str,
+    test: impl FnOnce(
+        &mut crate::window::Runtime,
+        &mut dyn FnMut(&mut crate::window::Runtime) -> image::RgbaImage,
+    ),
+) {
+    let mut builder = EventLoopBuilder::new();
+    winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+    winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+    let event_loop = builder.build();
+    let window = Arc::new(
+        WindowBuilder::new()
+            .with_visible(false)
+            .with_inner_size(winit::dpi::PhysicalSize::new(960, 540))
+            .build(&event_loop)
+            .expect("test window"),
+    );
+    let root = std::env::temp_dir().join(format!("neolove-effects-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("test project");
+    std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"3d\"\n").expect("config");
+    std::fs::write(root.join("main.luau"), source).expect("script");
+    let mut runtime = crate::window::Runtime::new(root.clone());
+    runtime.start().expect("start project");
+    runtime.set_platform_window_state(960.0, 540.0);
+    let (mut presenter, _surface) =
+        VulkanPresenter::new(&event_loop, window).expect("Vulkan presenter");
+    presenter.set_headless(true);
+    presenter.set_frame_capture_enabled(true);
+    let mut capture = |runtime: &mut crate::window::Runtime| {
+        runtime.update(0.0).expect("update");
+        presenter
+            .render(&runtime.platform_state(), &runtime.render_state(), 960, 540, 960, 540)
+            .expect("render");
+        presenter.finish_presenting().expect("GPU frame");
+        let (width, height, pixels) = presenter.captured_pixels().expect("captured frame");
+        image::RgbaImage::from_raw(width, height, pixels.to_vec()).expect("capture size")
+    };
+    runtime.update(1.5).expect("first update");
+    test(&mut runtime, &mut capture);
+    std::fs::remove_dir_all(root).expect("remove test project");
+}
+
+/// Every effect must look alike on the GPU and in the CPU stack that software
+/// and web builds use. `NEOLOVE_BENCH_CAPTURES` saves what the GPU drew.
+#[test]
+#[ignore = "needs a Vulkan GPU and a display"]
+fn effect_chain_matches_the_cpu_stack() {
+    use crate::post_process::{Effect, EffectPass, PRESETS, PostProcessStack, preset};
+    let captures = std::env::var_os("NEOLOVE_BENCH_CAPTURES").map(std::path::PathBuf::from);
+    if let Some(directory) = &captures {
+        std::fs::create_dir_all(directory).expect("capture directory");
+    }
+    with_captures(EFFECT_SCENE, |runtime, capture| {
+        let state = runtime.render_state();
+        let set = |effects: &[Effect]| {
+            state.lock().expect("state").edit_post_process(|stack| {
+                stack.effects = effects.iter().copied().map(EffectPass::new).collect();
+            });
+        };
+        // The first capture still holds what an earlier update queued.
+        capture(runtime);
+        let plain = capture(runtime);
+        let time = state.lock().expect("state").post_process().time();
+        let mut cases: Vec<(String, Vec<Effect>)> = Effect::all()
+            .into_iter()
+            // Forced through the chain by an effect that changes nothing.
+            .map(|effect| {
+                let nothing = Effect::Fxaa(crate::post_process::FxaaConfig { strength: 0.0 });
+                (effect.name().to_string(), vec![effect, nothing])
+            })
+            .collect();
+        for (name, ..) in PRESETS {
+            cases.push((format!("preset-{name}"), preset(name).expect("preset")));
+        }
+        let drawn: Vec<_> = cases
+            .iter()
+            .map(|(name, effects)| {
+                set(effects);
+                let drawn = capture(runtime);
+                // A second frame blends with the first, which is the same.
+                if name == "motion_blur" { capture(runtime) } else { drawn }
+            })
+            .collect();
+        // The reference is slow in a debug build, so share it between threads.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let wrong = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..std::thread::available_parallelism().map_or(1, |count| count.get().min(8)) {
+                scope.spawn(|| {
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((name, effects)) = cases.get(index) else { break };
+                        let drawn = &drawn[index];
+                        if let Some(directory) = &captures {
+                            drawn.save(directory.join(format!("{name}.png"))).expect("save capture");
+                        }
+                        let mut expected = plain.clone();
+                        let mut stack = PostProcessStack::with_effects(effects.iter().copied());
+                        stack.advance(time);
+                        stack.apply_in_place(960, 540, &mut expected).expect("CPU stack");
+                        let difference = drawn
+                            .iter()
+                            .zip(expected.iter())
+                            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                            .sum::<u64>() as f64
+                            / drawn.len() as f64;
+                        println!("{name:>24}: mean difference {difference:.2}");
+                        // The GPU blooms and tone-maps in linear light before the
+                        // other effects, and the reference has no depth.
+                        let comparable = !effects.iter().any(|effect| {
+                            matches!(
+                                effect,
+                                Effect::Bloom(_) | Effect::ExposureTonemap(_) | Effect::DepthOfField(_)
+                            )
+                        });
+                        if comparable && difference > 2.0 {
+                            wrong.lock().expect("results").push(name.clone());
+                        }
+                    }
+                });
+            }
+        });
+        let wrong = wrong.into_inner().expect("results");
+        if let Some(directory) = &captures {
+            plain.save(directory.join("plain.png")).expect("save capture");
+        }
+        assert!(wrong.is_empty(), "GPU and CPU differ: {wrong:?}");
+    });
+}
+
+const SKY_SCENE: &str = r#"
+local function add(x, y, z)
+    local entity = ecs.newEntity("Thing", ecs.root, x, y)
+    entity.position_z = z
+    return entity
+end
+local function part(x, y, z, primitive, color, sx, sy, sz, metallic, roughness)
+    local entity = add(x, y, z)
+    entity.scale_x, entity.scale_y, entity.scale_z = sx, sy, sz
+    local mesh = entity:AddComponent(core.MeshRenderer3D)
+    mesh.primitive, mesh.color = primitive, color
+    mesh.metallic, mesh.roughness = metallic or 0, roughness or 0.9
+end
+local camera = add(0, 3.5, 12)
+camera.rotation_x = 6
+camera:AddComponent(core.Camera3D).fov = 70
+part(0, -0.1, -40, "cube", Color4(116, 128, 96), 200, 0.2, 200)
+for i = 0, 11 do
+    local x, z = (i * 37 % 23) - 11, -(i * 53 % 41)
+    part(x * 2, 1.5 + i % 4, z, "cube", Color4(170 + i * 5, 160, 150 - i * 4), 2, 3 + (i % 4) * 2, 2)
+end
+part(-2.4, 1.2, 4, "sphere", Color4(240, 240, 240), 2.4, 2.4, 2.4, 1, 0.12)
+part(2.4, 1.2, 4, "sphere", Color4(210, 70, 50), 2.4, 2.4, 2.4, 0, 0.45)
+skybox.setSky()
+"#;
+
+/// Saves the generated sky at several times of day, and height fog.
+#[test]
+#[ignore = "needs a Vulkan GPU and a display; set NEOLOVE_BENCH_CAPTURES"]
+fn capture_skies() {
+    let Some(directory) = std::env::var_os("NEOLOVE_BENCH_CAPTURES").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    std::fs::create_dir_all(&directory).expect("capture directory");
+    with_captures(SKY_SCENE, |runtime, capture| {
+        let state = runtime.render_state();
+        for (name, elevation, clouds, fog) in [
+            ("sky-noon", 55.0, 0.35, false),
+            ("sky-overcast", 40.0, 0.95, false),
+            ("sky-sunset", 5.0, 0.35, false),
+            ("sky-dusk", -5.0, 0.2, false),
+            ("sky-night", -40.0, 0.1, false),
+            ("sky-ground-fog", 25.0, 0.2, true),
+        ] {
+            {
+                let mut state = state.lock().expect("state");
+                let mut environment = state.environment_3d();
+                let mut sky = environment.sky.expect("a sky");
+                (sky.sun_elevation, sky.sun_azimuth, sky.clouds) = (elevation, 15.0, clouds);
+                environment.sky = Some(sky);
+                environment.fog.enabled = fog;
+                environment.fog.color = Color::rgba(205, 214, 224, 255);
+                environment.fog.mode = crate::environment3d::FogMode3D::Exponential;
+                environment.fog.density = 0.12;
+                environment.fog.height = 0.5;
+                environment.fog.height_falloff = 0.6;
+                state.set_environment_3d(None, environment);
+            }
+            capture(runtime);
+            capture(runtime).save(directory.join(format!("{name}.png"))).expect("save capture");
+        }
+    });
 }

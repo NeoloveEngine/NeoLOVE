@@ -54,6 +54,12 @@ pub struct RuntimeInputSnapshot {
     pub wheel_x: f32,
     pub wheel_y: f32,
     pub text: String,
+    /// Mouse motion since the last sample while the game locks the mouse,
+    /// when `mouse_x` and `mouse_y` stand still.
+    #[serde(default)]
+    pub motion_x: f32,
+    #[serde(default)]
+    pub motion_y: f32,
 }
 
 impl RuntimeFrame {
@@ -184,6 +190,10 @@ pub enum IpcMessage {
     InitialScene { entities: Vec<EntitySnapshot> },
     #[serde(rename = "frame")]
     Frame(RuntimeFrame),
+    /// The game locked or released the mouse. Its own window is hidden, so
+    /// the editor has to hold the cursor for it.
+    #[serde(rename = "mouse_lock")]
+    MouseLock { locked: bool },
 }
 
 /// Editor-to-runtime play controls. These are handled by the real desktop
@@ -283,6 +293,8 @@ pub struct LoggerState {
     pub latest_frame: Option<RuntimeFrame>,
     /// How many frames have arrived, so a capture can wait past start-up.
     pub frames_received: u64,
+    /// The game wants the mouse locked to its view.
+    pub mouse_locked: bool,
     /// The game has connected.
     pub connected: bool,
     /// The connection closed (the game exited or the socket dropped).
@@ -344,6 +356,7 @@ impl LoggerSession {
                                 guard.logs.pop_front();
                             }
                         }
+                        IpcMessage::MouseLock { locked } => guard.mouse_locked = locked,
                         IpcMessage::Scene { entities } => guard.entities = entities,
                         IpcMessage::InitialScene { entities } => {
                             if guard.initial_entities.is_none() {
@@ -424,6 +437,17 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         false
+    }
+
+    #[test]
+    fn the_editor_learns_when_the_game_locks_the_mouse() {
+        let session = LoggerSession::start().expect("start session");
+        let client = IpcClient::connect(&session.addr).expect("connect client");
+        let locked = || session.state.lock().expect("state").mouse_locked;
+        client.send(&IpcMessage::MouseLock { locked: true });
+        assert!(wait_until(locked));
+        client.send(&IpcMessage::MouseLock { locked: false });
+        assert!(wait_until(|| !locked()));
     }
 
     #[test]
@@ -556,6 +580,8 @@ mod tests {
                     wheel_x: 0.0,
                     wheel_y: 1.0,
                     text: "x".into(),
+                    motion_x: 3.0,
+                    motion_y: -2.0,
                 },
             },
             IpcCommand::Resize {
@@ -589,6 +615,8 @@ mod tests {
                         wheel_x: 0.0,
                         wheel_y: 1.0,
                         text: "x".into(),
+                        motion_x: 3.0,
+                        motion_y: -2.0,
                     },
                 },
                 IpcCommand::Resize {

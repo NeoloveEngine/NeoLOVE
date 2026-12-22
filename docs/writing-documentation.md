@@ -164,8 +164,8 @@ from `neolove_api.h`. Lua relative imports start with `./`, `../`, or `@`;
 Node TypeScript relative imports include the `.ts` extension. Standard C11
 does not define `M_PI`. Engine sequence indices are one-based when accessing
 the engine directly, while the native SDK list adapters and ordinary host
-arrays can expose zero-based indexing. There is no generic `GetComponent`
-method; use the supported component reference APIs.
+arrays can expose zero-based indexing. `GetComponent` finds an
+entity's components; see [Finding components](manual/ecs.md#finding-components).
 
 Describe coordinate conventions near any relevant examples. NeoLOVE 2D
 `rotation` is radians. 3D positions use `x`, `y`, and `position_z`. 3D Euler `rotation_x/y/z` are degrees, with forward

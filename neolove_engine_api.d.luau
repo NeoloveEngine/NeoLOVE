@@ -88,6 +88,20 @@ export type Entity = {
 	AddComponent: (self: Entity, component: Component) -> ComponentInstance,
 	removeComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
 	RemoveComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
+	-- The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.
+	getComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
+	GetComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
+	-- Every component of a kind, or all of them, in a new list.
+	getComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+	GetComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+	hasComponent: (self: Entity, component: Component | string) -> boolean,
+	HasComponent: (self: Entity, component: Component | string) -> boolean,
+	-- Like `getComponent`, but searches the entity and then everything below it.
+	getComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
+	GetComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
+	-- Like `getComponents`, but searches the entity and everything below it.
+	getComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+	GetComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
 	duplicate: (self: Entity, parent: Entity?) -> Entity,
 	Duplicate: (self: Entity, parent: Entity?) -> Entity,
 	findFirstChild: (self: Entity, name: string) -> Entity?,
@@ -133,6 +147,7 @@ export type CollisionCallback = (
 export type Component = {
 	name: string?,
 	__neolove_component: string?,
+	enabled: boolean?,
 	awake: ((entity: Entity, component: ComponentInstance) -> ())?,
 	update: ((entity: Entity, component: ComponentInstance, dt: number) -> ())?,
 	destroy: ((entity: Entity, component: ComponentInstance) -> ())?,
@@ -143,6 +158,8 @@ export type Component = {
 
 export type ComponentInstance = Component & {
 	entity: Entity?,
+	-- True unless something switches the component off; while it is off it neither updates nor draws.
+	enabled: boolean,
 	remove: (self: ComponentInstance) -> boolean,
 	Remove: (self: ComponentInstance) -> boolean,
 	getEntity: (self: ComponentInstance) -> Entity?,
@@ -315,26 +332,26 @@ export type PhysicsMaterial3DHandle = {
 
 export type PrimitiveMeshKind = "cube" | "sphere" | "plane" | "cylinder" | "capsule" | "cone" | "quad"
 
---- Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
+-- Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
 export type TerrainMeshOptions = {
-	--- Uniform width/depth in world units (default 64).
+	-- Uniform width/depth in world units (default 64).
 	size: number?,
 	width: number?,
 	depth: number?,
-	--- Grid cells per side, 1..1024 (default 128).
+	-- Grid cells per side, 1..1024 (default 128).
 	resolution: number?,
 	resolution_x: number?,
 	resolution_z: number?,
-	--- World height of a fully white / maximum sample (default 8).
+	-- World height of a fully white / maximum sample (default 8).
 	height: number?,
-	--- Sample value that sits at y = 0 (default 0).
+	-- Sample value that sits at y = 0 (default 0).
 	midlevel: number?,
-	--- Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
+	-- Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
 	heightmap: (ImageHandle | string)?,
 	seed: number?,
-	--- Noise features per world unit (default 0.05).
+	-- Noise features per world unit (default 0.05).
 	frequency: number?,
-	--- Noise detail layers, 1..12 (default 5).
+	-- Noise detail layers, 1..12 (default 5).
 	octaves: number?,
 	persistence: number?,
 	lacunarity: number?,
@@ -388,11 +405,11 @@ export type MeshHandle = {
 	animationDuration: (self: MeshHandle, name: string) -> number?,
 	sampleAnimation: (self: MeshHandle, name: string, time: number, looped: boolean?) -> number,
 	playAnimation: (self: MeshHandle, name: string, looped: boolean?, speed: number?) -> (),
-	--- Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-	--- Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+	-- Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+	-- Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
 	displace: (self: MeshHandle, heightmap: ImageHandle | string | (u: number, v: number) -> number, strength: number, midlevel: number?) -> number,
 	crossFadeAnimation: (self: MeshHandle, name: string, duration: number, looped: boolean?, speed: number?) -> (),
-	--- Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
+	-- Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
 	animationBlendWeight: (self: MeshHandle) -> number?,
 	updateAnimation: (self: MeshHandle, deltaSeconds: number) -> boolean,
 	pauseAnimation: (self: MeshHandle, paused: boolean?) -> (),
@@ -467,7 +484,7 @@ export type InputModule = {
 	getMouseDelta: () -> (number, number),
 	setMouseLocked: (locked: boolean) -> (),
 	isMouseLocked: () -> boolean,
-	--- Player preference for MouseLook3D: flips each component's own invert settings.
+	-- Player preference for MouseLook3D: flips each component's own invert settings.
 	setInvertMouse: (invertX: boolean, invertY: boolean) -> (),
 	getInvertMouse: () -> (boolean, boolean),
 	getLastKeyPressed: () -> string?,
@@ -497,7 +514,7 @@ export type AssetsModule = {
 	loadMesh: (path: string) -> MeshHandle,
 	primitiveMesh: (kind: PrimitiveMeshKind | string, options: PrimitiveMeshOptions?) -> MeshHandle,
 	booleanMesh: (left: MeshHandle, right: MeshHandle, operation: CsgOperation, transform: CsgTransform?) -> MeshHandle,
-	--- Build an independent heightmap or procedural-noise terrain grid centered on the origin.
+	-- Build an independent heightmap or procedural-noise terrain grid centered on the origin.
 	terrainMesh: (options: TerrainMeshOptions?) -> MeshHandle,
 	newMesh: (vertices: { MeshVertexInput }, indices: { number }?) -> MeshHandle,
 	newMaterial3D: (options: Material3DOptions?) -> Material3DHandle,
@@ -1310,7 +1327,7 @@ export type Camera3D = ComponentInstance & {
 	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3,
 }
 
-export type Environment3DMode = "solid" | "gradient" | "equirectangular" | "cubemap"
+export type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap"
 export type Fog3DMode = "linear" | "exponential" | "exponential_squared"
 
 -- A scene environment renders before 3D geometry and ignores camera
@@ -1345,13 +1362,28 @@ export type Environment3D = ComponentInstance & {
 	fog_start: number,
 	fog_end: number,
 	fog_density: number,
+	-- World height above which fog thins out.
+	fog_height: number,
+	-- How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.
+	fog_height_falloff: number,
+	-- Sky mode: put the sun where the first directional light shines from.
+	sun_from_light: boolean,
+	sun_elevation: number,
+	-- Degrees around the horizon: 0 is -Z, 90 is +X.
+	sun_azimuth: number,
+	sun_size: number,
+	sky_color: Color4Value,
+	ground_color: Color4Value,
+	haze: number,
+	clouds: number,
+	stars: number,
 	ao_enabled: boolean,
 	ao_radius: number,
 	ao_intensity: number,
 	ao_bias: number,
-	--- What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+	-- What occluded surfaces fade towards. Black (default) darkens; a colour tints.
 	ao_color: Color4Value,
-	--- What shadowed light fades towards. Black (default) is a full shadow.
+	-- What shadowed light fades towards. Black (default) is a full shadow.
 	shadow_color: Color4Value,
 }
 
@@ -1473,7 +1505,7 @@ export type MeshRenderer3D = ComponentInstance & {
 	csg_scale_x: number,
 	csg_scale_y: number,
 	csg_scale_z: number,
-	--- `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
+	-- `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
 	terrain_size_x: number,
 	terrain_size_z: number,
 	terrain_resolution: number,
@@ -1482,10 +1514,10 @@ export type MeshRenderer3D = ComponentInstance & {
 	terrain_seed: number,
 	terrain_frequency: number,
 	terrain_octaves: number,
-	--- Displace any managed (non-terrain) mesh along its normals by a heightmap.
+	-- Displace any managed (non-terrain) mesh along its normals by a heightmap.
 	displacement_map: (ImageHandle | string)?,
 	displacement_strength: number,
-	--- Heightmap value left in place; also the zero level for terrain.
+	-- Heightmap value left in place; also the zero level for terrain.
 	displacement_midlevel: number,
 	-- Assign an ImageHandle here to texture the mesh immediately.
 	texture: ImageHandle?,
@@ -1513,11 +1545,11 @@ export type MeshRenderer3D = ComponentInstance & {
 	animation_playing: boolean,
 	-- Component-managed playback currently accepts finite non-negative speeds.
 	animation_speed: number,
-	--- Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
+	-- Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
 	animation_blend_time: number,
 	playAnimation: (self: MeshRenderer3D, clip: string?) -> (),
 	PlayAnimation: (self: MeshRenderer3D, clip: string?) -> (),
-	--- Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
+	-- Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
 	crossFade: (self: MeshRenderer3D, clip: string, duration: number?) -> (),
 	CrossFade: (self: MeshRenderer3D, clip: string, duration: number?) -> (),
 	pauseAnimation: (self: MeshRenderer3D) -> (),
@@ -1929,19 +1961,19 @@ export type AudioSource3D = ComponentInstance & {
 	Stop: (self: AudioSource3D) -> (),
 }
 
---- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.
+-- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.
 export type MouseLook3D = ComponentInstance & {
 	__neolove_component: "MouseLook3D",
 	enabled: boolean,
-	--- Degrees per pixel of mouse motion.
+	-- Degrees per pixel of mouse motion.
 	sensitivity: number,
 	invert_x: boolean,
 	invert_y: boolean,
-	--- "both", or "yaw"/"pitch" to split body and head rotation across entities.
+	-- "both", or "yaw"/"pitch" to split body and head rotation across entities.
 	axes: "both" | "yaw" | "pitch",
 	min_pitch: number,
 	max_pitch: number,
-	--- Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
+	-- Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
 	lock_cursor: boolean,
 }
 
@@ -2790,31 +2822,70 @@ export type LightingModule = {
 
 export type PostProcessEffectName =
 	"bloom"
-	| "pixelate"
-	| "pixelated"
-	| "pixelation"
-	| "chromatic_aberration"
-	| "chromatic_abberation"
-	| "chromatic"
-	| "motion_blur"
-	| "motionblur"
-	| "quantization"
-	| "quantize"
-	| "posterize"
-	| "vignette"
+	| "light_shafts"
+	| "god_rays"
+	| "exposure_tonemap"
+	| "exposure"
+	| "tonemap"
+	| "color_grade"
+	| "color_adjust"
+	| "brightness_contrast_saturation"
+	| "bcs"
+	| "duotone"
+	| "sepia"
+	| "gradient_map"
 	| "grayscale"
 	| "greyscale"
 	| "invert"
 	| "negative"
-	| "color_adjust"
-	| "brightness_contrast_saturation"
-	| "bcs"
-	| "exposure"
-	| "tonemap"
-	| "exposure_tonemap"
+	| "fxaa"
+	| "antialias"
+	| "sharpen"
+	| "blur"
+	| "depth_of_field"
+	| "dof"
+	| "tilt_shift"
+	| "motion_blur"
+	| "motionblur"
+	| "radial_blur"
+	| "zoom_blur"
+	| "vignette"
+	| "chromatic_aberration"
+	| "chromatic_abberation"
+	| "chromatic"
+	| "lens_distortion"
+	| "fisheye"
+	| "film_grain"
+	| "grain"
+	| "noise"
+	| "outline"
+	| "halftone"
+	| "pixelate"
+	| "pixelated"
+	| "pixelation"
+	| "palette"
+	| "quantization"
+	| "quantize"
+	| "posterize"
+	| "crt"
+	| "glitch"
+	| "wave"
+
+export type PostProcessPresetName =
+	"cinematic"
+	| "vivid"
+	| "dream"
+	| "noir"
+	| "horror"
+	| "vintage"
+	| "comic"
+	| "retro_crt"
+	| "vhs"
+	| "handheld"
+	| "miniature"
 
 -- Only fields used by an effect are read. All effect passes are ordered and
--- use one-based stack indices in Luau.
+-- use one-based stack indices in Luau. Pixels are logical window pixels.
 export type PostProcessOptions = {
 	soft: boolean?,
 	enabled: boolean?,
@@ -2833,14 +2904,48 @@ export type PostProcessOptions = {
 	contrast: number?,
 	saturation: number?,
 	exposure: number?,
-	operator: ("none" | "off" | "reinhard" | "aces" | "aces_filmic")?,
+	operator: ("none" | "off" | "reinhard" | "aces" | "aces_filmic" | "hable" | "agx" | "neutral")?,
 	gamma: number?,
+	size: number?,
+	colored: boolean?,
+	temperature: number?,
+	tint: number?,
+	hue_degrees: number?,
+	vibrance: number?,
+	lift: number?,
+	midtones: number?,
+	gain: number?,
+	shadow_color: Color4Value?,
+	highlight_color: Color4Value?,
+	thickness: number?,
+	color: Color4Value?,
+	curvature: number?,
+	scanlines: number?,
+	line_size: number?,
+	mask: number?,
+	zoom: number?,
+	amplitude: number?,
+	wavelength: number?,
+	speed: number?,
+	-- Positions as fractions of the window: 0.5, 0.5 is its middle.
+	center_x: number?,
+	center_y: number?,
+	length: number?,
+	focus_distance: number?,
+	focus_range: number?,
+	palette: ("gameboy" | "cga" | "pico8" | "c64" | "gray4" | "mono")?,
 }
 
 export type PostProcessModule = {
 	setEnabled: (enabled: boolean?) -> (),
 	isEnabled: () -> boolean,
 	add: (kind: PostProcessEffectName, options: PostProcessOptions?) -> number,
+	-- Change some settings of the effect at a one-based index. False if there is none.
+	setOptions: (index: number, options: PostProcessOptions) -> boolean,
+	-- Replace the whole stack with a ready-made look.
+	applyPreset: (name: PostProcessPresetName) -> (),
+	-- The names `applyPreset` accepts.
+	getPresets: () -> { string },
 	remove: (index: number) -> boolean,
 	move: (fromIndex: number, toIndex: number) -> boolean,
 	setPassEnabled: (index: number, enabled: boolean) -> boolean,
@@ -2849,11 +2954,26 @@ export type PostProcessModule = {
 	count: () -> number,
 }
 
+-- A generated sky. Angles are in degrees.
+export type SkyOptions = {
+	sun_from_light: boolean?,
+	sun_elevation: number?,
+	sun_azimuth: number?,
+	sun_size: number?,
+	sky_color: Color4Value?,
+	ground_color: Color4Value?,
+	haze: number?,
+	clouds: number?,
+	stars: number?,
+}
+
 export type Environment3DModule = {
 	setSolid: (color: Color4Value) -> (),
 	setGradient: (top: Color4Value, bottom: Color4Value) -> (),
 	setEquirectangular: (image: ImageHandle, rotationDegrees: number?) -> (),
 	setCubemap: (cubemap: CubemapHandle, rotationDegrees: number?) -> (),
+	-- Show a generated sky. Options left out keep their value.
+	setSky: (options: SkyOptions?) -> (),
 	setEnabled: (enabled: boolean) -> (),
 	setIntensity: (intensity: number) -> (),
 	setAmbient: (sky: Color4Value, ground: Color4Value, intensity: number?) -> (),
@@ -2865,6 +2985,8 @@ export type Environment3DModule = {
 		start: number?,
 		["end"]: number?,
 		density: number?,
+		height: number?,
+		height_falloff: number?,
 	}?) -> (),
 	clearFog: () -> (),
 	setAmbientOcclusion: (options: {
@@ -3055,10 +3177,10 @@ declare pathfinding: {
 
 -- Native code (Rust, C, C++) compiled from the project's native/ folder.
 -- See "Native code" in the docs. Works from every project language.
---- access = "data" loads a module that can only compute and return values:
---- its functions get copies of their arguments (tables, strings, numbers,
---- buffers) and cannot read or change the game. "engine" (the default) gives
---- full engine access.
+-- access = "data" loads a module that can only compute and return values:
+-- its functions get copies of their arguments (tables, strings, numbers,
+-- buffers) and cannot read or change the game. "engine" (the default) gives
+-- full engine access.
 export type NativeOptions = {
     access: ("data" | "engine")?,
 }

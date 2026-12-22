@@ -18,7 +18,7 @@ use flate2::write::ZlibEncoder;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::post_process::{Effect, EffectPass, TonemapOperator};
+use crate::post_process::{EffectPass, ParamMut};
 
 const SCENE_BINARY_MAGIC: &[u8] = b"NEOLSCN1";
 const PREFAB_BINARY_MAGIC: &[u8] = b"NEOLPFB1";
@@ -629,11 +629,51 @@ pub enum Component {
     /// A user-authored Luau component module plus inspector-exposed variables.
     Script {
         path: String,
+        #[serde(default = "enabled_by_default", skip_serializing_if = "Clone::clone")]
+        enabled: bool,
         variables: Vec<ScriptVar>,
     },
 }
 
+fn enabled_by_default() -> bool {
+    true
+}
+
 impl Component {
+    /// A script may expose an `enabled` variable of its own; then that is it.
+    fn enabled_flag(&mut self) -> Option<&mut bool> {
+        match self {
+            Component::Core { props, .. } => {
+                props.iter_mut().find_map(|prop| match &mut prop.value {
+                    PropValue::Bool(value) if prop.name == "enabled" => Some(value),
+                    _ => None,
+                })
+            }
+            Component::Script {
+                enabled, variables, ..
+            } => {
+                let own = variables
+                    .iter_mut()
+                    .find_map(|variable| match &mut variable.value {
+                        VarValue::Bool(value) if variable.name == "enabled" => Some(value),
+                        _ => None,
+                    });
+                Some(own.unwrap_or(enabled))
+            }
+        }
+    }
+
+    /// Whether the component is switched on when the scene starts.
+    pub fn enabled(&self) -> bool {
+        self.clone().enabled_flag().is_none_or(|enabled| *enabled)
+    }
+
+    pub fn set_enabled(&mut self, value: bool) {
+        if let Some(enabled) = self.enabled_flag() {
+            *enabled = value;
+        }
+    }
+
     /// Set a core property from text, keeping its kind: enums keep their
     /// option list, asset and text fields take the string. Returns whether
     /// the property exists.
@@ -711,11 +751,14 @@ fn normalize_core_component(component: &mut Component) {
     let Component::Core { name, props } = component else {
         return;
     };
+    // Scenes saved before every component could be switched off.
+    if !props.is_empty() && !props.iter().any(|prop| prop.name == "enabled") {
+        props.push(Prop::boolean("enabled", "Enabled", true));
+    }
     if name == "Light3D" {
+        // Labelled "Enabled" while lights had no `enabled` of their own.
         for prop in props.iter_mut().filter(|prop| prop.name == "visible") {
-            // This field controls whether the light participates in rendering;
-            // "Enabled" is clearer than the old drawable-oriented label.
-            prop.label = "Enabled".to_string();
+            prop.label = "Visible".to_string();
         }
     }
     // Scenes saved before asset pickers had fonts represented as generic text.
@@ -889,7 +932,18 @@ fn normalize_core_component(component: &mut Component) {
         let mut normalized = Vec::new();
         for default in core_component_props(name) {
             if let Some(index) = existing.iter().position(|prop| prop.name == default.name) {
-                normalized.push(existing.remove(index));
+                let mut prop = existing.remove(index);
+                // The scene may predate some of the choices.
+                if let (
+                    PropValue::Enum { options, .. },
+                    PropValue::Enum {
+                        options: current, ..
+                    },
+                ) = (&mut prop.value, &default.value)
+                {
+                    options.clone_from(current);
+                }
+                normalized.push(prop);
             } else {
                 normalized.push(default);
             }
@@ -978,6 +1032,15 @@ fn texture_filter_prop(default: &str) -> Prop {
 }
 
 pub fn core_component_props(name: &str) -> Vec<Prop> {
+    let mut props = own_component_props(name);
+    let is_component = !props.is_empty() || CORE_COMPONENTS.contains(&name);
+    if is_component && !props.iter().any(|prop| prop.name == "enabled") {
+        props.push(Prop::boolean("enabled", "Enabled", true));
+    }
+    props
+}
+
+fn own_component_props(name: &str) -> Vec<Prop> {
     let drawable = || {
         vec![
             Prop::color("color", "Color", [255, 255, 255, 255]),
@@ -1104,7 +1167,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num("shadow_strength", "Shadow Strength", 1.0),
             Prop::num("shadow_softness", "Shadow Softness", 1.0),
             Prop::num_adv("shadow_distance", "Shadow Distance", 100.0),
-            Prop::boolean("visible", "Enabled", true),
+            Prop::boolean("visible", "Visible", true),
         ],
         "Environment3D" | "Skybox3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
@@ -1112,12 +1175,21 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
                 "mode",
                 "Mode",
                 "gradient",
-                &["solid", "gradient", "equirectangular", "cubemap"],
+                &["solid", "gradient", "sky", "equirectangular", "cubemap"],
                 false,
             ),
             Prop::color("color", "Solid Color", [20, 24, 32, 255]),
             Prop::color("top_color", "Top Color", [30, 47, 78, 255]),
             Prop::color("bottom_color", "Bottom Color", [8, 10, 16, 255]),
+            Prop::boolean("sun_from_light", "Sun Follows Light", true),
+            Prop::num("sun_elevation", "Sun Elevation °", 35.0),
+            Prop::num("sun_azimuth", "Sun Azimuth °", 30.0),
+            Prop::num("sun_size", "Sun Size °", 2.5),
+            Prop::color("sky_color", "Sky Color", [52, 104, 190, 255]),
+            Prop::color("ground_color", "Ground Color", [94, 88, 80, 255]),
+            Prop::num("haze", "Haze", 0.3),
+            Prop::num("clouds", "Clouds", 0.35),
+            Prop::num("stars", "Stars", 1.0),
             Prop::image("texture", "Panorama", ""),
             Prop::image("positive_x", "Cubemap +X", ""),
             Prop::image("negative_x", "Cubemap -X", ""),
@@ -1142,6 +1214,8 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("fog_start", "Fog Start", 10.0),
             Prop::num_adv("fog_end", "Fog End", 100.0),
             Prop::num_adv("fog_density", "Fog Density", 0.02),
+            Prop::num_adv("fog_height", "Fog Height", 0.0),
+            Prop::num_adv("fog_height_falloff", "Fog Height Falloff", 0.0),
             Prop::boolean("ao_enabled", "Ambient Occlusion", true),
             Prop::num("ao_radius", "AO Radius", 2.5),
             Prop::num("ao_intensity", "AO Intensity", 0.65),
@@ -2774,66 +2848,24 @@ impl Scene {
         ));
 
         for pass in &self.post_process.effects {
-            let enabled = pass.enabled;
-            match &pass.effect {
-                Effect::Bloom(config) => out.push_str(&format!(
-                    "postprocess.add(\"bloom\", {{ enabled = {enabled}, threshold = {}, intensity = {}, radius = {}, soft = {} }})\n",
-                    fmt_num(config.threshold),
-                    fmt_num(config.intensity),
-                    config.radius,
-                    config.soft,
-                )),
-                Effect::Pixelate(config) => out.push_str(&format!(
-                    "postprocess.add(\"pixelate\", {{ enabled = {enabled}, block_size = {} }})\n",
-                    config.block_size,
-                )),
-                Effect::ChromaticAberration(config) => out.push_str(&format!(
-                    "postprocess.add(\"chromatic_aberration\", {{ enabled = {enabled}, offset_pixels = {}, angle_degrees = {} }})\n",
-                    fmt_num(config.offset_pixels),
-                    fmt_num(config.angle_degrees),
-                )),
-                Effect::MotionBlur(config) => out.push_str(&format!(
-                    "postprocess.add(\"motion_blur\", {{ enabled = {enabled}, strength = {} }})\n",
-                    fmt_num(config.strength),
-                )),
-                Effect::Quantization(config) => out.push_str(&format!(
-                    "postprocess.add(\"quantization\", {{ enabled = {enabled}, levels = {}, dither_strength = {} }})\n",
-                    config.levels,
-                    fmt_num(config.dither_strength),
-                )),
-                Effect::Vignette(config) => out.push_str(&format!(
-                    "postprocess.add(\"vignette\", {{ enabled = {enabled}, strength = {}, radius = {}, softness = {} }})\n",
-                    fmt_num(config.strength),
-                    fmt_num(config.radius),
-                    fmt_num(config.softness),
-                )),
-                Effect::Grayscale(config) => out.push_str(&format!(
-                    "postprocess.add(\"grayscale\", {{ enabled = {enabled}, amount = {} }})\n",
-                    fmt_num(config.amount),
-                )),
-                Effect::Invert(config) => out.push_str(&format!(
-                    "postprocess.add(\"invert\", {{ enabled = {enabled}, amount = {} }})\n",
-                    fmt_num(config.amount),
-                )),
-                Effect::BrightnessContrastSaturation(config) => out.push_str(&format!(
-                    "postprocess.add(\"color_adjust\", {{ enabled = {enabled}, brightness = {}, contrast = {}, saturation = {} }})\n",
-                    fmt_num(config.brightness),
-                    fmt_num(config.contrast),
-                    fmt_num(config.saturation),
-                )),
-                Effect::ExposureTonemap(config) => {
-                    let operator = match config.operator {
-                        TonemapOperator::None => "none",
-                        TonemapOperator::Reinhard => "reinhard",
-                        TonemapOperator::Aces => "aces",
-                    };
-                    out.push_str(&format!(
-                        "postprocess.add(\"exposure_tonemap\", {{ enabled = {enabled}, exposure = {}, operator = \"{operator}\", gamma = {} }})\n",
-                        fmt_num(config.exposure),
-                        fmt_num(config.gamma),
-                    ));
-                }
+            let mut effect = pass.effect;
+            out.push_str(&format!(
+                "postprocess.add(\"{}\", {{ enabled = {}",
+                effect.name(),
+                pass.enabled
+            ));
+            for param in effect.params() {
+                let value = match param.value {
+                    ParamMut::Number { value, .. } => fmt_num(*value),
+                    ParamMut::Count { value, .. } => value.to_string(),
+                    ParamMut::Levels(value) => value.to_string(),
+                    ParamMut::Toggle(value) => value.to_string(),
+                    ParamMut::Color([r, g, b, a]) => format!("Color4({r}, {g}, {b}, {a})"),
+                    ParamMut::Choice(choice) => format!("\"{}\"", choice.name()),
+                };
+                out.push_str(&format!(", {} = {value}", param.name));
             }
+            out.push_str(" })\n");
         }
         out.push('\n');
     }
@@ -3126,7 +3158,11 @@ impl Scene {
                             ));
                         }
                     }
-                    Component::Script { path, variables } => {
+                    Component::Script {
+                        path,
+                        enabled,
+                        variables,
+                    } => {
                         let module = if path.is_empty() {
                             "-- TODO: set script path".to_string()
                         } else {
@@ -3163,6 +3199,9 @@ impl Scene {
                                 "{cvar}.__neolove_editor_component_index = {ci}\n{cvar}.__neolove_editor_component_key = \"script:{}\"\n",
                                 escape_luau(path)
                             ));
+                        }
+                        if !enabled {
+                            out.push_str(&format!("{cvar}.enabled = false\n"));
                         }
                         for variable in variables {
                             if variable.name.is_empty() {
@@ -3907,35 +3946,30 @@ mod tests {
         assert!(material.optional);
         assert_eq!(material.value, PropValue::Material(String::new()));
 
-        let light = core_component_props("Light3D");
-        assert_eq!(
-            light
+        let visible = |props: &[Prop]| {
+            props
                 .iter()
                 .find(|prop| prop.name == "visible")
-                .expect("Light3D enabled field")
-                .label,
-            "Enabled"
-        );
-        let mut legacy_light = Component::core("Light3D");
-        if let Component::Core { props, .. } = &mut legacy_light {
-            props
-                .iter_mut()
-                .find(|prop| prop.name == "visible")
-                .expect("legacy Light3D visible field")
-                .label = "Visible".to_string();
-        }
-        normalize_core_component(&mut legacy_light);
-        let Component::Core { props, .. } = legacy_light else {
+                .map(|prop| prop.label.clone())
+        };
+        let mut light = Component::core("Light3D");
+        let Component::Core { props, .. } = &mut light else {
             unreachable!()
         };
-        assert_eq!(
-            props
-                .iter()
-                .find(|prop| prop.name == "visible")
-                .expect("normalized Light3D enabled field")
-                .label,
-            "Enabled"
-        );
+        assert_eq!(visible(props).as_deref(), Some("Visible"));
+        // As saved before lights had an `enabled` of their own.
+        props.retain(|prop| prop.name != "enabled");
+        for prop in props.iter_mut().filter(|prop| prop.name == "visible") {
+            prop.label = "Enabled".into();
+        }
+        normalize_core_component(&mut light);
+        let Component::Core { props, .. } = &light else {
+            unreachable!()
+        };
+        assert_eq!(visible(props).as_deref(), Some("Visible"));
+        assert!(light.enabled());
+        light.set_enabled(false);
+        assert!(!light.enabled());
     }
 
     #[test]
@@ -4181,9 +4215,9 @@ mod tests {
     #[test]
     fn scene_post_process_round_trips_and_exports_every_supported_pass_in_order() {
         use crate::post_process::{
-            BloomConfig, BrightnessContrastSaturationConfig, ChromaticAberrationConfig,
+            BloomConfig, BrightnessContrastSaturationConfig, ChromaticAberrationConfig, Effect,
             ExposureTonemapConfig, GrayscaleConfig, InvertConfig, MotionBlurConfig, PixelateConfig,
-            QuantizationConfig, VignetteConfig,
+            QuantizationConfig, TonemapOperator, VignetteConfig,
         };
 
         let mut scene = Scene::default();
@@ -4284,6 +4318,7 @@ mod tests {
         child.parent = Some(root.id);
         child.components.push(Component::Script {
             path: "scripts/Child.luau".into(),
+            enabled: true,
             variables: Vec::new(),
         });
         let entities = vec![root, child];
@@ -4735,6 +4770,7 @@ mod tests {
         let mut e = scene.add_entity("Player", 0.0, 0.0);
         e.components.push(Component::Script {
             path: "scripts/Player".into(),
+            enabled: true,
             variables: vec![ScriptVar {
                 name: "speed".into(),
                 value: VarValue::Number(200.0),
@@ -4764,6 +4800,7 @@ mod tests {
         let owner_id = owner.id;
         owner.components.push(Component::Script {
             path: "scripts/Owner.luau".into(),
+            enabled: true,
             variables: Vec::new(),
         });
         scene.replace_entity(owner_id, owner);
@@ -4818,6 +4855,7 @@ mod tests {
             Component::core("Shape2D"),
             Component::Script {
                 path: "scripts/Refs.luau".into(),
+                enabled: true,
                 variables: vec![
                     ScriptVar {
                         name: "removed".into(),
@@ -4872,6 +4910,7 @@ mod tests {
                 .components
                 .push(Component::Script {
                     path: path.into(),
+                    enabled: true,
                     variables: Vec::new(),
                 });
             let luau = scene.to_luau();
@@ -4970,6 +5009,7 @@ mod tests {
             .components
             .push(Component::Script {
                 path: "scripts/Inventory.luau".into(),
+                enabled: true,
                 variables: vec![
                     ScriptVar {
                         name: "tint".into(),
@@ -5069,6 +5109,46 @@ mod tests {
         assert!(luau.contains(".size_x_percent = 0"));
         assert!(luau.contains(".size_y_percent = 0"));
         assert!(luau.contains(".pivot_x = 0"));
+    }
+
+    #[test]
+    fn scripts_and_core_components_save_and_export_their_enabled_switch() {
+        for name in CORE_COMPONENTS.iter().chain(ADVANCED_COMPONENTS) {
+            let mut component = Component::core(name);
+            assert!(component.enabled(), "{name}");
+            component.set_enabled(false);
+            assert!(!component.enabled(), "{name} can't be switched off");
+        }
+        let mut script = Component::Script {
+            path: "scripts/Player.luau".into(),
+            enabled: true,
+            variables: Vec::new(),
+        };
+        let mut scene = Scene::default();
+        let id = scene.entities[0].id;
+        for enabled in [true, false] {
+            script.set_enabled(enabled);
+            scene.entity_mut(id).expect("entity").components = vec![script.clone()];
+            let saved = Scene::from_bytes(&scene.to_bytes().expect("save")).expect("load");
+            assert_eq!(saved.entity(id).expect("entity").components[0], script);
+            assert_eq!(saved.to_luau().contains(".enabled = false"), !enabled);
+        }
+        // One a script exposes itself is the same switch.
+        if let Component::Script {
+            enabled, variables, ..
+        } = &mut script
+        {
+            *enabled = true;
+            variables.push(ScriptVar {
+                name: "enabled".into(),
+                value: VarValue::Bool(false),
+                control: VarControl::default(),
+            });
+        }
+        assert!(!script.enabled());
+        script.set_enabled(true);
+        assert!(matches!(&script, Component::Script { variables, .. }
+            if variables[0].value == VarValue::Bool(true)));
     }
 
     #[test]

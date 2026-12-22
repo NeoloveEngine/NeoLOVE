@@ -553,6 +553,16 @@ mod downloads {
 
     // ---- `neolove language` ----------------------------------------------------
 
+    /// Prints a line. Nobody listening, as in `neolove language | head -1`, is
+    /// no reason to stop a download.
+    macro_rules! say {
+        ($($text:tt)*) => { let _ = writeln!(std::io::stdout(), $($text)*); };
+    }
+
+    macro_rules! say_same_line {
+        ($($text:tt)*) => { let _ = write!(std::io::stdout(), $($text)*); };
+    }
+
     pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
         let root = toolchains().ok_or("could not find your home folder")?;
         let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -566,7 +576,7 @@ mod downloads {
                     } else {
                         format!("needs {} ({size} MB download)", needed_name(language))
                     };
-                    println!("{:<12}{state}", language.label());
+                    say!("{:<12}{state}", language.label());
                 }
                 Ok(())
             }
@@ -580,18 +590,18 @@ mod downloads {
                         let now = done * 100 / total.max(1);
                         if now != percent {
                             percent = now;
-                            print!("\rDownloading {} {release}: {now}% of {} MB", tool.name(), megabytes(total));
+                            say_same_line!("\rDownloading {} {release}: {now}% of {} MB", tool.name(), megabytes(total));
                             let _ = std::io::stdout().flush();
                         }
                     });
-                    println!();
+                    say!("");
                     match result {
                         Ok(()) => (),
                         Err(Stopped::Canceled) => return Err("the download was canceled".into()),
                         Err(Stopped::Failed(error)) => return Err(error),
                     }
                 }
-                println!("{} is ready.", language.label());
+                say!("{} is ready.", language.label());
                 Ok(())
             }
             ["remove", name] => {
@@ -601,7 +611,7 @@ mod downloads {
                     // The marker goes first: what is left is then a leftover.
                     fs::remove_file(folder.join(INSTALLED)).map_err(at(&folder))?;
                     fs::remove_dir_all(&folder).map_err(at(&folder))?;
-                    println!("Removed {}", folder.display());
+                    say!("Removed {}", folder.display());
                 }
                 Ok(())
             }

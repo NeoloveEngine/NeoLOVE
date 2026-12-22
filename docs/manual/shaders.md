@@ -173,53 +173,8 @@ back to the same CPU renderer for 2D. Custom `MeshRenderer3D` shaders use the po
 
 ## Post-processing in 2D and 3D
 
-Deselect all entities and open **Post Process** in the scene inspector. **Add Effect** starts with Bloom. Click the effect name to cycle through the available passes. Each pass has an enable switch and the stack has a master switch.
-
-::: tabs
-== Luau
-```luau
-local glow = postprocess.add("bloom", {
-    threshold = 0.65, intensity = 0.55, radius = 24, soft = true
-})
-postprocess.setPassEnabled(glow, true)
-```
-
-== Python
-```python
-from neolove import postprocess
-
-glow = postprocess.add("bloom", {
-    "threshold": 0.65, "intensity": 0.55, "radius": 24, "soft": True,
-})
-postprocess.setPassEnabled(glow, True)
-```
-
-== C#
-```csharp
-var glow = game.Postprocess.Add("bloom", new PostProcessOptions
-{
-    Threshold = 0.65, Intensity = 0.55, Radius = 24, Soft = true,
-});
-game.Postprocess.SetPassEnabled(glow, true);
-```
-
-== JavaScript
-```javascript
-const glow = postprocess.add("bloom", {
-    threshold: 0.65, intensity: 0.55, radius: 24, soft: true,
-});
-postprocess.setPassEnabled(glow, true);
-```
-
-== TypeScript
-```typescript
-const glow = postprocess.add("bloom", {
-    threshold: 0.65, intensity: 0.55, radius: 24, soft: true,
-});
-postprocess.setPassEnabled(glow, true);
-```
-:::
-
-Threshold controls which highlights contribute. Intensity scales the added light. Radius sets the spread in pixels up to 64. **Soft bloom** eases the transition at the threshold and uses a tapered blur. It defaults to off for existing scenes. A zero radius or zero intensity disables the effect.
-
-The software renderer applies the ordered stack to the whole frame, including text. Vulkan 3D uses the last active bloom and exposure/tonemap settings. The [2D sample](../../examples/bloom-2d) pairs bloom with vignette. The [3D gallery](../../examples/shader-gallery) uses soft bloom with directional shadows. Press **B** during playback in either sample to compare.
+Effects for the whole picture, such as bloom, colour grading and depth of field,
+need no shader of your own. See [Post-processing](post-processing.md) for the list.
+The [2D sample](../../examples/bloom-2d) pairs bloom with vignette. The
+[3D gallery](../../examples/shader-gallery) uses soft bloom with directional
+shadows. Press **B** while either is running to compare.

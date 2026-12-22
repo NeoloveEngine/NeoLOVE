@@ -153,6 +153,16 @@ export type Entity = {
     AddComponent: (self: Entity, component: Component) -> ComponentInstance,
     removeComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
     RemoveComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
+    getComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
+    GetComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
+    getComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+    GetComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+    hasComponent: (self: Entity, component: Component | string) -> boolean,
+    HasComponent: (self: Entity, component: Component | string) -> boolean,
+    getComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
+    GetComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
+    getComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+    GetComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
     duplicate: (self: Entity, parent: Entity?) -> Entity,
     Duplicate: (self: Entity, parent: Entity?) -> Entity,
     findFirstChild: (self: Entity, name: string) -> Entity?,
@@ -219,6 +229,11 @@ rotation, anchors, and pivots; boundary points count as inside.
 | `entity:delete()` (`Delete` alias) | None. | `()` | Same recursive operation and caveats as `ecs.deleteEntity(entity)`. The table should be treated as stale after the call. |
 | `entity:addComponent(prototype)` (`AddComponent` alias) | Component prototype. | New attached `ComponentInstance`. | Equivalent to `ecs.addComponent(entity, prototype)`. Always configures the copy, never the shared `core` prototype. |
 | `entity:removeComponent(target)` (`RemoveComponent` alias) | 1-based index or exact component instance. | Removal `boolean`. | Equivalent to the ECS function. Indexes are evaluated against the current list, so earlier removals shift later indexes. |
+| `entity:getComponent(component)` (`GetComponent` alias) | What to look for; see [Finding components](#finding-components). | First match, or `nil`. | In the order the components were added. |
+| `entity:getComponents(component?)` (`GetComponents` alias) | What to look for, or nothing for all of them. | New array. | Empty when nothing matches. Changing the array does not change the entity. |
+| `entity:hasComponent(component)` (`HasComponent` alias) | What to look for. | `boolean`. | Disabled components count. |
+| `entity:getComponentInChildren(component)` (`GetComponentInChildren` alias) | What to look for. | First match, or `nil`. | Looks at the entity itself, then its first child and everything below that, then the next child. |
+| `entity:getComponentsInChildren(component?)` (`GetComponentsInChildren` alias) | What to look for, or nothing for all of them. | New array. | The same order. |
 | `entity:duplicate(parent?)` (`Duplicate` alias) | Optional destination parent. | New copied `Entity`. | Defaults to the current parent, then `ecs.root` when unparented. The new entity is independent but internal references within its copied subtree are remapped consistently. |
 | `entity:findFirstChild(name)` (`FindFirstChild` alias) | Exact direct-child name. | Matching entity or `nil`. | Equivalent to `ecs.findFirstChild(self, name)`; not recursive. |
 | `entity:hasTag(tag)` (`HasTag` alias) | Non-empty tag after trimming. | `boolean`. | Tests enabled dimension-independent `Tag` components on this entity. Comparison is exact and case-sensitive after trimming both values. |
@@ -226,6 +241,220 @@ rotation, anchors, and pivots; boundary points count as inside.
 | `entity:getWorldPosition()` (`GetWorldPosition` alias) | None. | World top-left `x, y`. | Resolves anchors, pivots, parent scale/rotation, and hierarchy. Values are computed from current mutable fields; a cyclic/corrupt parent chain is invalid. |
 | `entity:getWorldRotation()` (`GetWorldRotation` alias) | None. | World rotation in radians. | Sums local rotations through ancestors. It does not normalize to `0..2π`. |
 | `entity:isInside(worldX, worldY)` (`IsInside` alias) | World-space point. | `boolean`. | Tests transformed bounds including rotation and scale; edges count as inside. Non-positive global size has no interior. Sprite transparency/masks are ignored—use `Spritebox2D:IsInside` for its pixel mask. |
+
+## Finding components
+
+::: tabs
+== Luau
+
+```luau
+local player = ecs.newEntity("Player", ecs.root, 100, 100)
+local weapon = ecs.newEntity("Weapon", player, 20, 0)
+player:AddComponent(core.Rect2D)
+weapon:AddComponent(core.Rect2D)
+
+local body = player:GetComponent(core.Rect2D)
+if body then
+    body.color = Color4(80, 200, 120)
+end
+if not player:HasComponent("Light2D") then
+    print("the player gives off no light")
+end
+-- Switch off everything the player and its children draw as rectangles.
+for _, rect in player:GetComponentsInChildren(core.Rect2D) do
+    rect.enabled = false
+end
+```
+
+== Python
+
+```python
+from neolove import Color4, core, ecs
+
+player = ecs.newEntity("Player", ecs.root, 100, 100)
+weapon = ecs.newEntity("Weapon", player, 20, 0)
+player.AddComponent(core.Rect2D)
+weapon.AddComponent(core.Rect2D)
+
+body = player.GetComponent(core.Rect2D)
+if body is not None:
+    body.color = Color4(80, 200, 120)
+if not player.HasComponent("Light2D"):
+    print("the player gives off no light")
+# Switch off everything the player and its children draw as rectangles.
+for rect in player.GetComponentsInChildren(core.Rect2D):
+    rect.enabled = False
+```
+
+== C#
+
+```csharp
+using NeoLOVE;
+
+public class Game : IGame
+{
+    public void Start(GameContext game)
+    {
+        Entity player = game.Ecs.NewEntity("Player", game.Ecs.Root, 100, 100);
+        Entity weapon = game.Ecs.NewEntity("Weapon", player, 20, 0);
+        player.AddComponent(game.Core.Rect2D);
+        weapon.AddComponent(game.Core.Rect2D);
+
+        var body = player.GetComponent(game.Core.Rect2D);
+        if (body != null) body.Color = new Color4Value(80, 200, 120, 255);
+        if (!player.HasComponent("Light2D")) game.Print("the player gives off no light");
+        // Switch off everything the player and its children draw as rectangles.
+        foreach (var rect in player.GetComponentsInChildren(game.Core.Rect2D))
+            rect.Enabled = false;
+    }
+}
+```
+
+== JavaScript
+
+```javascript
+const player = ecs.newEntity("Player", ecs.root, 100, 100);
+const weapon = ecs.newEntity("Weapon", player, 20, 0);
+player.AddComponent(core.Rect2D);
+weapon.AddComponent(core.Rect2D);
+
+const body = player.GetComponent(core.Rect2D);
+if (body) {
+    body.color = Color4(80, 200, 120);
+}
+if (!player.HasComponent("Light2D")) {
+    print("the player gives off no light");
+}
+// Switch off everything the player and its children draw as rectangles.
+for (const rect of player.GetComponentsInChildren(core.Rect2D)) {
+    rect.enabled = false;
+}
+```
+
+== TypeScript
+
+```typescript
+const player = ecs.newEntity("Player", ecs.root, 100, 100);
+const weapon = ecs.newEntity("Weapon", player, 20, 0);
+player.AddComponent(core.Rect2D);
+weapon.AddComponent(core.Rect2D);
+
+const body = player.GetComponent(core.Rect2D);
+if (body) {
+    body.color = Color4(80, 200, 120);
+}
+if (!player.HasComponent("Light2D")) {
+    print("the player gives off no light");
+}
+// Switch off everything the player and its children draw as rectangles.
+for (const rect of player.GetComponentsInChildren(core.Rect2D)) {
+    rect.enabled = false;
+}
+```
+
+== Rust
+
+```rust
+use neolove::api::*;
+use neolove::Result;
+
+pub fn start() -> Result<()> {
+    let (ecs, core) = (ecs()?, core()?);
+    let player = ecs.new_entity("Player", Some(&ecs.root()?), Some(100.0), Some(100.0))?;
+    let weapon = ecs.new_entity("Weapon", Some(&player), Some(20.0), None)?;
+    player.add_component(&core.rect_2d()?)?;
+    weapon.add_component(&core.rect_2d()?)?;
+
+    if let Some(body) = player.get_component(&core.rect_2d()?)? {
+        body.set_color(&Color4Value { r: 80.0, g: 200.0, b: 120.0, a: 255.0 })?;
+    }
+    if !player.has_component("Light2D")? {
+        neolove::print("the player gives off no light");
+    }
+    // Switch off everything the player and its children draw as rectangles.
+    for rect in player.get_components_in_children(&core.rect_2d()?)? {
+        rect.set_enabled(false)?;
+    }
+    Ok(())
+}
+```
+
+== C
+
+```c
+#include "neolove_api.h"
+
+void game_start(void *user) {
+    (void)user;
+    NeoApiEcsModule ecs = neo_api_ecs();
+    NeoApiEntity player = neo_api_ecs_module_new_entity(ecs, "Player", neo_api_ecs_module_get_root(ecs),
+        neo_api_optional_number_some(100), neo_api_optional_number_some(100));
+    NeoApiEntity weapon = neo_api_ecs_module_new_entity(ecs, "Weapon", player,
+        neo_api_optional_number_some(20), neo_api_optional_number_none());
+    neo_api_entity_add_rect_2d(player);
+    neo_api_entity_add_rect_2d(weapon);
+
+    NeoApiComponentInstance found = neo_api_entity_get_component(player, neo_string("Rect2D"));
+    if (!neo_is_nil(found.raw)) {
+        NeoApiBaseDrawableComponent body = neo_api_base_drawable_component_from_value(found.raw);
+        neo_api_base_drawable_component_set_color(body, (NeoApiColor4Value){80, 200, 120, 255});
+    }
+    if (!neo_api_entity_has_component(player, neo_string("Light2D"))) {
+        neo_print("the player gives off no light");
+    }
+    // Switch off everything the player and its children draw as rectangles.
+    NeoApiComponentInstanceList rects =
+        neo_api_entity_get_components_in_children(player, neo_string("Rect2D"));
+    for (size_t i = 0; i < neo_api_component_instance_list_length(rects); ++i) {
+        neo_api_component_instance_set_enabled(neo_api_component_instance_list_at(rects, i), false);
+    }
+}
+```
+
+== C++
+
+```cpp
+#include "neolove_api.hpp"
+using namespace neo::api;
+
+extern "C" void game_start(void *) {
+    EcsModule world = ecs();
+    Entity player = world.new_entity("Player", world.root(), 100, 100);
+    Entity weapon = world.new_entity("Weapon", player, 20);
+    player.add_component(core().rect_2d());
+    weapon.add_component(core().rect_2d());
+
+    if (auto body = player.get_component(core().rect_2d())) {
+        body->set_color(Color4Value{80, 200, 120, 255});
+    }
+    if (!player.has_component("Light2D")) {
+        neo::print("the player gives off no light");
+    }
+    // Switch off everything the player and its children draw as rectangles.
+    for (auto &rect : player.get_components_in_children(core().rect_2d())) {
+        rect.set_enabled(false);
+    }
+}
+```
+:::
+
+You can look for:
+
+- An engine component, such as `core.Rect2D`. C#, Python, TypeScript, Rust and
+  C++ then know the result's type. In C, convert it with that type's
+  `..._from_value`, as above.
+- The value a script returns, such as the table from `require("./Health")`.
+- A name: an engine component's (`"Rect2D"`), a script's file name without its
+  extension (`"Health"`), a C# or Python class, or a component's own `name`
+  field. Upper and lower case matter.
+
+In Rust, `get_component_value` and its relatives take a name; `get_component`
+takes an engine component.
+
+A component that is switched off is still found; check its `enabled`. An empty
+name, or anything that is not a component or a name, raises an error. A lookup
+walks the components every time, so in `update` keep the result in a variable if
+you need it every frame.
 
 ## Component definition and lifecycle
 
@@ -235,6 +464,7 @@ rotation, anchors, and pivots; boundary points count as inside.
 export type Component = {
     name: string?,
     __neolove_component: string?,
+    enabled: boolean?,
     awake: ((entity: Entity, component: ComponentInstance) -> ())?,
     update: ((entity: Entity, component: ComponentInstance, dt: number) -> ())?,
     destroy: ((entity: Entity, component: ComponentInstance) -> ())?,
@@ -245,6 +475,7 @@ export type Component = {
 
 export type ComponentInstance = Component & {
     entity: Entity?,
+    enabled: boolean,
     remove: (self: ComponentInstance) -> boolean,
     Remove: (self: ComponentInstance) -> boolean,
     getEntity: (self: ComponentInstance) -> Entity?,
@@ -257,6 +488,26 @@ Custom `awake` is deferred until all scene/prefab Inspector assignments exist.
 Core setup runs immediately during attachment. `update` runs once per frame.
 Removal calls `destroy`; if absent it calls `onDestroy`. It then clears
 `component.entity`. Removing an already detached instance returns `false`.
+
+### Switching a component off
+
+Every component has `enabled`, which starts as `true`. Set it to `false` to
+switch the component off and to `true` to switch it back on. It is a field, not
+a function. In the editor, it is the checkbox in the component's header.
+
+While it is off:
+
+- `update` does not run, for scripts and engine components alike. `awake` and
+  `destroy` still do, so a component added switched off is ready when you
+  switch it on.
+- Components that draw (rectangles, shapes, images, sprites, tilemaps, text,
+  particles, meshes) and lights are not drawn.
+- Widgets (Button, Slider, Dropdown, TextInput, ScrollList) are drawn greyed out
+  and do not respond. Set the entity's or the component's `visible` to hide them.
+- Physics, sound, animation and cameras stop, as each component's page describes.
+
+It affects one component. The entity's other components, and its children, keep
+running. Copies and prefabs keep the setting.
 
 | Component-instance method | Parameters | Returns | Behavior and edge cases |
 | --- | --- | --- | --- |

@@ -53,7 +53,9 @@ editor-only state: they do not disable or remove an entity from the exported
 game.
 
 The Inspector edits name, position, z, size, rotation, scale, anchors, pivots,
-core component properties, and behaviour-script variables. Selecting a
+core component properties, and behaviour-script variables. The checkbox in a
+component's header is its [`enabled`](ecs.md#switching-a-component-off) field.
+Selecting a
 `Collider2D` draws its effective collision shape. Image, nine-slice, tiled,
 tilemap, sprite-sheet, and particle components use real asset previews.
 
@@ -272,7 +274,9 @@ frames through shared memory (`/dev/shm` on Linux, the temp folder elsewhere;
 PNG only if that fails), up to about 250 a second, so it plays as smoothly as
 the editor redraws. Frames are copied off the game's main thread, skipped
 rather than queued when the editor is behind, and drawn into one reused
-texture. Game View forwards focused mouse/keyboard/text input and reports
+texture. When the game locks the mouse, the editor hides and holds the pointer
+and passes on its movement; press Esc to get it back, and click the view to give it
+to the game again. Game View forwards focused mouse/keyboard/text input and reports
 runtime update and render time; the fps it shows is the game's own rate, which
 can be higher than the rate Game View shows frames at. Its toolbar controls pause/resume, one deterministic 1/60-second
 update, restart, and stop. When an entity with `Camera3D` is selected, the camera

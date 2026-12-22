@@ -37,7 +37,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use winit::dpi::LogicalSize;
 use winit::event::{
-    ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
+    DeviceEvent, ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
 };
 use winit::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
 use winit::window::{Window, WindowBuilder};
@@ -370,6 +370,8 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     let mut last_title = editor.title();
     let mut pacer = FramePacer::new(Instant::now());
     let mut next_auxiliary_frame = Instant::now();
+    let mut window_focused = true;
+    let mut mouse_captured = false;
     window.request_redraw();
 
     event_loop.run(move |event, target, control_flow| {
@@ -424,8 +426,15 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                     }
                     WindowEvent::CursorMoved { position, .. } => {
                         let display_scale = window.scale_factor().max(1.0);
-                        input.mouse_x = (position.x / display_scale) as f32;
-                        input.mouse_y = (position.y / display_scale) as f32;
+                        let x = (position.x / display_scale) as f32;
+                        let y = (position.y / display_scale) as f32;
+                        if mouse_captured {
+                            // The pointer stays where it was over the game.
+                            input.locked_motion.cursor_moved(x, y);
+                        } else {
+                            input.mouse_x = x;
+                            input.mouse_y = y;
+                        }
                         if input.right_down {
                             let dx = input.mouse_x - input.right_press_x;
                             let dy = input.mouse_y - input.right_press_y;
@@ -600,7 +609,10 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                             }
                         }
                     }
+                    WindowEvent::Focused(true) => window_focused = true,
                     WindowEvent::Focused(false) => {
+                        window_focused = false;
+                        input.runtime_keys_down.clear();
                         input.mouse_down = false;
                         input.middle_down = false;
                         input.right_down = false;
@@ -622,7 +634,23 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                 // render hundreds of full editor frames per second while a
                 // button is held.
             }
+            Event::DeviceEvent {
+                event: DeviceEvent::MouseMotion { delta },
+                ..
+            } if mouse_captured => {
+                pacer.wake(Instant::now());
+                input.locked_motion.device_moved(delta.0 as f32, delta.1 as f32);
+            }
             Event::MainEventsCleared if !smoke_test => {
+                let capture = window_focused && editor.wants_mouse_locked();
+                if capture != mouse_captured {
+                    mouse_captured = capture;
+                    input.locked_motion = LockedMotion::default();
+                    if let Err(error) = crate::grab_cursor(&window, capture) {
+                        eprintln!("warning: could not lock or release the cursor: {error}");
+                    }
+                    window.set_cursor_visible(!capture);
+                }
                 let now = Instant::now();
                 if pacer.due(now) {
                     window.request_redraw();
@@ -743,6 +771,41 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     });
 }
 
+/// How far the mouse moved while the game preview holds the cursor.
+#[derive(Default)]
+struct LockedMotion {
+    delta: [f32; 2],
+    /// The delta comes from the device. Cursor positions, which stop or stick
+    /// to the window's edge, only count while there is nothing better.
+    raw: bool,
+    cursor: Option<[f32; 2]>,
+}
+
+impl LockedMotion {
+    fn device_moved(&mut self, dx: f32, dy: f32) {
+        if !self.raw {
+            self.raw = true;
+            self.delta = [0.0; 2];
+        }
+        self.delta[0] += dx;
+        self.delta[1] += dy;
+    }
+
+    fn cursor_moved(&mut self, x: f32, y: f32) {
+        if let Some([last_x, last_y]) = self.cursor.replace([x, y])
+            && !self.raw
+        {
+            self.delta[0] += x - last_x;
+            self.delta[1] += y - last_y;
+        }
+    }
+
+    fn take(&mut self) -> [f32; 2] {
+        self.raw = false;
+        std::mem::take(&mut self.delta)
+    }
+}
+
 /// Retained input that survives between redraws, drained into a [`FrameInput`].
 struct PendingInput {
     mouse_x: f32,
@@ -807,6 +870,7 @@ struct PendingInput {
     key_q: bool,
     key_e: bool,
     runtime_keys_down: BTreeSet<String>,
+    locked_motion: LockedMotion,
     last_click: Instant,
     last_click_x: f32,
     last_click_y: f32,
@@ -877,6 +941,7 @@ impl Default for PendingInput {
             key_q: false,
             key_e: false,
             runtime_keys_down: BTreeSet::new(),
+            locked_motion: LockedMotion::default(),
             last_click: Instant::now() - Duration::from_secs(10),
             last_click_x: 0.0,
             last_click_y: 0.0,
@@ -973,6 +1038,7 @@ impl PendingInput {
             key_q: self.key_q,
             key_e: self.key_e,
             runtime_keys_down: self.runtime_keys_down.iter().cloned().collect(),
+            locked_motion: self.locked_motion.take(),
             display_scale: 1.0,
         };
         self.mouse_pressed = false;

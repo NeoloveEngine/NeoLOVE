@@ -89,6 +89,16 @@ type Entity = {
     AddComponent: <C extends Component = ComponentInstance>(component: C) => C extends ComponentInstance ? C : ComponentInstance;
     removeComponent: (target: number | ComponentInstance) => boolean;
     RemoveComponent: (target: number | ComponentInstance) => boolean;
+    getComponent: <C extends Component | string = ComponentInstance>(component: C) => ((C extends ComponentInstance ? C : ComponentInstance) | null | undefined);
+    GetComponent: <C extends Component | string = ComponentInstance>(component: C) => ((C extends ComponentInstance ? C : ComponentInstance) | null | undefined);
+    getComponents: <C extends Component | string = ComponentInstance>(component?: C | null) => EngineSequence<(C extends ComponentInstance ? C : ComponentInstance)>;
+    GetComponents: <C extends Component | string = ComponentInstance>(component?: C | null) => EngineSequence<(C extends ComponentInstance ? C : ComponentInstance)>;
+    hasComponent: (component: Component | string) => boolean;
+    HasComponent: (component: Component | string) => boolean;
+    getComponentInChildren: <C extends Component | string = ComponentInstance>(component: C) => ((C extends ComponentInstance ? C : ComponentInstance) | null | undefined);
+    GetComponentInChildren: <C extends Component | string = ComponentInstance>(component: C) => ((C extends ComponentInstance ? C : ComponentInstance) | null | undefined);
+    getComponentsInChildren: <C extends Component | string = ComponentInstance>(component?: C | null) => EngineSequence<(C extends ComponentInstance ? C : ComponentInstance)>;
+    GetComponentsInChildren: <C extends Component | string = ComponentInstance>(component?: C | null) => EngineSequence<(C extends ComponentInstance ? C : ComponentInstance)>;
     duplicate: (parent?: (Entity | null | undefined)) => Entity;
     Duplicate: (parent?: (Entity | null | undefined)) => Entity;
     findFirstChild: (name: string) => (Entity | null | undefined);
@@ -127,6 +137,7 @@ type CollisionCallback = (selfEntity: Entity, selfCollider: Collider2D, otherEnt
 type Component = {
     name?: (string | null | undefined);
     __neolove_component?: (string | null | undefined);
+    enabled?: (boolean | null | undefined);
     awake?: (((entity: Entity, component: ComponentInstance) => void) | null | undefined);
     update?: (((entity: Entity, component: ComponentInstance, dt: number) => void) | null | undefined);
     destroy?: (((entity: Entity, component: ComponentInstance) => void) | null | undefined);
@@ -137,6 +148,7 @@ type Component = {
 
 type ComponentInstance = Component & {
     entity?: (Entity | null | undefined);
+    enabled: boolean;
     remove: () => boolean;
     Remove: () => boolean;
     getEntity: () => (Entity | null | undefined);
@@ -1243,7 +1255,7 @@ type Camera3D = ComponentInstance & {
     screenToWorld: (point: Vec3) => Vec3;
 };
 
-type Environment3DMode = "solid" | "gradient" | "equirectangular" | "cubemap";
+type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap";
 
 type Fog3DMode = "linear" | "exponential" | "exponential_squared";
 
@@ -1275,6 +1287,17 @@ type Environment3D = ComponentInstance & {
     fog_start: number;
     fog_end: number;
     fog_density: number;
+    fog_height: number;
+    fog_height_falloff: number;
+    sun_from_light: boolean;
+    sun_elevation: number;
+    sun_azimuth: number;
+    sun_size: number;
+    sky_color: Color4Value;
+    ground_color: Color4Value;
+    haze: number;
+    clouds: number;
+    stars: number;
     ao_enabled: boolean;
     ao_radius: number;
     ao_intensity: number;
@@ -2601,7 +2624,9 @@ type LightingModule = {
     reset: () => void;
 };
 
-type PostProcessEffectName = "bloom" | "pixelate" | "pixelated" | "pixelation" | "chromatic_aberration" | "chromatic_abberation" | "chromatic" | "motion_blur" | "motionblur" | "quantization" | "quantize" | "posterize" | "vignette" | "grayscale" | "greyscale" | "invert" | "negative" | "color_adjust" | "brightness_contrast_saturation" | "bcs" | "exposure" | "tonemap" | "exposure_tonemap";
+type PostProcessEffectName = "bloom" | "light_shafts" | "god_rays" | "exposure_tonemap" | "exposure" | "tonemap" | "color_grade" | "color_adjust" | "brightness_contrast_saturation" | "bcs" | "duotone" | "sepia" | "gradient_map" | "grayscale" | "greyscale" | "invert" | "negative" | "fxaa" | "antialias" | "sharpen" | "blur" | "depth_of_field" | "dof" | "tilt_shift" | "motion_blur" | "motionblur" | "radial_blur" | "zoom_blur" | "vignette" | "chromatic_aberration" | "chromatic_abberation" | "chromatic" | "lens_distortion" | "fisheye" | "film_grain" | "grain" | "noise" | "outline" | "halftone" | "pixelate" | "pixelated" | "pixelation" | "palette" | "quantization" | "quantize" | "posterize" | "crt" | "glitch" | "wave";
+
+type PostProcessPresetName = "cinematic" | "vivid" | "dream" | "noir" | "horror" | "vintage" | "comic" | "retro_crt" | "vhs" | "handheld" | "miniature";
 
 type PostProcessOptions = {
     soft?: (boolean | null | undefined);
@@ -2621,14 +2646,44 @@ type PostProcessOptions = {
     contrast?: (number | null | undefined);
     saturation?: (number | null | undefined);
     exposure?: (number | null | undefined);
-    operator?: (("none" | "off" | "reinhard" | "aces" | "aces_filmic") | null | undefined);
+    operator?: (("none" | "off" | "reinhard" | "aces" | "aces_filmic" | "hable" | "agx" | "neutral") | null | undefined);
     gamma?: (number | null | undefined);
+    size?: (number | null | undefined);
+    colored?: (boolean | null | undefined);
+    temperature?: (number | null | undefined);
+    tint?: (number | null | undefined);
+    hue_degrees?: (number | null | undefined);
+    vibrance?: (number | null | undefined);
+    lift?: (number | null | undefined);
+    midtones?: (number | null | undefined);
+    gain?: (number | null | undefined);
+    shadow_color?: (Color4Value | null | undefined);
+    highlight_color?: (Color4Value | null | undefined);
+    thickness?: (number | null | undefined);
+    color?: (Color4Value | null | undefined);
+    curvature?: (number | null | undefined);
+    scanlines?: (number | null | undefined);
+    line_size?: (number | null | undefined);
+    mask?: (number | null | undefined);
+    zoom?: (number | null | undefined);
+    amplitude?: (number | null | undefined);
+    wavelength?: (number | null | undefined);
+    speed?: (number | null | undefined);
+    center_x?: (number | null | undefined);
+    center_y?: (number | null | undefined);
+    length?: (number | null | undefined);
+    focus_distance?: (number | null | undefined);
+    focus_range?: (number | null | undefined);
+    palette?: (("gameboy" | "cga" | "pico8" | "c64" | "gray4" | "mono") | null | undefined);
 };
 
 type PostProcessModule = {
     setEnabled: (enabled?: (boolean | null | undefined)) => void;
     isEnabled: () => boolean;
     add: (kind: PostProcessEffectName, options?: (PostProcessOptions | null | undefined)) => number;
+    setOptions: (index: number, options: PostProcessOptions) => boolean;
+    applyPreset: (name: PostProcessPresetName) => void;
+    getPresets: () => EngineSequence<string>;
     remove: (index: number) => boolean;
     move: (fromIndex: number, toIndex: number) => boolean;
     setPassEnabled: (index: number, enabled: boolean) => boolean;
@@ -2637,11 +2692,24 @@ type PostProcessModule = {
     count: () => number;
 };
 
+type SkyOptions = {
+    sun_from_light?: (boolean | null | undefined);
+    sun_elevation?: (number | null | undefined);
+    sun_azimuth?: (number | null | undefined);
+    sun_size?: (number | null | undefined);
+    sky_color?: (Color4Value | null | undefined);
+    ground_color?: (Color4Value | null | undefined);
+    haze?: (number | null | undefined);
+    clouds?: (number | null | undefined);
+    stars?: (number | null | undefined);
+};
+
 type Environment3DModule = {
     setSolid: (color: Color4Value) => void;
     setGradient: (top: Color4Value, bottom: Color4Value) => void;
     setEquirectangular: (image: ImageHandle, rotationDegrees?: (number | null | undefined)) => void;
     setCubemap: (cubemap: CubemapHandle, rotationDegrees?: (number | null | undefined)) => void;
+    setSky: (options?: (SkyOptions | null | undefined)) => void;
     setEnabled: (enabled: boolean) => void;
     setIntensity: (intensity: number) => void;
     setAmbient: (sky: Color4Value, ground: Color4Value, intensity?: (number | null | undefined)) => void;
@@ -2653,6 +2721,8 @@ type Environment3DModule = {
     start?: (number | null | undefined);
     "end"?: (number | null | undefined);
     density?: (number | null | undefined);
+    height?: (number | null | undefined);
+    height_falloff?: (number | null | undefined);
 } | null | undefined)) => void;
     clearFog: () => void;
     setAmbientOcclusion: (options?: ({

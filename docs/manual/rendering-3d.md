@@ -1179,12 +1179,16 @@ glTF 2.0 when animation is required.
 ## Environment and skybox control
 
 `core.Environment3D` (`core.Skybox3D` alias) renders before depth-tested
-geometry. Its modes are `solid`, `gradient`, `equirectangular`, and `cubemap`.
+geometry. Its modes are `solid`, `gradient`, `sky`, `equirectangular`, and
+`cubemap`. `sky` is generated, with a sun, clouds and stars; see
+[Generated sky](component-environment3d.md#generated-sky).
 A panorama or cubemap follows camera rotation but ignores camera translation.
 The component also owns runtime fog through `fog_enabled`, `fog_mode`,
-`fog_color`, `fog_start`, `fog_end`, and `fog_density`. Linear fog uses the
+`fog_color`, `fog_start`, `fog_end`, `fog_density`, `fog_height` and
+`fog_height_falloff`. Linear fog uses the
 authored start/end distances; `exponential` and `exponential_squared` use
-density. All distances are measured from the active camera in world units.
+density. The last two thin the fog out with height, for mist that lies on the
+ground (`height` and `height_falloff` in `setFog`). All distances are measured from the active camera in world units.
 Real-time 3D ambient occlusion is authored with `ao_enabled`, `ao_radius`,
 `ao_intensity`, and `ao_bias`. Radius and bias are world-unit values; intensity
 is clamped to 0–1. Occlusion darkens surfaces facing a nearby part and the
@@ -1219,6 +1223,7 @@ skybox.setAmbientOcclusion({
     bias = 0.025,
 })
 skybox.setEnabled(true)
+-- skybox.setSky({ clouds = 0.5 }) shows a generated sky.
 -- skybox.clearFog() disables fog without changing the sky.
 -- skybox.clearAmbientOcclusion() disables AO without changing the sky.
 -- skybox.clear() removes the script-owned environment.

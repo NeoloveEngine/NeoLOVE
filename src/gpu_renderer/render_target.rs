@@ -10,6 +10,7 @@ pub(super) struct RenderTarget {
     bloom_framebuffers: [Arc<Framebuffer>; 2],
     bloom_views: [Arc<ImageView>; 2],
     bloom_extent: [u32; 2],
+    effect_targets: Option<screen_effects::EffectTargets>,
     output: Arc<ImageView>,
     texture: TextureKey,
 }
@@ -60,6 +61,7 @@ impl RenderTarget {
             bloom_framebuffers,
             bloom_views,
             bloom_extent,
+            effect_targets: None,
             output,
             texture,
         })
@@ -78,6 +80,7 @@ impl RenderTarget {
         );
         std::mem::swap(&mut self.bloom_views, &mut presenter.bloom_views);
         std::mem::swap(&mut self.bloom_extent, &mut presenter.bloom_extent);
+        std::mem::swap(&mut self.effect_targets, &mut presenter.effect_targets);
     }
 }
 

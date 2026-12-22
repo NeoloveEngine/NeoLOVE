@@ -230,6 +230,14 @@ public sealed partial class Entity
     /// Attach a component looked up at run time: entity.AddComponent(game.core.Rect2D).
     public ComponentState AddComponent(EngineValue component) => AddComponent((object)component);
     public ComponentState AddComponent(object component) => Call<ComponentState>("AddComponent", component);
+    /// The entity's first component of this kind, such as game.Core.Rect2D, or null.
+    public T GetComponent<T>(T component) where T : ComponentInstance => Call<T>("getComponent", component);
+    /// The first one on the entity or anything below it, or null.
+    public T GetComponentInChildren<T>(T component) where T : ComponentInstance => Call<T>("getComponentInChildren", component);
+    /// All of the entity's components of this kind.
+    public T[] GetComponents<T>(T component) where T : ComponentInstance => Call<T[]>("getComponents", component);
+    /// All of them on the entity and everything below it.
+    public T[] GetComponentsInChildren<T>(T component) where T : ComponentInstance => Call<T[]>("getComponentsInChildren", component);
 }
 
 /// The live state of an attached component (the `self` of lifecycle callbacks).
@@ -542,6 +550,8 @@ internal static class Bridge
             if (value is IEnumerable sequence) return sequence.Cast<object>().Select(item => Encode(item, seen)).ToArray();
             // Plain C# component instances expose their fields and lifecycle methods.
             var fields = new Dictionary<string, object>();
+            // Lets entity.GetComponent("Health") find a class by its name.
+            if (value is Component) fields["__neolove_class"] = value.GetType().Name;
             foreach (var field in value.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance)) fields[field.Name] = field.GetValue(value);
             foreach (var property in value.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
                 if (property.CanRead && property.GetIndexParameters().Length == 0) fields[property.Name] = property.GetValue(value);

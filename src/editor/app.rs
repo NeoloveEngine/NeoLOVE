@@ -23,10 +23,8 @@ use crate::assets::{AssetManager, Material3DFile, MaterialTextureFile, PhysicsMa
 use crate::mesh::{PrimitiveOptions, primitive_mesh};
 use crate::platform::Color;
 use crate::post_process::{
-    BloomConfig, BrightnessContrastSaturationConfig, ChromaticAberrationConfig,
-    Effect as PostProcessEffect, EffectPass as PostProcessEffectPass, ExposureTonemapConfig,
-    GrayscaleConfig, InvertConfig, MotionBlurConfig, PixelateConfig, QuantizationConfig,
-    TonemapOperator, VignetteConfig,
+    Effect as PostProcessEffect, EffectGroup, EffectPass as PostProcessEffectPass, PRESETS,
+    ParamMut,
 };
 use crate::render3d::{
     Camera3D as RenderCamera3D, Light3D as RenderLight3D, LightKind3D, Mat4, Mesh3DCommand,
@@ -92,54 +90,14 @@ const MOVE_Y_COLOR: Rgba = [122, 204, 106, 255];
 /// Scale gizmo corner-handle color (blue), distinct from the move axes.
 const SCALE_HANDLE_COLOR: Rgba = [86, 156, 214, 255];
 
-/// Human-facing names in the same stable order used by the Inspector's kind
-/// cycle button. Replacing a kind intentionally resets it to runtime defaults.
-fn post_process_effect_label(effect: &PostProcessEffect) -> &'static str {
-    match effect {
-        PostProcessEffect::Bloom(_) => "Bloom",
-        PostProcessEffect::Pixelate(_) => "Pixelate",
-        PostProcessEffect::ChromaticAberration(_) => "Chromatic Aberration",
-        PostProcessEffect::MotionBlur(_) => "Motion Blur",
-        PostProcessEffect::Quantization(_) => "Quantization",
-        PostProcessEffect::Vignette(_) => "Vignette",
-        PostProcessEffect::Grayscale(_) => "Grayscale",
-        PostProcessEffect::Invert(_) => "Invert",
-        PostProcessEffect::BrightnessContrastSaturation(_) => "Color Adjustment",
-        PostProcessEffect::ExposureTonemap(_) => "Exposure / Tonemap",
+fn effect_icon(effect: &PostProcessEffect) -> char {
+    match effect.group() {
+        EffectGroup::Light => icon::LIGHTBULB,
+        EffectGroup::Color => icon::PALETTE,
+        EffectGroup::Focus => icon::CENTER_FOCUS,
+        EffectGroup::Lens => icon::VIDEOCAM,
+        EffectGroup::Style => icon::TEXTURE,
     }
-}
-
-fn default_post_process_effect(index: usize) -> PostProcessEffect {
-    match index % 10 {
-        0 => PostProcessEffect::Bloom(BloomConfig::default()),
-        1 => PostProcessEffect::Pixelate(PixelateConfig::default()),
-        2 => PostProcessEffect::ChromaticAberration(ChromaticAberrationConfig::default()),
-        3 => PostProcessEffect::MotionBlur(MotionBlurConfig::default()),
-        4 => PostProcessEffect::Quantization(QuantizationConfig::default()),
-        5 => PostProcessEffect::Vignette(VignetteConfig::default()),
-        6 => PostProcessEffect::Grayscale(GrayscaleConfig::default()),
-        7 => PostProcessEffect::Invert(InvertConfig::default()),
-        8 => PostProcessEffect::BrightnessContrastSaturation(
-            BrightnessContrastSaturationConfig::default(),
-        ),
-        _ => PostProcessEffect::ExposureTonemap(ExposureTonemapConfig::default()),
-    }
-}
-
-fn next_post_process_effect(effect: &PostProcessEffect) -> PostProcessEffect {
-    let index = match effect {
-        PostProcessEffect::Bloom(_) => 1,
-        PostProcessEffect::Pixelate(_) => 2,
-        PostProcessEffect::ChromaticAberration(_) => 3,
-        PostProcessEffect::MotionBlur(_) => 4,
-        PostProcessEffect::Quantization(_) => 5,
-        PostProcessEffect::Vignette(_) => 6,
-        PostProcessEffect::Grayscale(_) => 7,
-        PostProcessEffect::Invert(_) => 8,
-        PostProcessEffect::BrightnessContrastSaturation(_) => 9,
-        PostProcessEffect::ExposureTonemap(_) => 0,
-    };
-    default_post_process_effect(index)
 }
 
 /// Rotate the screen point `(px, py)` by `angle` radians about `(cx, cy)`.
@@ -1226,6 +1184,8 @@ enum EditorBuildEvent {
 enum ColorTarget {
     Background,
     LightingAmbient,
+    /// A colour setting of a post-process pass.
+    Effect { index: usize, param: usize },
     Prop {
         entity: u64,
         comp: usize,
@@ -1319,6 +1279,10 @@ enum Action {
     ToggleProjectUndocked,
     ToggleDocs,
     SetSceneAntialiasing(String),
+    /// Adds an effect, or replaces the pass at `index`.
+    SetPostProcessEffect { index: Option<usize>, name: String },
+    SetPostProcessChoice { index: usize, param: usize, option: usize },
+    ApplyPostProcessPreset(String),
     SetSceneTextureFilter(String),
     SetPropEnum {
         entity: u64,
@@ -3169,21 +3133,88 @@ impl EditorApp {
         }
     }
 
-    fn add_post_process_pass(&mut self) {
-        self.scene
-            .post_process
-            .effects
-            .push(PostProcessEffectPass::new(default_post_process_effect(0)));
-        self.mark_dirty();
-    }
-
-    fn cycle_post_process_pass_kind(&mut self, index: usize) -> bool {
-        let Some(pass) = self.scene.post_process.effects.get_mut(index) else {
+    /// Appends an effect, or replaces the one at `index`, by script name.
+    fn set_post_process_effect(&mut self, index: Option<usize>, name: &str) -> bool {
+        let Some(effect) = PostProcessEffect::from_name(name) else {
             return false;
         };
-        pass.effect = next_post_process_effect(&pass.effect);
+        let effects = &mut self.scene.post_process.effects;
+        match index {
+            None => effects.push(PostProcessEffectPass::new(effect)),
+            Some(index) => match effects.get_mut(index) {
+                Some(pass) => pass.effect = effect,
+                None => return false,
+            },
+        }
         self.mark_dirty();
         true
+    }
+
+    fn apply_post_process_preset(&mut self, name: &str) -> bool {
+        let Some(effects) = crate::post_process::preset(name) else {
+            return false;
+        };
+        self.scene.post_process.effects =
+            effects.into_iter().map(PostProcessEffectPass::new).collect();
+        self.scene.post_process.enabled = true;
+        self.mark_dirty();
+        true
+    }
+
+    /// The searchable list of effects, to append one or to replace a pass.
+    fn open_effect_picker(&mut self, x: f32, y: f32, index: Option<usize>) {
+        let three_d = self.scene.kind == SceneKind::ThreeD;
+        let entries = PostProcessEffect::all()
+            .iter()
+            .filter(|effect| three_d || effect.name() != "depth_of_field")
+            .map(|effect| ComponentPickerEntry {
+                label: effect.label().to_string(),
+                glyph: effect_icon(effect),
+                action: Action::SetPostProcessEffect {
+                    index,
+                    name: effect.name().to_string(),
+                },
+            })
+            .collect();
+        self.open_picker(x, y, entries);
+    }
+
+    fn open_effect_preset_menu(&mut self, x: f32, y: f32) {
+        let items = PRESETS
+            .iter()
+            .map(|(name, label, description)| MenuItem {
+                action: Action::ApplyPostProcessPreset((*name).to_string()),
+                glyph: icon::TUNE,
+                label: format!("{label}: {description}"),
+                danger: false,
+            })
+            .collect();
+        self.popup = Some(Popup::Menu { x, y, items });
+    }
+
+    fn open_effect_choice_menu(&mut self, x: f32, y: f32, index: usize, param: usize) {
+        let Some(pass) = self.scene.post_process.effects.get_mut(index) else {
+            return;
+        };
+        let mut params = pass.effect.params();
+        let Some(ParamMut::Choice(choice)) = params.get_mut(param).map(|param| &mut param.value)
+        else {
+            return;
+        };
+        let current = choice.index();
+        let items = choice
+            .options()
+            .iter()
+            .enumerate()
+            .map(|(option, (_, label))| MenuItem {
+                action: Action::SetPostProcessChoice { index, param, option },
+                glyph: if option == current { icon::CHECK } else { '\0' },
+                label: (*label).to_string(),
+                danger: false,
+            })
+            .collect();
+        drop(params);
+        self.popup = Some(Popup::Menu { x, y, items });
     }
 
     fn move_post_process_pass(&mut self, from: usize, to: usize) -> bool {
@@ -6176,6 +6207,20 @@ impl EditorApp {
         }
     }
 
+    /// The running game locked the mouse, and has the editor's input.
+    pub fn wants_mouse_locked(&self) -> bool {
+        self.game_view_active
+            && self.game_view_focused
+            && self.popup.is_none()
+            && self.run_pending()
+            && !self.run_paused
+            && self
+                .runtime_state
+                .as_ref()
+                .and_then(|state| state.lock().ok())
+                .is_some_and(|state| state.mouse_locked)
+    }
+
     fn release_game_input(&mut self) {
         if self.run_pending() {
             let _ = self.send_run_command(crate::editor_ipc::IpcCommand::Input {
@@ -6561,6 +6606,8 @@ impl EditorApp {
                     wheel_x: 0.0,
                     wheel_y: if inside_image { ui.input.wheel } else { 0.0 },
                     text: ui.input.typed.clone(),
+                    motion_x: ui.input.locked_motion[0],
+                    motion_y: ui.input.locked_motion[1],
                 },
             });
             ui.wants_redraw = true;
@@ -6579,7 +6626,9 @@ impl EditorApp {
             self.game_frame_draw_calls,
             self.game_frame_triangles,
             self.game_frame_serial,
-            if self.game_view_focused {
+            if self.wants_mouse_locked() {
+                "   mouse locked, Esc releases it"
+            } else if self.game_view_focused {
                 "   input focused"
             } else {
                 "   click to focus input"
@@ -7834,6 +7883,7 @@ impl EditorApp {
                     }
                 }
                 if name != "MeshRenderer3D"
+                    || !component.enabled()
                     || prop_bool(props, &["visible"]).is_some_and(|visible| !visible)
                     || !render_policy.visibility.effective_visible
                     || !render_policy.layer_match
@@ -13550,11 +13600,11 @@ impl EditorApp {
                 &comp_label,
                 14.0,
                 self.config.theme.text,
-                (width - 90.0 - mark_w).max(1.0),
+                (width - 112.0 - mark_w).max(1.0),
             );
             if copies > 1 {
                 // Easy to do by accident, and then one copy's fields are empty.
-                let mark = Rect::new(x + width - 70.0, y + 3.0, 24.0, ROW_H - 6.0);
+                let mark = Rect::new(x + width - 92.0, y + 3.0, 24.0, ROW_H - 6.0);
                 ui.painter.fill_round_rect(mark, 8.0, [214, 158, 46, 255]);
                 ui.painter.text(mark.x + 5.0, mark.y + 1.0, &format!("×{copies}"), 12.0, [30, 22, 6, 255]);
                 ui.tooltip(mark, "This script is on the entity more than once. Every copy runs, with its own fields.");
@@ -13563,7 +13613,7 @@ impl EditorApp {
             if collapse_hit.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.mouse_pressed {
                 self.set_collapsed(&key, comp_expanded);
             }
-            let drag_hit = Rect::new(x + 22.0, y, (width - 70.0).max(0.0), ROW_H);
+            let drag_hit = Rect::new(x + 22.0, y, (width - 92.0).max(0.0), ROW_H);
             ui.tooltip(drag_hit, "Drag component reference");
             if drag_hit.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.mouse_pressed {
                 self.inspector_reference_drag =
@@ -13571,6 +13621,12 @@ impl EditorApp {
                         entity: id,
                         component: index,
                     }));
+            }
+            let toggle = Rect::new(x + width - 65.0, y + 4.0, ROW_H - 8.0, ROW_H - 8.0);
+            ui.tooltip(toggle, "Enabled: a component that is off does nothing");
+            if let Some(enabled) = ui.checkbox(toggle, entity.components[index].enabled()) {
+                entity.components[index].set_enabled(enabled);
+                dirty = true;
             }
             let copy = Rect::new(x + width - 44.0, y + 2.0, 20.0, ROW_H - 4.0);
             ui.tooltip(copy, "Copy component");
@@ -13669,6 +13725,7 @@ impl EditorApp {
                                 component,
                                 Component::Core { name, props }
                                     if name == "Light3D"
+                                        && component.enabled()
                                         && prop_bool(props, &["visible"]).unwrap_or(true)
                             )
                         })
@@ -13852,7 +13909,7 @@ impl EditorApp {
                     *y = self.displacement_paint_panel(ui, entity, comp, props, x, width, *y);
                 }
             }
-            Component::Script { path, variables } => {
+            Component::Script { path, variables, .. } => {
                 dirty |= self.text_row(ui, &format!("spath_{comp}"), "Script", path, x, width, y);
                 dirty |= self.sync_script_variables(path, variables);
                 *y = self.script_variables(ui, entity, comp, variables, x, width, *y, &mut dirty);
@@ -15540,28 +15597,6 @@ impl EditorApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn post_process_f32_row(
-        &mut self,
-        ui: &mut Ui,
-        id: &str,
-        label: &str,
-        x: f32,
-        width: f32,
-        y: f32,
-        value: &mut f32,
-    ) -> (f32, bool) {
-        let (next_y, parsed) = self.lighting_num_row(ui, id, label, x, width, y, *value);
-        let Some(parsed) = parsed.filter(|value| value.is_finite()) else {
-            return (next_y, false);
-        };
-        if *value == parsed {
-            return (next_y, false);
-        }
-        *value = parsed;
-        (next_y, true)
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn post_process_u32_row(
         &mut self,
         ui: &mut Ui,
@@ -15601,7 +15636,8 @@ impl EditorApp {
 
         let effect_count = self.scene.post_process.effects.len();
         let mut changed_pass = false;
-        let mut cycle_kind = None;
+        let mut pick_kind = None;
+        let mut pick_choice = None;
         let mut move_pass = None;
         let mut remove_pass = None;
 
@@ -15628,13 +15664,10 @@ impl EditorApp {
                 (controls_x - (x + FIELD_H + 10.0)).max(40.0),
                 FIELD_H,
             );
-            if ui.dropdown_button(kind_rect, post_process_effect_label(&pass.effect)) {
-                cycle_kind = Some(index);
+            if ui.dropdown_button(kind_rect, pass.effect.label()) {
+                pick_kind = Some((kind_rect.x, kind_rect.bottom() + 2.0, index));
             }
-            ui.tooltip(
-                kind_rect,
-                "Click to cycle through the supported effect kinds",
-            );
+            ui.tooltip(kind_rect, "Choose another effect for this pass");
 
             let up = Rect::new(controls_x, y, 20.0, FIELD_H);
             let down = Rect::new(controls_x + 22.0, y, 20.0, FIELD_H);
@@ -15689,275 +15722,56 @@ impl EditorApp {
             y += FIELD_H + 5.0;
 
             let prefix = format!("post_process_{index}");
-            match &mut pass.effect {
-                PostProcessEffect::Bloom(config) => {
-                    self.inspector_label(ui, x, y + 4.0, "Soft bloom", LABEL_W - 6.0);
-                    let toggle = Rect::new(x + LABEL_W, y, FIELD_H, FIELD_H);
-                    if let Some(soft) = ui.checkbox(toggle, config.soft) {
-                        config.soft = soft;
+            for (param_index, param) in pass.effect.params().into_iter().enumerate() {
+                let id = format!("{prefix}_{}", param.name);
+                match param.value {
+                    ParamMut::Number { value, min, max } => {
+                        let (next, parsed) =
+                            self.lighting_num_row(ui, &id, param.label, x, width, y, *value);
+                        y = next;
+                        if let Some(parsed) = parsed.filter(|value| value.is_finite()) {
+                            *value = parsed.clamp(min, max);
+                        }
                     }
-                    ui.tooltip(toggle, "Blend highlights gradually into a softer glow");
-                    y += FIELD_H + 6.0;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_threshold"),
-                        "Threshold",
-                        x,
-                        width,
-                        y,
-                        &mut config.threshold,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_intensity"),
-                        "Intensity",
-                        x,
-                        width,
-                        y,
-                        &mut config.intensity,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_u32_row(
-                        ui,
-                        &format!("{prefix}_radius"),
-                        "Radius",
-                        x,
-                        width,
-                        y,
-                        &mut config.radius,
-                        0,
-                        64,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::Pixelate(config) => {
-                    let (next, changed) = self.post_process_u32_row(
-                        ui,
-                        &format!("{prefix}_block_size"),
-                        "Block Size",
-                        x,
-                        width,
-                        y,
-                        &mut config.block_size,
-                        1,
-                        4096,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::ChromaticAberration(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_offset"),
-                        "Offset px",
-                        x,
-                        width,
-                        y,
-                        &mut config.offset_pixels,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_angle"),
-                        "Angle deg",
-                        x,
-                        width,
-                        y,
-                        &mut config.angle_degrees,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::MotionBlur(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_strength"),
-                        "Strength",
-                        x,
-                        width,
-                        y,
-                        &mut config.strength,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::Quantization(config) => {
-                    let mut levels = u32::from(config.levels);
-                    let (next, changed) = self.post_process_u32_row(
-                        ui,
-                        &format!("{prefix}_levels"),
-                        "Levels",
-                        x,
-                        width,
-                        y,
-                        &mut levels,
-                        2,
-                        255,
-                    );
-                    y = next;
-                    if changed {
-                        config.levels = levels as u8;
-                        changed_pass = true;
+                    ParamMut::Count { value, min, max } => {
+                        let (next, _) = self
+                            .post_process_u32_row(ui, &id, param.label, x, width, y, value, min, max);
+                        y = next;
                     }
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_dither"),
-                        "Dither",
-                        x,
-                        width,
-                        y,
-                        &mut config.dither_strength,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::Vignette(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_strength"),
-                        "Strength",
-                        x,
-                        width,
-                        y,
-                        &mut config.strength,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_radius"),
-                        "Radius",
-                        x,
-                        width,
-                        y,
-                        &mut config.radius,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_softness"),
-                        "Softness",
-                        x,
-                        width,
-                        y,
-                        &mut config.softness,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::Grayscale(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_amount"),
-                        "Amount",
-                        x,
-                        width,
-                        y,
-                        &mut config.amount,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::Invert(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_amount"),
-                        "Amount",
-                        x,
-                        width,
-                        y,
-                        &mut config.amount,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::BrightnessContrastSaturation(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_brightness"),
-                        "Brightness",
-                        x,
-                        width,
-                        y,
-                        &mut config.brightness,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_contrast"),
-                        "Contrast",
-                        x,
-                        width,
-                        y,
-                        &mut config.contrast,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_saturation"),
-                        "Saturation",
-                        x,
-                        width,
-                        y,
-                        &mut config.saturation,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-                }
-                PostProcessEffect::ExposureTonemap(config) => {
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_exposure"),
-                        "Exposure",
-                        x,
-                        width,
-                        y,
-                        &mut config.exposure,
-                    );
-                    y = next;
-                    changed_pass |= changed;
-
-                    self.inspector_label(ui, x, y + 4.0, "Operator", LABEL_W - 6.0);
-                    let operator_rect =
-                        Rect::new(x + LABEL_W, y, (width - LABEL_W).max(40.0), FIELD_H);
-                    let operator = match config.operator {
-                        TonemapOperator::None => "None",
-                        TonemapOperator::Reinhard => "Reinhard",
-                        TonemapOperator::Aces => "ACES",
-                    };
-                    if ui.dropdown_button(operator_rect, operator) {
-                        config.operator = match config.operator {
-                            TonemapOperator::None => TonemapOperator::Reinhard,
-                            TonemapOperator::Reinhard => TonemapOperator::Aces,
-                            TonemapOperator::Aces => TonemapOperator::None,
-                        };
-                        changed_pass = true;
+                    ParamMut::Levels(value) => {
+                        let mut levels = u32::from(*value);
+                        let (next, _) = self.post_process_u32_row(
+                            ui, &id, param.label, x, width, y, &mut levels, 2, 255,
+                        );
+                        y = next;
+                        *value = levels as u8;
                     }
-                    ui.tooltip(operator_rect, "Cycle none, Reinhard, and ACES tonemapping");
-                    y += FIELD_H + 6.0;
-
-                    let old_gamma = config.gamma;
-                    let (next, changed) = self.post_process_f32_row(
-                        ui,
-                        &format!("{prefix}_gamma"),
-                        "Gamma",
-                        x,
-                        width,
-                        y,
-                        &mut config.gamma,
-                    );
-                    y = next;
-                    if changed {
-                        config.gamma = config.gamma.max(0.01);
-                        changed_pass |= config.gamma != old_gamma;
+                    ParamMut::Toggle(value) => {
+                        let label_width = Self::inspector_label_column(width);
+                        self.inspector_label(ui, x, y + 4.0, param.label, label_width - 6.0);
+                        let toggle = Rect::new(x + label_width, y, FIELD_H, FIELD_H);
+                        if let Some(checked) = ui.checkbox(toggle, *value) {
+                            *value = checked;
+                        }
+                        y += FIELD_H + 6.0;
+                    }
+                    ParamMut::Color(value) => {
+                        let target = ColorTarget::Effect { index, param: param_index };
+                        y = self.color_row(ui, &id, param.label, value, target, x, width, y);
+                    }
+                    ParamMut::Choice(choice) => {
+                        let label_width = Self::inspector_label_column(width);
+                        self.inspector_label(ui, x, y + 4.0, param.label, label_width - 6.0);
+                        let button = Rect::new(
+                            x + label_width,
+                            y,
+                            (width - label_width).max(40.0),
+                            FIELD_H,
+                        );
+                        if ui.dropdown_button(button, choice.label()) {
+                            pick_choice = Some((button.x, button.bottom() + 2.0, index, param_index));
+                        }
+                        y += FIELD_H + 6.0;
                     }
                 }
             }
@@ -15972,9 +15786,12 @@ impl EditorApp {
         if changed_pass {
             self.mark_dirty();
         }
-        if let Some(index) = cycle_kind {
-            self.cycle_post_process_pass_kind(index);
+        if let Some((x, y, index)) = pick_kind {
             ui.clear_focus();
+            self.open_effect_picker(x, y, Some(index));
+        } else if let Some((x, y, index, param)) = pick_choice {
+            ui.clear_focus();
+            self.open_effect_choice_menu(x, y, index, param);
         } else if let Some((from, to)) = move_pass {
             self.move_post_process_pass(from, to);
             ui.clear_focus();
@@ -15983,14 +15800,18 @@ impl EditorApp {
             ui.clear_focus();
         }
 
-        if ui.icon_button(
-            Rect::new(x, y, width, FIELD_H + 4.0),
-            icon::ADD,
-            "Add Effect",
-        ) {
-            self.add_post_process_pass();
+        let half = (width - 6.0) * 0.5;
+        let add = Rect::new(x, y, half, FIELD_H + 4.0);
+        if ui.icon_button(add, icon::ADD, "Add Effect") {
             ui.clear_focus();
+            self.open_effect_picker(add.x, add.bottom() + 2.0, None);
         }
+        let presets = Rect::new(x + half + 6.0, y, half, FIELD_H + 4.0);
+        if ui.icon_button(presets, icon::TUNE, "Presets") {
+            ui.clear_focus();
+            self.open_effect_preset_menu(presets.x, presets.bottom() + 2.0);
+        }
+        ui.tooltip(presets, "Replace all effects with a ready-made look");
         y + FIELD_H + 10.0
     }
 
@@ -16723,6 +16544,10 @@ impl EditorApp {
             glyph: core_icon(name),
             label: name.to_string(),
         }));
+        self.open_picker(x, y, entries);
+    }
+
+    fn open_picker(&mut self, x: f32, y: f32, entries: Vec<ComponentPickerEntry>) {
         self.focus = Some("component_picker_search".to_string());
         self.popup = Some(Popup::ComponentPicker {
             x,
@@ -19980,7 +19805,7 @@ impl EditorApp {
             ui.painter.text_clipped(
                 list.x + 8.0,
                 list.y + 6.0,
-                "No matching components",
+                "No matches",
                 13.0,
                 self.config.theme.text_dim,
                 (list.w - 16.0).max(0.0),
@@ -21425,6 +21250,7 @@ impl EditorApp {
                     if name == "Script" {
                         e.components.push(Component::Script {
                             path: "scripts/Behavior".into(),
+                            enabled: true,
                             variables: Vec::new(),
                         });
                     } else {
@@ -21638,6 +21464,21 @@ impl EditorApp {
                     self.scene.set_texture_filter(&value);
                     self.mark_dirty();
                 }
+            }
+            Action::SetPostProcessEffect { index, name } => {
+                self.set_post_process_effect(index, &name);
+            }
+            Action::SetPostProcessChoice { index, param, option } => {
+                if let Some(pass) = self.scene.post_process.effects.get_mut(index)
+                    && let Some(ParamMut::Choice(choice)) =
+                        pass.effect.params().get_mut(param).map(|param| &mut param.value)
+                {
+                    choice.set_index(option);
+                    self.mark_dirty();
+                }
+            }
+            Action::ApplyPostProcessPreset(name) => {
+                self.apply_post_process_preset(&name);
             }
             Action::SetSceneAntialiasing(value) => {
                 if matches!(value.as_str(), "off" | "standard" | "high" | "ultra")
@@ -22418,6 +22259,14 @@ impl EditorApp {
         match target {
             ColorTarget::Background => self.scene.background = color,
             ColorTarget::LightingAmbient => self.scene.lighting.ambient = color,
+            ColorTarget::Effect { index, param } => {
+                if let Some(pass) = self.scene.post_process.effects.get_mut(*index)
+                    && let Some(ParamMut::Color(value)) =
+                        pass.effect.params().get_mut(*param).map(|param| &mut param.value)
+                {
+                    **value = color;
+                }
+            }
             ColorTarget::Prop { entity, comp, prop } => {
                 if let Some(e) = self.scene.entity_mut(*entity) {
                     if let Some(Component::Core { props, .. }) = e.components.get_mut(*comp) {
@@ -23306,6 +23155,7 @@ impl EditorApp {
         };
         entity.components.push(Component::Script {
             path: display_path.clone(),
+            enabled: true,
             variables,
         });
         let entity_name = entity.name.clone();
@@ -27651,6 +27501,10 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
     let value = |name: &str, fallback: &str| {
         prop_string_like(props, &[name]).unwrap_or_else(|| fallback.to_string()).to_ascii_lowercase()
     };
+    // The switch in the component's header.
+    if field == "enabled" {
+        return false;
+    }
     match component {
         "Camera3D" => match field {
             "fov" => value("projection", "perspective") != "orthographic",
@@ -27680,6 +27534,7 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
             match field {
                 "color" => mode == "solid",
                 "top_color" | "bottom_color" => mode == "gradient",
+                "sun_from_light" | "sun_elevation" | "sun_azimuth" | "sun_size" | "sky_color" | "ground_color" | "haze" | "clouds" | "stars" => mode == "sky",
                 "texture" | "texture_path" => mode == "equirectangular",
                 "positive_x" | "negative_x" | "positive_y" | "negative_y" | "positive_z" | "negative_z" => mode == "cubemap",
                 "rotation" => matches!(mode.as_str(), "cubemap" | "equirectangular"),
@@ -27687,6 +27542,7 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
                 "fog_mode" | "fog_color" => fog,
                 "fog_start" | "fog_end" => fog && linear,
                 "fog_density" => fog && !linear,
+                "fog_height" | "fog_height_falloff" => fog,
                 "ao_radius" | "ao_intensity" | "ao_bias" => ao,
                 _ => true,
             }
@@ -30745,6 +30601,7 @@ mod tests {
         let mut disk = Scene::default();
         disk.entities[0].components.push(Component::Script {
             path: "scripts/Jump.luau".into(),
+            enabled: true,
             variables: vec![ScriptVar {
                 name: "sfx".into(),
                 value: VarValue::Audio(String::new()),
@@ -32055,7 +31912,7 @@ mod tests {
         });
 
         let entity = h.app.scene.entity(id).expect("entity");
-        let Component::Script { path, variables } = entity.components.last().expect("component")
+        let Component::Script { path, variables, .. } = entity.components.last().expect("component")
         else {
             panic!("expected script component");
         };
@@ -32880,6 +32737,7 @@ mod tests {
             .components
             .push(Component::Script {
                 path: "does-not-exist.luau".into(),
+                enabled: true,
                 variables: Vec::new(),
             });
         let mut h = Harness::new(scene);
@@ -33583,29 +33441,64 @@ mod tests {
     }
 
     #[test]
-    fn post_process_kind_cycle_covers_every_runtime_effect() {
-        let mut effect = default_post_process_effect(0);
-        let mut labels = Vec::new();
-        for _ in 0..10 {
-            labels.push(post_process_effect_label(&effect));
-            effect = next_post_process_effect(&effect);
+    fn effect_picker_lists_every_effect_and_replaces_or_appends() {
+        let mut harness = Harness::new(Scene::default());
+        harness.app.scene.kind = SceneKind::ThreeD;
+        harness.app.open_effect_picker(0.0, 0.0, None);
+        let Some(Popup::ComponentPicker { entries, .. }) = harness.app.popup.take() else {
+            panic!("effect picker");
+        };
+        assert_eq!(entries.len(), PostProcessEffect::all().len());
+        for entry in entries {
+            harness.app.perform(entry.action);
         }
-        assert_eq!(
-            labels,
-            vec![
-                "Bloom",
-                "Pixelate",
-                "Chromatic Aberration",
-                "Motion Blur",
-                "Quantization",
-                "Vignette",
-                "Grayscale",
-                "Invert",
-                "Color Adjustment",
-                "Exposure / Tonemap",
-            ]
-        );
-        assert!(matches!(effect, PostProcessEffect::Bloom(_)));
+        let effects = &harness.app.scene.post_process.effects;
+        let added: Vec<_> = effects.iter().map(|pass| pass.effect).collect();
+        assert_eq!(added, PostProcessEffect::all());
+        assert!(harness.app.scene_dirty);
+        harness.app.open_effect_picker(0.0, 0.0, Some(1));
+        harness.app.perform(Action::SetPostProcessEffect { index: Some(1), name: "crt".into() });
+        assert_eq!(harness.app.scene.post_process.effects[1].effect.name(), "crt");
+
+        // Depth of field has nothing to work with in a 2D scene.
+        harness.app.scene.kind = SceneKind::TwoD;
+        harness.app.open_effect_picker(0.0, 0.0, None);
+        let Some(Popup::ComponentPicker { entries, .. }) = &harness.app.popup else {
+            panic!("effect picker");
+        };
+        assert_eq!(entries.len(), PostProcessEffect::all().len() - 1);
+    }
+
+    #[test]
+    fn effect_presets_choices_and_colors_edit_the_scene() {
+        let mut harness = Harness::new(Scene::default());
+        harness.app.scene.post_process.enabled = false;
+        for (name, ..) in PRESETS {
+            harness.app.perform(Action::ApplyPostProcessPreset(name.into()));
+            assert!(!harness.app.scene.post_process.effects.is_empty(), "{name}");
+        }
+        assert!(harness.app.scene.post_process.enabled);
+
+        harness.app.scene.post_process.effects.clear();
+        harness.app.set_post_process_effect(None, "tonemap");
+        harness.app.set_post_process_effect(None, "outline");
+        harness.app.open_effect_choice_menu(0.0, 0.0, 0, 1);
+        let Some(Popup::Menu { items, .. }) = harness.app.popup.take() else {
+            panic!("operator menu");
+        };
+        let agx = items.into_iter().find(|item| item.label == "AgX").expect("AgX");
+        harness.app.perform(agx.action);
+        harness.app.set_target_color(&ColorTarget::Effect { index: 1, param: 3 }, [1, 2, 3, 4]);
+        let effects = &harness.app.scene.post_process.effects;
+        assert!(matches!(
+            effects[0].effect,
+            PostProcessEffect::ExposureTonemap(config)
+                if config.operator == crate::post_process::TonemapOperator::Agx
+        ));
+        assert!(matches!(
+            effects[1].effect,
+            PostProcessEffect::Outline(config) if config.color == [1, 2, 3, 4]
+        ));
     }
 
     #[test]
@@ -33613,14 +33506,10 @@ mod tests {
         let mut harness = Harness::new(Scene::default());
         assert!(harness.app.scene.post_process.effects.is_empty());
 
-        harness.app.add_post_process_pass();
-        harness.app.add_post_process_pass();
+        harness.app.set_post_process_effect(None, "bloom");
+        harness.app.set_post_process_effect(None, "pixelate");
+        assert!(!harness.app.set_post_process_effect(None, "nonsense"));
         assert_eq!(harness.app.scene.post_process.effects.len(), 2);
-        assert!(harness.app.cycle_post_process_pass_kind(1));
-        assert!(matches!(
-            harness.app.scene.post_process.effects[1].effect,
-            PostProcessEffect::Pixelate(_)
-        ));
 
         assert!(harness.app.move_post_process_pass(1, 0));
         assert!(matches!(
@@ -33638,9 +33527,8 @@ mod tests {
     #[test]
     fn post_process_inspector_renders_all_effect_controls_at_small_width() {
         let mut scene = Scene::default();
-        scene.post_process.effects = (0..10)
-            .map(|index| PostProcessEffectPass::new(default_post_process_effect(index)))
-            .collect();
+        scene.post_process.effects =
+            PostProcessEffect::all().into_iter().map(PostProcessEffectPass::new).collect();
         let mut harness = Harness::with_size(scene, 320, 480);
 
         // No selected entity opens the Scene Inspector, including the complete
@@ -33649,7 +33537,10 @@ mod tests {
         harness.app.clear_selection();
         harness.frame(FrameInput::default());
         assert!(harness.app.inspector_content_h > 0.0);
-        assert_eq!(harness.app.scene.post_process.effects.len(), 10);
+        assert_eq!(
+            harness.app.scene.post_process.effects.len(),
+            PostProcessEffect::all().len()
+        );
     }
 
     #[test]
@@ -34470,7 +34361,7 @@ mod tests {
             })
         };
         let before = top_color(&harness.app);
-        harness.click(1099.0, 487.0);
+        harness.click(1099.0, 459.0);
         harness.frame(FrameInput::default());
         assert!(matches!(harness.app.popup, Some(Popup::Color { .. })));
         let at = |x: f32, y: f32, pressed: bool, down: bool| FrameInput {
@@ -34481,15 +34372,15 @@ mod tests {
             ..FrameInput::default()
         };
         // Press where the saturation square covers the Intensity field.
-        harness.frame(at(1150.0, 545.0, false, false));
-        harness.frame(at(1150.0, 545.0, true, true));
-        harness.frame(at(1180.0, 600.0, false, true));
+        harness.frame(at(1150.0, 517.0, false, false));
+        harness.frame(at(1150.0, 517.0, true, true));
+        harness.frame(at(1180.0, 572.0, false, true));
         assert_eq!(
             harness.app.pointer_capture.as_deref(),
             Some("color-picker-sv"),
             "a field under the picker took the drag"
         );
-        harness.frame(at(1180.0, 600.0, false, false));
+        harness.frame(at(1180.0, 572.0, false, false));
         assert!(matches!(harness.app.popup, Some(Popup::Color { .. })), "the picker closed");
         assert_ne!(top_color(&harness.app), before, "the colour didn't change");
         assert_ne!(harness.app.focus.as_deref(), Some("prop_intensity"));
@@ -38271,6 +38162,50 @@ mod tests {
         assert_eq!(stable_drag_rotation_3d(1.0, 7.0, true, 2.5), 7.5);
         assert_eq!(stable_drag_rotation_3d(1.0, 7.0, false, 2.5), 8.0);
         assert_eq!(stable_drag_rotation_3d(0.0, 16.0, true, 15.0), 15.0);
+    }
+
+    #[test]
+    fn game_view_holds_the_mouse_and_forwards_motion_while_the_game_locks_it() {
+        let mut h = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        h.frame(FrameInput::default());
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::editor_ipc::LoggerState {
+            mouse_locked: true,
+            ..Default::default()
+        }));
+        let (command_tx, commands) = std::sync::mpsc::channel();
+        let (_run_tx, run_rx) = std::sync::mpsc::channel();
+        h.app.runtime_state = Some(state.clone());
+        h.app.run_command_tx = Some(command_tx);
+        h.app.run_rx = Some(run_rx);
+        h.app.game_view_active = true;
+        // Nobody clicked the game yet.
+        assert!(!h.app.wants_mouse_locked());
+
+        let area = h.app.last_viewport;
+        let mouse = FrameInput {
+            mouse_x: area.x + area.w * 0.4,
+            mouse_y: area.y + area.h * 0.4,
+            ..Default::default()
+        };
+        h.frame(FrameInput { mouse_pressed: true, mouse_down: true, ..mouse.clone() });
+        assert!(h.app.wants_mouse_locked());
+        commands.try_iter().for_each(drop);
+        h.frame(FrameInput { locked_motion: [12.0, -7.5], ..mouse.clone() });
+        let moved = commands.try_iter().any(|command| {
+            matches!(command, crate::editor_ipc::IpcCommand::Input { snapshot }
+                if snapshot.motion_x == 12.0 && snapshot.motion_y == -7.5)
+        });
+        assert!(moved, "motion was not forwarded");
+
+        h.app.run_paused = true;
+        assert!(!h.app.wants_mouse_locked());
+        h.app.run_paused = false;
+        h.app.release_game_input();
+        assert!(!h.app.wants_mouse_locked());
+        h.app.game_view_focused = true;
+        assert!(h.app.wants_mouse_locked());
+        state.lock().expect("state").mouse_locked = false;
+        assert!(!h.app.wants_mouse_locked());
     }
 
     #[test]

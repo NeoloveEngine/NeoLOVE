@@ -751,8 +751,9 @@ height (`0.9`) above the floor plus `skin_width` (`0.02`).
   `update` fails. Assign it before the first frame, as the entry file does.
 - **The script is on the Player twice.** Each copy has its own `controller`
   field, and the message above comes from the copy that is empty. Remove it.
-- **No `GetComponent`.** Entities have no lookup by component type. Keep the
-  instance returned by `AddComponent` and pass it on, as the entry file does.
+- **Finding the controller instead.** `self.entity`'s
+  [`GetComponent`](ecs.md#finding-components) finds it too, so the script works
+  without the entry file setting `controller`.
 - **Jump only fires on the press frame.** `isKeyPressed` is true for one frame
   per press, so holding Space does not bunny-hop. Use `isKeyDown` if you want
   auto-repeat jumps on landing.

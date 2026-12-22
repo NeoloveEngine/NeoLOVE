@@ -1515,7 +1515,9 @@ pub(crate) fn prepare_static_mesh_renderer_3d(
     {
         return Ok(StaticMeshRenderer3DUpdate::Fallback);
     }
-    if !raw_flag(component, &keys.visible) {
+    if !raw_flag(component, &keys.visible)
+        || matches!(component.raw_get(&keys.enabled)?, Value::Boolean(false))
+    {
         return Ok(StaticMeshRenderer3DUpdate::Handled(None));
     }
     if let Some(entity) = entity {
@@ -2219,6 +2221,38 @@ fn audio_source_3d_options(lua: &Lua, component: &Table, voice_id: i64) -> mlua:
     Ok(options)
 }
 
+/// The settings of a generated sky, from a component's fields or a table of
+/// options. Missing ones keep their value in `sky`.
+fn sky_3d_from_table(
+    options: &Table,
+    mut sky: crate::environment3d::Sky3D,
+) -> mlua::Result<crate::environment3d::Sky3D> {
+    if let Value::Boolean(value) = options.get("sun_from_light")? {
+        sky.sun_from_light = value;
+    }
+    for (name, value) in [
+        ("sun_elevation", &mut sky.sun_elevation),
+        ("sun_azimuth", &mut sky.sun_azimuth),
+        ("sun_size", &mut sky.sun_size),
+        ("haze", &mut sky.haze),
+        ("clouds", &mut sky.clouds),
+        ("stars", &mut sky.stars),
+    ] {
+        if let Ok(Some(number)) = options.get::<Option<f32>>(name) {
+            *value = number;
+        }
+    }
+    for (name, value) in [
+        ("sky_color", &mut sky.color),
+        ("ground_color", &mut sky.ground),
+    ] {
+        if let Value::Table(color) = options.get(name)? {
+            *value = color4_to_color(color)?;
+        }
+    }
+    Ok(sky)
+}
+
 pub(crate) fn environment_3d_from_component(
     lua: &Lua,
     component: &Table,
@@ -2235,6 +2269,10 @@ pub(crate) fn environment_3d_from_component(
         "solid" | "color" | "colour" => EnvironmentMode3D::Solid,
         "equirectangular" | "panorama" | "skybox" | "texture" => EnvironmentMode3D::Equirectangular,
         "cubemap" | "cube" | "six_face" | "sixface" => EnvironmentMode3D::Cubemap,
+        "sky" | "procedural" => {
+            environment.sky = Some(sky_3d_from_table(component, Default::default())?);
+            EnvironmentMode3D::Equirectangular
+        }
         _ => EnvironmentMode3D::Gradient,
     };
     if let Ok(color) = component.get::<Table>("color") {
@@ -2272,6 +2310,8 @@ pub(crate) fn environment_3d_from_component(
     environment.fog.start_distance = component.get::<f32>("fog_start").unwrap_or(10.0);
     environment.fog.end_distance = component.get::<f32>("fog_end").unwrap_or(100.0);
     environment.fog.density = component.get::<f32>("fog_density").unwrap_or(0.02);
+    environment.fog.height = component.get::<f32>("fog_height").unwrap_or(0.0);
+    environment.fog.height_falloff = component.get::<f32>("fog_height_falloff").unwrap_or(0.0);
     environment.fog = environment.fog.sanitized();
     environment.ambient_occlusion.enabled = component.get::<bool>("ao_enabled").unwrap_or(false);
     environment.ambient_occlusion.radius = component.get::<f32>("ao_radius").unwrap_or(2.5);
@@ -2283,6 +2323,11 @@ pub(crate) fn environment_3d_from_component(
     environment.ambient_occlusion = environment.ambient_occlusion.sanitized();
     if let Ok(color) = component.get::<Table>("shadow_color") {
         environment.shadow_color = color4_to_color(color)?;
+    }
+    if environment.sky.is_some() {
+        // The sky takes the place of a texture, and lines up with the sun.
+        environment.rotation_degrees = 0.0;
+        return Ok(environment);
     }
     environment.equirectangular = get_image_field(component, "texture")?;
     if environment.equirectangular.is_none() {
@@ -2501,14 +2546,6 @@ fn particle_emitter_3d_from_component(
     Ok(emitter)
 }
 
-fn post_process_number(options: &Option<Table>, name: &str, default: f32) -> f32 {
-    options
-        .as_ref()
-        .and_then(|table| table.get::<f32>(name).ok())
-        .filter(|value| value.is_finite())
-        .unwrap_or(default)
-}
-
 fn post_process_bool(options: &Option<Table>, name: &str, default: bool) -> bool {
     options
         .as_ref()
@@ -2526,113 +2563,63 @@ fn post_process_effect(
     kind: &str,
     options: Option<Table>,
 ) -> mlua::Result<crate::post_process::Effect> {
-    use crate::post_process::*;
-
-    let normalized = kind.trim().to_ascii_lowercase().replace(['-', ' '], "_");
-    match normalized.as_str() {
-        "bloom" => {
-            let defaults = BloomConfig::default();
-            Ok(Effect::Bloom(BloomConfig {
-                soft: post_process_bool(&options, "soft", defaults.soft),
-                threshold: post_process_number(&options, "threshold", defaults.threshold),
-                intensity: post_process_number(&options, "intensity", defaults.intensity),
-                radius: post_process_number(&options, "radius", defaults.radius as f32)
-                    .round()
-                    .clamp(0.0, 64.0) as u32,
-            }))
-        }
-        "pixelate" | "pixelated" | "pixelation" => {
-            let defaults = PixelateConfig::default();
-            Ok(Effect::Pixelate(PixelateConfig {
-                block_size: post_process_number(&options, "block_size", defaults.block_size as f32)
-                    .round()
-                    .clamp(1.0, 4096.0) as u32,
-            }))
-        }
-        "chromatic_aberration" | "chromatic_abberation" | "chromatic" => {
-            let defaults = ChromaticAberrationConfig::default();
-            Ok(Effect::ChromaticAberration(ChromaticAberrationConfig {
-                offset_pixels: post_process_number(
-                    &options,
-                    "offset_pixels",
-                    defaults.offset_pixels,
-                ),
-                angle_degrees: post_process_number(
-                    &options,
-                    "angle_degrees",
-                    defaults.angle_degrees,
-                ),
-            }))
-        }
-        "motion_blur" | "motionblur" => {
-            let defaults = MotionBlurConfig::default();
-            Ok(Effect::MotionBlur(MotionBlurConfig {
-                strength: post_process_number(&options, "strength", defaults.strength),
-            }))
-        }
-        "quantization" | "quantize" | "posterize" => {
-            let defaults = QuantizationConfig::default();
-            Ok(Effect::Quantization(QuantizationConfig {
-                levels: post_process_number(&options, "levels", defaults.levels as f32)
-                    .round()
-                    .clamp(2.0, 255.0) as u8,
-                dither_strength: post_process_number(
-                    &options,
-                    "dither_strength",
-                    defaults.dither_strength,
-                ),
-            }))
-        }
-        "vignette" => {
-            let defaults = VignetteConfig::default();
-            Ok(Effect::Vignette(VignetteConfig {
-                strength: post_process_number(&options, "strength", defaults.strength),
-                radius: post_process_number(&options, "radius", defaults.radius),
-                softness: post_process_number(&options, "softness", defaults.softness),
-            }))
-        }
-        "grayscale" | "greyscale" => {
-            let defaults = GrayscaleConfig::default();
-            Ok(Effect::Grayscale(GrayscaleConfig {
-                amount: post_process_number(&options, "amount", defaults.amount),
-            }))
-        }
-        "invert" | "negative" => {
-            let defaults = InvertConfig::default();
-            Ok(Effect::Invert(InvertConfig {
-                amount: post_process_number(&options, "amount", defaults.amount),
-            }))
-        }
-        "color_adjust" | "brightness_contrast_saturation" | "bcs" => {
-            let defaults = BrightnessContrastSaturationConfig::default();
-            Ok(Effect::BrightnessContrastSaturation(
-                BrightnessContrastSaturationConfig {
-                    brightness: post_process_number(&options, "brightness", defaults.brightness),
-                    contrast: post_process_number(&options, "contrast", defaults.contrast),
-                    saturation: post_process_number(&options, "saturation", defaults.saturation),
-                },
-            ))
-        }
-        "exposure" | "tonemap" | "exposure_tonemap" => {
-            let defaults = ExposureTonemapConfig::default();
-            let operator = options
-                .as_ref()
-                .and_then(|table| table.get::<String>("operator").ok())
-                .unwrap_or_else(|| "reinhard".to_string());
-            Ok(Effect::ExposureTonemap(ExposureTonemapConfig {
-                exposure: post_process_number(&options, "exposure", defaults.exposure),
-                operator: match operator.to_ascii_lowercase().as_str() {
-                    "none" | "off" => TonemapOperator::None,
-                    "aces" | "aces_filmic" => TonemapOperator::Aces,
-                    _ => TonemapOperator::Reinhard,
-                },
-                gamma: post_process_number(&options, "gamma", defaults.gamma).max(0.01),
-            }))
-        }
-        _ => Err(mlua::Error::external(format!(
-            "unknown post-process effect '{kind}'"
-        ))),
+    let mut effect = crate::post_process::Effect::from_name(kind)
+        .ok_or_else(|| mlua::Error::external(format!("unknown post-process effect '{kind}'")))?;
+    if let Some(options) = options {
+        set_post_process_options(&mut effect, &options)?;
     }
+    Ok(effect)
+}
+
+/// Copies the settings an options table holds; the others keep their values.
+fn set_post_process_options(
+    effect: &mut crate::post_process::Effect,
+    options: &Table,
+) -> mlua::Result<()> {
+    use crate::post_process::ParamMut;
+
+    let number = |name: &str| {
+        options
+            .get::<f32>(name)
+            .ok()
+            .filter(|value| value.is_finite())
+    };
+    for param in effect.params() {
+        match param.value {
+            ParamMut::Number { value, min, max } => {
+                if let Some(number) = number(param.name) {
+                    *value = number.clamp(min, max);
+                }
+            }
+            ParamMut::Count { value, min, max } => {
+                if let Some(number) = number(param.name) {
+                    *value = number.round().clamp(min as f32, max as f32) as u32;
+                }
+            }
+            ParamMut::Levels(value) => {
+                if let Some(number) = number(param.name) {
+                    *value = number.round().clamp(2.0, 255.0) as u8;
+                }
+            }
+            ParamMut::Toggle(value) => {
+                if let Value::Boolean(flag) = options.get::<Value>(param.name)? {
+                    *value = flag;
+                }
+            }
+            ParamMut::Color(value) => {
+                if let Value::Table(color) = options.get::<Value>(param.name)? {
+                    let color = color4_to_color(color)?;
+                    *value = [color.r, color.g, color.b, color.a];
+                }
+            }
+            ParamMut::Choice(choice) => {
+                if let Value::String(name) = options.get::<Value>(param.name)? {
+                    choice.set_name(&name.to_str()?);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn get_entity_draw_context(entity: &Table) -> mlua::Result<EntityDrawContext> {
@@ -2680,7 +2667,7 @@ fn prepare_drawable(
         filter,
         is_image,
     };
-    if !component.get::<bool>("visible").unwrap_or(true) {
+    if !component.get::<bool>("visible").unwrap_or(true) || component_disabled(component) {
         return Ok(drawable);
     }
     let draw = get_entity_draw_context(entity)?;
@@ -2773,6 +2760,41 @@ impl DrawableUpdates {
             && !component.has_metatable())
         .then(|| prepare_drawable(component, entity, *update == self.image, default_filter))
     }
+}
+
+/// Whether a component was switched off. Only an explicit `false` does that:
+/// a component made by hand may have no `enabled` at all.
+pub(crate) fn component_disabled(component: &Table) -> bool {
+    matches!(component.get::<Value>("enabled"), Ok(Value::Boolean(false)))
+}
+
+/// Whether a disabled core component must still be updated. Some have to undo
+/// something when they are switched off, and disabled controls are drawn
+/// greyed out. The others simply stop.
+pub(crate) fn updates_while_disabled(name: &str) -> bool {
+    !matches!(
+        name,
+        "Rect2D"
+            | "Shape2D"
+            | "Sprite2D"
+            | "Image2D"
+            | "SpriteSheet2D"
+            | "NineSliceSprite2D"
+            | "Spritebox2D"
+            | "TileTexture2D"
+            | "Tilemap2D"
+            | "Viewport2D"
+            | "ParticleSystem2D"
+            | "TextBox"
+            | "TextLabel"
+            | "RudimentaryTextLabel"
+            | "Panel"
+            | "Frame"
+            | "Light2D"
+            | "LightOccluder2D"
+            | "Light3D"
+            | "MeshRenderer3D"
+    )
 }
 
 fn rect_offset(bounds: Rect, pivot: Vec2) -> Vec2 {
@@ -4916,6 +4938,7 @@ pub fn add_core_components(
                     .environment_3d();
                 value.enabled = true;
                 value.mode = crate::environment3d::EnvironmentMode3D::Solid;
+                value.sky = None;
                 value.solid = color4_to_color(color)?;
                 solid_state
                     .lock()
@@ -4934,6 +4957,7 @@ pub fn add_core_components(
                     .environment_3d();
                 value.enabled = true;
                 value.mode = crate::environment3d::EnvironmentMode3D::Gradient;
+                value.sky = None;
                 value.top = color4_to_color(top)?;
                 value.bottom = color4_to_color(bottom)?;
                 gradient_state
@@ -4954,12 +4978,33 @@ pub fn add_core_components(
                     .environment_3d();
                 value.enabled = true;
                 value.mode = crate::environment3d::EnvironmentMode3D::Equirectangular;
+                value.sky = None;
                 value.equirectangular = Some(image);
                 value.rotation_degrees = rotation.unwrap_or(0.0);
                 panorama_state
                     .lock()
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?
                     .set_environment_3d(None, value);
+                Ok(())
+            })?,
+        )?;
+        let sky_state = render_state.clone();
+        environment.set(
+            "setSky",
+            lua.create_function(move |_lua, options: Option<Table>| {
+                let mut state = sky_state
+                    .lock()
+                    .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
+                let mut value = state.environment_3d();
+                let mut sky = value.sky.unwrap_or_default();
+                if let Some(options) = options {
+                    sky = sky_3d_from_table(&options, sky)?;
+                }
+                value.enabled = true;
+                value.mode = crate::environment3d::EnvironmentMode3D::Equirectangular;
+                value.sky = Some(sky);
+                value.rotation_degrees = 0.0;
+                state.set_environment_3d(None, value);
                 Ok(())
             })?,
         )?;
@@ -4976,6 +5021,7 @@ pub fn add_core_components(
                         .environment_3d();
                     value.enabled = true;
                     value.mode = crate::environment3d::EnvironmentMode3D::Cubemap;
+                    value.sky = None;
                     value.cubemap = Some(cubemap);
                     value.rotation_degrees = rotation.unwrap_or(0.0);
                     cubemap_state
@@ -5089,6 +5135,10 @@ pub fn add_core_components(
                         .or_else(|_| options.get::<f32>("end"))
                         .unwrap_or(value.fog.end_distance);
                     value.fog.density = options.get::<f32>("density").unwrap_or(value.fog.density);
+                    value.fog.height = options.get::<f32>("height").unwrap_or(value.fog.height);
+                    value.fog.height_falloff = options
+                        .get::<f32>("height_falloff")
+                        .unwrap_or(value.fog.height_falloff);
                 }
                 value.fog = value.fog.sanitized();
                 fog_state
@@ -5257,13 +5307,22 @@ pub fn add_core_components(
         component.set("__neolove_component", "ScreenSpace")?;
         component.set(
             "awake",
-            lua.create_function(|_, (entity, _component): (Table, Table)| {
+            lua.create_function(|_, (entity, component): (Table, Table)| {
+                component.raw_set("__applied", true)?;
                 entity.set("screen_space", true)
             })?,
         )?;
         component.set(
             "update",
-            lua.create_function(|_, (_entity, _component, _dt): (Table, Table, f32)| Ok(()))?,
+            lua.create_function(|_, (entity, component, _dt): (Table, Table, f32)| {
+                // Only on a change: scripts can set the entity's own field too.
+                let enabled = !component_disabled(&component);
+                if component.raw_get::<bool>("__applied").unwrap_or(false) != enabled {
+                    component.raw_set("__applied", enabled)?;
+                    entity.set("screen_space", enabled)?;
+                }
+                Ok(())
+            })?,
         )?;
         component.set(
             "destroy",
@@ -5511,6 +5570,24 @@ pub fn add_core_components(
                 component.set("fog_start", 10.0)?;
                 component.set("fog_end", 100.0)?;
                 component.set("fog_density", 0.02)?;
+                component.set("fog_height", 0.0)?;
+                component.set("fog_height_falloff", 0.0)?;
+                let sky = crate::environment3d::Sky3D::default();
+                component.set("sun_from_light", sky.sun_from_light)?;
+                component.set("sun_elevation", sky.sun_elevation)?;
+                component.set("sun_azimuth", sky.sun_azimuth)?;
+                component.set("sun_size", sky.sun_size)?;
+                component.set(
+                    "sky_color",
+                    color4(lua, sky.color.r, sky.color.g, sky.color.b, sky.color.a)?,
+                )?;
+                component.set(
+                    "ground_color",
+                    color4(lua, sky.ground.r, sky.ground.g, sky.ground.b, sky.ground.a)?,
+                )?;
+                component.set("haze", sky.haze)?;
+                component.set("clouds", sky.clouds)?;
+                component.set("stars", sky.stars)?;
                 component.set("ao_enabled", false)?;
                 component.set("ao_radius", 2.5)?;
                 component.set("ao_intensity", 0.65)?;
@@ -5962,7 +6039,9 @@ pub fn add_core_components(
         mesh_renderer.set(
             "update",
             lua.create_function(move |lua, (entity, component, dt): (Table, Table, f32)| {
-                if !component.get::<bool>("visible").unwrap_or(true) {
+                if !component.get::<bool>("visible").unwrap_or(true)
+                    || component_disabled(&component)
+                {
                     return Ok(());
                 }
 
@@ -8758,7 +8837,7 @@ pub fn add_core_components(
 
         let play = lua.create_function(|lua, component: Table| {
             let sound = component.get::<Value>("sound").unwrap_or(Value::Nil);
-            if !matches!(&sound, Value::UserData(_)) {
+            if component_disabled(&component) || !matches!(&sound, Value::UserData(_)) {
                 return Ok(false);
             }
             let entity: Table = component.get("entity")?;
@@ -8791,9 +8870,17 @@ pub fn add_core_components(
         spatial_sound.set("Stop", stop.clone())?;
 
         let play_for_update = play.clone();
+        let stop_for_update = stop.clone();
         spatial_sound.set(
             "update",
             lua.create_function(move |lua, (entity, component, _dt): (Table, Table, f32)| {
+                if component_disabled(&component) {
+                    if component.get::<bool>("__playing").unwrap_or(false) {
+                        stop_for_update.call::<()>(&component)?;
+                    }
+                    // Autoplay starts again when it is switched back on.
+                    return component.set("__autoplay_started", false);
+                }
                 let autoplay = component.get::<bool>("autoplay").unwrap_or(false);
                 let started = component.get::<bool>("__autoplay_started").unwrap_or(false);
                 if autoplay && !started {
@@ -9099,6 +9186,59 @@ pub fn add_core_components(
                 })?,
             )?;
         }
+        {
+            let render_state = render_state.clone();
+            postprocess.set(
+                "setOptions",
+                lua.create_function(move |_lua, (index, options): (i64, Table)| {
+                    let mut state = render_state
+                        .lock()
+                        .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
+                    let Some(slot) = usize::try_from(index)
+                        .ok()
+                        .and_then(|index| index.checked_sub(1))
+                    else {
+                        return Ok(false);
+                    };
+                    let Some(mut pass) = state.post_process().effects.get(slot).copied() else {
+                        return Ok(false);
+                    };
+                    set_post_process_options(&mut pass.effect, &options)?;
+                    if let Value::Boolean(enabled) = options.get::<Value>("enabled")? {
+                        pass.enabled = enabled;
+                    }
+                    state.edit_post_process(|stack| stack.effects[slot] = pass);
+                    Ok(true)
+                })?,
+            )?;
+        }
+        {
+            let render_state = render_state.clone();
+            postprocess.set(
+                "applyPreset",
+                lua.create_function(move |_lua, name: String| {
+                    let mut known = false;
+                    render_state
+                        .lock()
+                        .map_err(|_| mlua::Error::external("render state lock poisoned"))?
+                        .edit_post_process(|stack| known = stack.apply_preset(&name));
+                    if !known {
+                        return Err(mlua::Error::external(format!(
+                            "unknown post-process preset '{name}'"
+                        )));
+                    }
+                    Ok(())
+                })?,
+            )?;
+        }
+        postprocess.set(
+            "getPresets",
+            lua.create_function(|lua, ()| {
+                lua.create_sequence_from(
+                    crate::post_process::PRESETS.iter().map(|(name, ..)| *name),
+                )
+            })?,
+        )?;
         {
             let render_state = render_state.clone();
             postprocess.set(
@@ -9827,7 +9967,8 @@ pub fn add_core_components(
                 let speed = component.get::<f32>("speed").unwrap_or(1.0).max(0.0);
                 let set_speed: Function = player.get("setSpeed")?;
                 set_speed.call::<()>((player.clone(), speed as f64))?;
-                let should_play = component.get::<bool>("playing").unwrap_or(false);
+                let should_play = component.get::<bool>("playing").unwrap_or(false)
+                    && !component_disabled(&component);
                 let command: Function = if should_play {
                     player.get("play")?
                 } else {

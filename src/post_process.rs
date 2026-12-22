@@ -8,6 +8,12 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+mod effects;
+mod params;
+
+pub use effects::*;
+pub use params::*;
+
 /// The default safety ceiling is large enough for an 8K framebuffer.
 pub const DEFAULT_MAX_POST_PROCESS_PIXELS: usize = 33_554_432;
 
@@ -24,6 +30,23 @@ pub enum Effect {
     Invert(InvertConfig),
     BrightnessContrastSaturation(BrightnessContrastSaturationConfig),
     ExposureTonemap(ExposureTonemapConfig),
+    Sharpen(SharpenConfig),
+    Blur(BlurConfig),
+    Fxaa(FxaaConfig),
+    FilmGrain(FilmGrainConfig),
+    ColorGrade(ColorGradeConfig),
+    Duotone(DuotoneConfig),
+    Outline(OutlineConfig),
+    Crt(CrtConfig),
+    LensDistortion(LensDistortionConfig),
+    Wave(WaveConfig),
+    RadialBlur(RadialBlurConfig),
+    LightShafts(LightShaftsConfig),
+    TiltShift(TiltShiftConfig),
+    DepthOfField(DepthOfFieldConfig),
+    Glitch(GlitchConfig),
+    Halftone(HalftoneConfig),
+    Palette(PaletteConfig),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -184,6 +207,12 @@ pub enum TonemapOperator {
     None,
     Reinhard,
     Aces,
+    /// The filmic curve made for Uncharted 2: soft shoulder, gentle contrast.
+    Hable,
+    /// Bright colours fade to white instead of shifting hue.
+    Agx,
+    /// Khronos PBR Neutral: leaves all but the brightest colours alone.
+    Neutral,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,6 +312,12 @@ pub struct PostProcessStack {
     history: Vec<u8>,
     #[serde(skip)]
     history_dimensions: Option<(usize, usize)>,
+    /// Seconds of game time, which animated effects follow.
+    #[serde(skip)]
+    time: f32,
+    /// Changes whenever temporal state is dropped, for GPU copies of it.
+    #[serde(skip)]
+    history_epoch: u32,
 }
 
 impl Default for PostProcessStack {
@@ -296,6 +331,8 @@ impl Default for PostProcessStack {
             bloom_sums: Vec::new(),
             history: Vec::new(),
             history_dimensions: None,
+            time: 0.0,
+            history_epoch: 0,
         }
     }
 }
@@ -337,6 +374,33 @@ impl PostProcessStack {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.history_dimensions = None;
+        self.history_epoch = self.history_epoch.wrapping_add(1);
+    }
+
+    /// Moves animated effects on by a frame. The clock restarts every hour to
+    /// keep its precision.
+    pub fn advance(&mut self, seconds: f32) {
+        self.time = (self.time + seconds) % 3600.0;
+    }
+
+    pub fn time(&self) -> f32 {
+        self.time
+    }
+
+    pub fn history_epoch(&self) -> u32 {
+        self.history_epoch
+    }
+
+    /// Replaces the whole stack by a ready-made look, or changes nothing if
+    /// there is no such look.
+    pub fn apply_preset(&mut self, name: &str) -> bool {
+        let Some(effects) = preset(name) else {
+            return false;
+        };
+        self.effects = effects.into_iter().map(EffectPass::new).collect();
+        self.enabled = true;
+        self.clear_history();
+        true
     }
 
     /// Frees all reusable runtime allocations without changing configuration.
@@ -352,11 +416,24 @@ impl PostProcessStack {
     ///
     /// Alpha is preserved by every built-in effect. Motion blur remembers the
     /// input at its position in the pipeline and starts with an identity frame.
+    #[cfg(test)]
     pub fn apply_in_place(
         &mut self,
         width: usize,
         height: usize,
         pixels: &mut [u8],
+    ) -> Result<(), PostProcessError> {
+        self.apply_with_depth(width, height, pixels, None)
+    }
+
+    /// Like [`Self::apply_in_place`], with the 3D depth that focus effects
+    /// need. Without it they leave the frame alone.
+    pub fn apply_with_depth(
+        &mut self,
+        width: usize,
+        height: usize,
+        pixels: &mut [u8],
+        depth: Option<&DepthFrame<'_>>,
     ) -> Result<(), PostProcessError> {
         let pixel_count = width
             .checked_mul(height)
@@ -393,7 +470,36 @@ impl PostProcessStack {
             if !pass.enabled {
                 continue;
             }
-            match pass.effect {
+            let time = self.time;
+            let (copy, spare) = (&mut self.scratch_a, &mut self.scratch_b);
+            match pass.effect.sanitized() {
+                Effect::Sharpen(config) => sharpen(width, height, pixels, copy, config),
+                Effect::Blur(config) => {
+                    apply_blur(width, height, pixels, copy, &mut self.bloom_sums, config)
+                }
+                Effect::Fxaa(config) => fxaa(width, height, pixels, copy, config),
+                Effect::FilmGrain(config) => film_grain(width, pixels, time, config),
+                Effect::ColorGrade(config) => color_grade(width, pixels, config),
+                Effect::Duotone(config) => duotone(width, pixels, config),
+                Effect::Outline(config) => outline(width, height, pixels, copy, config),
+                Effect::Crt(config) => crt(width, height, pixels, copy, config),
+                Effect::LensDistortion(config) => {
+                    lens_distortion(width, height, pixels, copy, config)
+                }
+                Effect::Wave(config) => wave(width, height, pixels, copy, time, config),
+                Effect::RadialBlur(config) => radial_blur(width, height, pixels, copy, config),
+                Effect::LightShafts(config) => {
+                    light_shafts(width, height, pixels, copy, spare, config)
+                }
+                Effect::TiltShift(config) => tilt_shift(width, height, pixels, copy, config),
+                Effect::DepthOfField(config) => {
+                    if let Some(depth) = depth {
+                        depth_of_field(width, height, pixels, copy, depth, config);
+                    }
+                }
+                Effect::Glitch(config) => glitch(width, height, pixels, copy, time, config),
+                Effect::Halftone(config) => halftone(width, height, pixels, copy, config),
+                Effect::Palette(config) => palette(width, pixels, config),
                 Effect::Bloom(config) => apply_bloom(
                     width,
                     height,
@@ -420,7 +526,7 @@ impl PostProcessStack {
                 Effect::BrightnessContrastSaturation(config) => {
                     apply_brightness_contrast_saturation(pixels, config)
                 }
-                Effect::ExposureTonemap(config) => apply_exposure_tonemap(pixels, config),
+                Effect::ExposureTonemap(config) => apply_exposure_tonemap(width, pixels, config),
             }
         }
         Ok(())
@@ -563,6 +669,34 @@ fn apply_bloom(
         blurred,
         column_sums,
         Some((pixels, intensity)),
+    );
+}
+
+/// Two box blurs, which together look like a smooth falloff.
+fn apply_blur(
+    width: usize,
+    height: usize,
+    pixels: &mut [u8],
+    spare: &mut Vec<u8>,
+    column_sums: &mut Vec<[u32; 3]>,
+    config: BlurConfig,
+) {
+    let radius = config.radius as usize;
+    if radius == 0 {
+        return;
+    }
+    resize_buffer(spare, pixels.len());
+    if radius > 1 {
+        blur_bloom(width, height, radius / 2, pixels, spare, column_sums, None);
+    }
+    blur_bloom(
+        width,
+        height,
+        radius.div_ceil(2),
+        pixels,
+        spare,
+        column_sums,
+        None,
     );
 }
 
@@ -816,10 +950,12 @@ fn map_rgb(pixels: &mut [u8], transform: impl Fn(u8) -> u8) {
     }
 }
 
+/// Ordered-dither thresholds.
+const BAYER_4X4: [f32; 16] = [
+    0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+];
+
 fn apply_quantization(width: usize, pixels: &mut [u8], config: QuantizationConfig) {
-    const BAYER_4X4: [f32; 16] = [
-        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
-    ];
     let levels = config.levels.max(2) as f32;
     let steps = levels - 1.0;
     let dither_strength = finite_or(config.dither_strength, 0.0).clamp(0.0, 1.0);
@@ -943,19 +1079,31 @@ fn apply_brightness_contrast_saturation(
     }
 }
 
-fn apply_exposure_tonemap(pixels: &mut [u8], config: ExposureTonemapConfig) {
+fn apply_exposure_tonemap(width: usize, pixels: &mut [u8], config: ExposureTonemapConfig) {
     let exposure = finite_or(config.exposure, 0.0).clamp(-24.0, 24.0).exp2();
     let gamma = finite_or(config.gamma, 2.2).clamp(0.1, 8.0);
+    let encode = |value: f32| byte_from_unit(value.max(0.0).powf(1.0 / gamma));
+    if matches!(
+        config.operator,
+        TonemapOperator::Agx | TonemapOperator::Neutral
+    ) {
+        // These mix the channels, so one table per channel can't hold them.
+        let decode: [f32; 256] =
+            std::array::from_fn(|value| (value as f32 / 255.0).powf(gamma) * exposure);
+        frame_bands(pixels, width, |_, band| {
+            for pixel in band.chunks_exact_mut(4) {
+                let linear = std::array::from_fn(|i| decode[pixel[i] as usize]);
+                let mapped = tonemap(config.operator, linear);
+                for channel in 0..3 {
+                    pixel[channel] = encode(mapped[channel]);
+                }
+            }
+        });
+        return;
+    }
     map_rgb(pixels, |value| {
         let linear = (value as f32 / 255.0).powf(gamma) * exposure;
-        let mapped = match config.operator {
-            TonemapOperator::None => linear,
-            TonemapOperator::Reinhard => linear / (1.0 + linear),
-            TonemapOperator::Aces => ((linear * (2.51 * linear + 0.03))
-                / (linear * (2.43 * linear + 0.59) + 0.14))
-                .clamp(0.0, 1.0),
-        };
-        byte_from_unit(mapped.max(0.0).powf(1.0 / gamma))
+        encode(tonemap(config.operator, [linear; 3])[0])
     });
 }
 
@@ -1310,11 +1458,12 @@ mod tests {
                                 TonemapOperator::Aces => ((linear * (2.51 * linear + 0.03))
                                     / (linear * (2.43 * linear + 0.59) + 0.14))
                                     .clamp(0.0, 1.0),
+                                _ => unreachable!("covered by other tests"),
                             };
                             *channel = byte_from_unit(mapped.max(0.0).powf(1.0 / gamma));
                         }
                     }
-                    apply_exposure_tonemap(&mut pixels, config);
+                    apply_exposure_tonemap(256, &mut pixels, config);
                     assert_eq!(pixels, expected, "{config:?}");
                 }
             }
@@ -1402,6 +1551,8 @@ mod tests {
                 .into_iter()
                 .map(|v| v.wrapping_add(frame as u8 * 31))
                 .collect();
+            // A setting that is not a number falls back to its default.
+            let strength = finite_or(strength, MotionBlurConfig::default().strength);
             let mut expected = original.clone();
             if let Some(previous) = &previous {
                 for (pixel, old) in expected.chunks_exact_mut(4).zip(previous.chunks_exact(4)) {

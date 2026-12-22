@@ -188,6 +188,40 @@ vec2 sample_uv(vec2 p, vec2 offset) {
 
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
+// These three match `post_process::tonemap`.
+vec3 hable(vec3 x) {
+    return (x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.5) + 0.06) - 0.02 / 0.3;
+}
+
+vec3 agx(vec3 value) {
+    vec3 x = vec3(
+        dot(value, vec3(0.84247906, 0.0784336, 0.079223745)),
+        dot(value, vec3(0.04232824, 0.8784686, 0.07916613)),
+        dot(value, vec3(0.042375655, 0.0784336, 0.87914297))
+    );
+    x = clamp((log2(max(x, vec3(1e-10))) + 12.47393) / 16.5, 0.0, 1.0);
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    x = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
+        + 0.4298 * x2 + 0.1191 * x - 0.00232;
+    x = vec3(
+        dot(x, vec3(1.196879, -0.09802088, -0.09902974)),
+        dot(x, vec3(-0.05289685, 1.1519031, -0.09896118)),
+        dot(x, vec3(-0.052971635, -0.09804345, 1.1510737))
+    );
+    return pow(clamp(x, 0.0, 1.0), vec3(2.2));
+}
+
+vec3 neutral(vec3 value) {
+    float low = min(value.r, min(value.g, value.b));
+    value -= low < 0.08 ? low - 6.25 * low * low : 0.04;
+    float peak = max(value.r, max(value.g, value.b));
+    if (peak < 0.76) return value;
+    float new_peak = 1.0 - 0.0576 / (peak - 0.52);
+    float fade = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
+    return mix(value * new_peak / peak, vec3(new_peak), fade);
+}
+
 void main() {
     vec2 p = uv * max(effect_info.xy, vec2(1.0));
     vec2 base_uv = effect_info.x > 0.0 ? sample_uv(p, vec2(0.0)) : uv;
@@ -209,6 +243,12 @@ void main() {
                 / (mapped * (2.43 * mapped + vec3(0.59)) + vec3(0.14)),
             vec3(0.0), vec3(1.0)
         );
+    } else if (tonemap_operator == 3) {
+        mapped = clamp(hable(mapped * 2.0) / hable(vec3(11.2)), 0.0, 1.0);
+    } else if (tonemap_operator == 4) {
+        mapped = agx(mapped);
+    } else if (tonemap_operator == 5) {
+        mapped = neutral(mapped);
     }
     float gamma = clamp(settings.z, 0.1, 8.0);
     vec3 output_rgb = pow(mapped, vec3(1.0 / gamma));
@@ -978,18 +1018,20 @@ void main() {
     vec3 final_color = max(outgoing + emissive, vec3(0.0)) * tint.rgb;
     if (mesh_slots[272].w > 0.5) {
         float fog_distance = length(view_delta);
-        float fog_mode = mesh_slots[273].w;
+        // Linear fog keeps its start and end in the slot, the others density.
+        float fog_mode = mesh_slots[272].w;
         float fog_amount;
-        if (fog_mode < 0.5) {
+        if (fog_mode < 1.5) {
             float fog_start = mesh_slots[273].x;
             float fog_end = max(mesh_slots[273].y, fog_start + 0.0001);
             fog_amount = clamp((fog_distance - fog_start) / (fog_end - fog_start), 0.0, 1.0);
-        } else if (fog_mode < 1.5) {
-            fog_amount = 1.0 - exp(-mesh_slots[273].z * fog_distance);
+        } else if (fog_mode < 2.5) {
+            fog_amount = 1.0 - exp(-mesh_slots[273].x * fog_distance);
         } else {
-            float scaled = mesh_slots[273].z * fog_distance;
+            float scaled = mesh_slots[273].x * fog_distance;
             fog_amount = 1.0 - exp(-(scaled * scaled));
         }
+        fog_amount *= exp(-mesh_slots[273].w * max(world_position.y - mesh_slots[273].z, 0.0));
         final_color = mix(final_color, mesh_slots[272].rgb, clamp(fog_amount, 0.0, 1.0));
     }
     f_color = vec4(final_color, base.a);
@@ -1597,11 +1639,7 @@ fn native_tonemap_settings(stack: &crate::post_process::PostProcessStack) -> Nat
                 } else {
                     0.0
                 },
-                operator: match config.operator {
-                    crate::post_process::TonemapOperator::None => 0.0,
-                    crate::post_process::TonemapOperator::Reinhard => 1.0,
-                    crate::post_process::TonemapOperator::Aces => 2.0,
-                },
+                operator: config.operator as u8 as f32,
                 gamma: if config.gamma.is_finite() {
                     config.gamma.clamp(0.1, 8.0)
                 } else {
@@ -1754,8 +1792,8 @@ const NATIVE_SCREEN_EFFECTS: usize = 8;
 
 /// The post-process stack's screen effects, in the present shader's terms.
 /// Pixelate and chromatic aberration move where the frame is sampled; the
-/// rest recolour each pixel in stack order. Motion blur needs the previous
-/// frame and is not applied on this path.
+/// rest recolour each pixel in stack order. A stack with any other effect
+/// goes through `screen_effects.rs` instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct NativeScreenEffects {
     pixelate: f32,
@@ -1842,8 +1880,8 @@ fn native_screen_effects(stack: &crate::post_process::PostProcessStack) -> Nativ
                 finite(config.contrast, 0.0).clamp(-1.0, 4.0),
                 finite(config.saturation, 0.0).clamp(-1.0, 4.0),
             ]),
-            // Bloom and tonemapping run natively; motion blur needs history.
-            Effect::Bloom(_) | Effect::ExposureTonemap(_) | Effect::MotionBlur(_) => None,
+            // Bloom and tonemapping run natively; the effect chain has the rest.
+            _ => None,
         };
         if let Some(effect) = colour
             && out.count < NATIVE_SCREEN_EFFECTS
@@ -1854,6 +1892,17 @@ fn native_screen_effects(stack: &crate::post_process::PostProcessStack) -> Nativ
     }
     out.pixelate_first = matches!((pixelate_at, chromatic_at), (Some(p), Some(c)) if p < c);
     out
+}
+
+/// Which part of finishing a frame the tone-map shader does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TonemapStage {
+    /// Tone-map the scene and lay the HUD over it.
+    Whole,
+    /// Tone-map the scene for the effect chain.
+    Develop,
+    /// Lay the HUD over what the effect chain made.
+    Finish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1882,6 +1931,7 @@ impl Default for NativeTonemapSettings {
 }
 
 mod render_target;
+mod screen_effects;
 mod canvas;
 mod text_atlas;
 #[cfg(all(test, target_os = "linux"))]
@@ -1929,6 +1979,11 @@ pub(crate) struct VulkanPresenter {
     /// frame size their pixel units refer to.
     screen_effects: NativeScreenEffects,
     screen_effects_size: [u32; 2],
+    /// Passes for effects the present shader cannot do by itself.
+    frame_effects: Option<screen_effects::FrameEffects>,
+    effect_pipelines: Option<screen_effects::EffectPipelines>,
+    depth_render_pass: Option<(SampleCount, Arc<RenderPass>)>,
+    effect_targets: Option<screen_effects::EffectTargets>,
     capture_render_pass: Option<Arc<RenderPass>>,
     capture_framebuffer: Option<Arc<Framebuffer>>,
     capture_view: Option<Arc<ImageView>>,
@@ -2401,6 +2456,10 @@ impl VulkanPresenter {
             headless: false,
             screen_effects: NativeScreenEffects::default(),
             screen_effects_size: [1, 1],
+            frame_effects: None,
+            effect_pipelines: None,
+            depth_render_pass: None,
+            effect_targets: None,
             capture_render_pass: None,
             capture_framebuffer: None,
             capture_view: None,
@@ -2478,12 +2537,43 @@ impl VulkanPresenter {
                     .physical_device()
                     .format_properties(format)
                     .is_ok_and(|properties| {
-                        properties
-                            .optimal_tiling_features
-                            .contains(FormatFeatures::DEPTH_STENCIL_ATTACHMENT)
+                        // Depth of field reads the depth back.
+                        properties.optimal_tiling_features.contains(
+                            FormatFeatures::DEPTH_STENCIL_ATTACHMENT | FormatFeatures::SAMPLED_IMAGE,
+                        )
                     })
             })
             .unwrap_or(Format::D16_UNORM)
+    }
+
+    /// Like the scene's render pass, but its depth can be read afterwards.
+    fn render_pass_keeping_depth(&mut self) -> Result<Arc<RenderPass>, String> {
+        let samples = self.msaa_samples;
+        if let Some((known, render_pass)) = &self.depth_render_pass
+            && *known == samples
+        {
+            return Ok(render_pass.clone());
+        }
+        let mut info = self.render_pass_create_info();
+        for attachment in &mut info.attachments {
+            if attachment.format.aspects().intersects(ImageAspects::DEPTH) {
+                attachment.store_op = vulkano::render_pass::AttachmentStoreOp::Store;
+                attachment.final_layout = ImageLayout::ShaderReadOnlyOptimal;
+            }
+        }
+        let render_pass =
+            RenderPass::new(self.device.clone(), info).map_err(|error| error.to_string())?;
+        self.depth_render_pass = Some((samples, render_pass.clone()));
+        Ok(render_pass)
+    }
+
+    fn render_pass_create_info(&self) -> vulkano::render_pass::RenderPassCreateInfo {
+        vulkano::render_pass::RenderPassCreateInfo {
+            attachments: self.render_pass.attachments().to_vec(),
+            subpasses: self.render_pass.subpasses().to_vec(),
+            dependencies: self.render_pass.dependencies().to_vec(),
+            ..Default::default()
+        }
     }
 
     fn create_render_pass(
@@ -2585,7 +2675,7 @@ impl VulkanPresenter {
             ImageCreateInfo {
                 format: depth_format,
                 extent,
-                usage: ImageUsage::DEPTH_STENCIL_ATTACHMENT,
+                usage: ImageUsage::DEPTH_STENCIL_ATTACHMENT | ImageUsage::SAMPLED,
                 samples: msaa_samples,
                 ..Default::default()
             },
@@ -3718,7 +3808,13 @@ impl VulkanPresenter {
             let camera_3d = state.camera_3d();
             let tonemap = native_tonemap_settings(state.post_process());
             let bloom = native_bloom_settings(state.post_process());
-            self.screen_effects = native_screen_effects(state.post_process());
+            self.frame_effects =
+                screen_effects::FrameEffects::new(state.post_process(), state.depth_lens());
+            self.screen_effects = if self.frame_effects.is_some() {
+                NativeScreenEffects::default()
+            } else {
+                native_screen_effects(state.post_process())
+            };
             let hud_start = state.hud_start();
             let (scene, _) = renderer::split_hud_commands(&all_commands, hud_start);
             let post_process_2d =
@@ -3742,11 +3838,13 @@ impl VulkanPresenter {
         if post_process_2d {
             // The CPU stack has applied every effect already.
             self.screen_effects = NativeScreenEffects::default();
+            self.frame_effects = None;
         }
         self.screen_effects_size = [logical_width.max(1), logical_height.max(1)];
         let separate_hud = config.enabled || post_process_2d || bloom.is_some()
             || tonemap != NativeTonemapSettings::default()
-            || !self.screen_effects.is_empty();
+            || !self.screen_effects.is_empty()
+            || self.frame_effects.is_some();
         let (commands, hud) = renderer::split_hud_commands(&all_commands, if separate_hud { hud_start } else { None });
         let hud_view = if hud.is_empty() {
             None
@@ -4406,6 +4504,10 @@ impl VulkanPresenter {
                 .map_err(|error| error.to_string())?;
         }
 
+        let keep_depth = self
+            .frame_effects
+            .as_ref()
+            .is_some_and(screen_effects::FrameEffects::needs_depth);
         let clear_values = if self.msaa_samples == SampleCount::Sample1 {
             vec![
                 Some(ClearValue::Float([
@@ -4433,6 +4535,11 @@ impl VulkanPresenter {
             .begin_render_pass(
                 RenderPassBeginInfo {
                     clear_values,
+                    render_pass: if keep_depth {
+                        self.render_pass_keeping_depth()?
+                    } else {
+                        self.hdr_framebuffer.render_pass().clone()
+                    },
                     ..RenderPassBeginInfo::framebuffer(self.hdr_framebuffer.clone())
                 },
                 SubpassBeginInfo {
@@ -4761,11 +4868,25 @@ impl VulkanPresenter {
             None
         };
 
+        let chain = self.frame_effects.take();
+        let (scene_view, stage, tonemap, bloom_output) = match &chain {
+            Some(effects) => (
+                self.record_effect_chain(&mut builder, effects, tonemap, bloom_output.as_ref())?,
+                TonemapStage::Finish,
+                // The chain is tone-mapped and display-encoded already.
+                NativeTonemapSettings { gamma: 1.0, ..Default::default() },
+                None,
+            ),
+            None => (self.hdr_view.clone(), TonemapStage::Whole, tonemap, bloom_output),
+        };
+
         // A headless presenter never acquires a swapchain image, so it only
         // draws the captured copy below.
         if !self.headless {
             let tonemap_descriptor = self.descriptor_for_tonemap(
                 self.present_pipeline.clone(),
+                &scene_view,
+                stage,
                 tonemap,
                 bloom_output.as_ref(),
                 hud_view.as_ref(),
@@ -4837,7 +4958,7 @@ impl VulkanPresenter {
             )
         {
             let descriptor =
-                self.descriptor_for_tonemap(pipeline.clone(), tonemap, bloom_output.as_ref(), hud_view.as_ref())?;
+                self.descriptor_for_tonemap(pipeline.clone(), &scene_view, stage, tonemap, bloom_output.as_ref(), hud_view.as_ref())?;
             builder
                 .begin_render_pass(
                     RenderPassBeginInfo {
@@ -4888,6 +5009,8 @@ impl VulkanPresenter {
     fn descriptor_for_tonemap(
         &self,
         pipeline: Arc<GraphicsPipeline>,
+        scene: &Arc<ImageView>,
+        stage: TonemapStage,
         settings: NativeTonemapSettings,
         bloom: Option<&(Arc<ImageView>, f32)>,
         hud_view: Option<&Arc<ImageView>>,
@@ -4913,7 +5036,12 @@ impl VulkanPresenter {
                 let (effect_info, effect_uv, effects) =
                     self.screen_effects.uniforms(self.screen_effects_size);
                 TonemapUniformBuffer {
-                    alpha_settings: [self.premultiplied_window_alpha as u8 as f32, self.transparent_window as u8 as f32, hud_view.is_some() as u8 as f32, 0.0],
+                    alpha_settings: [
+                        (self.premultiplied_window_alpha && stage != TonemapStage::Develop) as u8 as f32,
+                        (self.transparent_window && stage != TonemapStage::Finish) as u8 as f32,
+                        hud_view.is_some() as u8 as f32,
+                        0.0,
+                    ],
                     settings: [
                         settings.exposure,
                         settings.operator,
@@ -4935,7 +5063,7 @@ impl VulkanPresenter {
             &self.descriptor_set_allocator,
             layout,
             [
-                WriteDescriptorSet::image_view(0, self.hdr_view.clone()),
+                WriteDescriptorSet::image_view(0, scene.clone()),
                 WriteDescriptorSet::sampler(1, self.linear_sampler.clone()),
                 WriteDescriptorSet::buffer(2, uniform),
                 WriteDescriptorSet::image_view(
@@ -7482,17 +7610,18 @@ fn native_mesh_uniforms(
                 encoded[0].powf(2.2),
                 encoded[1].powf(2.2),
                 encoded[2].powf(2.2),
-                1.0,
-            ];
-            slots[NATIVE_MESH_FOG_BASE_SLOT + 1] = [
-                fog.start_distance,
-                fog.end_distance,
-                fog.density,
                 match fog.mode {
-                    crate::environment3d::FogMode3D::Linear => 0.0,
-                    crate::environment3d::FogMode3D::Exponential => 1.0,
-                    crate::environment3d::FogMode3D::ExponentialSquared => 2.0,
+                    crate::environment3d::FogMode3D::Linear => 1.0,
+                    crate::environment3d::FogMode3D::Exponential => 2.0,
+                    crate::environment3d::FogMode3D::ExponentialSquared => 3.0,
                 },
+            ];
+            let linear = fog.mode == crate::environment3d::FogMode3D::Linear;
+            slots[NATIVE_MESH_FOG_BASE_SLOT + 1] = [
+                if linear { fog.start_distance } else { fog.density },
+                fog.end_distance,
+                fog.height,
+                fog.height_falloff,
             ];
         }
     }
@@ -8704,6 +8833,8 @@ mod environment_shader_tests {
                     start_distance: 4.0,
                     end_distance: 80.0,
                     density: 0.03,
+                    height: 2.0,
+                    height_falloff: 0.5,
                 }),
                 ambient: Some([[0.2, 0.3, 0.4], [0.08, 0.06, 0.04]]),
                 reflection_probe: Some(NativeReflectionProbeLighting {
@@ -8730,9 +8861,9 @@ mod environment_shader_tests {
         assert_eq!(environment_lit.slots[15][3], 0.75);
         assert_eq!(
             environment_lit.slots[NATIVE_MESH_FOG_BASE_SLOT + 1],
-            [4.0, 80.0, 0.03, 2.0]
+            [0.03, 80.0, 2.0, 0.5]
         );
-        assert_eq!(environment_lit.slots[NATIVE_MESH_FOG_BASE_SLOT][3], 1.0);
+        assert_eq!(environment_lit.slots[NATIVE_MESH_FOG_BASE_SLOT][3], 3.0);
         assert_eq!(
             environment_lit.slots[NATIVE_MESH_AO_CONFIG_SLOT],
             [1.0, 0.7, 3.5, 0.04]

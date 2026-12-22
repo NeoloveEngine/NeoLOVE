@@ -25,7 +25,14 @@ mut pub ref return self Self static struct super trait true type unsafe use wher
 become box do final macro override priv typeof unsized virtual yield try gen""".split())
 NOT_RAW = {"self", "Self", "super", "crate"}
 RENAMES = {"Component": "ComponentType", "System": "SystemTable"}
-MANUAL_MEMBERS = {"Entity": {"addComponent", "AddComponent"}}
+MANUAL_MEMBERS = {
+    "Entity": {
+        "addComponent", "AddComponent",
+        "getComponent", "GetComponent", "getComponents", "GetComponents",
+        "getComponentInChildren", "GetComponentInChildren",
+        "getComponentsInChildren", "GetComponentsInChildren",
+    }
+}
 
 
 def rident(name: str) -> str:
@@ -281,6 +288,21 @@ class RustEmitter(api_ir.Model):
                 '        FromValue::from_value(self.0.invoke("AddComponent", (component.into(),))?)',
                 "    }",
             ]
+            for method in ("getComponent", "getComponentInChildren", "getComponents", "getComponentsInChildren"):
+                many = method.startswith("getComponents")
+                found = "Vec<{}>" if many else "Option<{}>"
+                rust = snake(method)
+                where = "on the entity or below it" if method.endswith("InChildren") else "on the entity"
+                out += [
+                    f"    /// {'Every engine component' if many else 'The first engine component'} of a kind (`core()?.rect_2d()?`) {where}, with its own type.",
+                    f"    pub fn {rust}<C: Handle>(&self, component: &C) -> Result<{found.format('C')}> {{",
+                    f'        FromValue::from_value(self.0.invoke("{method}", (component.as_ref().clone(),))?)',
+                    "    }",
+                    f"    /// `{rust}` by name, or by any component value{'; `Value::Nil` is every component' if many else ''}.",
+                    f"    pub fn {rust}_value(&self, component: impl Into<Value>) -> Result<{found.format('ComponentInstance')}> {{",
+                    f'        FromValue::from_value(self.0.invoke("{method}", (component.into(),))?)',
+                    "    }",
+                ]
         out.append("}")
         self.generic_scope = set()
         return out

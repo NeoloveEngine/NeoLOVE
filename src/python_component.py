@@ -47,5 +47,7 @@ def component(cls):
             fields[name] = bind(method)
     if "update" not in fields:
         raise TypeError("@component requires update(self, dt)")
+    # Lets entity.getComponent("Health") find a class by its name.
+    fields["__neolove_class"] = cls.__name__
     return fields
 

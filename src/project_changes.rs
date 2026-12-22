@@ -396,7 +396,7 @@ pub(crate) fn asset_paths(scene: &Scene) -> HashSet<String> {
         }
         for component in &entity.components {
             match component {
-                Component::Script { path, variables } => {
+                Component::Script { path, variables, .. } => {
                     paths.insert(path.clone());
                     for var in variables {
                         collect_value(&var.value, &mut paths);
@@ -508,6 +508,7 @@ mod tests {
             .components
             .push(Component::Script {
                 path: "test.luau".into(),
+                enabled: true,
                 variables: vec![ScriptVar {
                     name: "target".into(),
                     value: VarValue::Entity(Some(id)),
@@ -535,6 +536,7 @@ mod tests {
             Component::core("Text2D"),
             Component::Script {
                 path: "test.luau".into(),
+                enabled: true,
                 variables: vec![ScriptVar {
                     name: "target".into(),
                     value: VarValue::Component(Some(ComponentReference {

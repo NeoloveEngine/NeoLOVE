@@ -6,6 +6,10 @@
 //! free. Equirectangular images are sampled directly from their revisioned
 //! image handle so live texture edits appear on the next frame.
 
+mod sky;
+
+pub(crate) use sky::{Sky3D, SkyCache};
+
 use crate::assets::{CubemapHandle, ImageHandle};
 use crate::platform::Color;
 use crate::render3d::{Camera3D, Mat4, Vec3};
@@ -41,6 +45,10 @@ pub(crate) struct Fog3D {
     pub start_distance: f32,
     pub end_distance: f32,
     pub density: f32,
+    /// World height above which the fog thins out.
+    pub height: f32,
+    /// How fast it does, per unit. 0 is the same fog at every height.
+    pub height_falloff: f32,
 }
 
 impl Default for Fog3D {
@@ -52,6 +60,8 @@ impl Default for Fog3D {
             start_distance: 10.0,
             end_distance: 100.0,
             density: 0.02,
+            height: 0.0,
+            height_falloff: 0.0,
         }
     }
 }
@@ -73,10 +83,22 @@ impl Fog3D {
         } else {
             0.02
         };
+        let height = if self.height.is_finite() {
+            self.height
+        } else {
+            0.0
+        };
+        let height_falloff = if self.height_falloff.is_finite() {
+            self.height_falloff.max(0.0)
+        } else {
+            0.0
+        };
         Self {
             start_distance,
             end_distance,
             density,
+            height,
+            height_falloff,
             ..self
         }
     }
@@ -105,7 +127,12 @@ impl Fog3D {
     }
 
     pub(crate) fn amount(self, camera: Vec3, world_position: Vec3) -> f32 {
-        self.amount_at_distance(world_position.sub(camera).length_squared().sqrt())
+        let amount = self.amount_at_distance(world_position.sub(camera).length_squared().sqrt());
+        if amount == 0.0 || self.height_falloff == 0.0 {
+            return amount;
+        }
+        let fog = self.sanitized();
+        amount * (-fog.height_falloff * (world_position.y - fog.height).max(0.0)).exp()
     }
 
     pub(crate) fn color_channels(self) -> [f32; 4] {
@@ -214,6 +241,9 @@ pub(crate) struct Environment3D {
     pub top: Color,
     pub bottom: Color,
     pub equirectangular: Option<ImageHandle>,
+    /// A generated sky. `RenderState::draw_sky` turns it into the panorama
+    /// once the frame's lights are known.
+    pub sky: Option<Sky3D>,
     pub cubemap: Option<CubemapHandle>,
     /// Yaw applied to the sampled panorama, in authored degrees.
     pub rotation_degrees: f32,
@@ -235,6 +265,7 @@ impl Default for Environment3D {
             top: Color::rgba(30, 47, 78, 255),
             bottom: Color::rgba(8, 10, 16, 255),
             equirectangular: None,
+            sky: None,
             cubemap: None,
             rotation_degrees: 0.0,
             intensity: 1.0,

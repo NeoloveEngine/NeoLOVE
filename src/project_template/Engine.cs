@@ -352,6 +352,20 @@ public partial class Entity : EngineObject
     public void Delete() => CallVoid("delete");
     public bool RemoveComponent(double target) => Call<bool>("removeComponent", target);
     public bool RemoveComponent(ComponentInstance target) => Call<bool>("removeComponent", target);
+    /// <summary>The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.</summary>
+    public ComponentInstance GetComponent(ComponentType component) => Call<ComponentInstance>("getComponent", component);
+    /// <summary>The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.</summary>
+    public ComponentInstance GetComponent(string component) => Call<ComponentInstance>("getComponent", component);
+    /// <summary>Every component of a kind, or all of them, in a new list.</summary>
+    public ComponentInstance[] GetComponents(object component = null) => Call<ComponentInstance[]>("getComponents", component);
+    public bool HasComponent(ComponentType component) => Call<bool>("hasComponent", component);
+    public bool HasComponent(string component) => Call<bool>("hasComponent", component);
+    /// <summary>Like `getComponent`, but searches the entity and then everything below it.</summary>
+    public ComponentInstance GetComponentInChildren(ComponentType component) => Call<ComponentInstance>("getComponentInChildren", component);
+    /// <summary>Like `getComponent`, but searches the entity and then everything below it.</summary>
+    public ComponentInstance GetComponentInChildren(string component) => Call<ComponentInstance>("getComponentInChildren", component);
+    /// <summary>Like `getComponents`, but searches the entity and everything below it.</summary>
+    public ComponentInstance[] GetComponentsInChildren(object component = null) => Call<ComponentInstance[]>("getComponentsInChildren", component);
     public Entity Duplicate(Entity parent = null) => Call<Entity>("duplicate", parent);
     public Entity FindFirstChild(string name) => Call<Entity>("findFirstChild", name);
     public bool HasTag(string tag) => Call<bool>("hasTag", tag);
@@ -371,6 +385,7 @@ public partial class ComponentType : EngineObject
     public ComponentType(EngineValue handle) : base(handle) { }
     public string Name { get => Get<string>("name"); set => Set<string>("name", value); }
     public string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
+    public bool? Enabled { get => Get<bool?>("enabled"); set => Set<bool?>("enabled", value); }
     public Action<Entity, ComponentInstance> Awake { set => Set("awake", value); }
     public Action<Entity, ComponentInstance, double> Update { set => Set("update", value); }
     public Action<Entity, ComponentInstance> Destroy { set => Set("destroy", value); }
@@ -382,6 +397,8 @@ public partial class ComponentInstance : ComponentType
 {
     public ComponentInstance(EngineValue handle) : base(handle) { }
     public Entity Entity { get => Get<Entity>("entity"); set => Set<Entity>("entity", value); }
+    /// <summary>True unless something switches the component off; while it is off it neither updates nor draws.</summary>
+    public new bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Remove() => Call<bool>("remove");
     public Entity GetEntity() => Call<Entity>("getEntity");
 }
@@ -597,28 +614,28 @@ public static class PrimitiveMeshKind
     public const string Quad = "quad";
 }
 
-/// <summary>- Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.</summary>
+/// <summary>Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.</summary>
 public partial class TerrainMeshOptions : IEngineRecord
 {
     public TerrainMeshOptions() { }
-    /// <summary>- Uniform width/depth in world units (default 64).</summary>
+    /// <summary>Uniform width/depth in world units (default 64).</summary>
     [EngineField("size")] public double? Size { get; set; }
     [EngineField("width")] public double? Width { get; set; }
     [EngineField("depth")] public double? Depth { get; set; }
-    /// <summary>- Grid cells per side, 1..1024 (default 128).</summary>
+    /// <summary>Grid cells per side, 1..1024 (default 128).</summary>
     [EngineField("resolution")] public double? Resolution { get; set; }
     [EngineField("resolution_x")] public double? ResolutionX { get; set; }
     [EngineField("resolution_z")] public double? ResolutionZ { get; set; }
-    /// <summary>- World height of a fully white / maximum sample (default 8).</summary>
+    /// <summary>World height of a fully white / maximum sample (default 8).</summary>
     [EngineField("height")] public double? Height { get; set; }
-    /// <summary>- Sample value that sits at y = 0 (default 0).</summary>
+    /// <summary>Sample value that sits at y = 0 (default 0).</summary>
     [EngineField("midlevel")] public double? Midlevel { get; set; }
-    /// <summary>- Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.</summary>
+    /// <summary>Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.</summary>
     [EngineField("heightmap")] public dynamic Heightmap { get; set; }
     [EngineField("seed")] public double? Seed { get; set; }
-    /// <summary>- Noise features per world unit (default 0.05).</summary>
+    /// <summary>Noise features per world unit (default 0.05).</summary>
     [EngineField("frequency")] public double? Frequency { get; set; }
-    /// <summary>- Noise detail layers, 1..12 (default 5).</summary>
+    /// <summary>Noise detail layers, 1..12 (default 5).</summary>
     [EngineField("octaves")] public double? Octaves { get; set; }
     [EngineField("persistence")] public double? Persistence { get; set; }
     [EngineField("lacunarity")] public double? Lacunarity { get; set; }
@@ -681,22 +698,22 @@ public partial class MeshHandle : EngineObject
     public double SampleAnimation(string name, double time, bool? looped = null) => Call<double>("sampleAnimation", name, time, looped);
     public void PlayAnimation(string name, bool? looped = null, double? speed = null) => CallVoid("playAnimation", name, looped, speed);
     /// <summary>
-    /// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-    /// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+    /// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+    /// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
     /// </summary>
     public double Displace(ImageHandle heightmap, double strength, double? midlevel = null) => Call<double>("displace", heightmap, strength, midlevel);
     /// <summary>
-    /// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-    /// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+    /// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+    /// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
     /// </summary>
     public double Displace(string heightmap, double strength, double? midlevel = null) => Call<double>("displace", heightmap, strength, midlevel);
     /// <summary>
-    /// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-    /// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+    /// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+    /// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
     /// </summary>
     public double Displace(Func<double, double, double> heightmap, double strength, double? midlevel = null) => Call<double>("displace", heightmap, strength, midlevel);
     public void CrossFadeAnimation(string name, double duration, bool? looped = null, double? speed = null) => CallVoid("crossFadeAnimation", name, duration, looped, speed);
-    /// <summary>- Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.</summary>
+    /// <summary>Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.</summary>
     public double? AnimationBlendWeight() => Call<double?>("animationBlendWeight");
     public bool UpdateAnimation(double deltaSeconds) => Call<bool>("updateAnimation", deltaSeconds);
     public void PauseAnimation(bool? paused = null) => CallVoid("pauseAnimation", paused);
@@ -786,7 +803,7 @@ public partial class InputModule : EngineObject
     public (double, double) GetMouseDelta() => Call<(double, double)>("getMouseDelta");
     public void SetMouseLocked(bool locked) => CallVoid("setMouseLocked", locked);
     public bool IsMouseLocked() => Call<bool>("isMouseLocked");
-    /// <summary>- Player preference for MouseLook3D: flips each component's own invert settings.</summary>
+    /// <summary>Player preference for MouseLook3D: flips each component's own invert settings.</summary>
     public void SetInvertMouse(bool invertX, bool invertY) => CallVoid("setInvertMouse", invertX, invertY);
     public (bool, bool) GetInvertMouse() => Call<(bool, bool)>("getInvertMouse");
     public string GetLastKeyPressed() => Call<string>("getLastKeyPressed");
@@ -829,7 +846,7 @@ public partial class AssetsModule : EngineObject
     public MeshHandle LoadMesh(string path) => Call<MeshHandle>("loadMesh", path);
     public MeshHandle PrimitiveMesh(string kind, PrimitiveMeshOptions options = null) => Call<MeshHandle>("primitiveMesh", kind, options);
     public MeshHandle BooleanMesh(MeshHandle left, MeshHandle right, string operation, CsgTransform transform = null) => Call<MeshHandle>("booleanMesh", left, right, operation, transform);
-    /// <summary>- Build an independent heightmap or procedural-noise terrain grid centered on the origin.</summary>
+    /// <summary>Build an independent heightmap or procedural-noise terrain grid centered on the origin.</summary>
     public MeshHandle TerrainMesh(TerrainMeshOptions options = null) => Call<MeshHandle>("terrainMesh", options);
     public MeshHandle NewMesh(MeshVertexInput[] vertices, double[] indices = null) => Call<MeshHandle>("newMesh", vertices, indices);
     public Material3DHandle NewMaterial3D(Material3DOptions options = null) => Call<Material3DHandle>("newMaterial3D", options);
@@ -1694,7 +1711,6 @@ public partial class EntityScaler : ComponentInstance
 {
     public EntityScaler(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool EditWithPercent { get => Get<bool>("edit_with_percent"); set => Set<bool>("edit_with_percent", value); }
     public double XPercent { get => Get<double>("x_percent"); set => Set<double>("x_percent", value); }
     public double YPercent { get => Get<double>("y_percent"); set => Set<double>("y_percent", value); }
@@ -1716,7 +1732,6 @@ public partial class Camera : ComponentInstance
 {
     public Camera(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     /// <summary>Returns false only when the component is disabled or detached.</summary>
     public bool SetActive() => Call<bool>("SetActive");
     public bool IsActive() => Call<bool>("IsActive");
@@ -1741,7 +1756,6 @@ public partial class Camera3D : ComponentInstance
     public Camera3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public new bool NEOLOVERENDERING { get => Get<bool>("NEOLOVE_RENDERING"); set => Set<bool>("NEOLOVE_RENDERING", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public string Projection { get => Get<string>("projection"); set => Set<string>("projection", value); }
     public double Fov { get => Get<double>("fov"); set => Set<double>("fov", value); }
     public double OrthographicSize { get => Get<double>("orthographic_size"); set => Set<double>("orthographic_size", value); }
@@ -1760,6 +1774,7 @@ public static class Environment3DMode
 {
     public const string Solid = "solid";
     public const string Gradient = "gradient";
+    public const string Sky = "sky";
     public const string Equirectangular = "equirectangular";
     public const string Cubemap = "cubemap";
 }
@@ -1782,7 +1797,6 @@ public partial class Environment3D : ComponentInstance
     public Environment3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public new bool NEOLOVERENDERING { get => Get<bool>("NEOLOVE_RENDERING"); set => Set<bool>("NEOLOVE_RENDERING", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public string Mode { get => Get<string>("mode"); set => Set<string>("mode", value); }
     public Color4Value Color { get => Get<Color4Value>("color"); set => Set<Color4Value>("color", value); }
     public Color4Value TopColor { get => Get<Color4Value>("top_color"); set => Set<Color4Value>("top_color", value); }
@@ -1808,13 +1822,28 @@ public partial class Environment3D : ComponentInstance
     public double FogStart { get => Get<double>("fog_start"); set => Set<double>("fog_start", value); }
     public double FogEnd { get => Get<double>("fog_end"); set => Set<double>("fog_end", value); }
     public double FogDensity { get => Get<double>("fog_density"); set => Set<double>("fog_density", value); }
+    /// <summary>World height above which fog thins out.</summary>
+    public double FogHeight { get => Get<double>("fog_height"); set => Set<double>("fog_height", value); }
+    /// <summary>How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.</summary>
+    public double FogHeightFalloff { get => Get<double>("fog_height_falloff"); set => Set<double>("fog_height_falloff", value); }
+    /// <summary>Sky mode: put the sun where the first directional light shines from.</summary>
+    public bool SunFromLight { get => Get<bool>("sun_from_light"); set => Set<bool>("sun_from_light", value); }
+    public double SunElevation { get => Get<double>("sun_elevation"); set => Set<double>("sun_elevation", value); }
+    /// <summary>Degrees around the horizon: 0 is -Z, 90 is +X.</summary>
+    public double SunAzimuth { get => Get<double>("sun_azimuth"); set => Set<double>("sun_azimuth", value); }
+    public double SunSize { get => Get<double>("sun_size"); set => Set<double>("sun_size", value); }
+    public Color4Value SkyColor { get => Get<Color4Value>("sky_color"); set => Set<Color4Value>("sky_color", value); }
+    public Color4Value GroundColor { get => Get<Color4Value>("ground_color"); set => Set<Color4Value>("ground_color", value); }
+    public double Haze { get => Get<double>("haze"); set => Set<double>("haze", value); }
+    public double Clouds { get => Get<double>("clouds"); set => Set<double>("clouds", value); }
+    public double Stars { get => Get<double>("stars"); set => Set<double>("stars", value); }
     public bool AoEnabled { get => Get<bool>("ao_enabled"); set => Set<bool>("ao_enabled", value); }
     public double AoRadius { get => Get<double>("ao_radius"); set => Set<double>("ao_radius", value); }
     public double AoIntensity { get => Get<double>("ao_intensity"); set => Set<double>("ao_intensity", value); }
     public double AoBias { get => Get<double>("ao_bias"); set => Set<double>("ao_bias", value); }
-    /// <summary>- What occluded surfaces fade towards. Black (default) darkens; a colour tints.</summary>
+    /// <summary>What occluded surfaces fade towards. Black (default) darkens; a colour tints.</summary>
     public Color4Value AoColor { get => Get<Color4Value>("ao_color"); set => Set<Color4Value>("ao_color", value); }
-    /// <summary>- What shadowed light fades towards. Black (default) is a full shadow.</summary>
+    /// <summary>What shadowed light fades towards. Black (default) is a full shadow.</summary>
     public Color4Value ShadowColor { get => Get<Color4Value>("shadow_color"); set => Set<Color4Value>("shadow_color", value); }
 }
 
@@ -1833,7 +1862,6 @@ public partial class ReflectionProbe3D : ComponentInstance
     public ReflectionProbe3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public new bool NEOLOVERENDERING { get => Get<bool>("NEOLOVE_RENDERING"); set => Set<bool>("NEOLOVE_RENDERING", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Visible { get => Get<bool>("visible"); set => Set<bool>("visible", value); }
     public CubemapHandle Cubemap { get => Get<CubemapHandle>("cubemap"); set => Set<CubemapHandle>("cubemap", value); }
     public ImageHandle PositiveX { get => Get<ImageHandle>("positive_x"); set => Set<ImageHandle>("positive_x", value); }
@@ -1859,7 +1887,6 @@ public partial class Visibility3D : ComponentInstance
 {
     public Visibility3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Visible { get => Get<bool>("visible"); set => Set<bool>("visible", value); }
     public bool InheritParent { get => Get<bool>("inherit_parent"); set => Set<bool>("inherit_parent", value); }
     public bool EffectiveVisible { get => Get<bool>("effective_visible"); set => Set<bool>("effective_visible", value); }
@@ -1871,7 +1898,6 @@ public partial class RenderLayer3D : ComponentInstance
 {
     public RenderLayer3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public double Mask { get => Get<double>("mask"); set => Set<double>("mask", value); }
     public bool MatchesMask(Camera3D cameraOrMask) => Call<bool>("matchesMask", cameraOrMask);
     public bool MatchesMask(double cameraOrMask) => Call<bool>("matchesMask", cameraOrMask);
@@ -1885,7 +1911,6 @@ public partial class Tag : ComponentInstance
 {
     public Tag(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public string TagValue { get => Get<string>("tag"); set => Set<string>("tag", value); }
     public bool Matches(string tag) => Call<bool>("matches", tag);
 }
@@ -1898,7 +1923,6 @@ public partial class Layer : ComponentInstance
 {
     public Layer(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public double LayerValue { get => Get<double>("layer"); set => Set<double>("layer", value); }
     public new string Name { get => Get<string>("name"); set => Set<string>("name", value); }
     public bool Matches(double layer) => Call<bool>("matches", layer);
@@ -1933,7 +1957,6 @@ public partial class LODGroup3D : ComponentInstance
 {
     public LODGroup3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public string Lod0Mesh { get => Get<string>("lod0_mesh"); set => Set<string>("lod0_mesh", value); }
     public string Lod1Mesh { get => Get<string>("lod1_mesh"); set => Set<string>("lod1_mesh", value); }
     public string Lod2Mesh { get => Get<string>("lod2_mesh"); set => Set<string>("lod2_mesh", value); }
@@ -1975,7 +1998,7 @@ public partial class MeshRenderer3D : ComponentInstance
     public double CsgScaleX { get => Get<double>("csg_scale_x"); set => Set<double>("csg_scale_x", value); }
     public double CsgScaleY { get => Get<double>("csg_scale_y"); set => Set<double>("csg_scale_y", value); }
     public double CsgScaleZ { get => Get<double>("csg_scale_z"); set => Set<double>("csg_scale_z", value); }
-    /// <summary>- `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.</summary>
+    /// <summary>`primitive = "terrain"` settings. Without a heightmap, seeded noise is used.</summary>
     public double TerrainSizeX { get => Get<double>("terrain_size_x"); set => Set<double>("terrain_size_x", value); }
     public double TerrainSizeZ { get => Get<double>("terrain_size_z"); set => Set<double>("terrain_size_z", value); }
     public double TerrainResolution { get => Get<double>("terrain_resolution"); set => Set<double>("terrain_resolution", value); }
@@ -1984,10 +2007,10 @@ public partial class MeshRenderer3D : ComponentInstance
     public double TerrainSeed { get => Get<double>("terrain_seed"); set => Set<double>("terrain_seed", value); }
     public double TerrainFrequency { get => Get<double>("terrain_frequency"); set => Set<double>("terrain_frequency", value); }
     public double TerrainOctaves { get => Get<double>("terrain_octaves"); set => Set<double>("terrain_octaves", value); }
-    /// <summary>- Displace any managed (non-terrain) mesh along its normals by a heightmap.</summary>
+    /// <summary>Displace any managed (non-terrain) mesh along its normals by a heightmap.</summary>
     public dynamic DisplacementMap { get => Get<dynamic>("displacement_map"); set => Set<dynamic>("displacement_map", value); }
     public double DisplacementStrength { get => Get<double>("displacement_strength"); set => Set<double>("displacement_strength", value); }
-    /// <summary>- Heightmap value left in place; also the zero level for terrain.</summary>
+    /// <summary>Heightmap value left in place; also the zero level for terrain.</summary>
     public double DisplacementMidlevel { get => Get<double>("displacement_midlevel"); set => Set<double>("displacement_midlevel", value); }
     /// <summary>Assign an ImageHandle here to texture the mesh immediately.</summary>
     public ImageHandle Texture { get => Get<ImageHandle>("texture"); set => Set<ImageHandle>("texture", value); }
@@ -2019,10 +2042,10 @@ public partial class MeshRenderer3D : ComponentInstance
     public bool AnimationPlaying { get => Get<bool>("animation_playing"); set => Set<bool>("animation_playing", value); }
     /// <summary>Component-managed playback currently accepts finite non-negative speeds.</summary>
     public double AnimationSpeed { get => Get<double>("animation_speed"); set => Set<double>("animation_speed", value); }
-    /// <summary>- Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.</summary>
+    /// <summary>Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.</summary>
     public double AnimationBlendTime { get => Get<double>("animation_blend_time"); set => Set<double>("animation_blend_time", value); }
     public void PlayAnimation(string clip = null) => CallVoid("playAnimation", clip);
-    /// <summary>- Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).</summary>
+    /// <summary>Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).</summary>
     public void CrossFade(string clip, double? duration = null) => CallVoid("crossFade", clip, duration);
     public void PauseAnimation() => CallVoid("pauseAnimation");
     public void StopAnimation() => CallVoid("stopAnimation");
@@ -2079,7 +2102,6 @@ public partial class ParticleSystem3D : ComponentInstance
     public string Filter { get => Get<string>("filter"); set => Set<string>("filter", value); }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public new bool NEOLOVERENDERING { get => Get<bool>("NEOLOVE_RENDERING"); set => Set<bool>("NEOLOVE_RENDERING", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Visible { get => Get<bool>("visible"); set => Set<bool>("visible", value); }
     public bool Playing { get => Get<bool>("playing"); set => Set<bool>("playing", value); }
     public bool Looping { get => Get<bool>("looping"); set => Set<bool>("looping", value); }
@@ -2132,7 +2154,6 @@ public partial class Rigidbody3D : ComponentInstance
 {
     public Rigidbody3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool IsStatic { get => Get<bool>("is_static"); set => Set<bool>("is_static", value); }
     public bool IsKinematic { get => Get<bool>("is_kinematic"); set => Set<bool>("is_kinematic", value); }
     public double Mass { get => Get<double>("mass"); set => Set<double>("mass", value); }
@@ -2193,7 +2214,6 @@ public partial class Collider3D : ComponentInstance
 {
     public Collider3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool IsTrigger { get => Get<bool>("is_trigger"); set => Set<bool>("is_trigger", value); }
     public string Shape { get => Get<string>("shape"); set => Set<string>("shape", value); }
     public MeshHandle Mesh { get => Get<MeshHandle>("mesh"); set => Set<MeshHandle>("mesh", value); }
@@ -2239,7 +2259,6 @@ public partial class Trigger3D : ComponentInstance
 {
     public Trigger3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool IsTrigger { get => Get<bool>("is_trigger"); set => Set<bool>("is_trigger", value); }
     public bool NonPhysics { get => Get<bool>("non_physics"); set => Set<bool>("non_physics", value); }
     public string Shape { get => Get<string>("shape"); set => Set<string>("shape", value); }
@@ -2270,7 +2289,6 @@ public partial class CharacterController3D : ComponentInstance
 {
     public CharacterController3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public double Radius { get => Get<double>("radius"); set => Set<double>("radius", value); }
     /// <summary>Complete capsule height including both hemispheres.</summary>
     public double Height { get => Get<double>("height"); set => Set<double>("height", value); }
@@ -2311,7 +2329,6 @@ public partial class Raycast3D : ComponentInstance
 {
     public Raycast3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public double OffsetX { get => Get<double>("offset_x"); set => Set<double>("offset_x", value); }
     public double OffsetY { get => Get<double>("offset_y"); set => Set<double>("offset_y", value); }
     public double OffsetZ { get => Get<double>("offset_z"); set => Set<double>("offset_z", value); }
@@ -2517,7 +2534,6 @@ public partial class AudioSource3D : ComponentInstance
 {
     public AudioSource3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public SoundHandle Sound { get => Get<SoundHandle>("sound"); set => Set<SoundHandle>("sound", value); }
     public double Volume { get => Get<double>("volume"); set => Set<double>("volume", value); }
     public bool Looping { get => Get<bool>("looping"); set => Set<bool>("looping", value); }
@@ -2530,21 +2546,20 @@ public partial class AudioSource3D : ComponentInstance
     public void Stop() => CallVoid("stop");
 }
 
-/// <summary>- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.</summary>
+/// <summary>Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.</summary>
 public partial class MouseLook3D : ComponentInstance
 {
     public MouseLook3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
-    /// <summary>- Degrees per pixel of mouse motion.</summary>
+    /// <summary>Degrees per pixel of mouse motion.</summary>
     public double Sensitivity { get => Get<double>("sensitivity"); set => Set<double>("sensitivity", value); }
     public bool InvertX { get => Get<bool>("invert_x"); set => Set<bool>("invert_x", value); }
     public bool InvertY { get => Get<bool>("invert_y"); set => Set<bool>("invert_y", value); }
-    /// <summary>- "both", or "yaw"/"pitch" to split body and head rotation across entities.</summary>
+    /// <summary>"both", or "yaw"/"pitch" to split body and head rotation across entities.</summary>
     public string Axes { get => Get<string>("axes"); set => Set<string>("axes", value); }
     public double MinPitch { get => Get<double>("min_pitch"); set => Set<double>("min_pitch", value); }
     public double MaxPitch { get => Get<double>("max_pitch"); set => Set<double>("max_pitch", value); }
-    /// <summary>- Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.</summary>
+    /// <summary>Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.</summary>
     public bool LockCursor { get => Get<bool>("lock_cursor"); set => Set<bool>("lock_cursor", value); }
 }
 
@@ -2552,7 +2567,6 @@ public partial class AudioListener3D : ComponentInstance
 {
     public AudioListener3D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public double EarDistance { get => Get<double>("ear_distance"); set => Set<double>("ear_distance", value); }
     public bool SetActive() => Call<bool>("SetActive");
     public bool IsActive() => Call<bool>("IsActive");
@@ -2705,7 +2719,6 @@ public partial class TextInput : BaseDrawableComponent
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public string Text { get => Get<string>("text"); set => Set<string>("text", value); }
     public string Placeholder { get => Get<string>("placeholder"); set => Set<string>("placeholder", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Locked { get => Get<bool>("locked"); set => Set<bool>("locked", value); }
     public bool Hovered { get => Get<bool>("hovered"); set => Set<bool>("hovered", value); }
     public bool Focused { get => Get<bool>("focused"); set => Set<bool>("focused", value); }
@@ -2802,7 +2815,6 @@ public partial class Button : BaseDrawableComponent
     public string Antialiasing { get => Get<string>("antialiasing"); set => Set<string>("antialiasing", value); }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
     public string Text { get => Get<string>("text"); set => Set<string>("text", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Hovered { get => Get<bool>("hovered"); set => Set<bool>("hovered", value); }
     /// <summary>Mouse clicks or Tab grant exclusive focus; Enter/Space activate the button.</summary>
     public bool Focused { get => Get<bool>("focused"); set => Set<bool>("focused", value); }
@@ -2850,7 +2862,6 @@ public partial class Slider : BaseDrawableComponent
 {
     public Slider(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Hovered { get => Get<bool>("hovered"); set => Set<bool>("hovered", value); }
     /// <summary>Focused sliders support arrows, Home/End, and PageUp/PageDown.</summary>
     public bool Focused { get => Get<bool>("focused"); set => Set<bool>("focused", value); }
@@ -2911,7 +2922,6 @@ public partial class Dropdown : BaseDrawableComponent
     public dynamic Font { get => Get<dynamic>("font"); set => Set<dynamic>("font", value); }
     public string Antialiasing { get => Get<string>("antialiasing"); set => Set<string>("antialiasing", value); }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Open { get => Get<bool>("open"); set => Set<bool>("open", value); }
     public bool Hovered { get => Get<bool>("hovered"); set => Set<bool>("hovered", value); }
     /// <summary>Focused dropdowns support arrows/Home/End and Enter/Space/Escape.</summary>
@@ -3004,7 +3014,6 @@ public partial class ScrollList : BaseDrawableComponent
     public dynamic Font { get => Get<dynamic>("font"); set => Set<dynamic>("font", value); }
     public string Antialiasing { get => Get<string>("antialiasing"); set => Set<string>("antialiasing", value); }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool Hovered { get => Get<bool>("hovered"); set => Set<bool>("hovered", value); }
     public bool Focused { get => Get<bool>("focused"); set => Set<bool>("focused", value); }
     public double HoverIndex { get => Get<double>("hover_index"); set => Set<double>("hover_index", value); }
@@ -3185,7 +3194,6 @@ public partial class Collider2D : ComponentInstance
 {
     public Collider2D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public bool IsTrigger { get => Get<bool>("is_trigger"); set => Set<bool>("is_trigger", value); }
     public double CollisionLayer { get => Get<double>("collision_layer"); set => Set<double>("collision_layer", value); }
     public double CollisionMask { get => Get<double>("collision_mask"); set => Set<double>("collision_mask", value); }
@@ -3271,7 +3279,6 @@ public partial class Bolt2D : ComponentInstance
 {
     public Bolt2D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public Entity TargetEntity { get => Get<Entity>("target_entity"); set => Set<Entity>("target_entity", value); }
     public Entity Target { get => Get<Entity>("target"); set => Set<Entity>("target", value); }
     public double X { get => Get<double>("x"); set => Set<double>("x", value); }
@@ -3290,7 +3297,6 @@ public partial class LegacyBolt2D : ComponentInstance
 {
     public LegacyBolt2D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public Entity TargetEntity { get => Get<Entity>("target_entity"); set => Set<Entity>("target_entity", value); }
     public Entity Target { get => Get<Entity>("target"); set => Set<Entity>("target", value); }
     public double X { get => Get<double>("x"); set => Set<double>("x", value); }
@@ -3309,7 +3315,6 @@ public partial class Rope2D : ComponentInstance
 {
     public Rope2D(EngineValue handle) : base(handle) { }
     public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
-    public bool Enabled { get => Get<bool>("enabled"); set => Set<bool>("enabled", value); }
     public Entity EntityA { get => Get<Entity>("entity_a"); set => Set<Entity>("entity_a", value); }
     public Entity EntityB { get => Get<Entity>("entity_b"); set => Set<Entity>("entity_b", value); }
     public double MinLength { get => Get<double>("min_length"); set => Set<double>("min_length", value); }
@@ -3557,33 +3562,75 @@ public partial class LightingModule : EngineObject
 public static class PostProcessEffectName
 {
     public const string Bloom = "bloom";
-    public const string Pixelate = "pixelate";
-    public const string Pixelated = "pixelated";
-    public const string Pixelation = "pixelation";
-    public const string ChromaticAberration = "chromatic_aberration";
-    public const string ChromaticAbberation = "chromatic_abberation";
-    public const string Chromatic = "chromatic";
-    public const string MotionBlur = "motion_blur";
-    public const string Motionblur = "motionblur";
-    public const string Quantization = "quantization";
-    public const string Quantize = "quantize";
-    public const string Posterize = "posterize";
-    public const string Vignette = "vignette";
+    public const string LightShafts = "light_shafts";
+    public const string GodRays = "god_rays";
+    public const string ExposureTonemap = "exposure_tonemap";
+    public const string Exposure = "exposure";
+    public const string Tonemap = "tonemap";
+    public const string ColorGrade = "color_grade";
+    public const string ColorAdjust = "color_adjust";
+    public const string BrightnessContrastSaturation = "brightness_contrast_saturation";
+    public const string Bcs = "bcs";
+    public const string Duotone = "duotone";
+    public const string Sepia = "sepia";
+    public const string GradientMap = "gradient_map";
     public const string Grayscale = "grayscale";
     public const string Greyscale = "greyscale";
     public const string Invert = "invert";
     public const string Negative = "negative";
-    public const string ColorAdjust = "color_adjust";
-    public const string BrightnessContrastSaturation = "brightness_contrast_saturation";
-    public const string Bcs = "bcs";
-    public const string Exposure = "exposure";
-    public const string Tonemap = "tonemap";
-    public const string ExposureTonemap = "exposure_tonemap";
+    public const string Fxaa = "fxaa";
+    public const string Antialias = "antialias";
+    public const string Sharpen = "sharpen";
+    public const string Blur = "blur";
+    public const string DepthOfField = "depth_of_field";
+    public const string Dof = "dof";
+    public const string TiltShift = "tilt_shift";
+    public const string MotionBlur = "motion_blur";
+    public const string Motionblur = "motionblur";
+    public const string RadialBlur = "radial_blur";
+    public const string ZoomBlur = "zoom_blur";
+    public const string Vignette = "vignette";
+    public const string ChromaticAberration = "chromatic_aberration";
+    public const string ChromaticAbberation = "chromatic_abberation";
+    public const string Chromatic = "chromatic";
+    public const string LensDistortion = "lens_distortion";
+    public const string Fisheye = "fisheye";
+    public const string FilmGrain = "film_grain";
+    public const string Grain = "grain";
+    public const string Noise = "noise";
+    public const string Outline = "outline";
+    public const string Halftone = "halftone";
+    public const string Pixelate = "pixelate";
+    public const string Pixelated = "pixelated";
+    public const string Pixelation = "pixelation";
+    public const string Palette = "palette";
+    public const string Quantization = "quantization";
+    public const string Quantize = "quantize";
+    public const string Posterize = "posterize";
+    public const string Crt = "crt";
+    public const string Glitch = "glitch";
+    public const string Wave = "wave";
+}
+
+/// <summary>Accepted values for PostProcessPresetName (pass them as strings).</summary>
+public static class PostProcessPresetName
+{
+    public const string Cinematic = "cinematic";
+    public const string Vivid = "vivid";
+    public const string Dream = "dream";
+    public const string Noir = "noir";
+    public const string Horror = "horror";
+    public const string Vintage = "vintage";
+    public const string Comic = "comic";
+    public const string RetroCrt = "retro_crt";
+    public const string Vhs = "vhs";
+    public const string Handheld = "handheld";
+    public const string Miniature = "miniature";
 }
 
 /// <summary>
 /// Only fields used by an effect are read. All effect passes are ordered and
-/// use one-based stack indices in Luau.
+/// use one-based stack indices in Luau. Pixels are logical window pixels.
 /// </summary>
 public partial class PostProcessOptions : IEngineRecord
 {
@@ -3607,6 +3654,34 @@ public partial class PostProcessOptions : IEngineRecord
     [EngineField("exposure")] public double? Exposure { get; set; }
     [EngineField("operator")] public string Operator { get; set; }
     [EngineField("gamma")] public double? Gamma { get; set; }
+    [EngineField("size")] public double? Size { get; set; }
+    [EngineField("colored")] public bool? Colored { get; set; }
+    [EngineField("temperature")] public double? Temperature { get; set; }
+    [EngineField("tint")] public double? Tint { get; set; }
+    [EngineField("hue_degrees")] public double? HueDegrees { get; set; }
+    [EngineField("vibrance")] public double? Vibrance { get; set; }
+    [EngineField("lift")] public double? Lift { get; set; }
+    [EngineField("midtones")] public double? Midtones { get; set; }
+    [EngineField("gain")] public double? Gain { get; set; }
+    [EngineField("shadow_color")] public Color4Value ShadowColor { get; set; }
+    [EngineField("highlight_color")] public Color4Value HighlightColor { get; set; }
+    [EngineField("thickness")] public double? Thickness { get; set; }
+    [EngineField("color")] public Color4Value Color { get; set; }
+    [EngineField("curvature")] public double? Curvature { get; set; }
+    [EngineField("scanlines")] public double? Scanlines { get; set; }
+    [EngineField("line_size")] public double? LineSize { get; set; }
+    [EngineField("mask")] public double? Mask { get; set; }
+    [EngineField("zoom")] public double? Zoom { get; set; }
+    [EngineField("amplitude")] public double? Amplitude { get; set; }
+    [EngineField("wavelength")] public double? Wavelength { get; set; }
+    [EngineField("speed")] public double? Speed { get; set; }
+    /// <summary>Positions as fractions of the window: 0.5, 0.5 is its middle.</summary>
+    [EngineField("center_x")] public double? CenterX { get; set; }
+    [EngineField("center_y")] public double? CenterY { get; set; }
+    [EngineField("length")] public double? Length { get; set; }
+    [EngineField("focus_distance")] public double? FocusDistance { get; set; }
+    [EngineField("focus_range")] public double? FocusRange { get; set; }
+    [EngineField("palette")] public string Palette { get; set; }
 }
 
 public partial class PostProcessModule : EngineObject
@@ -3615,12 +3690,33 @@ public partial class PostProcessModule : EngineObject
     public void SetEnabled(bool? enabled = null) => CallVoid("setEnabled", enabled);
     public bool IsEnabled() => Call<bool>("isEnabled");
     public double Add(string kind, PostProcessOptions options = null) => Call<double>("add", kind, options);
+    /// <summary>Change some settings of the effect at a one-based index. False if there is none.</summary>
+    public bool SetOptions(double index, PostProcessOptions options) => Call<bool>("setOptions", index, options);
+    /// <summary>Replace the whole stack with a ready-made look.</summary>
+    public void ApplyPreset(string name) => CallVoid("applyPreset", name);
+    /// <summary>The names `applyPreset` accepts.</summary>
+    public string[] GetPresets() => Call<string[]>("getPresets");
     public bool Remove(double index) => Call<bool>("remove", index);
     public bool Move(double fromIndex, double toIndex) => Call<bool>("move", fromIndex, toIndex);
     public bool SetPassEnabled(double index, bool enabled) => Call<bool>("setPassEnabled", index, enabled);
     public void Clear() => CallVoid("clear");
     public void ResetHistory() => CallVoid("resetHistory");
     public double Count() => Call<double>("count");
+}
+
+/// <summary>A generated sky. Angles are in degrees.</summary>
+public partial class SkyOptions : IEngineRecord
+{
+    public SkyOptions() { }
+    [EngineField("sun_from_light")] public bool? SunFromLight { get; set; }
+    [EngineField("sun_elevation")] public double? SunElevation { get; set; }
+    [EngineField("sun_azimuth")] public double? SunAzimuth { get; set; }
+    [EngineField("sun_size")] public double? SunSize { get; set; }
+    [EngineField("sky_color")] public Color4Value SkyColor { get; set; }
+    [EngineField("ground_color")] public Color4Value GroundColor { get; set; }
+    [EngineField("haze")] public double? Haze { get; set; }
+    [EngineField("clouds")] public double? Clouds { get; set; }
+    [EngineField("stars")] public double? Stars { get; set; }
 }
 
 public partial class Environment3DModule : EngineObject
@@ -3630,6 +3726,8 @@ public partial class Environment3DModule : EngineObject
     public void SetGradient(Color4Value top, Color4Value bottom) => CallVoid("setGradient", top, bottom);
     public void SetEquirectangular(ImageHandle image, double? rotationDegrees = null) => CallVoid("setEquirectangular", image, rotationDegrees);
     public void SetCubemap(CubemapHandle cubemap, double? rotationDegrees = null) => CallVoid("setCubemap", cubemap, rotationDegrees);
+    /// <summary>Show a generated sky. Options left out keep their value.</summary>
+    public void SetSky(SkyOptions options = null) => CallVoid("setSky", options);
     public void SetEnabled(bool enabled) => CallVoid("setEnabled", enabled);
     public void SetIntensity(double intensity) => CallVoid("setIntensity", intensity);
     public void SetAmbient(Color4Value sky, Color4Value ground, double? intensity = null) => CallVoid("setAmbient", sky, ground, intensity);
@@ -3778,10 +3876,10 @@ public partial class NavigationGridOptions : IEngineRecord
 /// <summary>
 /// Native code (Rust, C, C++) compiled from the project's native/ folder.
 /// See "Native code" in the docs. Works from every project language.
-/// - access = "data" loads a module that can only compute and return values:
-/// - its functions get copies of their arguments (tables, strings, numbers,
-/// - buffers) and cannot read or change the game. "engine" (the default) gives
-/// - full engine access.
+/// access = "data" loads a module that can only compute and return values:
+/// its functions get copies of their arguments (tables, strings, numbers,
+/// buffers) and cannot read or change the game. "engine" (the default) gives
+/// full engine access.
 /// </summary>
 public partial class NativeOptions : IEngineRecord
 {
@@ -4008,6 +4106,8 @@ public partial class AnonymousTable2 : IEngineRecord
     [EngineField("start")] public double? Start { get; set; }
     [EngineField("end")] public double? End { get; set; }
     [EngineField("density")] public double? Density { get; set; }
+    [EngineField("height")] public double? Height { get; set; }
+    [EngineField("height_falloff")] public double? HeightFalloff { get; set; }
 }
 
 public partial class AnonymousTable3 : IEngineRecord

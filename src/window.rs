@@ -28,6 +28,8 @@ use crate::platform::{
 };
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
+mod component_queries;
+
 pub struct Runtime {
     /// Authored Scene View uses the real component/render pipeline, with game
     /// behaviour and physics paused and navigation owned by the editor.
@@ -640,6 +642,17 @@ fn describe_component_source(component: &Table) -> Option<String> {
     None
 }
 
+/// Whether a component is switched off and has nothing left to do.
+fn component_is_off(component: &Table) -> bool {
+    crate::core::component_disabled(component)
+        && !(component
+            .get::<bool>("__neolove_core_component")
+            .unwrap_or(false)
+            && component
+                .get::<String>("__neolove_component")
+                .is_ok_and(|name| crate::core::updates_while_disabled(&name)))
+}
+
 fn component_is_attached_to_entity(entity: &Table, component: &Table) -> bool {
     let Ok(owner) = component.raw_get::<Table>("entity") else {
         return false;
@@ -782,6 +795,10 @@ pub(crate) fn attach_entity_methods(lua: &Lua, entity: &Table) -> mlua::Result<(
     })?;
     entity.set("removeComponent", remove_component.clone())?;
     entity.set("RemoveComponent", remove_component)?;
+
+    for (name, method) in component_queries::methods(lua)? {
+        entity.set(name, method)?;
+    }
 
     let duplicate = lua.create_function(move |lua, (entity, parent): (Table, Option<Table>)| {
         let ecs: Table = lua.globals().get("ecs")?;
@@ -4924,6 +4941,7 @@ impl Runtime {
                         let components: Table = entity.get("components")?;
                         let comp = deep_copy_table(lua, &template)?;
                         comp.set("entity", &entity)?;
+                        component_queries::remember_template(&comp, &template)?;
                         attach_component_methods(lua, &comp)?;
                         let component_name = describe_component_name(&comp, Some(&entity));
                         let is_core_component =
@@ -4935,6 +4953,10 @@ impl Runtime {
                                 &format!("running component awake callback ({component_name})"),
                                 || awake.call::<()>((&entity, &comp)),
                             )?;
+                        }
+                        // Every component can be switched off.
+                        if comp.raw_get::<Value>("enabled")?.is_nil() {
+                            comp.raw_set("enabled", true)?;
                         }
                         if let Ok(component_kind) = comp.get::<String>("__neolove_component") {
                             if is_physics_component_name(&component_kind) {
@@ -7065,6 +7087,10 @@ impl Runtime {
             ));
         }
 
+        if let Ok(mut state) = self.render_state.lock() {
+            state.edit_post_process(|stack| stack.advance(dt));
+        }
+
         panic_stage.set("begin_ui_frame");
         crate::core::begin_ui_frame(&self.render_state);
         if let Some(trace) = web_trace {
@@ -7447,6 +7473,9 @@ impl Runtime {
                         continue;
                     }
                 };
+                if component_is_off(&component) {
+                    continue;
+                }
                 let update: Function = match component.get::<Value>("update") {
                     Ok(Value::Function(update)) => update,
                     Ok(other) => {
@@ -7487,7 +7516,7 @@ impl Runtime {
                         .unwrap_or(false)
                     && component
                         .get::<String>("__neolove_component")
-                        .is_ok_and(|name| name == "EntityScaler")
+                        .is_ok_and(|name| matches!(name.as_str(), "EntityScaler" | "ScreenSpace"))
                 {
                     // Responsive layout must run in Edit as well as Play. Its
                     // parent can change size, so resolve shallower roots first.
@@ -7843,6 +7872,10 @@ impl Runtime {
                 continue;
             }
 
+            // A script may have switched it off since the scan.
+            if component_is_off(&component) {
+                continue;
+            }
             if !cached_commands.is_empty() {
                 self.render_state
                     .lock()
@@ -7897,6 +7930,10 @@ impl Runtime {
                 .lock()
                 .map_err(|_| "render state lock poisoned while queueing cached components")?
                 .queue_all(cached_commands);
+        }
+        #[cfg(not(neolove_2d))]
+        if let Ok(mut state) = self.render_state.lock() {
+            state.draw_sky();
         }
         if current_clip.is_some() {
             self.set_draw_clip(interaction_surface, None)?;
@@ -8154,6 +8191,7 @@ mod tests {
                 .components
                 .push(crate::scene::Component::Script {
                     path: format!("behaviour.{extension}"),
+                    enabled: true,
                     variables: vec![],
                 });
             runtime.lua.load(scene.to_luau_runtime()).exec()?;
@@ -8181,6 +8219,7 @@ mod tests {
         let id = scene.add_entity("Player", 0.0, 0.0).id;
         let script = |reference: Option<ComponentReference>| Component::Script {
             path: "walk.luau".into(),
+            enabled: true,
             variables: vec![ScriptVar {
                 name: "controller".into(),
                 value: VarValue::Component(reference),
@@ -8430,6 +8469,7 @@ end
                 .components
                 .push(crate::scene::Component::Script {
                     path: filename.into(),
+                    enabled: true,
                     variables: vec![],
                 });
             let mut other = scene.entities[0].clone();
@@ -8530,6 +8570,7 @@ Behaviour = {"speed": Inspector(10), "awake": awake, "update": update}
             .components
             .push(crate::scene::Component::Script {
                 path: "behaviour.py".into(),
+                enabled: true,
                 variables: vec![],
             });
         scene
@@ -8642,6 +8683,7 @@ public sealed class Motion : Moving {
             .components
             .push(crate::scene::Component::Script {
                 path: "Motion.cs".into(),
+                enabled: true,
                 variables: vec![],
             });
         runtime.lua.load(scene.to_luau_runtime()).exec()?;
@@ -8778,11 +8820,13 @@ public class Behaviour : MovingComponent {
             .components
             .push(crate::scene::Component::Script {
                 path: "Behaviour.cs".into(),
+                enabled: true,
                 variables: vec![],
             });
         let mut second = scene.add_entity("Second C# Entity", 20.0, 0.0);
         second.components.push(crate::scene::Component::Script {
             path: "Behaviour.cs".into(),
+            enabled: true,
             variables: vec![],
         });
         scene.replace_entity(second.id, second);
@@ -9500,6 +9544,161 @@ public class Behaviour : MovingComponent {
         );
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
+    }
+
+    #[test]
+    fn every_component_can_be_switched_off() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("component_enabled")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                -- Unlike the others, these keep running; see below.
+                local controls = { Button = true, TextInput = true, Dropdown = true, Slider = true, ScrollList = true }
+                for name, template in core do
+                    if type(template) == "table" and template.update ~= nil then
+                        local component = ecs.newEntity(name, ecs.root, 0, 0):AddComponent(template)
+                        assert(component.enabled == true, name .. " has no enabled")
+                    end
+                end
+                ecs.clear = nil
+                for _, child in table.clone(ecs.root.children) do child:delete() end
+
+                updates = 0
+                counter = {
+                    awake = function(_, component) component.woken = true end,
+                    update = function() updates += 1 end,
+                }
+                scripted = ecs.newEntity("Scripted", ecs.root, 0, 0):AddComponent(counter)
+                off = table.clone(counter)
+                off.enabled = false
+                startsOff = ecs.newEntity("Starts off", ecs.root, 0, 0):AddComponent(off)
+
+                drawn = {}
+                for _, name in { "Rect2D", "Shape2D", "TextBox", "Panel", "Light2D", "Light3D", "MeshRenderer3D" } do
+                    local component = ecs.newEntity(name, ecs.root, 0, 0):AddComponent(core[name])
+                    if name == "TextBox" then component.text = "Hello" end
+                    if name == "Light2D" then lighting.enable() end
+                    drawn[name] = component
+                end
+                hud = ecs.newEntity("HUD", ecs.root, 0, 0)
+                hudSpace = hud:AddComponent(core.ScreenSpace)
+                "#,
+            )
+            .exec()?;
+        // What a frame draws, and whether it is lit.
+        let drawn = |runtime: &mut Runtime| -> mlua::Result<(usize, usize)> {
+            runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+            let state = runtime.render_state();
+            let commands =
+                crate::renderer::drain_commands(&state).map_err(mlua::Error::external)?;
+            let lights = state.lock().expect("render state").take_lights_3d().len();
+            Ok((commands.len(), lights))
+        };
+        let updates = |runtime: &Runtime| runtime.lua.globals().get::<u32>("updates");
+
+        let (shapes, lights) = drawn(&mut runtime)?;
+        assert!(shapes >= 5, "only {shapes} drawn");
+        assert_eq!(lights, 1);
+        assert_eq!(updates(&runtime)?, 1);
+        // The caches must notice the change too, so draw once more first.
+        assert_eq!(drawn(&mut runtime)?, (shapes, lights));
+
+        let set = |runtime: &Runtime, enabled: bool| {
+            runtime
+                .lua
+                .load(format!(
+                    "for _, component in drawn do component.enabled = {enabled} end
+                    scripted.enabled = {enabled}; hudSpace.enabled = {enabled}"
+                ))
+                .exec()
+        };
+        set(&runtime, false)?;
+        for _ in 0..2 {
+            assert_eq!(drawn(&mut runtime)?, (0, 0));
+        }
+        assert_eq!(updates(&runtime)?, 2);
+        runtime
+            .lua
+            .load("assert(startsOff.woken); assert(hud.screen_space == false)")
+            .exec()?;
+
+        set(&runtime, true)?;
+        assert_eq!(drawn(&mut runtime)?, (shapes, lights));
+        assert_eq!(updates(&runtime)?, 3);
+        runtime
+            .lua
+            .load("assert(hud.screen_space == true)")
+            .exec()?;
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    fn entities_find_their_components() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("component_queries")?;
+        std::fs::write(
+            root.join("Health.luau"),
+            "return { points = 3, update = function() end }",
+        )
+        .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                local Health = require("./Health")
+                local Named = { name = "Shield", update = function() end }
+                local player = ecs.newEntity("Player", ecs.root, 0, 0)
+                local arm = ecs.newEntity("Arm", player, 0, 0)
+                local hand = ecs.newEntity("Hand", arm, 0, 0)
+                local leg = ecs.newEntity("Leg", player, 0, 0)
+                local first = player:AddComponent(core.Rect2D)
+                local second = player:AddComponent(core.Rect2D)
+                local health = player:AddComponent(Health)
+                local shield = hand:AddComponent(Named)
+                local handRect = hand:AddComponent(core.Rect2D)
+                local legRect = leg:AddComponent(core.Rect2D)
+
+                assert(player:getComponent(core.Rect2D) == first)
+                assert(player:GetComponent("Rect2D") == first)
+                assert(player:getComponent(Health) == health)
+                assert(player:getComponent("Health") == health)
+                assert(player:getComponent(Named) == nil)
+                assert(hand:getComponent("Shield") == shield)
+                assert(hand:getComponent(Named) == shield)
+
+                local rects = player:getComponents(core.Rect2D)
+                assert(#rects == 2 and rects[1] == first and rects[2] == second)
+                assert(#player:getComponents() == 3)
+                assert(#player:getComponents("Sprite2D") == 0)
+                -- A list of its own: changing it changes nothing.
+                table.clear(player:getComponents())
+                assert(#player.components == 3)
+
+                assert(player:hasComponent(Health) and not arm:hasComponent(Health))
+                assert(player:hasComponent(first) and not arm:hasComponent(first))
+                assert(player:getComponentInChildren("Shield") == shield)
+                assert(arm:getComponentInChildren(Health) == nil)
+                local all = player:getComponentsInChildren(core.Rect2D)
+                assert(#all == 4 and all[1] == first and all[3] == handRect and all[4] == legRect)
+
+                -- Off is not gone, and copies count as the same component.
+                health.enabled = false
+                assert(player:getComponent(Health) == health)
+                local copy = player:duplicate()
+                assert(copy:getComponent(Health) ~= nil and copy:getComponent(Health) ~= health)
+                player:removeComponent(health)
+                assert(not player:hasComponent(Health))
+
+                for _, wrong in { 5, "", true } do
+                    assert(not pcall(player.getComponent, player, wrong))
+                end
+                assert(not pcall(player.getComponent, player, nil))
+                "#,
+            )
+            .set_name(format!("@{}", root.join("main").display()))
+            .exec()?;
+        runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
     }
 
     #[test]
@@ -11242,6 +11441,7 @@ public class Behaviour : MovingComponent {
         let mut scene = Scene::default();
         scene.entities[0].components.push(Component::Script {
             path: "scripts/WaterDispenser.luau".into(),
+            enabled: true,
             variables: Vec::new(),
         });
         std::fs::write(root.join("main.luau"), scene.to_luau()).map_err(mlua::Error::external)?;
@@ -11276,6 +11476,7 @@ public class Behaviour : MovingComponent {
             .push(crate::scene::Component::core("Rigidbody2D"));
         entity.components.push(crate::scene::Component::Script {
             path: "missing-behaviour.luau".into(),
+            enabled: true,
             variables: Vec::new(),
         });
         let mut runtime = Runtime::new(root.clone());
@@ -11656,6 +11857,7 @@ public class Behaviour : MovingComponent {
             entity.name = "ScriptedSceneEntity".into();
             entity.components.push(Component::Script {
                 path: "scripts/SceneMarker.luau".into(),
+                enabled: true,
                 variables: Vec::new(),
             });
         }
@@ -11934,6 +12136,7 @@ public class Behaviour : MovingComponent {
             .components
             .push(Component::Script {
                 path: "scripts/HoverFX.luau".into(),
+                enabled: true,
                 variables: vec![ScriptVar {
                     name: "icon".into(),
                     value: VarValue::Entity(Some(icon_id)),
@@ -11946,6 +12149,7 @@ public class Behaviour : MovingComponent {
             .components
             .push(Component::Script {
                 path: "scripts/HoverFX.luau".into(),
+                enabled: true,
                 variables: Vec::new(),
             });
         let mut scaler = Component::core("EntityScaler");

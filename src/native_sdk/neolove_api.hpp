@@ -228,6 +228,7 @@ inline constexpr const char *in_out = "inOut";
 namespace environment_3d_mode {
 inline constexpr const char *solid = "solid";
 inline constexpr const char *gradient = "gradient";
+inline constexpr const char *sky = "sky";
 inline constexpr const char *equirectangular = "equirectangular";
 inline constexpr const char *cubemap = "cubemap";
 }
@@ -359,28 +360,68 @@ inline constexpr const char *ultra = "ultra";
 /// Accepted values for PostProcessEffectName (pass them as strings).
 namespace post_process_effect_name {
 inline constexpr const char *bloom = "bloom";
-inline constexpr const char *pixelate = "pixelate";
-inline constexpr const char *pixelated = "pixelated";
-inline constexpr const char *pixelation = "pixelation";
-inline constexpr const char *chromatic_aberration = "chromatic_aberration";
-inline constexpr const char *chromatic_abberation = "chromatic_abberation";
-inline constexpr const char *chromatic = "chromatic";
-inline constexpr const char *motion_blur = "motion_blur";
-inline constexpr const char *motionblur = "motionblur";
-inline constexpr const char *quantization = "quantization";
-inline constexpr const char *quantize = "quantize";
-inline constexpr const char *posterize = "posterize";
-inline constexpr const char *vignette = "vignette";
+inline constexpr const char *light_shafts = "light_shafts";
+inline constexpr const char *god_rays = "god_rays";
+inline constexpr const char *exposure_tonemap = "exposure_tonemap";
+inline constexpr const char *exposure = "exposure";
+inline constexpr const char *tonemap = "tonemap";
+inline constexpr const char *color_grade = "color_grade";
+inline constexpr const char *color_adjust = "color_adjust";
+inline constexpr const char *brightness_contrast_saturation = "brightness_contrast_saturation";
+inline constexpr const char *bcs = "bcs";
+inline constexpr const char *duotone = "duotone";
+inline constexpr const char *sepia = "sepia";
+inline constexpr const char *gradient_map = "gradient_map";
 inline constexpr const char *grayscale = "grayscale";
 inline constexpr const char *greyscale = "greyscale";
 inline constexpr const char *invert = "invert";
 inline constexpr const char *negative = "negative";
-inline constexpr const char *color_adjust = "color_adjust";
-inline constexpr const char *brightness_contrast_saturation = "brightness_contrast_saturation";
-inline constexpr const char *bcs = "bcs";
-inline constexpr const char *exposure = "exposure";
-inline constexpr const char *tonemap = "tonemap";
-inline constexpr const char *exposure_tonemap = "exposure_tonemap";
+inline constexpr const char *fxaa = "fxaa";
+inline constexpr const char *antialias = "antialias";
+inline constexpr const char *sharpen = "sharpen";
+inline constexpr const char *blur = "blur";
+inline constexpr const char *depth_of_field = "depth_of_field";
+inline constexpr const char *dof = "dof";
+inline constexpr const char *tilt_shift = "tilt_shift";
+inline constexpr const char *motion_blur = "motion_blur";
+inline constexpr const char *motionblur = "motionblur";
+inline constexpr const char *radial_blur = "radial_blur";
+inline constexpr const char *zoom_blur = "zoom_blur";
+inline constexpr const char *vignette = "vignette";
+inline constexpr const char *chromatic_aberration = "chromatic_aberration";
+inline constexpr const char *chromatic_abberation = "chromatic_abberation";
+inline constexpr const char *chromatic = "chromatic";
+inline constexpr const char *lens_distortion = "lens_distortion";
+inline constexpr const char *fisheye = "fisheye";
+inline constexpr const char *film_grain = "film_grain";
+inline constexpr const char *grain = "grain";
+inline constexpr const char *noise = "noise";
+inline constexpr const char *outline = "outline";
+inline constexpr const char *halftone = "halftone";
+inline constexpr const char *pixelate = "pixelate";
+inline constexpr const char *pixelated = "pixelated";
+inline constexpr const char *pixelation = "pixelation";
+inline constexpr const char *palette = "palette";
+inline constexpr const char *quantization = "quantization";
+inline constexpr const char *quantize = "quantize";
+inline constexpr const char *posterize = "posterize";
+inline constexpr const char *crt = "crt";
+inline constexpr const char *glitch = "glitch";
+inline constexpr const char *wave = "wave";
+}
+/// Accepted values for PostProcessPresetName (pass them as strings).
+namespace post_process_preset_name {
+inline constexpr const char *cinematic = "cinematic";
+inline constexpr const char *vivid = "vivid";
+inline constexpr const char *dream = "dream";
+inline constexpr const char *noir = "noir";
+inline constexpr const char *horror = "horror";
+inline constexpr const char *vintage = "vintage";
+inline constexpr const char *comic = "comic";
+inline constexpr const char *retro_crt = "retro_crt";
+inline constexpr const char *vhs = "vhs";
+inline constexpr const char *handheld = "handheld";
+inline constexpr const char *miniature = "miniature";
 }
 /// Accepted values for FormsEvent (pass them as strings).
 namespace forms_event {
@@ -569,6 +610,7 @@ struct Physics3DBodyContact;
 struct Physics3DResolveOptions;
 struct Physics3DResolveResult;
 struct PostProcessOptions;
+struct SkyOptions;
 struct NavigationPoint;
 struct NavigationGridOptions;
 struct NativeOptions;
@@ -669,6 +711,15 @@ public:
     Connection listen(std::string_view event, std::function<void(Entity, EntityListenInfo)> callback) const;
     void delete_() const;
     bool remove_component(const Value & target) const;
+    /// The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.
+    std::optional<ComponentInstance> get_component(const Value & component) const;
+    /// Every component of a kind, or all of them, in a new list.
+    std::vector<ComponentInstance> get_components(const Value & component = {}) const;
+    bool has_component(const Value & component) const;
+    /// Like `getComponent`, but searches the entity and then everything below it.
+    std::optional<ComponentInstance> get_component_in_children(const Value & component) const;
+    /// Like `getComponents`, but searches the entity and everything below it.
+    std::vector<ComponentInstance> get_components_in_children(const Value & component = {}) const;
     Entity duplicate(const std::optional<Entity> & parent = {}) const;
     std::optional<Entity> find_first_child(std::string_view name) const;
     bool has_tag(std::string_view tag) const;
@@ -686,6 +737,18 @@ public:
     C add_component(const C &component) const { return C(invoke("AddComponent", static_cast<const Value &>(component))); }
     /// Attach any component value (a native, Luau or Python module table).
     ComponentInstance add_component_value(const Value &component) const;
+    /// `get_component` with an engine component (api::core().rect_2d()) returns its own type.
+    template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>
+    std::optional<C> get_component(const C &component) const { return detail::Convert<std::optional<C>>::from(invoke("getComponent", static_cast<const Value &>(component))); }
+    /// `get_component_in_children` with an engine component (api::core().rect_2d()) returns its own type.
+    template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>
+    std::optional<C> get_component_in_children(const C &component) const { return detail::Convert<std::optional<C>>::from(invoke("getComponentInChildren", static_cast<const Value &>(component))); }
+    /// `get_components` with an engine component (api::core().rect_2d()) returns its own type.
+    template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>
+    std::vector<C> get_components(const C &component) const { return detail::Convert<std::vector<C>>::from(invoke("getComponents", static_cast<const Value &>(component))); }
+    /// `get_components_in_children` with an engine component (api::core().rect_2d()) returns its own type.
+    template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>
+    std::vector<C> get_components_in_children(const C &component) const { return detail::Convert<std::vector<C>>::from(invoke("getComponentsInChildren", static_cast<const Value &>(component))); }
 };
 
 class SystemTable : public Value {
@@ -706,6 +769,8 @@ public:
     void set_name(std::optional<std::string_view> value) const;
     std::optional<std::string> neolove_component() const;
     void set_neolove_component(std::optional<std::string_view> value) const;
+    std::optional<bool> enabled() const;
+    void set_enabled(std::optional<bool> value) const;
     void set_awake(std::function<void(Entity, ComponentInstance)> callback) const;
     void set_update(std::function<void(Entity, ComponentInstance, double)> callback) const;
     void set_destroy(std::function<void(Entity, ComponentInstance)> callback) const;
@@ -720,6 +785,9 @@ public:
     explicit ComponentInstance(const Value &value) : ComponentType(value) {}
     std::optional<Entity> entity() const;
     void set_entity(const std::optional<Entity> & value) const;
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    bool enabled() const;
+    void set_enabled(bool value) const;
     bool remove() const;
     std::optional<Entity> get_entity() const;
 };
@@ -822,11 +890,11 @@ public:
     std::optional<double> animation_duration(std::string_view name) const;
     double sample_animation(std::string_view name, double time, std::optional<bool> looped = {}) const;
     void play_animation(std::string_view name, std::optional<bool> looped = {}, std::optional<double> speed = {}) const;
-    /// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-    /// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+    /// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+    /// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
     double displace(const Value & heightmap, double strength, std::optional<double> midlevel = {}) const;
     void cross_fade_animation(std::string_view name, double duration, std::optional<bool> looped = {}, std::optional<double> speed = {}) const;
-    /// - Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
+    /// Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
     std::optional<double> animation_blend_weight() const;
     bool update_animation(double delta_seconds) const;
     void pause_animation(std::optional<bool> paused = {}) const;
@@ -889,7 +957,7 @@ public:
     std::tuple<double, double> get_mouse_delta() const;
     void set_mouse_locked(bool locked) const;
     bool is_mouse_locked() const;
-    /// - Player preference for MouseLook3D: flips each component's own invert settings.
+    /// Player preference for MouseLook3D: flips each component's own invert settings.
     void set_invert_mouse(bool invert_x, bool invert_y) const;
     std::tuple<bool, bool> get_invert_mouse() const;
     std::optional<std::string> get_last_key_pressed() const;
@@ -957,26 +1025,26 @@ struct PrimitiveMeshOptions {
     std::optional<double> segments_z;
 };
 
-/// - Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
+/// Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
 struct TerrainMeshOptions {
-    /// - Uniform width/depth in world units (default 64).
+    /// Uniform width/depth in world units (default 64).
     std::optional<double> size;
     std::optional<double> width;
     std::optional<double> depth;
-    /// - Grid cells per side, 1..1024 (default 128).
+    /// Grid cells per side, 1..1024 (default 128).
     std::optional<double> resolution;
     std::optional<double> resolution_x;
     std::optional<double> resolution_z;
-    /// - World height of a fully white / maximum sample (default 8).
+    /// World height of a fully white / maximum sample (default 8).
     std::optional<double> height;
-    /// - Sample value that sits at y = 0 (default 0).
+    /// Sample value that sits at y = 0 (default 0).
     std::optional<double> midlevel;
-    /// - Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
+    /// Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
     Value heightmap;
     std::optional<double> seed;
-    /// - Noise features per world unit (default 0.05).
+    /// Noise features per world unit (default 0.05).
     std::optional<double> frequency;
-    /// - Noise detail layers, 1..12 (default 5).
+    /// Noise detail layers, 1..12 (default 5).
     std::optional<double> octaves;
     std::optional<double> persistence;
     std::optional<double> lacunarity;
@@ -997,7 +1065,7 @@ public:
     MeshHandle load_mesh(std::string_view path) const;
     MeshHandle primitive_mesh(std::string_view kind, const std::optional<PrimitiveMeshOptions> & options = {}) const;
     MeshHandle boolean_mesh(const MeshHandle & left, const MeshHandle & right, std::string_view operation, const std::optional<CsgTransform> & transform = {}) const;
-    /// - Build an independent heightmap or procedural-noise terrain grid centered on the origin.
+    /// Build an independent heightmap or procedural-noise terrain grid centered on the origin.
     MeshHandle terrain_mesh(const std::optional<TerrainMeshOptions> & options = {}) const;
     MeshHandle new_mesh(const std::vector<MeshVertexInput> & vertices, const std::optional<std::vector<double>> & indices = {}) const;
     Material3DHandle new_material_3d(const std::optional<Material3DOptions> & options = {}) const;
@@ -1770,6 +1838,32 @@ public:
     void set_fog_end(double value) const;
     double fog_density() const;
     void set_fog_density(double value) const;
+    /// World height above which fog thins out.
+    double fog_height() const;
+    void set_fog_height(double value) const;
+    /// How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.
+    double fog_height_falloff() const;
+    void set_fog_height_falloff(double value) const;
+    /// Sky mode: put the sun where the first directional light shines from.
+    bool sun_from_light() const;
+    void set_sun_from_light(bool value) const;
+    double sun_elevation() const;
+    void set_sun_elevation(double value) const;
+    /// Degrees around the horizon: 0 is -Z, 90 is +X.
+    double sun_azimuth() const;
+    void set_sun_azimuth(double value) const;
+    double sun_size() const;
+    void set_sun_size(double value) const;
+    Color4Value sky_color() const;
+    void set_sky_color(const Color4Value & value) const;
+    Color4Value ground_color() const;
+    void set_ground_color(const Color4Value & value) const;
+    double haze() const;
+    void set_haze(double value) const;
+    double clouds() const;
+    void set_clouds(double value) const;
+    double stars() const;
+    void set_stars(double value) const;
     bool ao_enabled() const;
     void set_ao_enabled(bool value) const;
     double ao_radius() const;
@@ -1778,10 +1872,10 @@ public:
     void set_ao_intensity(double value) const;
     double ao_bias() const;
     void set_ao_bias(double value) const;
-    /// - What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+    /// What occluded surfaces fade towards. Black (default) darkens; a colour tints.
     Color4Value ao_color() const;
     void set_ao_color(const Color4Value & value) const;
-    /// - What shadowed light fades towards. Black (default) is a full shadow.
+    /// What shadowed light fades towards. Black (default) is a full shadow.
     Color4Value shadow_color() const;
     void set_shadow_color(const Color4Value & value) const;
 };
@@ -1998,7 +2092,7 @@ public:
     void set_csg_scale_y(double value) const;
     double csg_scale_z() const;
     void set_csg_scale_z(double value) const;
-    /// - `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
+    /// `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
     double terrain_size_x() const;
     void set_terrain_size_x(double value) const;
     double terrain_size_z() const;
@@ -2015,12 +2109,12 @@ public:
     void set_terrain_frequency(double value) const;
     double terrain_octaves() const;
     void set_terrain_octaves(double value) const;
-    /// - Displace any managed (non-terrain) mesh along its normals by a heightmap.
+    /// Displace any managed (non-terrain) mesh along its normals by a heightmap.
     Value displacement_map() const;
     void set_displacement_map(const Value & value) const;
     double displacement_strength() const;
     void set_displacement_strength(double value) const;
-    /// - Heightmap value left in place; also the zero level for terrain.
+    /// Heightmap value left in place; also the zero level for terrain.
     double displacement_midlevel() const;
     void set_displacement_midlevel(double value) const;
     /// Assign an ImageHandle here to texture the mesh immediately.
@@ -2067,11 +2161,11 @@ public:
     /// Component-managed playback currently accepts finite non-negative speeds.
     double animation_speed() const;
     void set_animation_speed(double value) const;
-    /// - Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
+    /// Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
     double animation_blend_time() const;
     void set_animation_blend_time(double value) const;
     void play_animation(std::optional<std::string_view> clip = {}) const;
-    /// - Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
+    /// Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
     void cross_fade(std::string_view clip, std::optional<double> duration = {}) const;
     void pause_animation() const;
     void stop_animation() const;
@@ -2723,7 +2817,7 @@ public:
     void stop() const;
 };
 
-/// - Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.
+/// Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.
 class MouseLook3D : public ComponentInstance {
 public:
     MouseLook3D() = default;
@@ -2732,21 +2826,21 @@ public:
     void set_neolove_component(std::string_view value) const;
     bool enabled() const;
     void set_enabled(bool value) const;
-    /// - Degrees per pixel of mouse motion.
+    /// Degrees per pixel of mouse motion.
     double sensitivity() const;
     void set_sensitivity(double value) const;
     bool invert_x() const;
     void set_invert_x(bool value) const;
     bool invert_y() const;
     void set_invert_y(bool value) const;
-    /// - "both", or "yaw"/"pitch" to split body and head rotation across entities.
+    /// "both", or "yaw"/"pitch" to split body and head rotation across entities.
     std::string axes() const;
     void set_axes(std::string_view value) const;
     double min_pitch() const;
     void set_min_pitch(double value) const;
     double max_pitch() const;
     void set_max_pitch(double value) const;
-    /// - Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
+    /// Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
     bool lock_cursor() const;
     void set_lock_cursor(bool value) const;
 };
@@ -3962,7 +4056,7 @@ public:
 };
 
 /// Only fields used by an effect are read. All effect passes are ordered and
-/// use one-based stack indices in Luau.
+/// use one-based stack indices in Luau. Pixels are logical window pixels.
 struct PostProcessOptions {
     std::optional<bool> soft;
     std::optional<bool> enabled;
@@ -3983,6 +4077,34 @@ struct PostProcessOptions {
     std::optional<double> exposure;
     std::optional<std::string> operator_;
     std::optional<double> gamma;
+    std::optional<double> size;
+    std::optional<bool> colored;
+    std::optional<double> temperature;
+    std::optional<double> tint;
+    std::optional<double> hue_degrees;
+    std::optional<double> vibrance;
+    std::optional<double> lift;
+    std::optional<double> midtones;
+    std::optional<double> gain;
+    std::optional<Color4Value> shadow_color;
+    std::optional<Color4Value> highlight_color;
+    std::optional<double> thickness;
+    std::optional<Color4Value> color;
+    std::optional<double> curvature;
+    std::optional<double> scanlines;
+    std::optional<double> line_size;
+    std::optional<double> mask;
+    std::optional<double> zoom;
+    std::optional<double> amplitude;
+    std::optional<double> wavelength;
+    std::optional<double> speed;
+    /// Positions as fractions of the window: 0.5, 0.5 is its middle.
+    std::optional<double> center_x;
+    std::optional<double> center_y;
+    std::optional<double> length;
+    std::optional<double> focus_distance;
+    std::optional<double> focus_range;
+    std::optional<std::string> palette;
 };
 
 class PostProcessModule : public Value {
@@ -3992,6 +4114,12 @@ public:
     void set_enabled(std::optional<bool> enabled = {}) const;
     bool is_enabled() const;
     double add(std::string_view kind, const std::optional<PostProcessOptions> & options = {}) const;
+    /// Change some settings of the effect at a one-based index. False if there is none.
+    bool set_options(double index, const PostProcessOptions & options) const;
+    /// Replace the whole stack with a ready-made look.
+    void apply_preset(std::string_view name) const;
+    /// The names `applyPreset` accepts.
+    std::vector<std::string> get_presets() const;
     bool remove(double index) const;
     bool move(double from_index, double to_index) const;
     bool set_pass_enabled(double index, bool enabled) const;
@@ -4014,6 +4142,21 @@ struct Environment3DModuleSetFogOptionsTable {
     std::optional<double> start;
     std::optional<double> end;
     std::optional<double> density;
+    std::optional<double> height;
+    std::optional<double> height_falloff;
+};
+
+/// A generated sky. Angles are in degrees.
+struct SkyOptions {
+    std::optional<bool> sun_from_light;
+    std::optional<double> sun_elevation;
+    std::optional<double> sun_azimuth;
+    std::optional<double> sun_size;
+    std::optional<Color4Value> sky_color;
+    std::optional<Color4Value> ground_color;
+    std::optional<double> haze;
+    std::optional<double> clouds;
+    std::optional<double> stars;
 };
 
 class Environment3DModule : public Value {
@@ -4024,6 +4167,8 @@ public:
     void set_gradient(const Color4Value & top, const Color4Value & bottom) const;
     void set_equirectangular(const ImageHandle & image, std::optional<double> rotation_degrees = {}) const;
     void set_cubemap(const CubemapHandle & cubemap, std::optional<double> rotation_degrees = {}) const;
+    /// Show a generated sky. Options left out keep their value.
+    void set_sky(const std::optional<SkyOptions> & options = {}) const;
     void set_enabled(bool enabled) const;
     void set_intensity(double intensity) const;
     void set_ambient(const Color4Value & sky, const Color4Value & ground, std::optional<double> intensity = {}) const;
@@ -4315,10 +4460,10 @@ public:
 
 /// Native code (Rust, C, C++) compiled from the project's native/ folder.
 /// See "Native code" in the docs. Works from every project language.
-/// - access = "data" loads a module that can only compute and return values:
-/// - its functions get copies of their arguments (tables, strings, numbers,
-/// - buffers) and cannot read or change the game. "engine" (the default) gives
-/// - full engine access.
+/// access = "data" loads a module that can only compute and return values:
+/// its functions get copies of their arguments (tables, strings, numbers,
+/// buffers) and cannot read or change the game. "engine" (the default) gives
+/// full engine access.
 struct NativeOptions {
     std::optional<std::string> access;
 };
@@ -4939,16 +5084,20 @@ namespace detail { template <> struct Convert<Physics3DResolveOptions> {
     static Value to(const Physics3DResolveOptions &value) { return record_of({{"response", Convert<std::optional<bool>>::to(value.response)}, {"correction_percent", Convert<std::optional<double>>::to(value.correction_percent)}, {"slop", Convert<std::optional<double>>::to(value.slop)}}); }
 }; }
 namespace detail { template <> struct Convert<PostProcessOptions> {
-    static PostProcessOptions from(const Value &value) { PostProcessOptions out; if (value.is_nil()) return out; out.soft = Convert<std::optional<bool>>::from(value.get("soft")); out.enabled = Convert<std::optional<bool>>::from(value.get("enabled")); out.threshold = Convert<std::optional<double>>::from(value.get("threshold")); out.intensity = Convert<std::optional<double>>::from(value.get("intensity")); out.radius = Convert<std::optional<double>>::from(value.get("radius")); out.block_size = Convert<std::optional<double>>::from(value.get("block_size")); out.offset_pixels = Convert<std::optional<double>>::from(value.get("offset_pixels")); out.angle_degrees = Convert<std::optional<double>>::from(value.get("angle_degrees")); out.strength = Convert<std::optional<double>>::from(value.get("strength")); out.levels = Convert<std::optional<double>>::from(value.get("levels")); out.dither_strength = Convert<std::optional<double>>::from(value.get("dither_strength")); out.softness = Convert<std::optional<double>>::from(value.get("softness")); out.amount = Convert<std::optional<double>>::from(value.get("amount")); out.brightness = Convert<std::optional<double>>::from(value.get("brightness")); out.contrast = Convert<std::optional<double>>::from(value.get("contrast")); out.saturation = Convert<std::optional<double>>::from(value.get("saturation")); out.exposure = Convert<std::optional<double>>::from(value.get("exposure")); out.operator_ = Convert<std::optional<std::string>>::from(value.get("operator")); out.gamma = Convert<std::optional<double>>::from(value.get("gamma")); return out; }
-    static Value to(const PostProcessOptions &value) { return record_of({{"soft", Convert<std::optional<bool>>::to(value.soft)}, {"enabled", Convert<std::optional<bool>>::to(value.enabled)}, {"threshold", Convert<std::optional<double>>::to(value.threshold)}, {"intensity", Convert<std::optional<double>>::to(value.intensity)}, {"radius", Convert<std::optional<double>>::to(value.radius)}, {"block_size", Convert<std::optional<double>>::to(value.block_size)}, {"offset_pixels", Convert<std::optional<double>>::to(value.offset_pixels)}, {"angle_degrees", Convert<std::optional<double>>::to(value.angle_degrees)}, {"strength", Convert<std::optional<double>>::to(value.strength)}, {"levels", Convert<std::optional<double>>::to(value.levels)}, {"dither_strength", Convert<std::optional<double>>::to(value.dither_strength)}, {"softness", Convert<std::optional<double>>::to(value.softness)}, {"amount", Convert<std::optional<double>>::to(value.amount)}, {"brightness", Convert<std::optional<double>>::to(value.brightness)}, {"contrast", Convert<std::optional<double>>::to(value.contrast)}, {"saturation", Convert<std::optional<double>>::to(value.saturation)}, {"exposure", Convert<std::optional<double>>::to(value.exposure)}, {"operator", Convert<std::optional<std::string>>::to(value.operator_)}, {"gamma", Convert<std::optional<double>>::to(value.gamma)}}); }
+    static PostProcessOptions from(const Value &value) { PostProcessOptions out; if (value.is_nil()) return out; out.soft = Convert<std::optional<bool>>::from(value.get("soft")); out.enabled = Convert<std::optional<bool>>::from(value.get("enabled")); out.threshold = Convert<std::optional<double>>::from(value.get("threshold")); out.intensity = Convert<std::optional<double>>::from(value.get("intensity")); out.radius = Convert<std::optional<double>>::from(value.get("radius")); out.block_size = Convert<std::optional<double>>::from(value.get("block_size")); out.offset_pixels = Convert<std::optional<double>>::from(value.get("offset_pixels")); out.angle_degrees = Convert<std::optional<double>>::from(value.get("angle_degrees")); out.strength = Convert<std::optional<double>>::from(value.get("strength")); out.levels = Convert<std::optional<double>>::from(value.get("levels")); out.dither_strength = Convert<std::optional<double>>::from(value.get("dither_strength")); out.softness = Convert<std::optional<double>>::from(value.get("softness")); out.amount = Convert<std::optional<double>>::from(value.get("amount")); out.brightness = Convert<std::optional<double>>::from(value.get("brightness")); out.contrast = Convert<std::optional<double>>::from(value.get("contrast")); out.saturation = Convert<std::optional<double>>::from(value.get("saturation")); out.exposure = Convert<std::optional<double>>::from(value.get("exposure")); out.operator_ = Convert<std::optional<std::string>>::from(value.get("operator")); out.gamma = Convert<std::optional<double>>::from(value.get("gamma")); out.size = Convert<std::optional<double>>::from(value.get("size")); out.colored = Convert<std::optional<bool>>::from(value.get("colored")); out.temperature = Convert<std::optional<double>>::from(value.get("temperature")); out.tint = Convert<std::optional<double>>::from(value.get("tint")); out.hue_degrees = Convert<std::optional<double>>::from(value.get("hue_degrees")); out.vibrance = Convert<std::optional<double>>::from(value.get("vibrance")); out.lift = Convert<std::optional<double>>::from(value.get("lift")); out.midtones = Convert<std::optional<double>>::from(value.get("midtones")); out.gain = Convert<std::optional<double>>::from(value.get("gain")); out.shadow_color = Convert<std::optional<Color4Value>>::from(value.get("shadow_color")); out.highlight_color = Convert<std::optional<Color4Value>>::from(value.get("highlight_color")); out.thickness = Convert<std::optional<double>>::from(value.get("thickness")); out.color = Convert<std::optional<Color4Value>>::from(value.get("color")); out.curvature = Convert<std::optional<double>>::from(value.get("curvature")); out.scanlines = Convert<std::optional<double>>::from(value.get("scanlines")); out.line_size = Convert<std::optional<double>>::from(value.get("line_size")); out.mask = Convert<std::optional<double>>::from(value.get("mask")); out.zoom = Convert<std::optional<double>>::from(value.get("zoom")); out.amplitude = Convert<std::optional<double>>::from(value.get("amplitude")); out.wavelength = Convert<std::optional<double>>::from(value.get("wavelength")); out.speed = Convert<std::optional<double>>::from(value.get("speed")); out.center_x = Convert<std::optional<double>>::from(value.get("center_x")); out.center_y = Convert<std::optional<double>>::from(value.get("center_y")); out.length = Convert<std::optional<double>>::from(value.get("length")); out.focus_distance = Convert<std::optional<double>>::from(value.get("focus_distance")); out.focus_range = Convert<std::optional<double>>::from(value.get("focus_range")); out.palette = Convert<std::optional<std::string>>::from(value.get("palette")); return out; }
+    static Value to(const PostProcessOptions &value) { return record_of({{"soft", Convert<std::optional<bool>>::to(value.soft)}, {"enabled", Convert<std::optional<bool>>::to(value.enabled)}, {"threshold", Convert<std::optional<double>>::to(value.threshold)}, {"intensity", Convert<std::optional<double>>::to(value.intensity)}, {"radius", Convert<std::optional<double>>::to(value.radius)}, {"block_size", Convert<std::optional<double>>::to(value.block_size)}, {"offset_pixels", Convert<std::optional<double>>::to(value.offset_pixels)}, {"angle_degrees", Convert<std::optional<double>>::to(value.angle_degrees)}, {"strength", Convert<std::optional<double>>::to(value.strength)}, {"levels", Convert<std::optional<double>>::to(value.levels)}, {"dither_strength", Convert<std::optional<double>>::to(value.dither_strength)}, {"softness", Convert<std::optional<double>>::to(value.softness)}, {"amount", Convert<std::optional<double>>::to(value.amount)}, {"brightness", Convert<std::optional<double>>::to(value.brightness)}, {"contrast", Convert<std::optional<double>>::to(value.contrast)}, {"saturation", Convert<std::optional<double>>::to(value.saturation)}, {"exposure", Convert<std::optional<double>>::to(value.exposure)}, {"operator", Convert<std::optional<std::string>>::to(value.operator_)}, {"gamma", Convert<std::optional<double>>::to(value.gamma)}, {"size", Convert<std::optional<double>>::to(value.size)}, {"colored", Convert<std::optional<bool>>::to(value.colored)}, {"temperature", Convert<std::optional<double>>::to(value.temperature)}, {"tint", Convert<std::optional<double>>::to(value.tint)}, {"hue_degrees", Convert<std::optional<double>>::to(value.hue_degrees)}, {"vibrance", Convert<std::optional<double>>::to(value.vibrance)}, {"lift", Convert<std::optional<double>>::to(value.lift)}, {"midtones", Convert<std::optional<double>>::to(value.midtones)}, {"gain", Convert<std::optional<double>>::to(value.gain)}, {"shadow_color", Convert<std::optional<Color4Value>>::to(value.shadow_color)}, {"highlight_color", Convert<std::optional<Color4Value>>::to(value.highlight_color)}, {"thickness", Convert<std::optional<double>>::to(value.thickness)}, {"color", Convert<std::optional<Color4Value>>::to(value.color)}, {"curvature", Convert<std::optional<double>>::to(value.curvature)}, {"scanlines", Convert<std::optional<double>>::to(value.scanlines)}, {"line_size", Convert<std::optional<double>>::to(value.line_size)}, {"mask", Convert<std::optional<double>>::to(value.mask)}, {"zoom", Convert<std::optional<double>>::to(value.zoom)}, {"amplitude", Convert<std::optional<double>>::to(value.amplitude)}, {"wavelength", Convert<std::optional<double>>::to(value.wavelength)}, {"speed", Convert<std::optional<double>>::to(value.speed)}, {"center_x", Convert<std::optional<double>>::to(value.center_x)}, {"center_y", Convert<std::optional<double>>::to(value.center_y)}, {"length", Convert<std::optional<double>>::to(value.length)}, {"focus_distance", Convert<std::optional<double>>::to(value.focus_distance)}, {"focus_range", Convert<std::optional<double>>::to(value.focus_range)}, {"palette", Convert<std::optional<std::string>>::to(value.palette)}}); }
 }; }
 namespace detail { template <> struct Convert<Environment3DModuleSetAmbientOcclusionOptionsTable> {
     static Environment3DModuleSetAmbientOcclusionOptionsTable from(const Value &value) { Environment3DModuleSetAmbientOcclusionOptionsTable out; if (value.is_nil()) return out; out.radius = Convert<std::optional<double>>::from(value.get("radius")); out.intensity = Convert<std::optional<double>>::from(value.get("intensity")); out.bias = Convert<std::optional<double>>::from(value.get("bias")); out.color = Convert<std::optional<Color4Value>>::from(value.get("color")); return out; }
     static Value to(const Environment3DModuleSetAmbientOcclusionOptionsTable &value) { return record_of({{"radius", Convert<std::optional<double>>::to(value.radius)}, {"intensity", Convert<std::optional<double>>::to(value.intensity)}, {"bias", Convert<std::optional<double>>::to(value.bias)}, {"color", Convert<std::optional<Color4Value>>::to(value.color)}}); }
 }; }
 namespace detail { template <> struct Convert<Environment3DModuleSetFogOptionsTable> {
-    static Environment3DModuleSetFogOptionsTable from(const Value &value) { Environment3DModuleSetFogOptionsTable out; if (value.is_nil()) return out; out.mode = Convert<std::optional<std::string>>::from(value.get("mode")); out.start_distance = Convert<std::optional<double>>::from(value.get("start_distance")); out.end_distance = Convert<std::optional<double>>::from(value.get("end_distance")); out.start = Convert<std::optional<double>>::from(value.get("start")); out.end = Convert<std::optional<double>>::from(value.get("end")); out.density = Convert<std::optional<double>>::from(value.get("density")); return out; }
-    static Value to(const Environment3DModuleSetFogOptionsTable &value) { return record_of({{"mode", Convert<std::optional<std::string>>::to(value.mode)}, {"start_distance", Convert<std::optional<double>>::to(value.start_distance)}, {"end_distance", Convert<std::optional<double>>::to(value.end_distance)}, {"start", Convert<std::optional<double>>::to(value.start)}, {"end", Convert<std::optional<double>>::to(value.end)}, {"density", Convert<std::optional<double>>::to(value.density)}}); }
+    static Environment3DModuleSetFogOptionsTable from(const Value &value) { Environment3DModuleSetFogOptionsTable out; if (value.is_nil()) return out; out.mode = Convert<std::optional<std::string>>::from(value.get("mode")); out.start_distance = Convert<std::optional<double>>::from(value.get("start_distance")); out.end_distance = Convert<std::optional<double>>::from(value.get("end_distance")); out.start = Convert<std::optional<double>>::from(value.get("start")); out.end = Convert<std::optional<double>>::from(value.get("end")); out.density = Convert<std::optional<double>>::from(value.get("density")); out.height = Convert<std::optional<double>>::from(value.get("height")); out.height_falloff = Convert<std::optional<double>>::from(value.get("height_falloff")); return out; }
+    static Value to(const Environment3DModuleSetFogOptionsTable &value) { return record_of({{"mode", Convert<std::optional<std::string>>::to(value.mode)}, {"start_distance", Convert<std::optional<double>>::to(value.start_distance)}, {"end_distance", Convert<std::optional<double>>::to(value.end_distance)}, {"start", Convert<std::optional<double>>::to(value.start)}, {"end", Convert<std::optional<double>>::to(value.end)}, {"density", Convert<std::optional<double>>::to(value.density)}, {"height", Convert<std::optional<double>>::to(value.height)}, {"height_falloff", Convert<std::optional<double>>::to(value.height_falloff)}}); }
+}; }
+namespace detail { template <> struct Convert<SkyOptions> {
+    static SkyOptions from(const Value &value) { SkyOptions out; if (value.is_nil()) return out; out.sun_from_light = Convert<std::optional<bool>>::from(value.get("sun_from_light")); out.sun_elevation = Convert<std::optional<double>>::from(value.get("sun_elevation")); out.sun_azimuth = Convert<std::optional<double>>::from(value.get("sun_azimuth")); out.sun_size = Convert<std::optional<double>>::from(value.get("sun_size")); out.sky_color = Convert<std::optional<Color4Value>>::from(value.get("sky_color")); out.ground_color = Convert<std::optional<Color4Value>>::from(value.get("ground_color")); out.haze = Convert<std::optional<double>>::from(value.get("haze")); out.clouds = Convert<std::optional<double>>::from(value.get("clouds")); out.stars = Convert<std::optional<double>>::from(value.get("stars")); return out; }
+    static Value to(const SkyOptions &value) { return record_of({{"sun_from_light", Convert<std::optional<bool>>::to(value.sun_from_light)}, {"sun_elevation", Convert<std::optional<double>>::to(value.sun_elevation)}, {"sun_azimuth", Convert<std::optional<double>>::to(value.sun_azimuth)}, {"sun_size", Convert<std::optional<double>>::to(value.sun_size)}, {"sky_color", Convert<std::optional<Color4Value>>::to(value.sky_color)}, {"ground_color", Convert<std::optional<Color4Value>>::to(value.ground_color)}, {"haze", Convert<std::optional<double>>::to(value.haze)}, {"clouds", Convert<std::optional<double>>::to(value.clouds)}, {"stars", Convert<std::optional<double>>::to(value.stars)}}); }
 }; }
 namespace detail { template <> struct Convert<FormsFileOptions> {
     static FormsFileOptions from(const Value &value) { FormsFileOptions out; if (value.is_nil()) return out; out.title = Convert<std::optional<std::string>>::from(value.get("title")); out.folder = Convert<std::optional<std::string>>::from(value.get("folder")); out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.filters = Convert<std::optional<std::vector<std::vector<std::string>>>>::from(value.get("filters")); return out; }
@@ -5240,6 +5389,11 @@ inline void Entity::set_components(const std::vector<ComponentInstance> & value)
 inline Connection Entity::listen(std::string_view event, std::function<void(Entity, EntityListenInfo)> callback) const { return detail::Convert<Connection>::from(detail::invoke(*this, "listen", {Value(event), (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Entity>::from(args.size() > 0 ? args[0] : Value()), detail::Convert<EntityListenInfo>::from(args.size() > 1 ? args[1] : Value())); return Value(); }) : Value())})); }
 inline void Entity::delete_() const { detail::invoke(*this, "delete", {}); }
 inline bool Entity::remove_component(const Value & target) const { return detail::Convert<bool>::from(detail::invoke(*this, "removeComponent", {target})); }
+inline std::optional<ComponentInstance> Entity::get_component(const Value & component) const { return detail::Convert<std::optional<ComponentInstance>>::from(detail::invoke(*this, "getComponent", {component})); }
+inline std::vector<ComponentInstance> Entity::get_components(const Value & component) const { return detail::Convert<std::vector<ComponentInstance>>::from(detail::invoke(*this, "getComponents", {component})); }
+inline bool Entity::has_component(const Value & component) const { return detail::Convert<bool>::from(detail::invoke(*this, "hasComponent", {component})); }
+inline std::optional<ComponentInstance> Entity::get_component_in_children(const Value & component) const { return detail::Convert<std::optional<ComponentInstance>>::from(detail::invoke(*this, "getComponentInChildren", {component})); }
+inline std::vector<ComponentInstance> Entity::get_components_in_children(const Value & component) const { return detail::Convert<std::vector<ComponentInstance>>::from(detail::invoke(*this, "getComponentsInChildren", {component})); }
 inline Entity Entity::duplicate(const std::optional<Entity> & parent) const { return detail::Convert<Entity>::from(detail::invoke(*this, "duplicate", {detail::Convert<std::optional<Entity>>::to(parent)})); }
 inline std::optional<Entity> Entity::find_first_child(std::string_view name) const { return detail::Convert<std::optional<Entity>>::from(detail::invoke(*this, "findFirstChild", {Value(name)})); }
 inline bool Entity::has_tag(std::string_view tag) const { return detail::Convert<bool>::from(detail::invoke(*this, "hasTag", {Value(tag)})); }
@@ -5260,6 +5414,8 @@ inline std::optional<std::string> ComponentType::name() const { return detail::C
 inline void ComponentType::set_name(std::optional<std::string_view> value) const { Value::set("name", (value ? Value(*value) : Value())); }
 inline std::optional<std::string> ComponentType::neolove_component() const { return detail::Convert<std::optional<std::string>>::from(Value::get("__neolove_component")); }
 inline void ComponentType::set_neolove_component(std::optional<std::string_view> value) const { Value::set("__neolove_component", (value ? Value(*value) : Value())); }
+inline std::optional<bool> ComponentType::enabled() const { return detail::Convert<std::optional<bool>>::from(Value::get("enabled")); }
+inline void ComponentType::set_enabled(std::optional<bool> value) const { Value::set("enabled", detail::Convert<std::optional<bool>>::to(value)); }
 inline void ComponentType::set_awake(std::function<void(Entity, ComponentInstance)> callback) const { Value::set("awake", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Entity>::from(args.size() > 0 ? args[0] : Value()), detail::Convert<ComponentInstance>::from(args.size() > 1 ? args[1] : Value())); return Value(); }) : Value())); }
 inline void ComponentType::set_update(std::function<void(Entity, ComponentInstance, double)> callback) const { Value::set("update", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Entity>::from(args.size() > 0 ? args[0] : Value()), detail::Convert<ComponentInstance>::from(args.size() > 1 ? args[1] : Value()), detail::Convert<double>::from(args.size() > 2 ? args[2] : Value())); return Value(); }) : Value())); }
 inline void ComponentType::set_destroy(std::function<void(Entity, ComponentInstance)> callback) const { Value::set("destroy", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Entity>::from(args.size() > 0 ? args[0] : Value()), detail::Convert<ComponentInstance>::from(args.size() > 1 ? args[1] : Value())); return Value(); }) : Value())); }
@@ -5268,6 +5424,8 @@ inline std::optional<bool> ComponentType::neolove_rendering() const { return det
 inline void ComponentType::set_neolove_rendering(std::optional<bool> value) const { Value::set("NEOLOVE_RENDERING", detail::Convert<std::optional<bool>>::to(value)); }
 inline std::optional<Entity> ComponentInstance::entity() const { return detail::Convert<std::optional<Entity>>::from(Value::get("entity")); }
 inline void ComponentInstance::set_entity(const std::optional<Entity> & value) const { Value::set("entity", detail::Convert<std::optional<Entity>>::to(value)); }
+inline bool ComponentInstance::enabled() const { return detail::Convert<bool>::from(Value::get("enabled")); }
+inline void ComponentInstance::set_enabled(bool value) const { Value::set("enabled", Value(value)); }
 inline bool ComponentInstance::remove() const { return detail::Convert<bool>::from(detail::invoke(*this, "remove", {})); }
 inline std::optional<Entity> ComponentInstance::get_entity() const { return detail::Convert<std::optional<Entity>>::from(detail::invoke(*this, "getEntity", {})); }
 inline void ShaderHandle::set_uniform_1f(std::string_view name, double x) const { detail::invoke(*this, "setUniform1f", {Value(name), Value(x)}); }
@@ -5892,6 +6050,28 @@ inline double Environment3D::fog_end() const { return detail::Convert<double>::f
 inline void Environment3D::set_fog_end(double value) const { Value::set("fog_end", Value(value)); }
 inline double Environment3D::fog_density() const { return detail::Convert<double>::from(Value::get("fog_density")); }
 inline void Environment3D::set_fog_density(double value) const { Value::set("fog_density", Value(value)); }
+inline double Environment3D::fog_height() const { return detail::Convert<double>::from(Value::get("fog_height")); }
+inline void Environment3D::set_fog_height(double value) const { Value::set("fog_height", Value(value)); }
+inline double Environment3D::fog_height_falloff() const { return detail::Convert<double>::from(Value::get("fog_height_falloff")); }
+inline void Environment3D::set_fog_height_falloff(double value) const { Value::set("fog_height_falloff", Value(value)); }
+inline bool Environment3D::sun_from_light() const { return detail::Convert<bool>::from(Value::get("sun_from_light")); }
+inline void Environment3D::set_sun_from_light(bool value) const { Value::set("sun_from_light", Value(value)); }
+inline double Environment3D::sun_elevation() const { return detail::Convert<double>::from(Value::get("sun_elevation")); }
+inline void Environment3D::set_sun_elevation(double value) const { Value::set("sun_elevation", Value(value)); }
+inline double Environment3D::sun_azimuth() const { return detail::Convert<double>::from(Value::get("sun_azimuth")); }
+inline void Environment3D::set_sun_azimuth(double value) const { Value::set("sun_azimuth", Value(value)); }
+inline double Environment3D::sun_size() const { return detail::Convert<double>::from(Value::get("sun_size")); }
+inline void Environment3D::set_sun_size(double value) const { Value::set("sun_size", Value(value)); }
+inline Color4Value Environment3D::sky_color() const { return detail::Convert<Color4Value>::from(Value::get("sky_color")); }
+inline void Environment3D::set_sky_color(const Color4Value & value) const { Value::set("sky_color", detail::Convert<Color4Value>::to(value)); }
+inline Color4Value Environment3D::ground_color() const { return detail::Convert<Color4Value>::from(Value::get("ground_color")); }
+inline void Environment3D::set_ground_color(const Color4Value & value) const { Value::set("ground_color", detail::Convert<Color4Value>::to(value)); }
+inline double Environment3D::haze() const { return detail::Convert<double>::from(Value::get("haze")); }
+inline void Environment3D::set_haze(double value) const { Value::set("haze", Value(value)); }
+inline double Environment3D::clouds() const { return detail::Convert<double>::from(Value::get("clouds")); }
+inline void Environment3D::set_clouds(double value) const { Value::set("clouds", Value(value)); }
+inline double Environment3D::stars() const { return detail::Convert<double>::from(Value::get("stars")); }
+inline void Environment3D::set_stars(double value) const { Value::set("stars", Value(value)); }
 inline bool Environment3D::ao_enabled() const { return detail::Convert<bool>::from(Value::get("ao_enabled")); }
 inline void Environment3D::set_ao_enabled(bool value) const { Value::set("ao_enabled", Value(value)); }
 inline double Environment3D::ao_radius() const { return detail::Convert<double>::from(Value::get("ao_radius")); }
@@ -7664,6 +7844,9 @@ inline void LightingModule::reset() const { detail::invoke(*this, "reset", {}); 
 inline void PostProcessModule::set_enabled(std::optional<bool> enabled) const { detail::invoke(*this, "setEnabled", {detail::Convert<std::optional<bool>>::to(enabled)}); }
 inline bool PostProcessModule::is_enabled() const { return detail::Convert<bool>::from(detail::invoke(*this, "isEnabled", {})); }
 inline double PostProcessModule::add(std::string_view kind, const std::optional<PostProcessOptions> & options) const { return detail::Convert<double>::from(detail::invoke(*this, "add", {Value(kind), detail::Convert<std::optional<PostProcessOptions>>::to(options)})); }
+inline bool PostProcessModule::set_options(double index, const PostProcessOptions & options) const { return detail::Convert<bool>::from(detail::invoke(*this, "setOptions", {Value(index), detail::Convert<PostProcessOptions>::to(options)})); }
+inline void PostProcessModule::apply_preset(std::string_view name) const { detail::invoke(*this, "applyPreset", {Value(name)}); }
+inline std::vector<std::string> PostProcessModule::get_presets() const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "getPresets", {})); }
 inline bool PostProcessModule::remove(double index) const { return detail::Convert<bool>::from(detail::invoke(*this, "remove", {Value(index)})); }
 inline bool PostProcessModule::move(double from_index, double to_index) const { return detail::Convert<bool>::from(detail::invoke(*this, "move", {Value(from_index), Value(to_index)})); }
 inline bool PostProcessModule::set_pass_enabled(double index, bool enabled) const { return detail::Convert<bool>::from(detail::invoke(*this, "setPassEnabled", {Value(index), Value(enabled)})); }
@@ -7674,6 +7857,7 @@ inline void Environment3DModule::set_solid(const Color4Value & color) const { de
 inline void Environment3DModule::set_gradient(const Color4Value & top, const Color4Value & bottom) const { detail::invoke(*this, "setGradient", {detail::Convert<Color4Value>::to(top), detail::Convert<Color4Value>::to(bottom)}); }
 inline void Environment3DModule::set_equirectangular(const ImageHandle & image, std::optional<double> rotation_degrees) const { detail::invoke(*this, "setEquirectangular", {detail::Convert<ImageHandle>::to(image), detail::Convert<std::optional<double>>::to(rotation_degrees)}); }
 inline void Environment3DModule::set_cubemap(const CubemapHandle & cubemap, std::optional<double> rotation_degrees) const { detail::invoke(*this, "setCubemap", {detail::Convert<CubemapHandle>::to(cubemap), detail::Convert<std::optional<double>>::to(rotation_degrees)}); }
+inline void Environment3DModule::set_sky(const std::optional<SkyOptions> & options) const { detail::invoke(*this, "setSky", {detail::Convert<std::optional<SkyOptions>>::to(options)}); }
 inline void Environment3DModule::set_enabled(bool enabled) const { detail::invoke(*this, "setEnabled", {Value(enabled)}); }
 inline void Environment3DModule::set_intensity(double intensity) const { detail::invoke(*this, "setIntensity", {Value(intensity)}); }
 inline void Environment3DModule::set_ambient(const Color4Value & sky, const Color4Value & ground, std::optional<double> intensity) const { detail::invoke(*this, "setAmbient", {detail::Convert<Color4Value>::to(sky), detail::Convert<Color4Value>::to(ground), detail::Convert<std::optional<double>>::to(intensity)}); }

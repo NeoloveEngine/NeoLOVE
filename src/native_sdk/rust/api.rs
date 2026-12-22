@@ -327,6 +327,7 @@ impl Entity {
     pub fn listen(&self, event: impl Into<Value>, callback: impl FnMut(Entity, EntityListenInfo) -> Result<()> + 'static) -> Result<Connection> { FromValue::from_value(self.0.invoke("listen", trim(vec![event.into(), { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: EntityListenInfo = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }]))?) }
     pub fn delete(&self) -> Result<()> { FromValue::from_value(self.0.invoke("delete", trim(vec![]))?) }
     pub fn remove_component(&self, target: impl Into<Value>) -> Result<bool> { FromValue::from_value(self.0.invoke("removeComponent", trim(vec![target.into()]))?) }
+    pub fn has_component(&self, component: impl Into<Value>) -> Result<bool> { FromValue::from_value(self.0.invoke("hasComponent", trim(vec![component.into()]))?) }
     pub fn duplicate(&self, parent: Option<&Entity>) -> Result<Entity> { FromValue::from_value(self.0.invoke("duplicate", trim(vec![parent.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn find_first_child(&self, name: &str) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("findFirstChild", trim(vec![Value::from(name)]))?) }
     pub fn has_tag(&self, tag: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("hasTag", trim(vec![Value::from(tag)]))?) }
@@ -347,6 +348,38 @@ impl Entity {
     pub fn add_component_value(&self, component: impl Into<Value>) -> Result<ComponentInstance> {
         FromValue::from_value(self.0.invoke("AddComponent", (component.into(),))?)
     }
+    /// The first engine component of a kind (`core()?.rect_2d()?`) on the entity, with its own type.
+    pub fn get_component<C: Handle>(&self, component: &C) -> Result<Option<C>> {
+        FromValue::from_value(self.0.invoke("getComponent", (component.as_ref().clone(),))?)
+    }
+    /// `get_component` by name, or by any component value.
+    pub fn get_component_value(&self, component: impl Into<Value>) -> Result<Option<ComponentInstance>> {
+        FromValue::from_value(self.0.invoke("getComponent", (component.into(),))?)
+    }
+    /// The first engine component of a kind (`core()?.rect_2d()?`) on the entity or below it, with its own type.
+    pub fn get_component_in_children<C: Handle>(&self, component: &C) -> Result<Option<C>> {
+        FromValue::from_value(self.0.invoke("getComponentInChildren", (component.as_ref().clone(),))?)
+    }
+    /// `get_component_in_children` by name, or by any component value.
+    pub fn get_component_in_children_value(&self, component: impl Into<Value>) -> Result<Option<ComponentInstance>> {
+        FromValue::from_value(self.0.invoke("getComponentInChildren", (component.into(),))?)
+    }
+    /// Every engine component of a kind (`core()?.rect_2d()?`) on the entity, with its own type.
+    pub fn get_components<C: Handle>(&self, component: &C) -> Result<Vec<C>> {
+        FromValue::from_value(self.0.invoke("getComponents", (component.as_ref().clone(),))?)
+    }
+    /// `get_components` by name, or by any component value; `Value::Nil` is every component.
+    pub fn get_components_value(&self, component: impl Into<Value>) -> Result<Vec<ComponentInstance>> {
+        FromValue::from_value(self.0.invoke("getComponents", (component.into(),))?)
+    }
+    /// Every engine component of a kind (`core()?.rect_2d()?`) on the entity or below it, with its own type.
+    pub fn get_components_in_children<C: Handle>(&self, component: &C) -> Result<Vec<C>> {
+        FromValue::from_value(self.0.invoke("getComponentsInChildren", (component.as_ref().clone(),))?)
+    }
+    /// `get_components_in_children` by name, or by any component value; `Value::Nil` is every component.
+    pub fn get_components_in_children_value(&self, component: impl Into<Value>) -> Result<Vec<ComponentInstance>> {
+        FromValue::from_value(self.0.invoke("getComponentsInChildren", (component.into(),))?)
+    }
 }
 
 handle!(SystemTable);
@@ -364,6 +397,8 @@ impl ComponentType {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn enabled(&self) -> Result<Option<bool>> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: Option<bool>) -> Result<()> { self.0.set("enabled", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -381,6 +416,9 @@ impl ComponentInstance {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -668,27 +706,27 @@ pub mod primitive_mesh_kind {
     pub const QUAD: &str = "quad";
 }
 
-/// - Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
+/// Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
 #[derive(Clone, Debug, Default)]
 pub struct TerrainMeshOptions {
-    /// - Uniform width/depth in world units (default 64).
+    /// Uniform width/depth in world units (default 64).
     pub size: Option<f64>,
     pub width: Option<f64>,
     pub depth: Option<f64>,
-    /// - Grid cells per side, 1..1024 (default 128).
+    /// Grid cells per side, 1..1024 (default 128).
     pub resolution: Option<f64>,
     pub resolution_x: Option<f64>,
     pub resolution_z: Option<f64>,
-    /// - World height of a fully white / maximum sample (default 8).
+    /// World height of a fully white / maximum sample (default 8).
     pub height: Option<f64>,
-    /// - Sample value that sits at y = 0 (default 0).
+    /// Sample value that sits at y = 0 (default 0).
     pub midlevel: Option<f64>,
-    /// - Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
+    /// Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
     pub heightmap: Value,
     pub seed: Option<f64>,
-    /// - Noise features per world unit (default 0.05).
+    /// Noise features per world unit (default 0.05).
     pub frequency: Option<f64>,
-    /// - Noise detail layers, 1..12 (default 5).
+    /// Noise detail layers, 1..12 (default 5).
     pub octaves: Option<f64>,
     pub persistence: Option<f64>,
     pub lacunarity: Option<f64>,
@@ -764,11 +802,11 @@ impl MeshHandle {
     pub fn animation_duration(&self, name: &str) -> Result<Option<f64>> { FromValue::from_value(self.0.invoke("animationDuration", trim(vec![Value::from(name)]))?) }
     pub fn sample_animation(&self, name: &str, time: f64, looped: Option<bool>) -> Result<f64> { FromValue::from_value(self.0.invoke("sampleAnimation", trim(vec![Value::from(name), Value::from(time), looped.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn play_animation(&self, name: &str, looped: Option<bool>, speed: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("playAnimation", trim(vec![Value::from(name), looped.map(|v| Value::from(v)).unwrap_or_default(), speed.map(|v| Value::from(v)).unwrap_or_default()]))?) }
-    /// - Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-    /// - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+    /// Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+    /// Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
     pub fn displace(&self, heightmap: impl Into<Value>, strength: f64, midlevel: Option<f64>) -> Result<f64> { FromValue::from_value(self.0.invoke("displace", trim(vec![heightmap.into(), Value::from(strength), midlevel.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn cross_fade_animation(&self, name: &str, duration: f64, looped: Option<bool>, speed: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("crossFadeAnimation", trim(vec![Value::from(name), Value::from(duration), looped.map(|v| Value::from(v)).unwrap_or_default(), speed.map(|v| Value::from(v)).unwrap_or_default()]))?) }
-    /// - Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
+    /// Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
     pub fn animation_blend_weight(&self) -> Result<Option<f64>> { FromValue::from_value(self.0.invoke("animationBlendWeight", trim(vec![]))?) }
     pub fn update_animation(&self, delta_seconds: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("updateAnimation", trim(vec![Value::from(delta_seconds)]))?) }
     pub fn pause_animation(&self, paused: Option<bool>) -> Result<()> { FromValue::from_value(self.0.invoke("pauseAnimation", trim(vec![paused.map(|v| Value::from(v)).unwrap_or_default()]))?) }
@@ -874,7 +912,7 @@ impl InputModule {
     pub fn get_mouse_delta(&self) -> Result<(f64, f64)> { FromValue::from_value(self.0.invoke("getMouseDelta", trim(vec![]))?) }
     pub fn set_mouse_locked(&self, locked: bool) -> Result<()> { FromValue::from_value(self.0.invoke("setMouseLocked", trim(vec![Value::from(locked)]))?) }
     pub fn is_mouse_locked(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isMouseLocked", trim(vec![]))?) }
-    /// - Player preference for MouseLook3D: flips each component's own invert settings.
+    /// Player preference for MouseLook3D: flips each component's own invert settings.
     pub fn set_invert_mouse(&self, invert_x: bool, invert_y: bool) -> Result<()> { FromValue::from_value(self.0.invoke("setInvertMouse", trim(vec![Value::from(invert_x), Value::from(invert_y)]))?) }
     pub fn get_invert_mouse(&self) -> Result<(bool, bool)> { FromValue::from_value(self.0.invoke("getInvertMouse", trim(vec![]))?) }
     pub fn get_last_key_pressed(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("getLastKeyPressed", trim(vec![]))?) }
@@ -924,7 +962,7 @@ impl AssetsModule {
     pub fn load_mesh(&self, path: &str) -> Result<MeshHandle> { FromValue::from_value(self.0.invoke("loadMesh", trim(vec![Value::from(path)]))?) }
     pub fn primitive_mesh(&self, kind: impl Into<Value>, options: Option<&PrimitiveMeshOptions>) -> Result<MeshHandle> { FromValue::from_value(self.0.invoke("primitiveMesh", trim(vec![kind.into(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn boolean_mesh(&self, left: &MeshHandle, right: &MeshHandle, operation: &str, transform: Option<&CsgTransform>) -> Result<MeshHandle> { FromValue::from_value(self.0.invoke("booleanMesh", trim(vec![Value::from(left), Value::from(right), Value::from(operation), transform.map(|v| Value::from(v)).unwrap_or_default()]))?) }
-    /// - Build an independent heightmap or procedural-noise terrain grid centered on the origin.
+    /// Build an independent heightmap or procedural-noise terrain grid centered on the origin.
     pub fn terrain_mesh(&self, options: Option<&TerrainMeshOptions>) -> Result<MeshHandle> { FromValue::from_value(self.0.invoke("terrainMesh", trim(vec![options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn new_mesh(&self, vertices: &[MeshVertexInput], indices: Option<&[f64]>) -> Result<MeshHandle> { FromValue::from_value(self.0.invoke("newMesh", trim(vec![Value::Array(vertices.iter().map(|item| item.to_value()).collect()), indices.map(|v| Value::Array(v.iter().map(|item| Value::from(*item)).collect())).unwrap_or_default()]))?) }
     pub fn new_material_3d(&self, options: Option<&Material3DOptions>) -> Result<Material3DHandle> { FromValue::from_value(self.0.invoke("newMaterial3D", trim(vec![options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
@@ -2085,6 +2123,9 @@ impl BaseDrawableComponent {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2115,6 +2156,9 @@ impl Rect2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2143,6 +2187,8 @@ impl EntityScaler {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2153,8 +2199,6 @@ impl EntityScaler {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn edit_with_percent(&self) -> Result<bool> { FromValue::from_value(self.0.get("edit_with_percent")?) }
     pub fn set_edit_with_percent(&self, value: bool) -> Result<()> { self.0.set("edit_with_percent", Value::from(value)) }
     pub fn x_percent(&self) -> Result<f64> { FromValue::from_value(self.0.get("x_percent")?) }
@@ -2189,6 +2233,8 @@ impl Camera {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2199,8 +2245,6 @@ impl Camera {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     /// Returns false only when the component is disabled or detached.
     pub fn set_active(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("SetActive", trim(vec![]))?) }
     pub fn is_active(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("IsActive", trim(vec![]))?) }
@@ -2237,6 +2281,8 @@ impl Camera3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2247,8 +2293,6 @@ impl Camera3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn projection(&self) -> Result<String> { FromValue::from_value(self.0.get("projection")?) }
     pub fn set_projection(&self, value: &str) -> Result<()> { self.0.set("projection", Value::from(value)) }
     pub fn fov(&self) -> Result<f64> { FromValue::from_value(self.0.get("fov")?) }
@@ -2273,6 +2317,7 @@ impl Camera3D {
 pub mod environment_3d_mode {
     pub const SOLID: &str = "solid";
     pub const GRADIENT: &str = "gradient";
+    pub const SKY: &str = "sky";
     pub const EQUIRECTANGULAR: &str = "equirectangular";
     pub const CUBEMAP: &str = "cubemap";
 }
@@ -2296,6 +2341,8 @@ impl Environment3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2306,8 +2353,6 @@ impl Environment3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn mode(&self) -> Result<String> { FromValue::from_value(self.0.get("mode")?) }
     pub fn set_mode(&self, value: &str) -> Result<()> { self.0.set("mode", Value::from(value)) }
     pub fn color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("color")?) }
@@ -2357,6 +2402,32 @@ impl Environment3D {
     pub fn set_fog_end(&self, value: f64) -> Result<()> { self.0.set("fog_end", Value::from(value)) }
     pub fn fog_density(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_density")?) }
     pub fn set_fog_density(&self, value: f64) -> Result<()> { self.0.set("fog_density", Value::from(value)) }
+    /// World height above which fog thins out.
+    pub fn fog_height(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_height")?) }
+    pub fn set_fog_height(&self, value: f64) -> Result<()> { self.0.set("fog_height", Value::from(value)) }
+    /// How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.
+    pub fn fog_height_falloff(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_height_falloff")?) }
+    pub fn set_fog_height_falloff(&self, value: f64) -> Result<()> { self.0.set("fog_height_falloff", Value::from(value)) }
+    /// Sky mode: put the sun where the first directional light shines from.
+    pub fn sun_from_light(&self) -> Result<bool> { FromValue::from_value(self.0.get("sun_from_light")?) }
+    pub fn set_sun_from_light(&self, value: bool) -> Result<()> { self.0.set("sun_from_light", Value::from(value)) }
+    pub fn sun_elevation(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_elevation")?) }
+    pub fn set_sun_elevation(&self, value: f64) -> Result<()> { self.0.set("sun_elevation", Value::from(value)) }
+    /// Degrees around the horizon: 0 is -Z, 90 is +X.
+    pub fn sun_azimuth(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_azimuth")?) }
+    pub fn set_sun_azimuth(&self, value: f64) -> Result<()> { self.0.set("sun_azimuth", Value::from(value)) }
+    pub fn sun_size(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_size")?) }
+    pub fn set_sun_size(&self, value: f64) -> Result<()> { self.0.set("sun_size", Value::from(value)) }
+    pub fn sky_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("sky_color")?) }
+    pub fn set_sky_color(&self, value: &Color4Value) -> Result<()> { self.0.set("sky_color", Value::from(value)) }
+    pub fn ground_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("ground_color")?) }
+    pub fn set_ground_color(&self, value: &Color4Value) -> Result<()> { self.0.set("ground_color", Value::from(value)) }
+    pub fn haze(&self) -> Result<f64> { FromValue::from_value(self.0.get("haze")?) }
+    pub fn set_haze(&self, value: f64) -> Result<()> { self.0.set("haze", Value::from(value)) }
+    pub fn clouds(&self) -> Result<f64> { FromValue::from_value(self.0.get("clouds")?) }
+    pub fn set_clouds(&self, value: f64) -> Result<()> { self.0.set("clouds", Value::from(value)) }
+    pub fn stars(&self) -> Result<f64> { FromValue::from_value(self.0.get("stars")?) }
+    pub fn set_stars(&self, value: f64) -> Result<()> { self.0.set("stars", Value::from(value)) }
     pub fn ao_enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("ao_enabled")?) }
     pub fn set_ao_enabled(&self, value: bool) -> Result<()> { self.0.set("ao_enabled", Value::from(value)) }
     pub fn ao_radius(&self) -> Result<f64> { FromValue::from_value(self.0.get("ao_radius")?) }
@@ -2365,10 +2436,10 @@ impl Environment3D {
     pub fn set_ao_intensity(&self, value: f64) -> Result<()> { self.0.set("ao_intensity", Value::from(value)) }
     pub fn ao_bias(&self) -> Result<f64> { FromValue::from_value(self.0.get("ao_bias")?) }
     pub fn set_ao_bias(&self, value: f64) -> Result<()> { self.0.set("ao_bias", Value::from(value)) }
-    /// - What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+    /// What occluded surfaces fade towards. Black (default) darkens; a colour tints.
     pub fn ao_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("ao_color")?) }
     pub fn set_ao_color(&self, value: &Color4Value) -> Result<()> { self.0.set("ao_color", Value::from(value)) }
-    /// - What shadowed light fades towards. Black (default) is a full shadow.
+    /// What shadowed light fades towards. Black (default) is a full shadow.
     pub fn shadow_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("shadow_color")?) }
     pub fn set_shadow_color(&self, value: &Color4Value) -> Result<()> { self.0.set("shadow_color", Value::from(value)) }
 }
@@ -2385,6 +2456,8 @@ impl Skybox3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2395,8 +2468,6 @@ impl Skybox3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn mode(&self) -> Result<String> { FromValue::from_value(self.0.get("mode")?) }
     pub fn set_mode(&self, value: &str) -> Result<()> { self.0.set("mode", Value::from(value)) }
     pub fn color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("color")?) }
@@ -2446,6 +2517,32 @@ impl Skybox3D {
     pub fn set_fog_end(&self, value: f64) -> Result<()> { self.0.set("fog_end", Value::from(value)) }
     pub fn fog_density(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_density")?) }
     pub fn set_fog_density(&self, value: f64) -> Result<()> { self.0.set("fog_density", Value::from(value)) }
+    /// World height above which fog thins out.
+    pub fn fog_height(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_height")?) }
+    pub fn set_fog_height(&self, value: f64) -> Result<()> { self.0.set("fog_height", Value::from(value)) }
+    /// How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height.
+    pub fn fog_height_falloff(&self) -> Result<f64> { FromValue::from_value(self.0.get("fog_height_falloff")?) }
+    pub fn set_fog_height_falloff(&self, value: f64) -> Result<()> { self.0.set("fog_height_falloff", Value::from(value)) }
+    /// Sky mode: put the sun where the first directional light shines from.
+    pub fn sun_from_light(&self) -> Result<bool> { FromValue::from_value(self.0.get("sun_from_light")?) }
+    pub fn set_sun_from_light(&self, value: bool) -> Result<()> { self.0.set("sun_from_light", Value::from(value)) }
+    pub fn sun_elevation(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_elevation")?) }
+    pub fn set_sun_elevation(&self, value: f64) -> Result<()> { self.0.set("sun_elevation", Value::from(value)) }
+    /// Degrees around the horizon: 0 is -Z, 90 is +X.
+    pub fn sun_azimuth(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_azimuth")?) }
+    pub fn set_sun_azimuth(&self, value: f64) -> Result<()> { self.0.set("sun_azimuth", Value::from(value)) }
+    pub fn sun_size(&self) -> Result<f64> { FromValue::from_value(self.0.get("sun_size")?) }
+    pub fn set_sun_size(&self, value: f64) -> Result<()> { self.0.set("sun_size", Value::from(value)) }
+    pub fn sky_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("sky_color")?) }
+    pub fn set_sky_color(&self, value: &Color4Value) -> Result<()> { self.0.set("sky_color", Value::from(value)) }
+    pub fn ground_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("ground_color")?) }
+    pub fn set_ground_color(&self, value: &Color4Value) -> Result<()> { self.0.set("ground_color", Value::from(value)) }
+    pub fn haze(&self) -> Result<f64> { FromValue::from_value(self.0.get("haze")?) }
+    pub fn set_haze(&self, value: f64) -> Result<()> { self.0.set("haze", Value::from(value)) }
+    pub fn clouds(&self) -> Result<f64> { FromValue::from_value(self.0.get("clouds")?) }
+    pub fn set_clouds(&self, value: f64) -> Result<()> { self.0.set("clouds", Value::from(value)) }
+    pub fn stars(&self) -> Result<f64> { FromValue::from_value(self.0.get("stars")?) }
+    pub fn set_stars(&self, value: f64) -> Result<()> { self.0.set("stars", Value::from(value)) }
     pub fn ao_enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("ao_enabled")?) }
     pub fn set_ao_enabled(&self, value: bool) -> Result<()> { self.0.set("ao_enabled", Value::from(value)) }
     pub fn ao_radius(&self) -> Result<f64> { FromValue::from_value(self.0.get("ao_radius")?) }
@@ -2454,10 +2551,10 @@ impl Skybox3D {
     pub fn set_ao_intensity(&self, value: f64) -> Result<()> { self.0.set("ao_intensity", Value::from(value)) }
     pub fn ao_bias(&self) -> Result<f64> { FromValue::from_value(self.0.get("ao_bias")?) }
     pub fn set_ao_bias(&self, value: f64) -> Result<()> { self.0.set("ao_bias", Value::from(value)) }
-    /// - What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+    /// What occluded surfaces fade towards. Black (default) darkens; a colour tints.
     pub fn ao_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("ao_color")?) }
     pub fn set_ao_color(&self, value: &Color4Value) -> Result<()> { self.0.set("ao_color", Value::from(value)) }
-    /// - What shadowed light fades towards. Black (default) is a full shadow.
+    /// What shadowed light fades towards. Black (default) is a full shadow.
     pub fn shadow_color(&self) -> Result<Color4Value> { FromValue::from_value(self.0.get("shadow_color")?) }
     pub fn set_shadow_color(&self, value: &Color4Value) -> Result<()> { self.0.set("shadow_color", Value::from(value)) }
 }
@@ -2472,6 +2569,8 @@ impl ReflectionProbe3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2482,8 +2581,6 @@ impl ReflectionProbe3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn visible(&self) -> Result<bool> { FromValue::from_value(self.0.get("visible")?) }
     pub fn set_visible(&self, value: bool) -> Result<()> { self.0.set("visible", Value::from(value)) }
     pub fn cubemap(&self) -> Result<Option<CubemapHandle>> { FromValue::from_value(self.0.get("cubemap")?) }
@@ -2526,6 +2623,8 @@ impl Visibility3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2536,8 +2635,6 @@ impl Visibility3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn visible(&self) -> Result<bool> { FromValue::from_value(self.0.get("visible")?) }
     pub fn set_visible(&self, value: bool) -> Result<()> { self.0.set("visible", Value::from(value)) }
     pub fn inherit_parent(&self) -> Result<bool> { FromValue::from_value(self.0.get("inherit_parent")?) }
@@ -2557,6 +2654,8 @@ impl RenderLayer3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2567,8 +2666,6 @@ impl RenderLayer3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn mask(&self) -> Result<f64> { FromValue::from_value(self.0.get("mask")?) }
     pub fn set_mask(&self, value: f64) -> Result<()> { self.0.set("mask", Value::from(value)) }
     pub fn matches_mask(&self, camera_or_mask: impl Into<Value>) -> Result<bool> { FromValue::from_value(self.0.invoke("matchesMask", trim(vec![camera_or_mask.into()]))?) }
@@ -2585,6 +2682,8 @@ impl Tag {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2595,8 +2694,6 @@ impl Tag {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn tag(&self) -> Result<String> { FromValue::from_value(self.0.get("tag")?) }
     pub fn set_tag(&self, value: &str) -> Result<()> { self.0.set("tag", Value::from(value)) }
     pub fn matches(&self, tag: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("matches", trim(vec![Value::from(tag)]))?) }
@@ -2613,6 +2710,8 @@ impl Layer {
     pub fn set_name(&self, value: &str) -> Result<()> { self.0.set("name", Value::from(value)) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2623,8 +2722,6 @@ impl Layer {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn layer(&self) -> Result<f64> { FromValue::from_value(self.0.get("layer")?) }
     pub fn set_layer(&self, value: f64) -> Result<()> { self.0.set("layer", Value::from(value)) }
     pub fn matches(&self, layer: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("matches", trim(vec![Value::from(layer)]))?) }
@@ -2642,6 +2739,8 @@ impl Tag3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2652,8 +2751,6 @@ impl Tag3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn tag(&self) -> Result<String> { FromValue::from_value(self.0.get("tag")?) }
     pub fn set_tag(&self, value: &str) -> Result<()> { self.0.set("tag", Value::from(value)) }
     pub fn matches(&self, tag: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("matches", trim(vec![Value::from(tag)]))?) }
@@ -2671,6 +2768,8 @@ impl Layer3D {
     pub fn set_name(&self, value: &str) -> Result<()> { self.0.set("name", Value::from(value)) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2681,8 +2780,6 @@ impl Layer3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn layer(&self) -> Result<f64> { FromValue::from_value(self.0.get("layer")?) }
     pub fn set_layer(&self, value: f64) -> Result<()> { self.0.set("layer", Value::from(value)) }
     pub fn matches(&self, layer: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("matches", trim(vec![Value::from(layer)]))?) }
@@ -2708,6 +2805,8 @@ impl LODGroup3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2718,8 +2817,6 @@ impl LODGroup3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn lod0_mesh(&self) -> Result<String> { FromValue::from_value(self.0.get("lod0_mesh")?) }
     pub fn set_lod0_mesh(&self, value: &str) -> Result<()> { self.0.set("lod0_mesh", Value::from(value)) }
     pub fn lod1_mesh(&self) -> Result<String> { FromValue::from_value(self.0.get("lod1_mesh")?) }
@@ -2751,6 +2848,9 @@ impl MeshRenderer3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2807,7 +2907,7 @@ impl MeshRenderer3D {
     pub fn set_csg_scale_y(&self, value: f64) -> Result<()> { self.0.set("csg_scale_y", Value::from(value)) }
     pub fn csg_scale_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("csg_scale_z")?) }
     pub fn set_csg_scale_z(&self, value: f64) -> Result<()> { self.0.set("csg_scale_z", Value::from(value)) }
-    /// - `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
+    /// `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
     pub fn terrain_size_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("terrain_size_x")?) }
     pub fn set_terrain_size_x(&self, value: f64) -> Result<()> { self.0.set("terrain_size_x", Value::from(value)) }
     pub fn terrain_size_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("terrain_size_z")?) }
@@ -2824,12 +2924,12 @@ impl MeshRenderer3D {
     pub fn set_terrain_frequency(&self, value: f64) -> Result<()> { self.0.set("terrain_frequency", Value::from(value)) }
     pub fn terrain_octaves(&self) -> Result<f64> { FromValue::from_value(self.0.get("terrain_octaves")?) }
     pub fn set_terrain_octaves(&self, value: f64) -> Result<()> { self.0.set("terrain_octaves", Value::from(value)) }
-    /// - Displace any managed (non-terrain) mesh along its normals by a heightmap.
+    /// Displace any managed (non-terrain) mesh along its normals by a heightmap.
     pub fn displacement_map(&self) -> Result<Value> { FromValue::from_value(self.0.get("displacement_map")?) }
     pub fn set_displacement_map(&self, value: Option<Value>) -> Result<()> { self.0.set("displacement_map", value.unwrap_or_default()) }
     pub fn displacement_strength(&self) -> Result<f64> { FromValue::from_value(self.0.get("displacement_strength")?) }
     pub fn set_displacement_strength(&self, value: f64) -> Result<()> { self.0.set("displacement_strength", Value::from(value)) }
-    /// - Heightmap value left in place; also the zero level for terrain.
+    /// Heightmap value left in place; also the zero level for terrain.
     pub fn displacement_midlevel(&self) -> Result<f64> { FromValue::from_value(self.0.get("displacement_midlevel")?) }
     pub fn set_displacement_midlevel(&self, value: f64) -> Result<()> { self.0.set("displacement_midlevel", Value::from(value)) }
     /// Assign an ImageHandle here to texture the mesh immediately.
@@ -2876,11 +2976,11 @@ impl MeshRenderer3D {
     /// Component-managed playback currently accepts finite non-negative speeds.
     pub fn animation_speed(&self) -> Result<f64> { FromValue::from_value(self.0.get("animation_speed")?) }
     pub fn set_animation_speed(&self, value: f64) -> Result<()> { self.0.set("animation_speed", Value::from(value)) }
-    /// - Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
+    /// Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
     pub fn animation_blend_time(&self) -> Result<f64> { FromValue::from_value(self.0.get("animation_blend_time")?) }
     pub fn set_animation_blend_time(&self, value: f64) -> Result<()> { self.0.set("animation_blend_time", Value::from(value)) }
     pub fn play_animation(&self, clip: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("playAnimation", trim(vec![clip.map(|v| Value::from(v)).unwrap_or_default()]))?) }
-    /// - Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
+    /// Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
     pub fn cross_fade(&self, clip: &str, duration: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("crossFade", trim(vec![Value::from(clip), duration.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn pause_animation(&self) -> Result<()> { FromValue::from_value(self.0.invoke("pauseAnimation", trim(vec![]))?) }
     pub fn stop_animation(&self) -> Result<()> { FromValue::from_value(self.0.invoke("stopAnimation", trim(vec![]))?) }
@@ -2906,6 +3006,9 @@ impl Light3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2972,6 +3075,8 @@ impl ParticleSystem3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -2984,8 +3089,6 @@ impl ParticleSystem3D {
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
     pub fn filter(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("filter")?) }
     pub fn set_filter(&self, value: Option<&str>) -> Result<()> { self.0.set("filter", value.map(|v| Value::from(v)).unwrap_or_default()) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn visible(&self) -> Result<bool> { FromValue::from_value(self.0.get("visible")?) }
     pub fn set_visible(&self, value: bool) -> Result<()> { self.0.set("visible", Value::from(value)) }
     pub fn playing(&self) -> Result<bool> { FromValue::from_value(self.0.get("playing")?) }
@@ -3074,6 +3177,8 @@ impl Rigidbody3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3084,8 +3189,6 @@ impl Rigidbody3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn is_static(&self) -> Result<bool> { FromValue::from_value(self.0.get("is_static")?) }
     pub fn set_is_static(&self, value: bool) -> Result<()> { self.0.set("is_static", Value::from(value)) }
     pub fn is_kinematic(&self) -> Result<bool> { FromValue::from_value(self.0.get("is_kinematic")?) }
@@ -3186,6 +3289,8 @@ impl Collider3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3196,8 +3301,6 @@ impl Collider3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn is_trigger(&self) -> Result<bool> { FromValue::from_value(self.0.get("is_trigger")?) }
     pub fn set_is_trigger(&self, value: bool) -> Result<()> { self.0.set("is_trigger", Value::from(value)) }
     pub fn shape(&self) -> Result<String> { FromValue::from_value(self.0.get("shape")?) }
@@ -3273,6 +3376,8 @@ impl Trigger3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3283,8 +3388,6 @@ impl Trigger3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn is_trigger(&self) -> Result<bool> { FromValue::from_value(self.0.get("is_trigger")?) }
     pub fn set_is_trigger(&self, value: bool) -> Result<()> { self.0.set("is_trigger", Value::from(value)) }
     pub fn non_physics(&self) -> Result<bool> { FromValue::from_value(self.0.get("non_physics")?) }
@@ -3336,6 +3439,8 @@ impl CharacterController3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3346,8 +3451,6 @@ impl CharacterController3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn radius(&self) -> Result<f64> { FromValue::from_value(self.0.get("radius")?) }
     pub fn set_radius(&self, value: f64) -> Result<()> { self.0.set("radius", Value::from(value)) }
     /// Complete capsule height including both hemispheres.
@@ -3412,6 +3515,8 @@ impl Raycast3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3422,8 +3527,6 @@ impl Raycast3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn offset_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_x")?) }
     pub fn set_offset_x(&self, value: f64) -> Result<()> { self.0.set("offset_x", Value::from(value)) }
     pub fn offset_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_y")?) }
@@ -3506,6 +3609,9 @@ impl Shape2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3555,6 +3661,9 @@ impl Light2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3614,6 +3723,9 @@ impl LightOccluder2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3684,6 +3796,9 @@ impl ParticleSystem2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3763,6 +3878,9 @@ impl AnimationController {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3798,6 +3916,9 @@ impl SpatialSound2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3830,6 +3951,8 @@ impl AudioSource3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3840,8 +3963,6 @@ impl AudioSource3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn sound(&self) -> Result<Option<SoundHandle>> { FromValue::from_value(self.0.get("sound")?) }
     pub fn set_sound(&self, value: Option<&SoundHandle>) -> Result<()> { self.0.set("sound", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn volume(&self) -> Result<f64> { FromValue::from_value(self.0.get("volume")?) }
@@ -3862,7 +3983,7 @@ impl AudioSource3D {
     pub fn stop(&self) -> Result<()> { FromValue::from_value(self.0.invoke("stop", trim(vec![]))?) }
 }
 
-handle!(#[doc = "- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`."] MouseLook3D);
+handle!(#[doc = "Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`."] MouseLook3D);
 impl IsComponentType for MouseLook3D {}
 impl IsComponentInstance for MouseLook3D {}
 impl From<MouseLook3D> for ComponentType { fn from(value: MouseLook3D) -> Self { Self(value.0) } }
@@ -3872,6 +3993,8 @@ impl MouseLook3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3882,23 +4005,21 @@ impl MouseLook3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
-    /// - Degrees per pixel of mouse motion.
+    /// Degrees per pixel of mouse motion.
     pub fn sensitivity(&self) -> Result<f64> { FromValue::from_value(self.0.get("sensitivity")?) }
     pub fn set_sensitivity(&self, value: f64) -> Result<()> { self.0.set("sensitivity", Value::from(value)) }
     pub fn invert_x(&self) -> Result<bool> { FromValue::from_value(self.0.get("invert_x")?) }
     pub fn set_invert_x(&self, value: bool) -> Result<()> { self.0.set("invert_x", Value::from(value)) }
     pub fn invert_y(&self) -> Result<bool> { FromValue::from_value(self.0.get("invert_y")?) }
     pub fn set_invert_y(&self, value: bool) -> Result<()> { self.0.set("invert_y", Value::from(value)) }
-    /// - "both", or "yaw"/"pitch" to split body and head rotation across entities.
+    /// "both", or "yaw"/"pitch" to split body and head rotation across entities.
     pub fn axes(&self) -> Result<String> { FromValue::from_value(self.0.get("axes")?) }
     pub fn set_axes(&self, value: &str) -> Result<()> { self.0.set("axes", Value::from(value)) }
     pub fn min_pitch(&self) -> Result<f64> { FromValue::from_value(self.0.get("min_pitch")?) }
     pub fn set_min_pitch(&self, value: f64) -> Result<()> { self.0.set("min_pitch", Value::from(value)) }
     pub fn max_pitch(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_pitch")?) }
     pub fn set_max_pitch(&self, value: f64) -> Result<()> { self.0.set("max_pitch", Value::from(value)) }
-    /// - Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
+    /// Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
     pub fn lock_cursor(&self) -> Result<bool> { FromValue::from_value(self.0.get("lock_cursor")?) }
     pub fn set_lock_cursor(&self, value: bool) -> Result<()> { self.0.set("lock_cursor", Value::from(value)) }
 }
@@ -3913,6 +4034,8 @@ impl AudioListener3D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -3923,8 +4046,6 @@ impl AudioListener3D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn ear_distance(&self) -> Result<f64> { FromValue::from_value(self.0.get("ear_distance")?) }
     pub fn set_ear_distance(&self, value: f64) -> Result<()> { self.0.set("ear_distance", Value::from(value)) }
     pub fn set_active(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("SetActive", trim(vec![]))?) }
@@ -4036,6 +4157,9 @@ impl TextBox {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4128,6 +4252,9 @@ impl TextLabel {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4220,6 +4347,9 @@ impl RudimentaryTextLabel {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4310,6 +4440,8 @@ impl TextInput {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4360,8 +4492,6 @@ impl TextInput {
     pub fn set_text(&self, value: &str) -> Result<()> { self.0.set("text", Value::from(value)) }
     pub fn placeholder(&self) -> Result<String> { FromValue::from_value(self.0.get("placeholder")?) }
     pub fn set_placeholder(&self, value: &str) -> Result<()> { self.0.set("placeholder", Value::from(value)) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn locked(&self) -> Result<bool> { FromValue::from_value(self.0.get("locked")?) }
     pub fn set_locked(&self, value: bool) -> Result<()> { self.0.set("locked", Value::from(value)) }
     pub fn hovered(&self) -> Result<bool> { FromValue::from_value(self.0.get("hovered")?) }
@@ -4460,6 +4590,9 @@ impl Panel {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4512,6 +4645,9 @@ impl Frame {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4562,6 +4698,8 @@ impl Button {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4610,8 +4748,6 @@ impl Button {
     pub fn set_antialiasing(&self, value: &str) -> Result<()> { self.0.set("antialiasing", Value::from(value)) }
     pub fn text(&self) -> Result<String> { FromValue::from_value(self.0.get("text")?) }
     pub fn set_text(&self, value: &str) -> Result<()> { self.0.set("text", Value::from(value)) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn hovered(&self) -> Result<bool> { FromValue::from_value(self.0.get("hovered")?) }
     pub fn set_hovered(&self, value: bool) -> Result<()> { self.0.set("hovered", Value::from(value)) }
     /// Mouse clicks or Tab grant exclusive focus; Enter/Space activate the button.
@@ -4690,6 +4826,8 @@ impl Slider {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4706,8 +4844,6 @@ impl Slider {
     pub fn set_shader(&self, value: Option<&ShaderHandle>) -> Result<()> { self.0.set("shader", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn visible(&self) -> Result<bool> { FromValue::from_value(self.0.get("visible")?) }
     pub fn set_visible(&self, value: bool) -> Result<()> { self.0.set("visible", Value::from(value)) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn hovered(&self) -> Result<bool> { FromValue::from_value(self.0.get("hovered")?) }
     pub fn set_hovered(&self, value: bool) -> Result<()> { self.0.set("hovered", Value::from(value)) }
     /// Focused sliders support arrows, Home/End, and PageUp/PageDown.
@@ -4789,6 +4925,8 @@ impl Dropdown {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -4835,8 +4973,6 @@ impl Dropdown {
     pub fn set_font(&self, value: Option<Value>) -> Result<()> { self.0.set("font", value.unwrap_or_default()) }
     pub fn antialiasing(&self) -> Result<String> { FromValue::from_value(self.0.get("antialiasing")?) }
     pub fn set_antialiasing(&self, value: &str) -> Result<()> { self.0.set("antialiasing", Value::from(value)) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn open(&self) -> Result<bool> { FromValue::from_value(self.0.get("open")?) }
     pub fn set_open(&self, value: bool) -> Result<()> { self.0.set("open", Value::from(value)) }
     pub fn hovered(&self) -> Result<bool> { FromValue::from_value(self.0.get("hovered")?) }
@@ -4975,6 +5111,8 @@ impl ScrollList {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5021,8 +5159,6 @@ impl ScrollList {
     pub fn set_font(&self, value: Option<Value>) -> Result<()> { self.0.set("font", value.unwrap_or_default()) }
     pub fn antialiasing(&self) -> Result<String> { FromValue::from_value(self.0.get("antialiasing")?) }
     pub fn set_antialiasing(&self, value: &str) -> Result<()> { self.0.set("antialiasing", Value::from(value)) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn hovered(&self) -> Result<bool> { FromValue::from_value(self.0.get("hovered")?) }
     pub fn set_hovered(&self, value: bool) -> Result<()> { self.0.set("hovered", Value::from(value)) }
     pub fn focused(&self) -> Result<bool> { FromValue::from_value(self.0.get("focused")?) }
@@ -5133,6 +5269,9 @@ impl Sprite2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5182,6 +5321,9 @@ impl Image2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5229,6 +5371,9 @@ impl SpriteSheet2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5285,6 +5430,9 @@ impl Viewport2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5332,6 +5480,9 @@ impl NineSliceSprite2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5387,6 +5538,9 @@ impl TileTexture2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5430,6 +5584,9 @@ impl Tilemap2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: Option<&str>) -> Result<()> { self.0.set("__neolove_component", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5477,6 +5634,9 @@ impl Spritebox2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5516,6 +5676,8 @@ impl Collider2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5526,8 +5688,6 @@ impl Collider2D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn is_trigger(&self) -> Result<bool> { FromValue::from_value(self.0.get("is_trigger")?) }
     pub fn set_is_trigger(&self, value: bool) -> Result<()> { self.0.set("is_trigger", Value::from(value)) }
     pub fn collision_layer(&self) -> Result<f64> { FromValue::from_value(self.0.get("collision_layer")?) }
@@ -5581,6 +5741,9 @@ impl Rigidbody2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5673,6 +5836,8 @@ impl Bolt2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5683,8 +5848,6 @@ impl Bolt2D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn target_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("target_entity")?) }
     pub fn set_target_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("target_entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn target(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("target")?) }
@@ -5719,6 +5882,8 @@ impl LegacyBolt2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5729,8 +5894,6 @@ impl LegacyBolt2D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn target_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("target_entity")?) }
     pub fn set_target_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("target_entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn target(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("target")?) }
@@ -5765,6 +5928,8 @@ impl Rope2D {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -5775,8 +5940,6 @@ impl Rope2D {
     pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
     pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
-    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
-    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn entity_a(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("entity_a")?) }
     pub fn set_entity_a(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity_a", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn entity_b(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("entity_b")?) }
@@ -6123,32 +6286,74 @@ impl LightingModule {
 #[allow(non_upper_case_globals)]
 pub mod post_process_effect_name {
     pub const BLOOM: &str = "bloom";
-    pub const PIXELATE: &str = "pixelate";
-    pub const PIXELATED: &str = "pixelated";
-    pub const PIXELATION: &str = "pixelation";
-    pub const CHROMATIC_ABERRATION: &str = "chromatic_aberration";
-    pub const CHROMATIC_ABBERATION: &str = "chromatic_abberation";
-    pub const CHROMATIC: &str = "chromatic";
-    pub const MOTION_BLUR: &str = "motion_blur";
-    pub const MOTIONBLUR: &str = "motionblur";
-    pub const QUANTIZATION: &str = "quantization";
-    pub const QUANTIZE: &str = "quantize";
-    pub const POSTERIZE: &str = "posterize";
-    pub const VIGNETTE: &str = "vignette";
+    pub const LIGHT_SHAFTS: &str = "light_shafts";
+    pub const GOD_RAYS: &str = "god_rays";
+    pub const EXPOSURE_TONEMAP: &str = "exposure_tonemap";
+    pub const EXPOSURE: &str = "exposure";
+    pub const TONEMAP: &str = "tonemap";
+    pub const COLOR_GRADE: &str = "color_grade";
+    pub const COLOR_ADJUST: &str = "color_adjust";
+    pub const BRIGHTNESS_CONTRAST_SATURATION: &str = "brightness_contrast_saturation";
+    pub const BCS: &str = "bcs";
+    pub const DUOTONE: &str = "duotone";
+    pub const SEPIA: &str = "sepia";
+    pub const GRADIENT_MAP: &str = "gradient_map";
     pub const GRAYSCALE: &str = "grayscale";
     pub const GREYSCALE: &str = "greyscale";
     pub const INVERT: &str = "invert";
     pub const NEGATIVE: &str = "negative";
-    pub const COLOR_ADJUST: &str = "color_adjust";
-    pub const BRIGHTNESS_CONTRAST_SATURATION: &str = "brightness_contrast_saturation";
-    pub const BCS: &str = "bcs";
-    pub const EXPOSURE: &str = "exposure";
-    pub const TONEMAP: &str = "tonemap";
-    pub const EXPOSURE_TONEMAP: &str = "exposure_tonemap";
+    pub const FXAA: &str = "fxaa";
+    pub const ANTIALIAS: &str = "antialias";
+    pub const SHARPEN: &str = "sharpen";
+    pub const BLUR: &str = "blur";
+    pub const DEPTH_OF_FIELD: &str = "depth_of_field";
+    pub const DOF: &str = "dof";
+    pub const TILT_SHIFT: &str = "tilt_shift";
+    pub const MOTION_BLUR: &str = "motion_blur";
+    pub const MOTIONBLUR: &str = "motionblur";
+    pub const RADIAL_BLUR: &str = "radial_blur";
+    pub const ZOOM_BLUR: &str = "zoom_blur";
+    pub const VIGNETTE: &str = "vignette";
+    pub const CHROMATIC_ABERRATION: &str = "chromatic_aberration";
+    pub const CHROMATIC_ABBERATION: &str = "chromatic_abberation";
+    pub const CHROMATIC: &str = "chromatic";
+    pub const LENS_DISTORTION: &str = "lens_distortion";
+    pub const FISHEYE: &str = "fisheye";
+    pub const FILM_GRAIN: &str = "film_grain";
+    pub const GRAIN: &str = "grain";
+    pub const NOISE: &str = "noise";
+    pub const OUTLINE: &str = "outline";
+    pub const HALFTONE: &str = "halftone";
+    pub const PIXELATE: &str = "pixelate";
+    pub const PIXELATED: &str = "pixelated";
+    pub const PIXELATION: &str = "pixelation";
+    pub const PALETTE: &str = "palette";
+    pub const QUANTIZATION: &str = "quantization";
+    pub const QUANTIZE: &str = "quantize";
+    pub const POSTERIZE: &str = "posterize";
+    pub const CRT: &str = "crt";
+    pub const GLITCH: &str = "glitch";
+    pub const WAVE: &str = "wave";
+}
+
+/// Accepted values for `PostProcessPresetName` (pass them as `&str`).
+#[allow(non_upper_case_globals)]
+pub mod post_process_preset_name {
+    pub const CINEMATIC: &str = "cinematic";
+    pub const VIVID: &str = "vivid";
+    pub const DREAM: &str = "dream";
+    pub const NOIR: &str = "noir";
+    pub const HORROR: &str = "horror";
+    pub const VINTAGE: &str = "vintage";
+    pub const COMIC: &str = "comic";
+    pub const RETRO_CRT: &str = "retro_crt";
+    pub const VHS: &str = "vhs";
+    pub const HANDHELD: &str = "handheld";
+    pub const MINIATURE: &str = "miniature";
 }
 
 /// Only fields used by an effect are read. All effect passes are ordered and
-/// use one-based stack indices in Luau.
+/// use one-based stack indices in Luau. Pixels are logical window pixels.
 #[derive(Clone, Debug, Default)]
 pub struct PostProcessOptions {
     pub soft: Option<bool>,
@@ -6170,15 +6375,43 @@ pub struct PostProcessOptions {
     pub exposure: Option<f64>,
     pub operator: Option<String>,
     pub gamma: Option<f64>,
+    pub size: Option<f64>,
+    pub colored: Option<bool>,
+    pub temperature: Option<f64>,
+    pub tint: Option<f64>,
+    pub hue_degrees: Option<f64>,
+    pub vibrance: Option<f64>,
+    pub lift: Option<f64>,
+    pub midtones: Option<f64>,
+    pub gain: Option<f64>,
+    pub shadow_color: Option<Color4Value>,
+    pub highlight_color: Option<Color4Value>,
+    pub thickness: Option<f64>,
+    pub color: Option<Color4Value>,
+    pub curvature: Option<f64>,
+    pub scanlines: Option<f64>,
+    pub line_size: Option<f64>,
+    pub mask: Option<f64>,
+    pub zoom: Option<f64>,
+    pub amplitude: Option<f64>,
+    pub wavelength: Option<f64>,
+    pub speed: Option<f64>,
+    /// Positions as fractions of the window: 0.5, 0.5 is its middle.
+    pub center_x: Option<f64>,
+    pub center_y: Option<f64>,
+    pub length: Option<f64>,
+    pub focus_distance: Option<f64>,
+    pub focus_range: Option<f64>,
+    pub palette: Option<String>,
 }
 impl FromValue for PostProcessOptions {
     fn from_value(value: Value) -> Result<Self> {
         if value.is_nil() { return Err(Error("expected PostProcessOptions, got nil".into())); }
-        Ok(Self { soft: FromValue::from_value(value.get("soft")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, threshold: FromValue::from_value(value.get("threshold")?)?, intensity: FromValue::from_value(value.get("intensity")?)?, radius: FromValue::from_value(value.get("radius")?)?, block_size: FromValue::from_value(value.get("block_size")?)?, offset_pixels: FromValue::from_value(value.get("offset_pixels")?)?, angle_degrees: FromValue::from_value(value.get("angle_degrees")?)?, strength: FromValue::from_value(value.get("strength")?)?, levels: FromValue::from_value(value.get("levels")?)?, dither_strength: FromValue::from_value(value.get("dither_strength")?)?, softness: FromValue::from_value(value.get("softness")?)?, amount: FromValue::from_value(value.get("amount")?)?, brightness: FromValue::from_value(value.get("brightness")?)?, contrast: FromValue::from_value(value.get("contrast")?)?, saturation: FromValue::from_value(value.get("saturation")?)?, exposure: FromValue::from_value(value.get("exposure")?)?, operator: FromValue::from_value(value.get("operator")?)?, gamma: FromValue::from_value(value.get("gamma")?)?, })
+        Ok(Self { soft: FromValue::from_value(value.get("soft")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, threshold: FromValue::from_value(value.get("threshold")?)?, intensity: FromValue::from_value(value.get("intensity")?)?, radius: FromValue::from_value(value.get("radius")?)?, block_size: FromValue::from_value(value.get("block_size")?)?, offset_pixels: FromValue::from_value(value.get("offset_pixels")?)?, angle_degrees: FromValue::from_value(value.get("angle_degrees")?)?, strength: FromValue::from_value(value.get("strength")?)?, levels: FromValue::from_value(value.get("levels")?)?, dither_strength: FromValue::from_value(value.get("dither_strength")?)?, softness: FromValue::from_value(value.get("softness")?)?, amount: FromValue::from_value(value.get("amount")?)?, brightness: FromValue::from_value(value.get("brightness")?)?, contrast: FromValue::from_value(value.get("contrast")?)?, saturation: FromValue::from_value(value.get("saturation")?)?, exposure: FromValue::from_value(value.get("exposure")?)?, operator: FromValue::from_value(value.get("operator")?)?, gamma: FromValue::from_value(value.get("gamma")?)?, size: FromValue::from_value(value.get("size")?)?, colored: FromValue::from_value(value.get("colored")?)?, temperature: FromValue::from_value(value.get("temperature")?)?, tint: FromValue::from_value(value.get("tint")?)?, hue_degrees: FromValue::from_value(value.get("hue_degrees")?)?, vibrance: FromValue::from_value(value.get("vibrance")?)?, lift: FromValue::from_value(value.get("lift")?)?, midtones: FromValue::from_value(value.get("midtones")?)?, gain: FromValue::from_value(value.get("gain")?)?, shadow_color: FromValue::from_value(value.get("shadow_color")?)?, highlight_color: FromValue::from_value(value.get("highlight_color")?)?, thickness: FromValue::from_value(value.get("thickness")?)?, color: FromValue::from_value(value.get("color")?)?, curvature: FromValue::from_value(value.get("curvature")?)?, scanlines: FromValue::from_value(value.get("scanlines")?)?, line_size: FromValue::from_value(value.get("line_size")?)?, mask: FromValue::from_value(value.get("mask")?)?, zoom: FromValue::from_value(value.get("zoom")?)?, amplitude: FromValue::from_value(value.get("amplitude")?)?, wavelength: FromValue::from_value(value.get("wavelength")?)?, speed: FromValue::from_value(value.get("speed")?)?, center_x: FromValue::from_value(value.get("center_x")?)?, center_y: FromValue::from_value(value.get("center_y")?)?, length: FromValue::from_value(value.get("length")?)?, focus_distance: FromValue::from_value(value.get("focus_distance")?)?, focus_range: FromValue::from_value(value.get("focus_range")?)?, palette: FromValue::from_value(value.get("palette")?)?, })
     }
 }
 impl From<&PostProcessOptions> for Value {
-    fn from(value: &PostProcessOptions) -> Value { let mut fields = Vec::new(); push(&mut fields, "soft", value.soft.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "threshold", value.threshold.to_value()); push(&mut fields, "intensity", value.intensity.to_value()); push(&mut fields, "radius", value.radius.to_value()); push(&mut fields, "block_size", value.block_size.to_value()); push(&mut fields, "offset_pixels", value.offset_pixels.to_value()); push(&mut fields, "angle_degrees", value.angle_degrees.to_value()); push(&mut fields, "strength", value.strength.to_value()); push(&mut fields, "levels", value.levels.to_value()); push(&mut fields, "dither_strength", value.dither_strength.to_value()); push(&mut fields, "softness", value.softness.to_value()); push(&mut fields, "amount", value.amount.to_value()); push(&mut fields, "brightness", value.brightness.to_value()); push(&mut fields, "contrast", value.contrast.to_value()); push(&mut fields, "saturation", value.saturation.to_value()); push(&mut fields, "exposure", value.exposure.to_value()); push(&mut fields, "operator", value.operator.to_value()); push(&mut fields, "gamma", value.gamma.to_value()); Value::Record(fields) }
+    fn from(value: &PostProcessOptions) -> Value { let mut fields = Vec::new(); push(&mut fields, "soft", value.soft.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "threshold", value.threshold.to_value()); push(&mut fields, "intensity", value.intensity.to_value()); push(&mut fields, "radius", value.radius.to_value()); push(&mut fields, "block_size", value.block_size.to_value()); push(&mut fields, "offset_pixels", value.offset_pixels.to_value()); push(&mut fields, "angle_degrees", value.angle_degrees.to_value()); push(&mut fields, "strength", value.strength.to_value()); push(&mut fields, "levels", value.levels.to_value()); push(&mut fields, "dither_strength", value.dither_strength.to_value()); push(&mut fields, "softness", value.softness.to_value()); push(&mut fields, "amount", value.amount.to_value()); push(&mut fields, "brightness", value.brightness.to_value()); push(&mut fields, "contrast", value.contrast.to_value()); push(&mut fields, "saturation", value.saturation.to_value()); push(&mut fields, "exposure", value.exposure.to_value()); push(&mut fields, "operator", value.operator.to_value()); push(&mut fields, "gamma", value.gamma.to_value()); push(&mut fields, "size", value.size.to_value()); push(&mut fields, "colored", value.colored.to_value()); push(&mut fields, "temperature", value.temperature.to_value()); push(&mut fields, "tint", value.tint.to_value()); push(&mut fields, "hue_degrees", value.hue_degrees.to_value()); push(&mut fields, "vibrance", value.vibrance.to_value()); push(&mut fields, "lift", value.lift.to_value()); push(&mut fields, "midtones", value.midtones.to_value()); push(&mut fields, "gain", value.gain.to_value()); push(&mut fields, "shadow_color", value.shadow_color.to_value()); push(&mut fields, "highlight_color", value.highlight_color.to_value()); push(&mut fields, "thickness", value.thickness.to_value()); push(&mut fields, "color", value.color.to_value()); push(&mut fields, "curvature", value.curvature.to_value()); push(&mut fields, "scanlines", value.scanlines.to_value()); push(&mut fields, "line_size", value.line_size.to_value()); push(&mut fields, "mask", value.mask.to_value()); push(&mut fields, "zoom", value.zoom.to_value()); push(&mut fields, "amplitude", value.amplitude.to_value()); push(&mut fields, "wavelength", value.wavelength.to_value()); push(&mut fields, "speed", value.speed.to_value()); push(&mut fields, "center_x", value.center_x.to_value()); push(&mut fields, "center_y", value.center_y.to_value()); push(&mut fields, "length", value.length.to_value()); push(&mut fields, "focus_distance", value.focus_distance.to_value()); push(&mut fields, "focus_range", value.focus_range.to_value()); push(&mut fields, "palette", value.palette.to_value()); Value::Record(fields) }
 }
 impl From<PostProcessOptions> for Value { fn from(value: PostProcessOptions) -> Value { Value::from(&value) } }
 impl ToValue for PostProcessOptions { fn to_value(&self) -> Value { Value::from(self) } }
@@ -6188,6 +6421,12 @@ impl PostProcessModule {
     pub fn set_enabled(&self, enabled: Option<bool>) -> Result<()> { FromValue::from_value(self.0.invoke("setEnabled", trim(vec![enabled.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn is_enabled(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isEnabled", trim(vec![]))?) }
     pub fn add(&self, kind: &str, options: Option<&PostProcessOptions>) -> Result<f64> { FromValue::from_value(self.0.invoke("add", trim(vec![Value::from(kind), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Change some settings of the effect at a one-based index. False if there is none.
+    pub fn set_options(&self, index: f64, options: &PostProcessOptions) -> Result<bool> { FromValue::from_value(self.0.invoke("setOptions", trim(vec![Value::from(index), Value::from(options)]))?) }
+    /// Replace the whole stack with a ready-made look.
+    pub fn apply_preset(&self, name: &str) -> Result<()> { FromValue::from_value(self.0.invoke("applyPreset", trim(vec![Value::from(name)]))?) }
+    /// The names `applyPreset` accepts.
+    pub fn get_presets(&self) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("getPresets", trim(vec![]))?) }
     pub fn remove(&self, index: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![Value::from(index)]))?) }
     pub fn r#move(&self, from_index: f64, to_index: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("move", trim(vec![Value::from(from_index), Value::from(to_index)]))?) }
     pub fn set_pass_enabled(&self, index: f64, enabled: bool) -> Result<bool> { FromValue::from_value(self.0.invoke("setPassEnabled", trim(vec![Value::from(index), Value::from(enabled)]))?) }
@@ -6196,12 +6435,39 @@ impl PostProcessModule {
     pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
 }
 
+/// A generated sky. Angles are in degrees.
+#[derive(Clone, Debug, Default)]
+pub struct SkyOptions {
+    pub sun_from_light: Option<bool>,
+    pub sun_elevation: Option<f64>,
+    pub sun_azimuth: Option<f64>,
+    pub sun_size: Option<f64>,
+    pub sky_color: Option<Color4Value>,
+    pub ground_color: Option<Color4Value>,
+    pub haze: Option<f64>,
+    pub clouds: Option<f64>,
+    pub stars: Option<f64>,
+}
+impl FromValue for SkyOptions {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected SkyOptions, got nil".into())); }
+        Ok(Self { sun_from_light: FromValue::from_value(value.get("sun_from_light")?)?, sun_elevation: FromValue::from_value(value.get("sun_elevation")?)?, sun_azimuth: FromValue::from_value(value.get("sun_azimuth")?)?, sun_size: FromValue::from_value(value.get("sun_size")?)?, sky_color: FromValue::from_value(value.get("sky_color")?)?, ground_color: FromValue::from_value(value.get("ground_color")?)?, haze: FromValue::from_value(value.get("haze")?)?, clouds: FromValue::from_value(value.get("clouds")?)?, stars: FromValue::from_value(value.get("stars")?)?, })
+    }
+}
+impl From<&SkyOptions> for Value {
+    fn from(value: &SkyOptions) -> Value { let mut fields = Vec::new(); push(&mut fields, "sun_from_light", value.sun_from_light.to_value()); push(&mut fields, "sun_elevation", value.sun_elevation.to_value()); push(&mut fields, "sun_azimuth", value.sun_azimuth.to_value()); push(&mut fields, "sun_size", value.sun_size.to_value()); push(&mut fields, "sky_color", value.sky_color.to_value()); push(&mut fields, "ground_color", value.ground_color.to_value()); push(&mut fields, "haze", value.haze.to_value()); push(&mut fields, "clouds", value.clouds.to_value()); push(&mut fields, "stars", value.stars.to_value()); Value::Record(fields) }
+}
+impl From<SkyOptions> for Value { fn from(value: SkyOptions) -> Value { Value::from(&value) } }
+impl ToValue for SkyOptions { fn to_value(&self) -> Value { Value::from(self) } }
+
 handle!(Environment3DModule);
 impl Environment3DModule {
     pub fn set_solid(&self, color: &Color4Value) -> Result<()> { FromValue::from_value(self.0.invoke("setSolid", trim(vec![Value::from(color)]))?) }
     pub fn set_gradient(&self, top: &Color4Value, bottom: &Color4Value) -> Result<()> { FromValue::from_value(self.0.invoke("setGradient", trim(vec![Value::from(top), Value::from(bottom)]))?) }
     pub fn set_equirectangular(&self, image: &ImageHandle, rotation_degrees: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("setEquirectangular", trim(vec![Value::from(image), rotation_degrees.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn set_cubemap(&self, cubemap: &CubemapHandle, rotation_degrees: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("setCubemap", trim(vec![Value::from(cubemap), rotation_degrees.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Show a generated sky. Options left out keep their value.
+    pub fn set_sky(&self, options: Option<&SkyOptions>) -> Result<()> { FromValue::from_value(self.0.invoke("setSky", trim(vec![options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn set_enabled(&self, enabled: bool) -> Result<()> { FromValue::from_value(self.0.invoke("setEnabled", trim(vec![Value::from(enabled)]))?) }
     pub fn set_intensity(&self, intensity: f64) -> Result<()> { FromValue::from_value(self.0.invoke("setIntensity", trim(vec![Value::from(intensity)]))?) }
     pub fn set_ambient(&self, sky: &Color4Value, ground: &Color4Value, intensity: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("setAmbient", trim(vec![Value::from(sky), Value::from(ground), intensity.map(|v| Value::from(v)).unwrap_or_default()]))?) }
@@ -6223,6 +6489,9 @@ impl ScreenSpace {
     pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
     pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
     pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    /// True unless something switches the component off; while it is off it neither updates nor draws.
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
     pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
     pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
     pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
@@ -6434,10 +6703,10 @@ impl ToValue for NavigationGridOptions { fn to_value(&self) -> Value { Value::fr
 
 /// Native code (Rust, C, C++) compiled from the project's native/ folder.
 /// See "Native code" in the docs. Works from every project language.
-/// - access = "data" loads a module that can only compute and return values:
-/// - its functions get copies of their arguments (tables, strings, numbers,
-/// - buffers) and cannot read or change the game. "engine" (the default) gives
-/// - full engine access.
+/// access = "data" loads a module that can only compute and return values:
+/// its functions get copies of their arguments (tables, strings, numbers,
+/// buffers) and cannot read or change the game. "engine" (the default) gives
+/// full engine access.
 #[derive(Clone, Debug, Default)]
 pub struct NativeOptions {
     pub access: Option<String>,

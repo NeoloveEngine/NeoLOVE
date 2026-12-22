@@ -18,6 +18,7 @@ import api_ir  # noqa: E402
 from api_ir import Api, is_callback_slot, method_params  # noqa: E402
 
 OUT = api_ir.ROOT / "src/project_template/neolove.pyi"
+COMPONENT_QUERIES = {"getComponent", "getComponents", "getComponentInChildren", "getComponentsInChildren"}
 RESERVED = set(keyword.kwlist) | {"self"}
 
 
@@ -198,6 +199,21 @@ class PythonEmitter:
                     body.append("    def " + f.name + "(self, component: type | Mapping[str, Any], /) -> ComponentInstance: ...")
                     body.append("    def " + f.name + "(self, component: Any, /) -> Any:")
                     body += self.doc(f.doc or "Attach a component and return its live instance.", "        ")
+                    body.append("        ...")
+                    continue
+                query = f.name[0].lower() + f.name[1:]
+                if name == "Entity" and query in COMPONENT_QUERIES:
+                    # Looking up an engine component returns its own type.
+                    many = query.startswith("getComponents")
+                    found = "EngineSequence[{}]" if many else "{} | None"
+                    default = " | None = None" if many else ""
+                    general = "Component | Mapping[str, Any] | type | str"
+                    body.append("    @overload")
+                    body.append(f"    def {f.name}(self, component: _C, /) -> {found.format('_C')}: ...")
+                    body.append("    @overload")
+                    body.append(f"    def {f.name}(self, component: {general}{default}, /) -> {found.format('ComponentInstance')}: ...")
+                    body.append(f"    def {f.name}(self, component: Any{' = None' if many else ''}, /) -> Any:")
+                    body += self.doc(f.doc, "        ")
                     body.append("        ...")
                     continue
                 body.append(f"    def {f.name}{self.signature(inner, owner_self=True)}:{ignore}")

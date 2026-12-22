@@ -291,6 +291,7 @@ pub(crate) struct RenderState {
     camera_3d: crate::render3d::Camera3D,
     environment_3d: crate::environment3d::Environment3D,
     environment_3d_owner: Option<usize>,
+    sky: crate::environment3d::SkyCache,
     post_process: crate::post_process::PostProcessStack,
 }
 
@@ -639,6 +640,21 @@ impl RenderState {
         }
     }
 
+    /// Draw the environment's generated sky, if it has one that changed. The
+    /// sun follows the scene's first directional light, so its lights must be
+    /// queued already.
+    pub(crate) fn draw_sky(&mut self) {
+        let environment = &mut self.environment_3d;
+        if let Some(sky) = environment.sky.filter(|_| environment.enabled) {
+            let light = self
+                .lights_3d
+                .iter()
+                .find(|light| light.kind == crate::render3d::LightKind3D::Directional);
+            environment.equirectangular =
+                Some(self.sky.image(sky, light.map(|light| light.direction)));
+        }
+    }
+
     pub(crate) fn environment_3d(&self) -> crate::environment3d::Environment3D {
         self.environment_3d.clone()
     }
@@ -659,8 +675,23 @@ impl RenderState {
         width: usize,
         height: usize,
         pixels: &mut [u8],
+        depth: &[f32],
     ) -> Result<(), crate::post_process::PostProcessError> {
-        self.post_process.apply_in_place(width, height, pixels)
+        let depth = (depth.len() == width * height).then(|| crate::post_process::DepthFrame {
+            values: depth,
+            lens: self.depth_lens(),
+        });
+        self.post_process
+            .apply_with_depth(width, height, pixels, depth.as_ref())
+    }
+
+    /// How this frame's stored depth relates to distance.
+    pub(crate) fn depth_lens(&self) -> crate::post_process::DepthLens {
+        crate::post_process::DepthLens {
+            orthographic: self.camera_3d.projection == crate::render3d::Projection3D::Orthographic,
+            near: self.camera_3d.near_clip,
+            far: self.camera_3d.far_clip,
+        }
     }
 
     pub(crate) fn lighting_config(&self) -> crate::lighting::LightConfig {
@@ -2332,6 +2363,8 @@ pub(crate) struct SoftwareRenderer {
     clip: [i32; 4],
     shader_registers: Vec<u32>,
     depth: Vec<f32>,
+    /// Whether `depth` belongs to the frame being drawn.
+    depth_is_current: bool,
     three_d_aa_scratch: Vec<u8>,
     three_d_aa_bounds: Option<(u32, u32, u32, u32)>,
     antialiasing: Antialiasing,
@@ -2487,6 +2520,7 @@ impl SoftwareRenderer {
             // Allocate the four-byte-per-pixel depth surface on the first 3D
             // frame instead of making every high-resolution renderer pay for it.
             depth: Vec::new(),
+            depth_is_current: false,
             // The software 3D edge filter needs an immutable copy of the
             // framebuffer. Keep it lazy so established 2D-only projects do
             // not pay another four bytes per logical pixel.
@@ -2598,7 +2632,16 @@ impl SoftwareRenderer {
         render_state
             .lock()
             .map_err(|_| "render state lock poisoned".to_string())?
-            .apply_post_process(self.width as usize, self.height as usize, &mut self.pixels)
+            .apply_post_process(
+                self.width as usize,
+                self.height as usize,
+                &mut self.pixels,
+                if self.depth_is_current {
+                    &self.depth
+                } else {
+                    &[]
+                },
+            )
             .map_err(|error| error.to_string())?;
         self.draw_2d_overlay(hud.iter())?;
         render_state
@@ -2634,7 +2677,16 @@ impl SoftwareRenderer {
         render_state
             .lock()
             .map_err(|_| "render state lock poisoned".to_string())?
-            .apply_post_process(self.width as usize, self.height as usize, &mut self.pixels)
+            .apply_post_process(
+                self.width as usize,
+                self.height as usize,
+                &mut self.pixels,
+                if self.depth_is_current {
+                    &self.depth
+                } else {
+                    &[]
+                },
+            )
             .map_err(|error| error.to_string())
     }
 
@@ -2676,6 +2728,7 @@ impl SoftwareRenderer {
         let clear = state.clear_color();
         self.set_antialiasing(state.antialiasing());
         drop(state);
+        self.depth_is_current = false;
         if let Some((environment, camera)) = environment {
             self.draw_environment_background(environment, camera, clear);
         } else {
@@ -2915,6 +2968,7 @@ impl SoftwareRenderer {
             self.opaque_cache.key = key;
         }
         let reused = stable && self.restore_opaque();
+        self.depth_is_current = true;
         let shadow = if reused {
             None
         } else {

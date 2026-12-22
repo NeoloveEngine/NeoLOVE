@@ -179,6 +179,62 @@ class Entity:
         ...
     def RemoveComponent(self, target: float | ComponentInstance | Mapping[str, Any], /) -> bool:
         ...
+    @overload
+    def getComponent(self, component: _C, /) -> _C | None: ...
+    @overload
+    def getComponent(self, component: Component | Mapping[str, Any] | type | str, /) -> ComponentInstance | None: ...
+    def getComponent(self, component: Any, /) -> Any:
+        """The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none."""
+        ...
+    @overload
+    def GetComponent(self, component: _C, /) -> _C | None: ...
+    @overload
+    def GetComponent(self, component: Component | Mapping[str, Any] | type | str, /) -> ComponentInstance | None: ...
+    def GetComponent(self, component: Any, /) -> Any:
+        ...
+    @overload
+    def getComponents(self, component: _C, /) -> EngineSequence[_C]: ...
+    @overload
+    def getComponents(self, component: Component | Mapping[str, Any] | type | str | None = None, /) -> EngineSequence[ComponentInstance]: ...
+    def getComponents(self, component: Any = None, /) -> Any:
+        """Every component of a kind, or all of them, in a new list."""
+        ...
+    @overload
+    def GetComponents(self, component: _C, /) -> EngineSequence[_C]: ...
+    @overload
+    def GetComponents(self, component: Component | Mapping[str, Any] | type | str | None = None, /) -> EngineSequence[ComponentInstance]: ...
+    def GetComponents(self, component: Any = None, /) -> Any:
+        ...
+    def hasComponent(self, component: Component | Mapping[str, Any] | str, /) -> bool:
+        ...
+    def HasComponent(self, component: Component | Mapping[str, Any] | str, /) -> bool:
+        ...
+    @overload
+    def getComponentInChildren(self, component: _C, /) -> _C | None: ...
+    @overload
+    def getComponentInChildren(self, component: Component | Mapping[str, Any] | type | str, /) -> ComponentInstance | None: ...
+    def getComponentInChildren(self, component: Any, /) -> Any:
+        """Like `getComponent`, but searches the entity and then everything below it."""
+        ...
+    @overload
+    def GetComponentInChildren(self, component: _C, /) -> _C | None: ...
+    @overload
+    def GetComponentInChildren(self, component: Component | Mapping[str, Any] | type | str, /) -> ComponentInstance | None: ...
+    def GetComponentInChildren(self, component: Any, /) -> Any:
+        ...
+    @overload
+    def getComponentsInChildren(self, component: _C, /) -> EngineSequence[_C]: ...
+    @overload
+    def getComponentsInChildren(self, component: Component | Mapping[str, Any] | type | str | None = None, /) -> EngineSequence[ComponentInstance]: ...
+    def getComponentsInChildren(self, component: Any = None, /) -> Any:
+        """Like `getComponents`, but searches the entity and everything below it."""
+        ...
+    @overload
+    def GetComponentsInChildren(self, component: _C, /) -> EngineSequence[_C]: ...
+    @overload
+    def GetComponentsInChildren(self, component: Component | Mapping[str, Any] | type | str | None = None, /) -> EngineSequence[ComponentInstance]: ...
+    def GetComponentsInChildren(self, component: Any = None, /) -> Any:
+        ...
     def duplicate(self, parent: Entity | Mapping[str, Any] | None = ..., /) -> Entity:
         ...
     def Duplicate(self, parent: Entity | Mapping[str, Any] | None = ..., /) -> Entity:
@@ -240,6 +296,7 @@ CollisionCallback: TypeAlias = Callable[[Entity, Collider2D, Entity, Collider2D,
 class Component:
     name: str | None
     __neolove_component: str | None
+    enabled: bool | None
     awake: Callable[[Entity, ComponentInstance], None] | None
     update: Callable[[Entity, ComponentInstance, float], None] | None
     destroy: Callable[[Entity, ComponentInstance], None] | None
@@ -250,6 +307,8 @@ class Component:
 
 class ComponentInstance(Component):
     entity: Entity | None
+    enabled: bool  # type: ignore[override]
+    """True unless something switches the component off; while it is off it neither updates nor draws."""
     def remove(self) -> bool:
         ...
     def Remove(self) -> bool:
@@ -529,26 +588,26 @@ class PhysicsMaterial3DHandle:
 PrimitiveMeshKind: TypeAlias = Literal['cube', 'sphere', 'plane', 'cylinder', 'capsule', 'cone', 'quad']
 
 class TerrainMeshOptions:
-    """- Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise."""
+    """Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise."""
     size: float | None
-    """- Uniform width/depth in world units (default 64)."""
+    """Uniform width/depth in world units (default 64)."""
     width: float | None
     depth: float | None
     resolution: float | None
-    """- Grid cells per side, 1..1024 (default 128)."""
+    """Grid cells per side, 1..1024 (default 128)."""
     resolution_x: float | None
     resolution_z: float | None
     height: float | None
-    """- World height of a fully white / maximum sample (default 8)."""
+    """World height of a fully white / maximum sample (default 8)."""
     midlevel: float | None
-    """- Sample value that sits at y = 0 (default 0)."""
+    """Sample value that sits at y = 0 (default 0)."""
     heightmap: ImageHandle | str | None
-    """- Grayscale heightmap image or path; UV (0, 0) is the top-left pixel."""
+    """Grayscale heightmap image or path; UV (0, 0) is the top-left pixel."""
     seed: float | None
     frequency: float | None
-    """- Noise features per world unit (default 0.05)."""
+    """Noise features per world unit (default 0.05)."""
     octaves: float | None
-    """- Noise detail layers, 1..12 (default 5)."""
+    """Noise detail layers, 1..12 (default 5)."""
     persistence: float | None
     lacunarity: float | None
 TerrainMeshOptionsDict = TypedDict('TerrainMeshOptionsDict', {
@@ -659,14 +718,14 @@ class MeshHandle:
     def playAnimation(self, name: str, looped: bool | None = ..., speed: float | None = ..., /) -> None:
         ...
     def displace(self, heightmap: ImageHandle | str | Callable[[float, float], float], strength: float, midlevel: float | None = ..., /) -> float:
-        """- Start `name` while the current clip keeps playing and fades out over `duration` seconds.
-        - Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+        """Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+        Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
         """
         ...
     def crossFadeAnimation(self, name: str, duration: float, looped: bool | None = ..., speed: float | None = ..., /) -> None:
         ...
     def animationBlendWeight(self) -> float | None:
-        """- Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress."""
+        """Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress."""
         ...
     def updateAnimation(self, deltaSeconds: float, /) -> bool:
         ...
@@ -790,7 +849,7 @@ class InputModule:
     def isMouseLocked(self) -> bool:
         ...
     def setInvertMouse(self, invertX: bool, invertY: bool, /) -> None:
-        """- Player preference for MouseLook3D: flips each component's own invert settings."""
+        """Player preference for MouseLook3D: flips each component's own invert settings."""
         ...
     def getInvertMouse(self) -> tuple[bool, bool]:
         ...
@@ -842,7 +901,7 @@ class AssetsModule:
     def booleanMesh(self, left: MeshHandle, right: MeshHandle, operation: CsgOperation, transform: CsgTransform | CsgTransformDict | None = ..., /) -> MeshHandle:
         ...
     def terrainMesh(self, options: TerrainMeshOptions | TerrainMeshOptionsDict | None = ..., /) -> MeshHandle:
-        """- Build an independent heightmap or procedural-noise terrain grid centered on the origin."""
+        """Build an independent heightmap or procedural-noise terrain grid centered on the origin."""
         ...
     def newMesh(self, vertices: Iterable[MeshVertexInput | MeshVertexInputDict], indices: Iterable[float] | None = ..., /) -> MeshHandle:
         ...
@@ -2097,7 +2156,7 @@ class Camera3D(ComponentInstance):
     def screenToWorld(self, point: Vec3 | Vec3Dict, /) -> Vec3:
         ...
 
-Environment3DMode: TypeAlias = Literal['solid', 'gradient', 'equirectangular', 'cubemap']
+Environment3DMode: TypeAlias = Literal['solid', 'gradient', 'sky', 'equirectangular', 'cubemap']
 
 Fog3DMode: TypeAlias = Literal['linear', 'exponential', 'exponential_squared']
 
@@ -2134,14 +2193,29 @@ class Environment3D(ComponentInstance):
     fog_start: float
     fog_end: float
     fog_density: float
+    fog_height: float
+    """World height above which fog thins out."""
+    fog_height_falloff: float
+    """How fast fog thins out above `fog_height`, per unit; 0 is the same fog at every height."""
+    sun_from_light: bool
+    """Sky mode: put the sun where the first directional light shines from."""
+    sun_elevation: float
+    sun_azimuth: float
+    """Degrees around the horizon: 0 is -Z, 90 is +X."""
+    sun_size: float
+    sky_color: Color4Value
+    ground_color: Color4Value
+    haze: float
+    clouds: float
+    stars: float
     ao_enabled: bool
     ao_radius: float
     ao_intensity: float
     ao_bias: float
     ao_color: Color4Value
-    """- What occluded surfaces fade towards. Black (default) darkens; a colour tints."""
+    """What occluded surfaces fade towards. Black (default) darkens; a colour tints."""
     shadow_color: Color4Value
-    """- What shadowed light fades towards. Black (default) is a full shadow."""
+    """What shadowed light fades towards. Black (default) is a full shadow."""
 
 class Skybox3D(Environment3D):
     ...
@@ -2272,7 +2346,7 @@ class MeshRenderer3D(ComponentInstance):
     csg_scale_y: float
     csg_scale_z: float
     terrain_size_x: float
-    """- `primitive = 'terrain'` settings. Without a heightmap, seeded noise is used."""
+    """`primitive = 'terrain'` settings. Without a heightmap, seeded noise is used."""
     terrain_size_z: float
     terrain_resolution: float
     terrain_height: float
@@ -2281,10 +2355,10 @@ class MeshRenderer3D(ComponentInstance):
     terrain_frequency: float
     terrain_octaves: float
     displacement_map: ImageHandle | str | None
-    """- Displace any managed (non-terrain) mesh along its normals by a heightmap."""
+    """Displace any managed (non-terrain) mesh along its normals by a heightmap."""
     displacement_strength: float
     displacement_midlevel: float
-    """- Heightmap value left in place; also the zero level for terrain."""
+    """Heightmap value left in place; also the zero level for terrain."""
     texture: ImageHandle | None
     """Assign an ImageHandle here to texture the mesh immediately."""
     material: Material3DHandle | None
@@ -2314,13 +2388,13 @@ class MeshRenderer3D(ComponentInstance):
     animation_speed: float
     """Component-managed playback currently accepts finite non-negative speeds."""
     animation_blend_time: float
-    """- Seconds to crossfade when `animation` changes during playback; 0 cuts instantly."""
+    """Seconds to crossfade when `animation` changes during playback; 0 cuts instantly."""
     def playAnimation(self, clip: str | None = ..., /) -> None:
         ...
     def PlayAnimation(self, clip: str | None = ..., /) -> None:
         ...
     def crossFade(self, clip: str, duration: float | None = ..., /) -> None:
-        """- Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`)."""
+        """Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`)."""
         ...
     def CrossFade(self, clip: str, duration: float | None = ..., /) -> None:
         ...
@@ -2795,19 +2869,19 @@ class AudioSource3D(ComponentInstance):
         ...
 
 class MouseLook3D(ComponentInstance):
-    """- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`."""
+    """Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`."""
     __neolove_component: Literal['MouseLook3D']  # type: ignore[override]
     enabled: bool
     sensitivity: float
-    """- Degrees per pixel of mouse motion."""
+    """Degrees per pixel of mouse motion."""
     invert_x: bool
     invert_y: bool
     axes: Literal['both', 'yaw', 'pitch']
-    """- 'both', or 'yaw'/'pitch' to split body and head rotation across entities."""
+    """'both', or 'yaw'/'pitch' to split body and head rotation across entities."""
     min_pitch: float
     max_pitch: float
     lock_cursor: bool
-    """- Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it."""
+    """Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it."""
 
 class AudioListener3D(ComponentInstance):
     __neolove_component: Literal['AudioListener3D']  # type: ignore[override]
@@ -3858,11 +3932,13 @@ class LightingModule:
     def reset(self) -> None:
         ...
 
-PostProcessEffectName: TypeAlias = Literal['bloom', 'pixelate', 'pixelated', 'pixelation', 'chromatic_aberration', 'chromatic_abberation', 'chromatic', 'motion_blur', 'motionblur', 'quantization', 'quantize', 'posterize', 'vignette', 'grayscale', 'greyscale', 'invert', 'negative', 'color_adjust', 'brightness_contrast_saturation', 'bcs', 'exposure', 'tonemap', 'exposure_tonemap']
+PostProcessEffectName: TypeAlias = Literal['bloom', 'light_shafts', 'god_rays', 'exposure_tonemap', 'exposure', 'tonemap', 'color_grade', 'color_adjust', 'brightness_contrast_saturation', 'bcs', 'duotone', 'sepia', 'gradient_map', 'grayscale', 'greyscale', 'invert', 'negative', 'fxaa', 'antialias', 'sharpen', 'blur', 'depth_of_field', 'dof', 'tilt_shift', 'motion_blur', 'motionblur', 'radial_blur', 'zoom_blur', 'vignette', 'chromatic_aberration', 'chromatic_abberation', 'chromatic', 'lens_distortion', 'fisheye', 'film_grain', 'grain', 'noise', 'outline', 'halftone', 'pixelate', 'pixelated', 'pixelation', 'palette', 'quantization', 'quantize', 'posterize', 'crt', 'glitch', 'wave']
+
+PostProcessPresetName: TypeAlias = Literal['cinematic', 'vivid', 'dream', 'noir', 'horror', 'vintage', 'comic', 'retro_crt', 'vhs', 'handheld', 'miniature']
 
 class PostProcessOptions:
     """Only fields used by an effect are read. All effect passes are ordered and
-    use one-based stack indices in Luau.
+    use one-based stack indices in Luau. Pixels are logical window pixels.
     """
     soft: bool | None
     enabled: bool | None
@@ -3881,8 +3957,36 @@ class PostProcessOptions:
     contrast: float | None
     saturation: float | None
     exposure: float | None
-    operator: Literal['none', 'off', 'reinhard', 'aces', 'aces_filmic'] | None
+    operator: Literal['none', 'off', 'reinhard', 'aces', 'aces_filmic', 'hable', 'agx', 'neutral'] | None
     gamma: float | None
+    size: float | None
+    colored: bool | None
+    temperature: float | None
+    tint: float | None
+    hue_degrees: float | None
+    vibrance: float | None
+    lift: float | None
+    midtones: float | None
+    gain: float | None
+    shadow_color: Color4Value | None
+    highlight_color: Color4Value | None
+    thickness: float | None
+    color: Color4Value | None
+    curvature: float | None
+    scanlines: float | None
+    line_size: float | None
+    mask: float | None
+    zoom: float | None
+    amplitude: float | None
+    wavelength: float | None
+    speed: float | None
+    center_x: float | None
+    """Positions as fractions of the window: 0.5, 0.5 is its middle."""
+    center_y: float | None
+    length: float | None
+    focus_distance: float | None
+    focus_range: float | None
+    palette: Literal['gameboy', 'cga', 'pico8', 'c64', 'gray4', 'mono'] | None
 PostProcessOptionsDict = TypedDict('PostProcessOptionsDict', {
     'soft': bool,
     'enabled': bool,
@@ -3901,8 +4005,35 @@ PostProcessOptionsDict = TypedDict('PostProcessOptionsDict', {
     'contrast': float,
     'saturation': float,
     'exposure': float,
-    'operator': Literal['none', 'off', 'reinhard', 'aces', 'aces_filmic'],
+    'operator': Literal['none', 'off', 'reinhard', 'aces', 'aces_filmic', 'hable', 'agx', 'neutral'],
     'gamma': float,
+    'size': float,
+    'colored': bool,
+    'temperature': float,
+    'tint': float,
+    'hue_degrees': float,
+    'vibrance': float,
+    'lift': float,
+    'midtones': float,
+    'gain': float,
+    'shadow_color': Color4Value | Color4ValueDict,
+    'highlight_color': Color4Value | Color4ValueDict,
+    'thickness': float,
+    'color': Color4Value | Color4ValueDict,
+    'curvature': float,
+    'scanlines': float,
+    'line_size': float,
+    'mask': float,
+    'zoom': float,
+    'amplitude': float,
+    'wavelength': float,
+    'speed': float,
+    'center_x': float,
+    'center_y': float,
+    'length': float,
+    'focus_distance': float,
+    'focus_range': float,
+    'palette': Literal['gameboy', 'cga', 'pico8', 'c64', 'gray4', 'mono'],
 }, total=False)
 
 class PostProcessModule:
@@ -3911,6 +4042,15 @@ class PostProcessModule:
     def isEnabled(self) -> bool:
         ...
     def add(self, kind: PostProcessEffectName, options: PostProcessOptions | PostProcessOptionsDict | None = ..., /) -> float:
+        ...
+    def setOptions(self, index: float, options: PostProcessOptions | PostProcessOptionsDict, /) -> bool:
+        """Change some settings of the effect at a one-based index. False if there is none."""
+        ...
+    def applyPreset(self, name: PostProcessPresetName, /) -> None:
+        """Replace the whole stack with a ready-made look."""
+        ...
+    def getPresets(self) -> EngineSequence[str]:
+        """The names `applyPreset` accepts."""
         ...
     def remove(self, index: float, /) -> bool:
         ...
@@ -3925,6 +4065,29 @@ class PostProcessModule:
     def count(self) -> float:
         ...
 
+class SkyOptions:
+    """A generated sky. Angles are in degrees."""
+    sun_from_light: bool | None
+    sun_elevation: float | None
+    sun_azimuth: float | None
+    sun_size: float | None
+    sky_color: Color4Value | None
+    ground_color: Color4Value | None
+    haze: float | None
+    clouds: float | None
+    stars: float | None
+SkyOptionsDict = TypedDict('SkyOptionsDict', {
+    'sun_from_light': bool,
+    'sun_elevation': float,
+    'sun_azimuth': float,
+    'sun_size': float,
+    'sky_color': Color4Value | Color4ValueDict,
+    'ground_color': Color4Value | Color4ValueDict,
+    'haze': float,
+    'clouds': float,
+    'stars': float,
+}, total=False)
+
 class Environment3DModule:
     def setSolid(self, color: Color4Value | Color4ValueDict, /) -> None:
         ...
@@ -3933,6 +4096,9 @@ class Environment3DModule:
     def setEquirectangular(self, image: ImageHandle, rotationDegrees: float | None = ..., /) -> None:
         ...
     def setCubemap(self, cubemap: CubemapHandle, rotationDegrees: float | None = ..., /) -> None:
+        ...
+    def setSky(self, options: SkyOptions | SkyOptionsDict | None = ..., /) -> None:
+        """Show a generated sky. Options left out keep their value."""
         ...
     def setEnabled(self, enabled: bool, /) -> None:
         ...
@@ -4164,10 +4330,10 @@ NavigationGridOptionsDict = TypedDict('NavigationGridOptionsDict', {
 class NativeOptions:
     """Native code (Rust, C, C++) compiled from the project's native/ folder.
     See 'Native code' in the docs. Works from every project language.
-    - access = 'data' loads a module that can only compute and return values:
-    - its functions get copies of their arguments (tables, strings, numbers,
-    - buffers) and cannot read or change the game. 'engine' (the default) gives
-    - full engine access.
+    access = 'data' loads a module that can only compute and return values:
+    its functions get copies of their arguments (tables, strings, numbers,
+    buffers) and cannot read or change the game. 'engine' (the default) gives
+    full engine access.
     """
     access: Literal['data', 'engine'] | None
 NativeOptionsDict = TypedDict('NativeOptionsDict', {

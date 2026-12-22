@@ -44,7 +44,7 @@ export type InputModule = {
 | `isScrollingOut()` | None. | `boolean`. | Equivalent to testing whether the current vertical wheel delta is negative. |
 | `getScrollInAmount()` | None. | Signed vertical wheel delta. | Historical name notwithstanding, scrolling out returns a negative number and no scrolling returns `0`. |
 | `getMouseDelta()` | None. | `dx, dy` movement for this frame. | Values are logical-window deltas and reset each frame; locked mode may report relative motion without moving `mouse`. |
-| `setMouseLocked(locked)` | `locked`: requested lock/grab state. | `()` | Requests the platform cursor mode. Browser policy may defer/reject pointer lock until a user gesture; the stored request can still be read back. |
+| `setMouseLocked(locked)` | `locked`: requested lock/grab state. | `()` | Requests the platform cursor mode. In the editor's Game View the editor holds the pointer for the game: click the view to give it, and press Esc or switch windows to get it back. Browser policy may defer/reject pointer lock until a user gesture; the stored request can still be read back. |
 | `isMouseLocked()` | None. | `boolean`. | Returns the requested state, not a guarantee that the OS/browser currently owns the pointer. |
 | `getLastKeyPressed()` | None. | Normalized key `string`, or `nil`. | Returns the last mapped key transition observed in the current frame. Multiple presses keep only the last one. |
 | `getCharPressed()` | None. | Text `string`, or `nil`. | Returns the last text-input character received in the current frame. It is text input, not a physical-key name; multiple characters keep only the last. |

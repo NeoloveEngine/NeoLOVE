@@ -4626,6 +4626,21 @@ fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
     }
 }
 
+/// Hold the cursor in place, or let it go. Windows and X11 can't lock it, so
+/// there it is kept inside the window, and raw motion still reports how far
+/// the mouse moves.
+pub(crate) fn grab_cursor(
+    window: &winit::window::Window,
+    locked: bool,
+) -> Result<(), winit::error::ExternalError> {
+    if !locked {
+        return window.set_cursor_grab(CursorGrabMode::None);
+    }
+    window
+        .set_cursor_grab(CursorGrabMode::Locked)
+        .or_else(|_| window.set_cursor_grab(CursorGrabMode::Confined))
+}
+
 #[cfg(not(neolove_packaged))]
 fn apply_editor_runtime_input(
     platform_state: &SharedPlatformState,
@@ -4655,6 +4670,9 @@ fn apply_editor_runtime_input(
     }
     platform.input_mut().mouse_down = next_buttons;
     platform.set_mouse_position(snapshot.mouse_x, snapshot.mouse_y);
+    if snapshot.motion_x != 0.0 || snapshot.motion_y != 0.0 {
+        platform.add_raw_mouse_motion(snapshot.motion_x, snapshot.motion_y);
+    }
     platform.input_mut().wheel_x += snapshot.wheel_x;
     platform.input_mut().wheel_y += snapshot.wheel_y;
     if !snapshot.text.is_empty() {
@@ -4956,6 +4974,8 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
     let mut perf_overlay = perf.then(perf_overlay::PerfOverlay::new);
     let mut perf_update_time = Duration::ZERO;
     let mut cursor_grab_warning_logged = false;
+    #[cfg(not(neolove_packaged))]
+    let mut editor_mouse_locked = false;
     #[cfg(target_os = "linux")]
     let mut steam_overlay_mouse = SteamOverlayMouse::new(&window);
     #[cfg(not(neolove_packaged))]
@@ -5296,12 +5316,16 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
                             // An open store overlay needs a free, visible cursor.
                             let mouse_locked = platform.input().mouse_locked
                                 && !runtime.platform_overlay_active();
-                            let grab_mode = if mouse_locked {
-                                CursorGrabMode::Locked
-                            } else {
-                                CursorGrabMode::None
-                            };
-                            if let Err(error) = window.set_cursor_grab(grab_mode) {
+                            #[cfg(not(neolove_packaged))]
+                            if let Some(ipc) = ipc_client.as_ref()
+                                && editor_mouse_locked != mouse_locked
+                            {
+                                editor_mouse_locked = mouse_locked;
+                                ipc.send(&editor_ipc::IpcMessage::MouseLock {
+                                    locked: mouse_locked,
+                                });
+                            }
+                            if let Err(error) = grab_cursor(&window, mouse_locked) {
                                 if !cursor_grab_warning_logged {
                                     let action = if mouse_locked { "lock" } else { "release" };
                                     eprintln!(
@@ -6923,6 +6947,8 @@ mod build_compression_tests {
                 wheel_x: -1.0,
                 wheel_y: 2.0,
                 text: "é".into(),
+                motion_x: 3.0,
+                motion_y: -2.0,
             },
         );
         {
@@ -6949,7 +6975,27 @@ mod build_compression_tests {
         assert!(state.input().keys_released.contains("w"));
         assert!(state.input().mouse_down.is_empty());
         assert!(state.input().mouse_released.contains("left"));
+        // Motion only counts while the game locks the mouse.
         assert_eq!((state.mouse().delta_x, state.mouse().delta_y), (5.0, -5.0));
+        drop(state);
+
+        crate::platform::lock_platform_state(&platform).input_mut().mouse_locked = true;
+        crate::platform::lock_platform_state(&platform).begin_frame();
+        for _ in 0..2 {
+            apply_editor_runtime_input(
+                &platform,
+                editor_ipc::RuntimeInputSnapshot {
+                    mouse_x: 125.0,
+                    mouse_y: 40.0,
+                    motion_x: 3.0,
+                    motion_y: -2.0,
+                    ..Default::default()
+                },
+            );
+        }
+        let state = crate::platform::lock_platform_state(&platform);
+        assert_eq!((state.mouse().x, state.mouse().y), (125.0, 40.0));
+        assert_eq!((state.mouse().delta_x, state.mouse().delta_y), (6.0, -4.0));
     }
 
     #[test]

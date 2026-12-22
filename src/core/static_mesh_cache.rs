@@ -17,7 +17,7 @@ use std::hash::BuildHasherDefault;
 
 /// Component fields that can change the command, besides [`MANAGED_MESH_INPUTS`],
 /// `color` and `materials`, whose contents are compared too.
-const COMPONENT_FIELDS: [&str; 24] = [
+const COMPONENT_FIELDS: [&str; 25] = [
     // What makes it a mesh renderer; see `ComponentScanner::scan`.
     "update",
     "NEOLOVE_RENDERING",
@@ -30,6 +30,7 @@ const COMPONENT_FIELDS: [&str; 24] = [
     "__mesh_identity",
     "animation_playing",
     "visible",
+    "enabled",
     "animation",
     "mesh",
     "texture",

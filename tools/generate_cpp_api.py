@@ -285,6 +285,14 @@ class CppEmitter(api_ir.Model):
                 "    /// Attach any component value (a native, Luau or Python module table).",
                 "    ComponentInstance add_component_value(const Value &component) const;",
             ]
+            typed = "template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>"
+            for method in ("getComponent", "getComponentInChildren", "getComponents", "getComponentsInChildren"):
+                found = "std::vector<C>" if method.startswith("getComponents") else "std::optional<C>"
+                out += [
+                    f"    /// `{snake(method)}` with an engine component (api::core().rect_2d()) returns its own type.",
+                    f"    {typed}",
+                    f'    {found} {snake(method)}(const C &component) const {{ return detail::Convert<{found}>::from(invoke("{method}", static_cast<const Value &>(component))); }}',
+                ]
             self.definitions.append('inline ComponentInstance Entity::add_component_value(const Value &component) const { return ComponentInstance(invoke("AddComponent", component)); }')
         out.append("};")
         self.generic_scope = set()
