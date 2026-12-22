@@ -85,7 +85,7 @@ impl Rng {
         Self::from_seed(entropy_seed())
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         let s = &mut self.state;
         let result = rotl(s[1].wrapping_mul(5), 7).wrapping_mul(9);
         let t = s[1] << 17;

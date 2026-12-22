@@ -25,6 +25,9 @@ mod native {
 
     use crate::lua_error::{describe_lua_error, protect_lua_call};
 
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    mod steam;
+
     const MAX_HTTP_HEADER_SIZE: usize = 64 * 1024;
     const MAX_HTTP_BODY_SIZE: usize = 16 * 1024 * 1024;
     const REMOTE_POLL_TIMEOUT_MS: u64 = 5_000;
@@ -107,6 +110,7 @@ mod native {
         kicked_reason: Option<String>,
         outbound_messages: VecDeque<Vec<u8>>,
         local_sender: Option<Sender<ClientEvent>>,
+        steam_id: Option<String>,
     }
 
     #[derive(Debug)]
@@ -127,6 +131,12 @@ mod native {
             base_url: String,
             outbound_sender: Sender<Vec<u8>>,
             stop_flag: Arc<AtomicBool>,
+        },
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        Steam {
+            steam: Rc<RefCell<steam::Steam>>,
+            handle: u32,
+            ready: Rc<std::cell::Cell<bool>>,
         },
     }
 
@@ -155,6 +165,8 @@ mod native {
         next_hosted_id: u64,
         clients: HashMap<u64, ClientHandleState>,
         hosted: HashMap<u64, HostedHandleState>,
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        steam: Option<Rc<RefCell<steam::Steam>>>,
     }
 
     #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -951,6 +963,7 @@ mod native {
             kicked_reason: None,
             outbound_messages: VecDeque::new(),
             local_sender,
+            steam_id: None,
         }
     }
 
@@ -998,6 +1011,19 @@ mod native {
                 .ok_or_else(|| format!("unknown client key: {client_key}"))?;
             if !client.connected {
                 return Err(format!("client is disconnected: {client_key}"));
+            }
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            if client.steam_id.is_some() {
+                let size = payload.as_ref().map_or(0, Vec::len);
+                if size > steam::MAX_PAYLOAD {
+                    return Err("Steam server packets are limited to 512 KiB".into());
+                }
+                let queued: usize = client.outbound_messages.iter().map(Vec::len).sum();
+                if queued + size > steam::MAX_QUEUED_BYTES
+                    || client.outbound_messages.len() >= steam::MAX_QUEUED_PACKETS
+                {
+                    return Err("Steam server send queue is full".into());
+                }
             }
             if let Some(sender) = client.local_sender.clone() {
                 Some(sender)
@@ -1237,6 +1263,16 @@ mod native {
             })?,
         )?;
 
+        let steam_shared = shared.clone();
+        module.set(
+            "getClientSteamId",
+            lua.create_function(move |_, client_key: String| {
+                Ok(lock_clients(&steam_shared)
+                    .get(&client_key)
+                    .and_then(|client| client.steam_id.clone()))
+            })?,
+        )?;
+
         let host_key = shared.host_client_key.clone();
         module.set(
             "getHostClientKey",
@@ -1272,15 +1308,35 @@ mod native {
             let http: Table = lua.globals().get("http")?;
             lua.globals().set("https", http)?;
 
-            crate::commands::add_commands_module(&lua, env_root)?;
+            crate::commands::add_commands_module(&lua, env_root.clone())?;
             let commands: Table = lua.globals().get("commands")?;
             lua.globals().set("cli", commands)?;
 
             let callbacks = add_server_sandbox_module(&lua, shared.clone())?;
-            let source = fs::read_to_string(&script_path).map_err(mlua::Error::external)?;
-            lua.load(source.as_str())
-                .set_name(format!("@{}", script_path.display()))
-                .exec()?;
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            let _script_runtime;
+            if script_path.extension().is_some_and(|extension| {
+                extension == "py" || extension == "js" || extension == "ts"
+            }) {
+                #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+                {
+                    _script_runtime = if script_path.extension().is_some_and(|e| e == "py") {
+                        crate::script_runtime::ScriptRuntime::start(&lua, &env_root)?
+                    } else {
+                        crate::script_runtime::ScriptRuntime::start_javascript(&lua, &env_root)?
+                    };
+                    _script_runtime.run(&lua, &script_path)?;
+                }
+                #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+                return Err(mlua::Error::external(
+                    "Python server scripts require the desktop runtime",
+                ));
+            } else {
+                let source = fs::read(&script_path).map_err(mlua::Error::external)?;
+                lua.load(source.as_slice())
+                    .set_name(format!("@{}", script_path.display()))
+                    .exec()?;
+            }
 
             let _ = startup_sender.send(Ok(()));
 
@@ -1749,6 +1805,10 @@ mod native {
                                 .is_ok()
                         }
                     }
+                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                    ClientTransport::Steam { steam, handle, .. } => {
+                        steam.borrow_mut().send_client(handle, bytes)
+                    }
                     ClientTransport::Remote {
                         outbound_sender,
                         stop_flag,
@@ -1808,6 +1868,15 @@ mod native {
                             Some("client disconnected".to_string()),
                         );
                     }
+                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                    ClientTransport::Steam {
+                        steam,
+                        handle,
+                        ready,
+                    } => {
+                        ready.set(false);
+                        steam.borrow_mut().disconnect(handle);
+                    }
                     ClientTransport::Remote {
                         base_url,
                         stop_flag,
@@ -1832,8 +1901,17 @@ mod native {
                     .borrow()
                     .clients
                     .get(&client_id)
-                    .map(|client| client.connected)
-                    .unwrap_or(false))
+                    .is_some_and(|client| {
+                        #[cfg(any(
+                            target_os = "linux",
+                            target_os = "windows",
+                            target_os = "macos"
+                        ))]
+                        if let ClientTransport::Steam { ready, .. } = &client.transport {
+                            return client.connected && ready.get();
+                        }
+                        client.connected
+                    }))
             })?,
         )?;
 
@@ -1891,6 +1969,11 @@ mod native {
             tags.push(tag)?;
         }
         table.set("tags", tags)?;
+
+        let steam_id = lock_clients(&shared)
+            .get(&client_key)
+            .and_then(|client| client.steam_id.clone());
+        table.set("steamId", steam_id)?;
 
         let send_shared = shared.clone();
         let send_key = client_key.clone();
@@ -2069,71 +2152,165 @@ mod native {
         Ok(table)
     }
 
-    fn host_inline_service(
+    enum ServerListener {
+        Tcp {
+            listener: TcpListener,
+            tls: Option<Arc<ServerConfig>>,
+            url: String,
+            port: u16,
+        },
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        Steam {
+            session: Rc<RefCell<steam::Steam>>,
+            port: u16,
+        },
+    }
+
+    impl ServerListener {
+        fn bind(
+            root: &Path,
+            state: &Rc<RefCell<ServersState>>,
+            port: u16,
+            options: Option<Table>,
+        ) -> mlua::Result<Self> {
+            let transport = options
+                .as_ref()
+                .map(|options| get_option_string(options, &["transport"]))
+                .transpose()?
+                .flatten();
+            match transport.as_deref() {
+                None | Some("http") => {}
+                Some("steam") => {
+                    if let Some(options) = &options {
+                        for key in ["host", "certPath", "cert_path", "keyPath", "key_path"] {
+                            if get_option_string(options, &[key])?.is_some() {
+                                return Err(mlua::Error::external(
+                                    "Steam hosts use a virtual port and cannot set HTTP bind or TLS options",
+                                ));
+                            }
+                        }
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                    return Ok(Self::Steam {
+                        session: steam::get_or_init(state, root).map_err(mlua::Error::external)?,
+                        port,
+                    });
+                    #[cfg(not(any(
+                        target_os = "linux",
+                        target_os = "windows",
+                        target_os = "macos"
+                    )))]
+                    return Err(mlua::Error::external(
+                        "Steamworks is only available on desktop",
+                    ));
+                }
+                Some(other) => {
+                    return Err(mlua::Error::external(format!(
+                        "Unknown servers transport: {other}"
+                    )));
+                }
+            }
+
+            let bind_host = match &options {
+                Some(options) => get_option_string(options, &["host"])?
+                    .unwrap_or_else(|| "127.0.0.1".to_string()),
+                None => "127.0.0.1".to_string(),
+            };
+            let cert_path = match &options {
+                Some(options) => get_option_string(options, &["certPath", "cert_path"])?,
+                None => None,
+            };
+            let key_path = match &options {
+                Some(options) => get_option_string(options, &["keyPath", "key_path"])?,
+                None => None,
+            };
+            let tls_config = match (cert_path, key_path) {
+                (Some(cert_path), Some(key_path)) => {
+                    let cert_path = canonicalize_project_path(root, &cert_path)
+                        .map_err(mlua::Error::external)?;
+                    let key_path = canonicalize_project_path(root, &key_path)
+                        .map_err(mlua::Error::external)?;
+                    Some(
+                        build_server_tls_config(&cert_path, &key_path)
+                            .map_err(mlua::Error::external)?,
+                    )
+                }
+                (None, None) => None,
+                _ => {
+                    return Err(mlua::Error::external(
+                        "certPath and keyPath must either both be set or both be omitted",
+                    ));
+                }
+            };
+
+            let listener = TcpListener::bind(format_socket_addr(&bind_host, port))
+                .map_err(mlua::Error::external)?;
+            listener
+                .set_nonblocking(true)
+                .map_err(mlua::Error::external)?;
+            let actual_port = listener.local_addr().map_err(mlua::Error::external)?.port();
+            let url = format_public_url(
+                if tls_config.is_some() {
+                    HttpScheme::Https
+                } else {
+                    HttpScheme::Http
+                },
+                &bind_host,
+                actual_port,
+            );
+            Ok(Self::Tcp {
+                listener,
+                tls: tls_config,
+                url,
+                port: actual_port,
+            })
+        }
+
+        fn start(self, shared: &Arc<HostedServerShared>) -> mlua::Result<(u16, String)> {
+            match self {
+                Self::Tcp {
+                    listener,
+                    tls,
+                    url,
+                    port,
+                } => {
+                    let shared = shared.clone();
+                    thread::spawn(move || accept_server_connections(listener, tls, shared));
+                    Ok((port, url))
+                }
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                Self::Steam { session, port } => {
+                    let url = session
+                        .borrow_mut()
+                        .listen(port, shared.clone())
+                        .map_err(mlua::Error::external)?;
+                    Ok((port, url))
+                }
+            }
+        }
+    }
+
+    enum ServerLogic {
+        Inline(Table),
+        Script(PathBuf),
+    }
+
+    fn host_service(
         lua: &Lua,
         root: &Path,
         state: Rc<RefCell<ServersState>>,
-        definition: Table,
         port: u16,
         options: Option<Table>,
+        logic: ServerLogic,
     ) -> mlua::Result<Table> {
-        let bind_host = match &options {
-            Some(options) => {
-                get_option_string(options, &["host"])?.unwrap_or_else(|| "127.0.0.1".to_string())
-            }
-            None => "127.0.0.1".to_string(),
-        };
-        let cert_path = match &options {
-            Some(options) => get_option_string(options, &["certPath", "cert_path"])?,
-            None => None,
-        };
-        let key_path = match &options {
-            Some(options) => get_option_string(options, &["keyPath", "key_path"])?,
-            None => None,
-        };
-        let tls_config = match (cert_path, key_path) {
-            (Some(cert_path), Some(key_path)) => {
-                let cert_path =
-                    canonicalize_project_path(root, &cert_path).map_err(mlua::Error::external)?;
-                let key_path =
-                    canonicalize_project_path(root, &key_path).map_err(mlua::Error::external)?;
-                Some(
-                    build_server_tls_config(&cert_path, &key_path)
-                        .map_err(mlua::Error::external)?,
-                )
-            }
-            (None, None) => None,
-            _ => {
-                return Err(mlua::Error::external(
-                    "certPath and keyPath must either both be set or both be omitted",
-                ));
-            }
-        };
-
-        let listener = TcpListener::bind(format_socket_addr(&bind_host, port))
-            .map_err(mlua::Error::external)?;
-        listener
-            .set_nonblocking(true)
-            .map_err(mlua::Error::external)?;
-        let actual_port = listener.local_addr().map_err(mlua::Error::external)?.port();
-        let url = format_public_url(
-            if tls_config.is_some() {
-                HttpScheme::Https
-            } else {
-                HttpScheme::Http
-            },
-            &bind_host,
-            actual_port,
-        );
-
-        let (inbound_sender, inbound_receiver) = mpsc::channel::<ServerInboundEvent>();
+        let listener = ServerListener::bind(root, &state, port, options)?;
+        let (inbound_sender, receiver) = mpsc::channel();
+        let (host_event_sender, host_event_receiver) = mpsc::channel();
         let host_client_key = generate_client_key();
-        let (host_event_sender, host_event_receiver) = mpsc::channel::<ClientEvent>();
-        let mut clients = HashMap::new();
-        clients.insert(
+        let clients = HashMap::from([(
             host_client_key.clone(),
             new_runtime_client_state(true, Some(host_event_sender)),
-        );
+        )]);
         let shared = Arc::new(HostedServerShared {
             clients: Mutex::new(clients),
             condvar: Condvar::new(),
@@ -2142,10 +2319,39 @@ mod native {
             inbound_sender,
         });
 
-        let accept_shared = shared.clone();
-        thread::spawn(move || accept_server_connections(listener, tls_config, accept_shared));
+        let inline = match logic {
+            ServerLogic::Inline(definition) => Some(InlineHostedState {
+                definition: lua.create_registry_value(definition)?,
+                receiver,
+            }),
+            ServerLogic::Script(script) => {
+                let (startup_sender, startup_receiver) = mpsc::channel();
+                let runtime_shared = shared.clone();
+                let root = root.to_owned();
+                thread::spawn(move || {
+                    run_server_runtime(runtime_shared, root, script, receiver, startup_sender)
+                });
+                let error = match startup_receiver.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error),
+                    Err(RecvTimeoutError::Timeout) => {
+                        Some("timed out waiting for hosted server startup".into())
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        Some("hosted server shut down before confirming startup".into())
+                    }
+                };
+                if let Some(error) = error {
+                    stop_hosted_server(&shared, "server failed to start");
+                    return Err(mlua::Error::external(error));
+                }
+                None
+            }
+        };
 
-        let definition = lua.create_registry_value(definition)?;
+        let (port, url) = listener.start(&shared).inspect_err(|_| {
+            stop_hosted_server(&shared, "server failed to start");
+        })?;
         let (client_id, hosted_id) = {
             let mut state = state.borrow_mut();
             let client_id = state.next_client_id;
@@ -2166,20 +2372,13 @@ mod native {
             );
             let hosted_id = state.next_hosted_id;
             state.next_hosted_id = state.next_hosted_id.saturating_add(1);
-            state.hosted.insert(
-                hosted_id,
-                HostedHandleState {
-                    shared,
-                    inline: Some(InlineHostedState {
-                        definition,
-                        receiver: inbound_receiver,
-                    }),
-                },
-            );
+            state
+                .hosted
+                .insert(hosted_id, HostedHandleState { shared, inline });
             (client_id, hosted_id)
         };
         let client = create_client_handle(lua, state.clone(), client_id)?;
-        create_hosted_handle(lua, state, hosted_id, client, actual_port, url)
+        create_hosted_handle(lua, state, hosted_id, client, port, url)
     }
 
     pub(crate) fn add_servers_module(lua: &Lua, env_root: PathBuf) -> mlua::Result<()> {
@@ -2188,9 +2387,43 @@ mod native {
             next_hosted_id: 1,
             clients: HashMap::new(),
             hosted: HashMap::new(),
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            steam: None,
         }));
 
         let module = lua.create_table()?;
+
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            steam::install(lua, &module, &state, env_root.clone())?;
+            #[cfg(target_os = "linux")]
+            {
+                let overlay_state = state.clone();
+                lua.set_named_registry_value(
+                    super::STEAM_OVERLAY_ACTIVE,
+                    lua.create_function(move |_, ()| {
+                        Ok(overlay_state
+                            .borrow()
+                            .steam
+                            .as_ref()
+                            .is_some_and(|steam| steam.borrow().overlay_active()))
+                    })?,
+                )?;
+            }
+            let shutdown_state = state.clone();
+            lua.set_named_registry_value(
+                super::STEAM_SHUTDOWN,
+                lua.create_function(move |_, ()| {
+                    let steam = shutdown_state.borrow_mut().steam.take();
+                    if let Some(steam) = steam {
+                        steam.borrow_mut().shutdown();
+                    }
+                    Ok(())
+                })?,
+            )?;
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        super::install_steam_unavailable(lua, &module)?;
 
         let host_root = env_root.clone();
         let host_state = state.clone();
@@ -2200,151 +2433,13 @@ mod native {
                 move |lua, (script_path, port, options): (String, u16, Option<Table>)| {
                     let script_path = canonicalize_project_path(&host_root, &script_path)
                         .map_err(mlua::Error::external)?;
-                    let bind_host = match &options {
-                        Some(options) => get_option_string(options, &["host"])?
-                            .unwrap_or_else(|| "127.0.0.1".to_string()),
-                        None => "127.0.0.1".to_string(),
-                    };
-
-                    let cert_path = match &options {
-                        Some(options) => get_option_string(options, &["certPath", "cert_path"])?,
-                        None => None,
-                    };
-                    let key_path = match &options {
-                        Some(options) => get_option_string(options, &["keyPath", "key_path"])?,
-                        None => None,
-                    };
-
-                    let tls_config = match (cert_path, key_path) {
-                        (Some(cert_path), Some(key_path)) => {
-                            let cert_path = canonicalize_project_path(&host_root, &cert_path)
-                                .map_err(mlua::Error::external)?;
-                            let key_path = canonicalize_project_path(&host_root, &key_path)
-                                .map_err(mlua::Error::external)?;
-                            Some(
-                                build_server_tls_config(&cert_path, &key_path)
-                                    .map_err(mlua::Error::external)?,
-                            )
-                        }
-                        (None, None) => None,
-                        _ => {
-                            return Err(mlua::Error::external(
-                                "certPath and keyPath must either both be set or both be omitted",
-                            ));
-                        }
-                    };
-
-                    let listener = TcpListener::bind(format_socket_addr(&bind_host, port))
-                        .map_err(mlua::Error::external)?;
-                    listener
-                        .set_nonblocking(true)
-                        .map_err(mlua::Error::external)?;
-                    let actual_port = listener.local_addr().map_err(mlua::Error::external)?.port();
-                    let url = format_public_url(
-                        if tls_config.is_some() {
-                            HttpScheme::Https
-                        } else {
-                            HttpScheme::Http
-                        },
-                        &bind_host,
-                        actual_port,
-                    );
-
-                    let (inbound_sender, inbound_receiver) = mpsc::channel::<ServerInboundEvent>();
-                    let host_client_key = generate_client_key();
-                    let (host_event_sender, host_event_receiver) = mpsc::channel::<ClientEvent>();
-                    let mut clients = HashMap::new();
-                    clients.insert(
-                        host_client_key.clone(),
-                        new_runtime_client_state(true, Some(host_event_sender)),
-                    );
-
-                    let shared = Arc::new(HostedServerShared {
-                        clients: Mutex::new(clients),
-                        condvar: Condvar::new(),
-                        stop_flag: AtomicBool::new(false),
-                        host_client_key: host_client_key.clone(),
-                        inbound_sender: inbound_sender.clone(),
-                    });
-
-                    let (startup_sender, startup_receiver) = mpsc::channel::<Result<(), String>>();
-                    let runtime_shared = shared.clone();
-                    let runtime_root = host_root.clone();
-                    let runtime_script_path = script_path.clone();
-                    thread::spawn(move || {
-                        run_server_runtime(
-                            runtime_shared,
-                            runtime_root,
-                            runtime_script_path,
-                            inbound_receiver,
-                            startup_sender,
-                        );
-                    });
-
-                    match startup_receiver.recv_timeout(Duration::from_secs(5)) {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            stop_hosted_server(&shared, "server failed to start");
-                            return Err(mlua::Error::external(error));
-                        }
-                        Err(RecvTimeoutError::Timeout) => {
-                            stop_hosted_server(&shared, "server failed to start");
-                            return Err(mlua::Error::external(
-                                "timed out waiting for hosted server startup",
-                            ));
-                        }
-                        Err(RecvTimeoutError::Disconnected) => {
-                            stop_hosted_server(&shared, "server failed to start");
-                            return Err(mlua::Error::external(
-                                "hosted server shut down before confirming startup",
-                            ));
-                        }
-                    }
-
-                    let accept_shared = shared.clone();
-                    thread::spawn(move || {
-                        accept_server_connections(listener, tls_config, accept_shared)
-                    });
-
-                    let (client_id, hosted_id) = {
-                        let mut state = host_state.borrow_mut();
-                        let client_id = state.next_client_id;
-                        state.next_client_id = state.next_client_id.saturating_add(1);
-                        state.clients.insert(
-                            client_id,
-                            ClientHandleState {
-                                key: host_client_key,
-                                is_host: true,
-                                connected: true,
-                                kick_reason: None,
-                                callbacks: Vec::new(),
-                                receiver: host_event_receiver,
-                                transport: ClientTransport::Local {
-                                    shared: shared.clone(),
-                                },
-                            },
-                        );
-
-                        let hosted_id = state.next_hosted_id;
-                        state.next_hosted_id = state.next_hosted_id.saturating_add(1);
-                        state.hosted.insert(
-                            hosted_id,
-                            HostedHandleState {
-                                shared,
-                                inline: None,
-                            },
-                        );
-                        (client_id, hosted_id)
-                    };
-
-                    let client = create_client_handle(lua, host_state.clone(), client_id)?;
-                    create_hosted_handle(
+                    host_service(
                         lua,
+                        &host_root,
                         host_state.clone(),
-                        hosted_id,
-                        client,
-                        actual_port,
-                        url,
+                        port,
+                        options,
+                        ServerLogic::Script(script_path),
                     )
                 },
             )?,
@@ -2356,13 +2451,13 @@ mod native {
             "_hostClass",
             lua.create_function(
                 move |lua, (definition, port, options): (Table, u16, Option<Table>)| {
-                    host_inline_service(
+                    host_service(
                         lua,
                         &inline_root,
                         inline_state.clone(),
-                        definition,
                         port,
                         options,
+                        ServerLogic::Inline(definition),
                     )
                 },
             )?,
@@ -2372,6 +2467,18 @@ mod native {
         module.set(
             "connect",
             lua.create_function(move |lua, url: String| {
+                if url.trim().starts_with("steam://") {
+                    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                    return steam::connect_client(lua, connect_state.clone(), &env_root, &url);
+                    #[cfg(not(any(
+                        target_os = "linux",
+                        target_os = "windows",
+                        target_os = "macos"
+                    )))]
+                    return Err(mlua::Error::external(
+                        "Steamworks is only available on desktop",
+                    ));
+                }
                 let base_url = normalize_base_url(&url);
                 let response = connect_remote_client(&base_url).map_err(mlua::Error::external)?;
 
@@ -2417,6 +2524,10 @@ mod native {
         module.set(
             "_poll",
             lua.create_function(move |lua, ()| {
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                if let Some(steam) = &poll_state.borrow().steam {
+                    steam.borrow_mut().poll();
+                }
                 let hosted_events = {
                     let mut state = poll_state.borrow_mut();
                     let mut events = Vec::new();
@@ -2535,6 +2646,7 @@ mod native {
         )?;
 
         install_common_helpers(lua, &module)?;
+        super::install_templates(lua, &module)?;
         lua.globals().set("servers", module)?;
         lua.load(
             r#"
@@ -2737,6 +2849,57 @@ mod native {
         }
 
         #[test]
+        fn python_server_script_uses_the_shared_server_api() -> mlua::Result<()> {
+            let root =
+                std::env::temp_dir().join(format!("neolove_python_server_{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+            std::fs::write(
+                root.join("server.py"),
+                r#"
+from neolove import server
+from pathlib import Path
+assert server.getHostClientKey()
+server.addCallback(lambda client, payload: None)
+Path("started.txt").write_text("Python server ready")
+"#,
+            )
+            .map_err(mlua::Error::external)?;
+            let lua = Lua::new();
+            add_servers_module(&lua, root.clone())?;
+            lua.load("host = servers.host('./server.py', 0); host:stop()")
+                .exec()?;
+            assert_eq!(
+                std::fs::read_to_string(root.join("started.txt")).map_err(mlua::Error::external)?,
+                "Python server ready"
+            );
+            std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+            Ok(())
+        }
+
+        #[test]
+        fn v8_server_scripts_use_the_shared_server_api() -> mlua::Result<()> {
+            for extension in ["js", "ts"] {
+                let root =
+                    std::env::temp_dir().join(format!("neolove_v8_server_{}", Uuid::new_v4()));
+                std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+                std::fs::write(root.join(format!("server.{extension}")), "if (!server.getHostClientKey()) throw new Error('missing host key'); server.addCallback((client, payload) => {}); fs.writeFile('started.txt', 'V8 server ready');").map_err(mlua::Error::external)?;
+                let lua = Lua::new();
+                add_servers_module(&lua, root.clone())?;
+                lua.load(format!(
+                    "host = servers.host('./server.{extension}', 0); host:stop()"
+                ))
+                .exec()?;
+                assert_eq!(
+                    std::fs::read_to_string(root.join("started.txt"))
+                        .map_err(mlua::Error::external)?,
+                    "V8 server ready"
+                );
+                std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+            }
+            Ok(())
+        }
+
+        #[test]
         fn class_service_connects_and_round_trips_events_over_loopback() -> mlua::Result<()> {
             let root = std::env::temp_dir().join(format!(
                 "neolove_server_e2e_{}_{}",
@@ -2832,10 +2995,171 @@ mod native {
         module.set("sha256", unsupported.clone())?;
         module.set("sha128", unsupported)?;
         module.set("_poll", lua.create_function(move |_lua, ()| Ok(()))?)?;
+        super::install_steam_unavailable(lua, &module)?;
 
+        super::install_templates(lua, &module)?;
         lua.globals().set("servers", module)?;
         Ok(())
     }
 }
 
+fn install_templates(lua: &mlua::Lua, module: &mlua::Table) -> mlua::Result<()> {
+    lua.load(include_str!("servers/templates.luau"))
+        .set_name("@neolove/server-templates")
+        .call(module.clone())
+}
+
 pub(crate) use native::add_servers_module;
+
+#[cfg(target_os = "linux")]
+pub(crate) struct LinuxSteamProcess {
+    pid: u32,
+    started_at: u64,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxSteamProcess {
+    pub(crate) fn read() -> Result<Option<Self>, String> {
+        let Some(home) = std::env::var_os("HOME") else {
+            return Ok(None);
+        };
+        let file = std::path::PathBuf::from(home).join(".steam/steam.pid");
+        let pid = match std::fs::read_to_string(file) {
+            Ok(pid) => pid,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("Could not read Steam's process ID: {err}")),
+        };
+        let pid = pid.trim().parse::<u32>().ok().filter(|pid| *pid != 0);
+        let steam =
+            pid.and_then(|pid| Self::start_time(pid).map(|started_at| Self { pid, started_at }));
+        let steam = steam.ok_or_else(|| {
+            "Start Steam in the same environment as NeoLOVE. For a native Linux game, use native Steam.".to_string()
+        })?;
+        if Self::flatpak_steam_is_running() {
+            return Err("Native and Flatpak Steam are both running. Exit Flatpak Steam before using native Steam multiplayer.".into());
+        }
+        Ok(Some(steam))
+    }
+
+    fn flatpak_steam_is_running() -> bool {
+        // Steam inside its own Flatpak uses that sandbox's Steam client.
+        if std::env::var("FLATPAK_ID").as_deref() == Ok("com.valvesoftware.Steam") {
+            return false;
+        }
+        let Ok(processes) = std::fs::read_dir("/proc") else {
+            return false;
+        };
+        processes.flatten().any(|process| {
+            let Some(pid) = process
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+            else {
+                return false;
+            };
+            if Self::start_time(pid).is_none() {
+                return false;
+            }
+            std::fs::read_to_string(process.path().join("cgroup"))
+                .is_ok_and(|groups| groups.contains("/app-flatpak-com.valvesoftware.Steam-"))
+        })
+    }
+
+    fn start_time(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (_, tail) = stat.split_once(" (steam) ")?;
+        let mut fields = tail.split_whitespace();
+        let state = fields.next()?;
+        if matches!(state, "Z" | "X") {
+            return None;
+        }
+        // The command is field 2 and process state is field 3.
+        fields.nth(18)?.parse().ok()
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        Self::start_time(self.pid) == Some(self.started_at)
+    }
+}
+
+#[cfg(target_os = "linux")]
+const STEAM_OVERLAY_ACTIVE: &str = "neolove.steam.overlay.active";
+
+#[cfg(target_os = "linux")]
+pub(crate) fn steam_overlay_active(lua: &mlua::Lua) -> bool {
+    lua.named_registry_value::<mlua::Function>(STEAM_OVERLAY_ACTIVE)
+        .and_then(|active| active.call::<bool>(()))
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+const STEAM_SHUTDOWN: &str = "neolove.steam.shutdown";
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub(crate) fn shutdown_steam(lua: &mlua::Lua) -> mlua::Result<()> {
+    if let Some(shutdown) = lua.named_registry_value::<Option<mlua::Function>>(STEAM_SHUTDOWN)? {
+        shutdown.call::<()>(())?;
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+fn install_steam_unavailable(lua: &mlua::Lua, module: &mlua::Table) -> mlua::Result<()> {
+    module.set(
+        "initSteam",
+        lua.create_function(|_, ()| Ok((false, "Steamworks is only available on desktop")))?,
+    )?;
+    let absent = lua.create_function(|_, ()| Ok(mlua::Value::Nil))?;
+    module.set("getSteamId", absent.clone())?;
+    module.set("getSteamPersonaName", absent.clone())?;
+    module.set("takeSteamJoinRequest", absent)?;
+    module.set(
+        "inviteSteam",
+        lua.create_function(|_, _: String| Ok(false))?,
+    )?;
+    module.set(
+        "getSteamFriends",
+        lua.create_function(|lua, ()| lua.create_table())?,
+    )?;
+    module.set(
+        "inviteSteamFriend",
+        lua.create_function(|_, _: (String, String)| {
+            Ok((false, "Steamworks is only available on desktop"))
+        })?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod template_tests {
+    #[test]
+    fn reusable_server_templates_work_independently_of_transport() -> mlua::Result<()> {
+        let lua = mlua::Lua::new();
+        let module = lua.create_table()?;
+        super::install_templates(&lua, &module)?;
+        lua.globals().set("servers", module)?;
+        lua.load(
+            r#"
+            local options = { id = "one" }
+            local template = servers.template(function(config)
+                local id = config.id
+                config.id = "changed"
+                return {
+                    host = function() return id end,
+                    join = function(_, _, code, done) done(code, nil) end,
+                    listRooms = function(_, done) done({}, nil) end,
+                }
+            end)
+            local first = servers.use(template, options)
+            local second = servers.use(template, { id = "two" })
+            assert(first:host() == "one" and second:host() == "two")
+            assert(options.id == "one")
+            second:join("player", "CODE", function(room, err)
+                assert(room == "CODE" and err == nil)
+            end)
+            assert(not pcall(servers.use, servers.template(function() return {} end)))
+            "#,
+        )
+        .exec()
+    }
+}

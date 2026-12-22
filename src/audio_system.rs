@@ -149,6 +149,24 @@ fn spatial_gain_3d(distance: f32, options: SpatialOptions3D) -> f32 {
     gain.clamp(0.0, 1.0)
 }
 
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Silence all audio output in this process (headless commands call this).
+#[allow(dead_code)] // Only the desktop CLI has headless commands.
+pub(crate) fn mute_process() {
+    HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True when audio must stay silent: unit tests, headless runs (MCP captures
+/// and tests, native app tests, 3D validation, editor smoke renders) and
+/// `NEOLOVE_MUTE=1`. Sounds still load and decode, so errors still surface.
+pub(crate) fn muted() -> bool {
+    cfg!(test)
+        || HEADLESS.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var_os("NEOLOVE_EDITOR_SMOKE").is_some()
+        || std::env::var_os("NEOLOVE_MUTE").is_some_and(|value| !value.is_empty() && value != "0")
+}
+
 #[cfg(not(target_os = "emscripten"))]
 mod native {
     use super::{SpatialOptions3D, parse_spatial_options, spatial_gain_3d};
@@ -210,8 +228,10 @@ mod native {
     }
 
     struct AudioBackend {
-        _stream: OutputStream,
-        handle: OutputStreamHandle,
+        /// `None` when muted (headless tests, MCP captures): sounds are still
+        /// decoded, so errors surface, but no audio device is ever opened.
+        _stream: Option<OutputStream>,
+        handle: Option<OutputStreamHandle>,
         sinks: Mutex<HashMap<usize, PlayingSink>>,
         listener: Mutex<[f32; 2]>,
         spatial_3d: Mutex<HashMap<usize, SpatialVoice3D>>,
@@ -220,9 +240,14 @@ mod native {
 
     impl AudioBackend {
         fn new() -> mlua::Result<Self> {
-            let (stream, handle) = OutputStream::try_default().map_err(|error| {
-                mlua::Error::external(format!("failed to initialize audio output: {error}"))
-            })?;
+            let (stream, handle) = if super::muted() {
+                (None, None)
+            } else {
+                let (stream, handle) = OutputStream::try_default().map_err(|error| {
+                    mlua::Error::external(format!("failed to initialize audio output: {error}"))
+                })?;
+                (Some(stream), Some(handle))
+            };
             Ok(Self {
                 _stream: stream,
                 handle,
@@ -306,13 +331,17 @@ mod native {
                 .lock()
                 .map_err(|_| mlua::Error::external("3D audio listener lock poisoned"))?;
             let (source, left, right) = Self::spatial_positions(listener, emitter);
-            let sink = Arc::new(
-                SpatialSink::try_new(&self.handle, source, left, right).map_err(|error| {
+            let Some(handle) = &self.handle else {
+                drop(decoder);
+                return Ok(options.voice_id);
+            };
+            let sink = Arc::new(SpatialSink::try_new(handle, source, left, right).map_err(
+                |error| {
                     mlua::Error::external(format!(
                         "failed to create 3D spatial audio sink: {error}"
                     ))
-                })?,
-            );
+                },
+            )?);
             if options.looped {
                 sink.append(decoder.repeat_infinite());
             } else {
@@ -415,7 +444,11 @@ mod native {
             let decoder = Decoder::new(Cursor::new(bytes)).map_err(|error| {
                 mlua::Error::external(format!("failed to decode audio data: {error}"))
             })?;
-            let sink = Arc::new(Sink::try_new(&self.handle).map_err(|error| {
+            let Some(handle) = &self.handle else {
+                drop(decoder);
+                return Ok(());
+            };
+            let sink = Arc::new(Sink::try_new(handle).map_err(|error| {
                 mlua::Error::external(format!("failed to create audio sink: {error}"))
             })?);
             sink.set_volume(volume.clamp(0.0, 1.0));
@@ -454,14 +487,14 @@ mod native {
             let left_ear = [listener[0] - 0.1, listener[1], 0.0];
             let right_ear = [listener[0] + 0.1, listener[1], 0.0];
             let emitter = [x, y, 0.0];
+            let Some(handle) = &self.handle else {
+                drop(decoder);
+                return Ok(());
+            };
             let sink = Arc::new(
-                SpatialSink::try_new(&self.handle, emitter, left_ear, right_ear).map_err(
-                    |error| {
-                        mlua::Error::external(format!(
-                            "failed to create spatial audio sink: {error}"
-                        ))
-                    },
-                )?,
+                SpatialSink::try_new(handle, emitter, left_ear, right_ear).map_err(|error| {
+                    mlua::Error::external(format!("failed to create spatial audio sink: {error}"))
+                })?,
             );
             sink.set_volume(volume.clamp(0.0, 1.0));
             if looped {

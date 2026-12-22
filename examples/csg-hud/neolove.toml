@@ -1,0 +1,5 @@
+name = "CSG and HUD"
+kind = "3d"
+width = 960
+height = 540
+resizable = true

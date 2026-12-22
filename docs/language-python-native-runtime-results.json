@@ -1,0 +1,183 @@
+{
+  "date": "2026-11-18",
+  "platform": "Linux-7.2.9-arch1-1-x86_64-with-glibc2.44",
+  "commands": [
+    "cargo test --release --features embedded-python --bin neolove python_embedded::tests -- --include-ignored --nocapture --test-threads=1",
+    "NEOLOVE_PYTHON_BACKEND=worker target/release/deps/neolove-3f849cf91bd58aaf window::tests::benchmark_python_project_component_frames --exact --ignored --nocapture --test-threads=1",
+    "NEOLOVE_PYTHON_BACKEND=embedded target/release/deps/neolove-3f849cf91bd58aaf window::tests::benchmark_python_project_component_frames --exact --ignored --nocapture --test-threads=1"
+  ],
+  "versions": {
+    "python": "Python 3.14.8",
+    "node": "v24.13.1",
+    "dotnet": "10.0.112",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)"
+  },
+  "source_sha256": {
+    "Cargo.toml": "b65f158d499944ce02cd7a234ac30b2aa4591e0a31d81ac37aad9885f6601475",
+    "Cargo.lock": "39a674ee420d735d4c2c519dc5e017404584eaa90d20da2a1579770de648213d",
+    "src/python_embedded.rs": "e9d9f445ba778c2bca062c148d11509af8ec1602c107738982e005980554fdda",
+    "src/python_embedded.py": "1fda6cbe0ca596cd626bbc0491b2984259d1ebfdb02d80a0d3081df66b92c087",
+    "src/script_runtime.rs": "f513c6ab743806af014a8f12daf31a15cb54f8bc2a3021b500f87d46e864494b",
+    "src/window.rs": "3ae97f9116e6bfbb4417d0697ff663448e008337edd888566f1260a216ea14d6",
+    "src/main_desktop.rs": "4a49da419fd4365e60c13cec39325353f3e13fee1d2b127afcdf78e727b686fd",
+    "src/python_worker.py": "d7f091c58052e385669a0517b5a6e9ac5c9b404d96891b0b86d0cf069694d8b7"
+  },
+  "test_binary_sha256": "03daa1f6b3badc1791824fa3a96ae0cd8014b933e108aef80a02de70a947d958",
+  "embedded_support_source_verified_exactly": true,
+  "trials_ms": {
+    "native_calls": {
+      "Luau": [
+        0.298,
+        0.306,
+        0.298,
+        0.238,
+        0.238
+      ],
+      "Worker Python": [
+        113.924,
+        118.646,
+        117.122,
+        116.003,
+        119.575
+      ],
+      "Embedded Python": [
+        2.634,
+        2.397,
+        2.524,
+        2.303,
+        2.305
+      ]
+    },
+    "callbacks": {
+      "Luau": [
+        0.127,
+        0.128,
+        0.127,
+        0.127,
+        0.127
+      ],
+      "Worker Python": [
+        31.46,
+        30.375,
+        30.327,
+        29.663,
+        29.688
+      ],
+      "Embedded Python": [
+        1.297,
+        1.291,
+        1.302,
+        1.286,
+        1.291
+      ]
+    }
+  },
+  "medians_ms": {
+    "native_calls": {
+      "Luau": 0.298,
+      "Worker Python": 117.122,
+      "Embedded Python": 2.397
+    },
+    "callbacks": {
+      "Luau": 0.127,
+      "Worker Python": 30.327,
+      "Embedded Python": 1.291
+    }
+  },
+  "frame_trials_ms": {
+    "worker": {
+      "luau": [
+        7.099,
+        7.094,
+        6.132,
+        5.999,
+        5.678
+      ],
+      "python": [
+        76.092,
+        73.184,
+        76.023,
+        76.989,
+        73.151
+      ]
+    },
+    "embedded": {
+      "luau": [
+        7.307,
+        7.07,
+        6.913,
+        6.845,
+        6.071
+      ],
+      "python": [
+        7.933,
+        7.865,
+        7.836,
+        7.882,
+        8.022
+      ]
+    }
+  },
+  "frame_medians_ms": {
+    "worker": {
+      "luau": 6.132,
+      "python": 76.023
+    },
+    "embedded": {
+      "luau": 6.913,
+      "python": 7.882
+    }
+  },
+  "raw_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\nwarning: method `uses_game_renderer` is never used\n   --> src/editor/ui.rs:491:12\n    |\n458 | impl<'a> Painter<'a> {\n    | -------------------- method in this implementation\n...\n491 |     pub fn uses_game_renderer(&self) -> bool {\n    |            ^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `neolove` (bin \"neolove\" test) generated 1 warning\n    Finished `release` profile [optimized] target(s) in 2m 21s\n     Running unittests src/main.rs (target/release/deps/neolove-3f849cf91bd58aaf)\n\nrunning 6 tests\ntest python_embedded::tests::benchmark_direct_python_engine_calls ... Luau native trial 0: 0.298 ms / 10000 calls\nLuau native trial 1: 0.306 ms / 10000 calls\nLuau native trial 2: 0.298 ms / 10000 calls\nLuau native trial 3: 0.238 ms / 10000 calls\nLuau native trial 4: 0.238 ms / 10000 calls\nLuau callback trial 1: 0.127 ms / 2000 callbacks\nLuau callback trial 2: 0.128 ms / 2000 callbacks\nLuau callback trial 3: 0.127 ms / 2000 callbacks\nLuau callback trial 4: 0.127 ms / 2000 callbacks\nLuau callback trial 5: 0.127 ms / 2000 callbacks\nWorker Python native trial 0: 113.924 ms / 10000 calls\nWorker Python native trial 1: 118.646 ms / 10000 calls\nWorker Python native trial 2: 117.122 ms / 10000 calls\nWorker Python native trial 3: 116.003 ms / 10000 calls\nWorker Python native trial 4: 119.575 ms / 10000 calls\nWorker Python callback trial 1: 31.460 ms / 2000 callbacks\nWorker Python callback trial 2: 30.375 ms / 2000 callbacks\nWorker Python callback trial 3: 30.327 ms / 2000 callbacks\nWorker Python callback trial 4: 29.663 ms / 2000 callbacks\nWorker Python callback trial 5: 29.688 ms / 2000 callbacks\nEmbedded Python native trial 0: 2.634 ms / 10000 calls\nEmbedded Python native trial 1: 2.397 ms / 10000 calls\nEmbedded Python native trial 2: 2.524 ms / 10000 calls\nEmbedded Python native trial 3: 2.303 ms / 10000 calls\nEmbedded Python native trial 4: 2.305 ms / 10000 calls\nEmbedded Python callback trial 1: 1.297 ms / 2000 callbacks\nEmbedded Python callback trial 2: 1.291 ms / 2000 callbacks\nEmbedded Python callback trial 3: 1.302 ms / 2000 callbacks\nEmbedded Python callback trial 4: 1.286 ms / 2000 callbacks\nEmbedded Python callback trial 5: 1.291 ms / 2000 callbacks\nok\ntest python_embedded::tests::direct_python_calls_real_engine_values ... ok\ntest python_embedded::tests::direct_python_handles_methods_threads_and_runtime_shutdown ... ok\ntest python_embedded::tests::embedded_batches_buffers_methods_and_cleanup_preserve_engine_contracts ... ok\ntest python_embedded::tests::embedded_imports_are_scoped_and_modules_share_component_identity ... ok\ntest python_embedded::tests::embedded_project_imports_can_run_on_concurrent_engine_threads ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 641 filtered out; finished in 0.90s\n\n",
+  "raw_frame_output": {
+    "worker": "\nrunning 1 test\ntest window::tests::benchmark_python_project_component_frames ... luau project frame trial 1: 7.099 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 7.094 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.132 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.999 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.678 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 1: 76.092 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 2: 73.184 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 3: 76.023 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 4: 76.989 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 5: 73.151 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 646 filtered out; finished in 5.09s\n\n",
+    "embedded": "\nrunning 1 test\ntest window::tests::benchmark_python_project_component_frames ... luau project frame trial 1: 7.307 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 7.070 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.913 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 6.845 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 6.071 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 1: 7.933 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 2: 7.865 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 3: 7.836 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 4: 7.882 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 5: 8.022 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 646 filtered out; finished in 0.97s\n\n"
+  },
+  "notes": [
+    "All recorded benchmark timings ran without another build/test job from this task. Microbenchmark backends run sequentially in one test; frame backends run in separate processes with a Luau control in each run.",
+    "Five individual trials are retained; these are not randomized paired comparisons. Machine load, clock rates, caches, GC and scheduling introduce noise.",
+    "Native calls use the same dependent result check in each runtime, and callback results are checked individually. Project frame tests check every entity/component and count 1000 rectangle commands each frame.",
+    "Frame timing includes engine update and rendering command generation/draining, but excludes rasterization, presentation and GPU execution. These are not whole-game FPS claims.",
+    "The native backend is opt-in with the embedded-python feature. Standard builds and explicit worker selection retain external interpreter behavior. Packaging the matching CPython runtime remains outstanding."
+  ],
+  "validation": {
+    "embedded_release": {
+      "passed": 6,
+      "ignored": 0
+    },
+    "shared_worker_bridge_release": {
+      "passed": 11,
+      "ignored": 8,
+      "raw_output": "\nrunning 19 tests\ntest script_runtime::tests::benchmark_bulk_transfer ... ignored, manual bulk transfer benchmark; prints timings without hardware-specific assertions\ntest script_runtime::tests::benchmark_component_callback_dispatch ... ignored, manual component-callback benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_csharp_idle_components ... ignored, manual C# inherited idle-hook benchmark; requires .NET\ntest script_runtime::tests::benchmark_entity_updates ... ignored, manual entity-update benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_external_method_dispatch ... ignored, manual bridge latency benchmark; prints timings without hardware-specific assertions\ntest script_runtime::tests::benchmark_language_bulk_calls ... ignored, manual bulk-call benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_language_calls ... ignored, manual cross-language benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_v8_transport ... ignored, manual transport benchmark\ntest script_runtime::tests::bulk_calls_preserve_order_callbacks_errors_and_leases ... ok\ntest script_runtime::tests::compact_error_result_releases_temporary_handles ... ok\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::csharp_callbacks_preserve_typed_arguments_delegates_and_errors ... ok\ntest script_runtime::tests::field_batches_preserve_values_setters_callbacks_and_errors ... ok\ntest script_runtime::tests::method_fast_path_never_captures_data_fields ... ok\ntest script_runtime::tests::python_bridge_preserves_objects_callbacks_and_nested_calls ... ok\ntest script_runtime::tests::python_errors_include_source_tracebacks ... ok\ntest script_runtime::tests::repeated_object_handles_release_only_after_the_final_lease ... ok\ntest script_runtime::tests::v8_javascript_and_typescript_preserve_bridge_semantics ... ok\ntest script_runtime::tests::v8_transport_handles_large_unicode_and_nested_replies ... ok\n\ntest result: ok. 11 passed; 0 failed; 8 ignored; 0 measured; 628 filtered out; finished in 5.76s\n\nV8 bridge passed\nV8 bridge passed\n"
+    },
+    "standard_build_worker_bridge_debug": {
+      "passed": 11,
+      "ignored": 8,
+      "raw_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\nwarning: method `uses_game_renderer` is never used\n   --> src/editor/ui.rs:491:12\n    |\n458 | impl<'a> Painter<'a> {\n    | -------------------- method in this implementation\n...\n491 |     pub fn uses_game_renderer(&self) -> bool {\n    |            ^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `neolove` (bin \"neolove\" test) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.46s\n     Running unittests src/main.rs (target/debug/deps/neolove-8106623000eb5bbf)\n\nrunning 19 tests\ntest script_runtime::tests::benchmark_bulk_transfer ... ignored, manual bulk transfer benchmark; prints timings without hardware-specific assertions\ntest script_runtime::tests::benchmark_component_callback_dispatch ... ignored, manual component-callback benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_csharp_idle_components ... ignored, manual C# inherited idle-hook benchmark; requires .NET\ntest script_runtime::tests::benchmark_entity_updates ... ignored, manual entity-update benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_external_method_dispatch ... ignored, manual bridge latency benchmark; prints timings without hardware-specific assertions\ntest script_runtime::tests::benchmark_language_bulk_calls ... ignored, manual bulk-call benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_language_calls ... ignored, manual cross-language benchmark; requires Python, Node and .NET\ntest script_runtime::tests::benchmark_v8_transport ... ignored, manual transport benchmark\ntest script_runtime::tests::bulk_calls_preserve_order_callbacks_errors_and_leases ... ok\ntest script_runtime::tests::compact_error_result_releases_temporary_handles ... ok\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::csharp_callbacks_preserve_typed_arguments_delegates_and_errors ... ok\ntest script_runtime::tests::field_batches_preserve_values_setters_callbacks_and_errors ... ok\ntest script_runtime::tests::method_fast_path_never_captures_data_fields ... ok\ntest script_runtime::tests::python_bridge_preserves_objects_callbacks_and_nested_calls ... ok\ntest script_runtime::tests::python_errors_include_source_tracebacks ... ok\ntest script_runtime::tests::repeated_object_handles_release_only_after_the_final_lease ... ok\ntest script_runtime::tests::v8_javascript_and_typescript_preserve_bridge_semantics ... ok\ntest script_runtime::tests::v8_transport_handles_large_unicode_and_nested_replies ... ok\n\ntest result: ok. 11 passed; 0 failed; 8 ignored; 0 measured; 621 filtered out; finished in 9.85s\n\nV8 bridge passed\nV8 bridge passed\n"
+    },
+    "embedded_ecs_lifecycle_release": {
+      "passed": 1,
+      "raw_output": "\nrunning 1 test\ntest window::tests::script_runtime_runs_the_shared_ecs_lifecycle ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 646 filtered out; finished in 0.02s\n\n"
+    },
+    "dodge_ports_release": {
+      "passed": 1,
+      "languages": [
+        "Python (embedded)",
+        "C# (worker)"
+      ],
+      "raw_output": "\nrunning 1 test\ntest window::tests::dodge_language_ports_run_gameplay ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 646 filtered out; finished in 1.21s\n\n"
+    }
+  },
+  "linked_libraries": {
+    "test_executable": "\tlinux-vdso.so.1 (0x00007f94b73aa000)\n\tlibasound.so.2 => /usr/lib/libasound.so.2 (0x00007f94b5f07000)\n\tlibpython3.14.so.1.0 => /usr/lib/libpython3.14.so.1.0 (0x00007f94b5800000)\n\tlibstdc++.so.6 => /usr/lib/libstdc++.so.6 (0x00007f94b5400000)\n\tlibgcc_s.so.1 => /usr/lib/libgcc_s.so.1 (0x00007f94b5eda000)\n\tlibm.so.6 => /usr/lib/libm.so.6 (0x00007f94b52c9000)\n\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007f94b5000000)\n\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007f94b73ac000)\n",
+    "external_python": "\tlinux-vdso.so.1 (0x00007efee6c90000)\n\tlibpython3.14.so.1.0 => /usr/lib/libpython3.14.so.1.0 (0x00007efee6400000)\n\tlibc.so.6 => /usr/lib/libc.so.6 (0x00007efee6000000)\n\tlibm.so.6 => /usr/lib/libm.so.6 (0x00007efee6b17000)\n\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007efee6c92000)\n"
+  },
+  "release_build": {
+    "command": "cargo build --release --features embedded-python --bin neolove",
+    "binary": "target/release/neolove",
+    "binary_sha256": "12b08297c481e96822a6649219176a89ef587e585e39be87df5e5c24190be181",
+    "python_support_source_verified_exactly": true,
+    "csharp_adapter_source_verified_exactly": true,
+    "raw_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\n    Finished `release` profile [optimized] target(s) in 2m 10s\n"
+  }
+}

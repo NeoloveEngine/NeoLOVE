@@ -1,0 +1,6 @@
+[project]
+language = "csharp"
+[package]
+name = "dodge-csharp"
+version = "0.1.0"
+[dependencies]

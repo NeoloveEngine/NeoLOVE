@@ -1,0 +1,141 @@
+{
+  "date": "2026-09-12",
+  "command": "cargo test --release --bin neolove script_runtime::tests -- --include-ignored --nocapture --test-threads=1",
+  "platform": "Linux-7.1.8-arch1-3-x86_64-with-glibc2.44",
+  "versions": {
+    "python3": "Python 3.14.7",
+    "node": "v24.13.1",
+    "dotnet": "10.0.111",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)"
+  },
+  "source_sha256": {
+    "src/script_runtime.rs": "950f69a9edd22389645fa2301b92ab1d7a0bce8a2b5bc1ef8743b789bab2a4b1",
+    "src/python_worker.py": "9bebfa6e291031e184dd547895798fbd45802d7d6908703e47260ec66669d44c",
+    "src/javascript_worker.cjs": "bd9c7bba1925212ebb1e8acac7ba11ec7d1ec8f413859f5c57492bf061e0b28d",
+    "src/csharp/Bridge.cs": "27f88ec5eb4f154ab44230438856a39d9cd4cd8918c1594c3d79239eeb1303a0",
+    "src/csharp_runtime.rs": "96e41b8c8a7e4df70db751fa768f60363d54e77683dbdc4ab129a5e694aabfc4",
+    "Cargo.toml": "5f3d504731ed00c365ab605bd2c8bcbcfc9689b2b87fa1b1b55698ca0275ac3e"
+  },
+  "bulk_calls": {
+    "calls_per_trial": 10000,
+    "batch_size": 1000,
+    "trials": {
+      "Python": [
+        {
+          "trial": 0,
+          "direct_ms": 121.036,
+          "bulk_ms": 4.805
+        },
+        {
+          "trial": 1,
+          "direct_ms": 122.958,
+          "bulk_ms": 5.639
+        },
+        {
+          "trial": 2,
+          "direct_ms": 125.678,
+          "bulk_ms": 6.792
+        },
+        {
+          "trial": 3,
+          "direct_ms": 114.869,
+          "bulk_ms": 5.228
+        },
+        {
+          "trial": 4,
+          "direct_ms": 118.484,
+          "bulk_ms": 7.031
+        }
+      ],
+      "JavaScript": [
+        {
+          "trial": 0,
+          "direct_ms": 91.823,
+          "bulk_ms": 3.211
+        },
+        {
+          "trial": 1,
+          "direct_ms": 87.286,
+          "bulk_ms": 3.604
+        },
+        {
+          "trial": 2,
+          "direct_ms": 93.25,
+          "bulk_ms": 3.46
+        },
+        {
+          "trial": 3,
+          "direct_ms": 87.227,
+          "bulk_ms": 3.208
+        },
+        {
+          "trial": 4,
+          "direct_ms": 89.074,
+          "bulk_ms": 2.803
+        }
+      ],
+      "TypeScript": [
+        {
+          "trial": 0,
+          "direct_ms": 94.02,
+          "bulk_ms": 4.259
+        },
+        {
+          "trial": 1,
+          "direct_ms": 86.507,
+          "bulk_ms": 3.274
+        },
+        {
+          "trial": 2,
+          "direct_ms": 88.041,
+          "bulk_ms": 2.733
+        },
+        {
+          "trial": 3,
+          "direct_ms": 86.696,
+          "bulk_ms": 3.02
+        },
+        {
+          "trial": 4,
+          "direct_ms": 87.549,
+          "bulk_ms": 2.77
+        }
+      ],
+      "C#": [
+        {
+          "trial": 0,
+          "direct_ms": 133.91,
+          "bulk_ms": 5.699
+        },
+        {
+          "trial": 1,
+          "direct_ms": 132.979,
+          "bulk_ms": 4.907
+        },
+        {
+          "trial": 2,
+          "direct_ms": 155.74,
+          "bulk_ms": 9.179
+        },
+        {
+          "trial": 3,
+          "direct_ms": 158.384,
+          "bulk_ms": 6.981
+        },
+        {
+          "trial": 4,
+          "direct_ms": 119.728,
+          "bulk_ms": 6.457
+        }
+      ]
+    },
+    "luau_ms": [
+      0.257,
+      0.317,
+      0.365,
+      0.35,
+      0.341
+    ]
+  },
+  "verification": "11 passed; 0 failed; all ignored benchmarks included"
+}

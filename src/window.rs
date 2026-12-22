@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::hierarchy;
-use crate::lua_error::{describe_lua_error, protect_lua_call};
+use crate::lua_error::{describe_lua_error, protect_lua_call, protect_lua_call_with};
 use crate::platform::{
     Antialiasing, Color as PlatformColor, SharedPlatformState, WindowState, lock_platform_state,
     new_shared_platform_state,
@@ -29,9 +29,21 @@ use crate::platform::{
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
 pub struct Runtime {
+    /// Authored Scene View uses the real component/render pipeline, with game
+    /// behaviour and physics paused and navigation owned by the editor.
+    editor_preview: bool,
+    editor_hud_layout: bool,
+    editor_camera_3d: Option<crate::render3d::Camera3D>,
+    editor_camera_2d: Option<crate::renderer::Vec2>,
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+    script_runtime: Option<crate::script_runtime::ProjectRuntime>,
+    /// The project's Rust/C/C++ library (`native/`), built on first use. Web
+    /// exports link it into the engine instead.
+    #[cfg(not(target_os = "android"))]
+    native_modules: Option<Rc<crate::native_module::NativeModules>>,
     viewport_scene: Option<String>,
     viewport_depth: usize,
-    entities: Rc<RefCell<HashMap<hierarchy::EntityId, hierarchy::Entity>>>,
+    entities: Rc<RefCell<hierarchy::EntityMap>>,
     entity_listeners: Rc<RefCell<HashMap<u64, EntityListener>>>,
     next_entity_listener_id: Rc<RefCell<u64>>,
     hovered_entity_ids: Rc<RefCell<HashSet<usize>>>,
@@ -41,6 +53,20 @@ pub struct Runtime {
     environment: PathBuf,
     data_root: PathBuf,
     lua: Lua,
+    #[cfg(not(neolove_2d))]
+    mesh_renderer_update: Option<Function>,
+    #[cfg(not(neolove_2d))]
+    static_mesh_cache: crate::core::static_mesh_cache::StaticMeshCache,
+    component_scanner: crate::core::component_scan::ComponentScanner,
+    drawable_updates: Option<crate::core::DrawableUpdates>,
+    /// The `update` functions of 2D bodies and colliders.
+    idle_updates: Vec<Function>,
+    physics_access: Option<PhysicsAccess>,
+    drawable_cache: crate::core::drawable_cache::DrawableCache,
+    /// Set once any entity asks for `clip_children`.
+    clipping_used: bool,
+    /// Every entity in last frame's draw order.
+    entity_order: Vec<hierarchy::EntityId>,
     entity_max: usize,
     exit_requested: Rc<RefCell<bool>>,
     exit_reason: Rc<RefCell<Option<String>>>,
@@ -315,15 +341,84 @@ fn disconnect_entity_listeners_for_entities(
     Ok(())
 }
 
+/// Runs component destroy hooks for an entity tree collected parent-first
+/// (`tree[0]` is the root). Hooks run children-first, last component first,
+/// exactly as RemoveComponent runs them, so engine components unregister
+/// colliders, triggers, audio voices and so on. A failing hook does not stop
+/// the others; the first error is returned for the caller to raise once the
+/// deletion has finished.
+fn run_entity_tree_destroy_hooks(tree: &[Table]) -> mlua::Result<Option<mlua::Error>> {
+    // Entities whose hooks are already running (a hook deleted an ancestor)
+    // are skipped, so each hook runs at most once.
+    let tree = tree
+        .iter()
+        .filter(|entity| {
+            !entity
+                .raw_get::<bool>("__neolove_deleting")
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    for current in &tree {
+        current.raw_set("__neolove_deleting", true)?;
+    }
+    let mut first_error: Option<mlua::Error> = None;
+    for current in tree.iter().rev() {
+        let Ok(components) = current.get::<Table>("components") else {
+            continue;
+        };
+        let components = components
+            .sequence_values::<Table>()
+            .filter_map(Result::ok)
+            .collect::<Vec<_>>();
+        for component in components.iter().rev() {
+            let hook = component
+                .get::<Function>("destroy")
+                .map(|hook| ("destroy", hook))
+                .or_else(|_| {
+                    component
+                        .get::<Function>("onDestroy")
+                        .map(|hook| ("onDestroy", hook))
+                });
+            if let Ok((hook_name, hook)) = hook {
+                let component_name = describe_component_name(component, Some(current));
+                if let Err(error) = protect_lua_call(
+                    &format!("running component {hook_name} callback ({component_name})"),
+                    || hook.call::<()>((current, component)),
+                ) {
+                    first_error.get_or_insert(error);
+                }
+            }
+            component.set("entity", Value::Nil)?;
+        }
+    }
+    Ok(first_error)
+}
+
+/// Collects an entity and its descendants, parent-first.
+fn collect_entity_tree(root: &Table) -> Vec<Table> {
+    let mut tree = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(current) = stack.pop() {
+        if let Ok(children) = current.get::<Table>("children") {
+            for child in children.sequence_values::<Table>().filter_map(Result::ok) {
+                stack.push(child);
+            }
+        }
+        tree.push(current);
+    }
+    tree
+}
+
 fn clear_scene_entities(
     lua: &Lua,
-    entities: &Rc<RefCell<HashMap<hierarchy::EntityId, hierarchy::Entity>>>,
+    entities: &Rc<RefCell<hierarchy::EntityMap>>,
     entity_listeners: &Rc<RefCell<HashMap<u64, EntityListener>>>,
     pending_component_awakes: &Rc<RefCell<Vec<PendingComponentAwake>>>,
     hovered_entity_ids: &Rc<RefCell<HashSet<usize>>>,
     entity_hover_initialized: &Rc<Cell<bool>>,
     root_table: &Table,
-) -> mlua::Result<()> {
+) -> mlua::Result<Option<mlua::Error>> {
     let ids_to_remove: Vec<usize> = {
         let entities = entities.try_borrow().map_err(|_| {
             mlua::Error::external("cannot clear scene while the entity registry is being changed")
@@ -331,6 +426,16 @@ fn clear_scene_entities(
         entities.keys().copied().filter(|id| *id != 0).collect()
     };
     let removed_ids: HashSet<usize> = ids_to_remove.iter().copied().collect();
+
+    // Run destroy hooks for every entity under the root before the registry
+    // forgets them, so a scene switch releases the same resources deleteEntity does.
+    let mut tree = Vec::new();
+    if let Ok(children) = root_table.get::<Table>("children") {
+        for child in children.sequence_values::<Table>().filter_map(Result::ok) {
+            tree.extend(collect_entity_tree(&child));
+        }
+    }
+    let first_error = run_entity_tree_destroy_hooks(&tree)?;
 
     {
         let mut entities = entities.try_borrow_mut().map_err(|_| {
@@ -353,7 +458,7 @@ fn clear_scene_entities(
     entity_hover_initialized.set(false);
     root_table.set("children", lua.create_table()?)?;
 
-    Ok(())
+    Ok(first_error)
 }
 
 fn create_entity_listener_connection(
@@ -444,6 +549,39 @@ fn describe_component_name(component: &Table, entity: Option<&Table>) -> String 
         .and_then(|entity| entity.get::<String>("name").ok())
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty());
+
+    // A script from a scene knows its file. An entity can have the same script
+    // twice, so say which one, and which references it is missing.
+    if component_name.is_none()
+        && let Ok(script) = component.raw_get::<String>("__neolove_script")
+        && let Some(entity_name) = &entity_name
+    {
+        let mut description = format!("script '{script}' on entity '{entity_name}'");
+        if let Some(components) =
+            entity.and_then(|entity| entity.raw_get::<Table>("components").ok())
+        {
+            let count = components.raw_len();
+            let place = (1..=count).find(|&index| {
+                components
+                    .raw_get::<Table>(index)
+                    .is_ok_and(|other| other == *component)
+            });
+            if let Some(place) = place {
+                description.push_str(&format!(", component {place} of {count}"));
+            }
+        }
+        let empty = component
+            .raw_get::<String>("__neolove_empty_references")
+            .unwrap_or_default();
+        for name in empty.lines() {
+            if matches!(component.get::<Value>(name), Ok(Value::Nil)) {
+                description.push_str(&format!(
+                    "; nothing is assigned to its '{name}' in the Inspector"
+                ));
+            }
+        }
+        return description;
+    }
 
     match (component_name, entity_name) {
         (Some(component), Some(entity)) => {
@@ -555,8 +693,9 @@ fn next_web_update_index() -> usize {
 
 #[cfg(target_os = "emscripten")]
 fn web_update_trace(index: usize) -> Option<usize> {
-    // Keep verbose wasm-side runtime tracing to early startup frames only.
-    const WEB_UPDATE_TRACE_LIMIT: usize = 160;
+    // Opt in when debugging startup. Per-component browser console logging
+    // is expensive and can keep frame allocations alive in DevTools.
+    const WEB_UPDATE_TRACE_LIMIT: usize = 0;
     if index <= WEB_UPDATE_TRACE_LIMIT {
         Some(index)
     } else {
@@ -721,6 +860,14 @@ pub(crate) fn attach_entity_methods(lua: &Lua, entity: &Table) -> mlua::Result<(
         })?;
     entity.set("isInside", is_inside.clone())?;
     entity.set("IsInside", is_inside)?;
+    let methods = lua.create_table()?;
+    for pair in entity.clone().pairs::<String, Value>() {
+        let (key, value) = pair?;
+        if matches!(value, Value::Function(_)) {
+            methods.set(key, true)?;
+        }
+    }
+    entity.raw_set("__neolove_bound_methods", methods)?;
 
     Ok(())
 }
@@ -741,6 +888,24 @@ pub(crate) fn attach_component_methods(lua: &Lua, component: &Table) -> mlua::Re
         .create_function(move |_lua, component: Table| component.get::<Option<Table>>("entity"))?;
     component.set("getEntity", get_entity.clone())?;
     component.set("GetEntity", get_entity)?;
+    let methods = lua.create_table()?;
+    for key in ["remove", "Remove", "getEntity", "GetEntity"] {
+        methods.set(key, true)?;
+    }
+    if component.raw_get::<String>("__neolove_component").is_ok() {
+        for pair in component.clone().pairs::<String, Value>() {
+            let (key, value) = pair?;
+            if matches!(value, Value::Function(_))
+                && !matches!(
+                    key.as_str(),
+                    "awake" | "update" | "draw" | "destroy" | "onDestroy"
+                )
+            {
+                methods.set(key, true)?;
+            }
+        }
+    }
+    component.raw_set("__neolove_bound_methods", methods)?;
 
     Ok(())
 }
@@ -927,8 +1092,7 @@ fn load_softrequire_chunk(
 }
 
 fn rotate_point(x: f32, y: f32, rotation: f32) -> (f32, f32) {
-    let cos_r = rotation.cos();
-    let sin_r = rotation.sin();
+    let (sin_r, cos_r) = rotation.sin_cos();
     (x * cos_r - y * sin_r, x * sin_r + y * cos_r)
 }
 
@@ -1029,14 +1193,13 @@ fn raycast_aabb(
 }
 
 fn uses_middle_rotation_pivot(entity: &Table) -> bool {
-    if let Ok(pivot) = entity.get::<String>("rotation_pivot") {
-        let pivot = pivot.to_ascii_lowercase();
-        return pivot == "middle" || pivot == "center";
-    }
-
-    if let Ok(pivot) = entity.get::<String>("rotationPivot") {
-        let pivot = pivot.to_ascii_lowercase();
-        return pivot == "middle" || pivot == "center";
+    let pivot = entity
+        .get::<Option<String>>("rotation_pivot")
+        .ok()
+        .flatten()
+        .or_else(|| entity.get::<Option<String>>("rotationPivot").ok().flatten());
+    if let Some(pivot) = pivot {
+        return pivot.eq_ignore_ascii_case("middle") || pivot.eq_ignore_ascii_case("center");
     }
 
     entity.get::<bool>("rotation_pivot_middle").unwrap_or(false)
@@ -1049,9 +1212,10 @@ fn read_entity_scale(entity: &Table) -> f32 {
 
 fn read_optional_f32(entity: &Table, snake_case: &str, camel_case: &str) -> Option<f32> {
     entity
-        .get::<f32>(snake_case)
-        .or_else(|_| entity.get::<f32>(camel_case))
+        .get::<Option<f32>>(snake_case)
         .ok()
+        .flatten()
+        .or_else(|| entity.get::<Option<f32>>(camel_case).ok().flatten())
         .filter(|value| value.is_finite())
 }
 
@@ -1088,14 +1252,20 @@ fn get_local_position_pivot_offset(entity: &Table, local_scale: f32) -> mlua::Re
     }
 
     let pivot = entity
-        .get::<String>("position_pivot")
-        .or_else(|_| entity.get::<String>("positionPivot"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    match pivot.as_str() {
-        "center" => Ok((w * scale * 0.5, h * scale * 0.5)),
-        "top_right" | "topright" => Ok((w * scale, 0.0)),
+        .get::<Option<String>>("position_pivot")
+        .ok()
+        .flatten()
+        .or_else(|| entity.get::<Option<String>>("positionPivot").ok().flatten());
+    match pivot.as_deref() {
+        Some(pivot) if pivot.eq_ignore_ascii_case("center") => {
+            Ok((w * scale * 0.5, h * scale * 0.5))
+        }
+        Some(pivot)
+            if pivot.eq_ignore_ascii_case("top_right")
+                || pivot.eq_ignore_ascii_case("topright") =>
+        {
+            Ok((w * scale, 0.0))
+        }
         _ => Ok((0.0, 0.0)),
     }
 }
@@ -1104,21 +1274,8 @@ fn get_local_rotation_pivot(entity: &Table, local_scale: f32) -> mlua::Result<(f
     let w: f32 = entity.get("size_x")?;
     let h: f32 = entity.get("size_y")?;
     let scale = local_scale.max(0.0);
-    let pivot_x = read_optional_f32(entity, "rotation_pivot_x", "rotationPivotX")
-        .or_else(|| read_optional_f32(entity, "pivot_x", "pivotX"));
-    let pivot_y = read_optional_f32(entity, "rotation_pivot_y", "rotationPivotY")
-        .or_else(|| read_optional_f32(entity, "pivot_y", "pivotY"));
-    if pivot_x.is_some() || pivot_y.is_some() {
-        return Ok((
-            w * scale * pivot_x.unwrap_or(0.0),
-            h * scale * pivot_y.unwrap_or(0.0),
-        ));
-    }
-
-    if uses_middle_rotation_pivot(entity) {
-        return Ok((w * scale * 0.5, h * scale * 0.5));
-    }
-    Ok((0.0, 0.0))
+    let (pivot_x, pivot_y) = physics_pivot_fraction(entity);
+    Ok((w * scale * pivot_x, h * scale * pivot_y))
 }
 
 pub fn get_global_scale(entity: &Table) -> mlua::Result<f32> {
@@ -1143,10 +1300,57 @@ pub fn get_global_scale(entity: &Table) -> mlua::Result<f32> {
 }
 
 pub fn get_global_size(entity: &Table) -> mlua::Result<(f32, f32)> {
+    if let Some(placement) = entity_placement(entity) {
+        return Ok(placement.size);
+    }
     let w: f32 = entity.get("size_x")?;
     let h: f32 = entity.get("size_y")?;
     let scale = get_global_scale(entity)?;
     Ok((w * scale, h * scale))
+}
+
+use crate::core::component_scan::{CachedKind, ComponentRecord, UpdateKind};
+use crate::physics2d_fields::{EntityFields, PhysicsAccess};
+
+/// A component to render this frame, in draw order.
+enum RenderingComponent {
+    /// Entity id, one-based position, entity, component and `update`.
+    Other(usize, usize, Table, Table, Function),
+    /// Drawn without creating Lua references unless something changed.
+    Cached(ComponentRecord),
+}
+
+/// An entity's `z`, read without re-hashing the name. `None` if the entity's
+/// table is gone.
+fn entity_z(lua: &Lua, key: &mlua::String, entity: &hierarchy::Entity) -> Option<f64> {
+    use mlua::{IntoLua, ffi};
+    let plain = lua.exec_raw_lua(|raw| {
+        let state = raw.state();
+        // SAFETY: two pushes fit the reserved slots and are popped below, and
+        // a raw read of a plain table runs no Lua code.
+        unsafe {
+            let top = ffi::lua_gettop(state);
+            if ffi::lua_checkstack(state, 4) == 0 {
+                return None;
+            }
+            let plain = (IntoLua::push_into_stack(&entity.luau_key, raw).is_ok()
+                && ffi::lua_type(state, -1) == ffi::LUA_TTABLE
+                && ffi::lua_getmetatablepointer(state, -1).is_null()
+                && IntoLua::push_into_stack(key, raw).is_ok())
+            .then(|| match ffi::lua_rawget(state, top + 1) {
+                ffi::LUA_TNUMBER => Some(ffi::lua_tonumberx(state, -1, std::ptr::null_mut())),
+                ffi::LUA_TNIL => Some(0.0),
+                _ => None,
+            })
+            .flatten();
+            ffi::lua_settop(state, top);
+            plain
+        }
+    });
+    plain.or_else(|| {
+        let table = lua.registry_value::<Table>(&entity.luau_key).ok()?;
+        Some(table.get::<f64>("z").unwrap_or(0.0))
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1160,6 +1364,30 @@ pub(crate) struct GlobalTransform3D {
     pub euler: crate::render3d::Vec3,
 }
 
+#[cfg(test)]
+impl GlobalTransform3D {
+    pub(crate) fn identity() -> Self {
+        Self {
+            model: crate::render3d::Mat4::identity(),
+            position: crate::render3d::Vec3::ZERO,
+            scale: crate::render3d::Vec3::new(1.0, 1.0, 1.0),
+            euler: crate::render3d::Vec3::ZERO,
+        }
+    }
+}
+
+const TRANSFORM_FIELDS_3D: [&str; 9] = [
+    "x",
+    "y",
+    "position_z",
+    "rotation_x",
+    "rotation_y",
+    "rotation_z",
+    "scale_x",
+    "scale_y",
+    "scale_z",
+];
+
 fn finite_entity_number(entity: &Table, field: &str, default: f32) -> f32 {
     entity
         .get::<f32>(field)
@@ -1169,8 +1397,6 @@ fn finite_entity_number(entity: &Table, field: &str, default: f32) -> f32 {
 }
 
 pub(crate) fn get_global_transform_3d(entity: &Table) -> mlua::Result<GlobalTransform3D> {
-    use crate::render3d::{Mat4, Vec3};
-
     let mut chain = Vec::<Table>::new();
     let mut current = entity.clone();
     loop {
@@ -1182,79 +1408,108 @@ pub(crate) fn get_global_transform_3d(entity: &Table) -> mlua::Result<GlobalTran
         }
     }
 
-    let mut model = Mat4::identity();
-    let mut world_euler = Vec3::ZERO;
-    for current in chain.into_iter().rev() {
-        let position = Vec3::new(
-            finite_entity_number(&current, "x", 0.0),
-            finite_entity_number(&current, "y", 0.0),
-            finite_entity_number(&current, "position_z", 0.0),
-        );
-        let euler = Vec3::new(
-            finite_entity_number(&current, "rotation_x", 0.0),
-            finite_entity_number(&current, "rotation_y", 0.0),
-            finite_entity_number(&current, "rotation_z", 0.0),
-        );
-        let scale = Vec3::new(
-            finite_entity_number(&current, "scale_x", 1.0),
-            finite_entity_number(&current, "scale_y", 1.0),
-            finite_entity_number(&current, "scale_z", 1.0),
-        );
-        model = model.mul(Mat4::trs(position, euler, scale));
-        world_euler.x += euler.x;
-        world_euler.y += euler.y;
-        world_euler.z += euler.z;
-    }
+    // Outermost first.
+    let levels = chain.into_iter().rev().map(|current| {
+        TRANSFORM_FIELDS_3D.map(|field| finite_entity_number(&current, field, f32::NAN))
+    });
+    Ok(compose_levels_3d(levels).expect("an entity is a level"))
+}
 
-    let values = model.values;
-    let axis_length = |column: usize| {
-        (values[0][column] * values[0][column]
-            + values[1][column] * values[1][column]
-            + values[2][column] * values[2][column])
-            .sqrt()
-    };
-    Ok(GlobalTransform3D {
-        position: model.transform_point(Vec3::ZERO),
-        scale: Vec3::new(axis_length(0), axis_length(1), axis_length(2)),
-        model,
-        euler: world_euler,
+/// The world transform of an entity from the position, rotation and scale of
+/// each level, outermost first. `None` without levels.
+pub(crate) fn compose_levels_3d(
+    levels: impl Iterator<Item = [f32; 9]>,
+) -> Option<GlobalTransform3D> {
+    levels.fold(None, |parent, mut level| {
+        for (index, value) in level.iter_mut().enumerate() {
+            if !value.is_finite() {
+                *value = if index < 6 { 0.0 } else { 1.0 };
+            }
+        }
+        Some(compose_transform_3d(level, parent))
     })
 }
 
 /// Resolve a 3D transform while sharing already-computed ancestors across a
-/// rendering pass. Entity ids are stable for the lifetime of a runtime frame.
+/// rendering pass. Use table identity because Lua can edit the public id.
+/// Transform field keys interned once per Lua state (see
+/// `get_global_transform_3d_cached`).
+struct TransformKeys3D {
+    parent: mlua::String,
+    fields: [mlua::String; 9],
+}
+
 pub(crate) fn get_global_transform_3d_cached(
+    lua: &Lua,
     entity: &Table,
     cache: &mut HashMap<usize, GlobalTransform3D>,
 ) -> mlua::Result<GlobalTransform3D> {
-    use crate::render3d::{Mat4, Vec3};
-
-    let entity_id = entity.raw_get::<usize>("id").ok();
-    if let Some(transform) = entity_id.and_then(|id| cache.get(&id).copied()) {
+    if entity.has_metatable() {
+        return get_global_transform_3d(entity);
+    }
+    let identity = entity.to_pointer() as usize;
+    if let Some(transform) = cache.get(&identity).copied() {
         return Ok(transform);
     }
 
-    let parent_transform = match entity.get::<Option<Table>>("parent")? {
-        Some(parent) => Some(get_global_transform_3d_cached(&parent, cache)?),
+    let existing = lua
+        .app_data_ref::<std::rc::Rc<TransformKeys3D>>()
+        .map(|keys| std::rc::Rc::clone(&keys));
+    let keys = match existing {
+        Some(keys) => keys,
+        None => {
+            let key = |name: &str| lua.create_string(name);
+            let keys = std::rc::Rc::new(TransformKeys3D {
+                parent: key("parent")?,
+                fields: [
+                    key("x")?,
+                    key("y")?,
+                    key("position_z")?,
+                    key("rotation_x")?,
+                    key("rotation_y")?,
+                    key("rotation_z")?,
+                    key("scale_x")?,
+                    key("scale_y")?,
+                    key("scale_z")?,
+                ],
+            });
+            lua.set_app_data(std::rc::Rc::clone(&keys));
+            keys
+        }
+    };
+    // Plain tables only reach this point, so raw reads with interned keys are
+    // equivalent to ordinary field access and avoid re-interning each name.
+    let parent = entity.raw_get::<Option<Table>>(&keys.parent).ok().flatten();
+    let values: [f32; 9] = std::array::from_fn(|index| {
+        let default = if index >= 6 { 1.0 } else { 0.0 };
+        entity
+            .raw_get::<f32>(&keys.fields[index])
+            .ok()
+            .filter(|value| value.is_finite())
+            .unwrap_or(default)
+    });
+    let parent_transform = match parent {
+        Some(parent) => Some(get_global_transform_3d_cached(lua, &parent, cache)?),
         None => None,
     };
-    let position = Vec3::new(
-        finite_entity_number(entity, "x", 0.0),
-        finite_entity_number(entity, "y", 0.0),
-        finite_entity_number(entity, "position_z", 0.0),
-    );
-    let euler = Vec3::new(
-        finite_entity_number(entity, "rotation_x", 0.0),
-        finite_entity_number(entity, "rotation_y", 0.0),
-        finite_entity_number(entity, "rotation_z", 0.0),
-    );
-    let scale = Vec3::new(
-        finite_entity_number(entity, "scale_x", 1.0),
-        finite_entity_number(entity, "scale_y", 1.0),
-        finite_entity_number(entity, "scale_z", 1.0),
-    );
+    let transform = compose_transform_3d(values, parent_transform);
+    cache.insert(identity, transform);
+    Ok(transform)
+}
+
+/// A world transform from an entity's own fields and its parent's transform.
+/// `local` is position, Euler rotation in degrees, then scale.
+pub(crate) fn compose_transform_3d(
+    local: [f32; 9],
+    parent: Option<GlobalTransform3D>,
+) -> GlobalTransform3D {
+    use crate::render3d::{Mat4, Vec3};
+
+    let position = Vec3::new(local[0], local[1], local[2]);
+    let euler = Vec3::new(local[3], local[4], local[5]);
+    let scale = Vec3::new(local[6], local[7], local[8]);
     let local_model = Mat4::trs(position, euler, scale);
-    let (model, world_euler) = match parent_transform {
+    let (model, world_euler) = match parent {
         Some(parent) => (
             parent.model.mul(local_model),
             Vec3::new(
@@ -1272,19 +1527,201 @@ pub(crate) fn get_global_transform_3d_cached(
             + values[2][column] * values[2][column])
             .sqrt()
     };
-    let transform = GlobalTransform3D {
+    GlobalTransform3D {
         position: model.transform_point(Vec3::ZERO),
         scale: Vec3::new(axis_length(0), axis_length(1), axis_length(2)),
         model,
         euler: world_euler,
-    };
-    if let Some(entity_id) = entity_id {
-        cache.insert(entity_id, transform);
     }
-    Ok(transform)
 }
 
 pub fn get_global_transform(entity: &Table) -> mlua::Result<(f32, f32, f32)> {
+    if let Some(placement) = entity_placement(entity) {
+        return Ok(placement.transform);
+    }
+    get_global_transform_2d::<false>(entity).map(|(transform, _)| transform)
+}
+
+/// An entity's top-left corner and rotation in the world, and its scaled size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub transform: (f32, f32, f32),
+    pub size: (f32, f32),
+    pub middle_pivot: bool,
+}
+
+/// `None` if the entity or a parent needs the field by field readers.
+fn entity_placement(entity: &Table) -> Option<Placement> {
+    crate::entity_placement::with_levels(entity, |levels| {
+        let mut world = Transform2D::default();
+        for (index, level) in levels.iter().enumerate().rev() {
+            world = world.with_level(level, levels.get(index + 1));
+        }
+        Placement::of(world, &levels[0])
+    })
+}
+
+impl Placement {
+    fn of(world: Transform2D, level: &crate::entity_placement::Level) -> Self {
+        let (w, h) = level.size();
+        let scale = world.size_scale.max(0.0);
+        Self {
+            transform: world.position_rotation(),
+            size: (w * scale, h * scale),
+            middle_pivot: level.middle_pivot(),
+        }
+    }
+}
+
+/// Place entities listed after their parents, each with the one-based index of
+/// its parent or 0.
+pub(crate) fn place_levels(
+    levels: impl Iterator<Item = (crate::entity_placement::Level, usize)>,
+    placements: &mut Vec<Placement>,
+) {
+    let mut worlds: Vec<(Transform2D, crate::entity_placement::Level)> =
+        Vec::with_capacity(levels.size_hint().0);
+    for (level, parent) in levels {
+        let parent = parent.checked_sub(1).map(|parent| &worlds[parent]);
+        let world = parent
+            .map_or_else(Transform2D::default, |(world, _)| *world)
+            .with_level(&level, parent.map(|(_, level)| level));
+        placements.push(Placement::of(world, &level));
+        worlds.push((world, level));
+    }
+}
+
+pub(crate) fn get_placement(entity: &Table) -> mlua::Result<Placement> {
+    if let Some(placement) = entity_placement(entity) {
+        return Ok(placement);
+    }
+    let (transform, size) = get_global_transform_and_size(entity)?;
+    Ok(Placement {
+        transform,
+        size,
+        middle_pivot: uses_middle_rotation_pivot(entity),
+    })
+}
+
+pub(crate) fn get_global_transform_and_size(
+    entity: &Table,
+) -> mlua::Result<((f32, f32, f32), (f32, f32))> {
+    if let Some(placement) = entity_placement(entity) {
+        return Ok((placement.transform, placement.size));
+    }
+    let (transform, scale) = get_global_transform_2d::<true>(entity)?;
+    let size = if let Some(scale) = scale {
+        let w: f32 = entity.get("size_x")?;
+        let h: f32 = entity.get("size_y")?;
+        (w * scale, h * scale)
+    } else {
+        get_global_size(entity)?
+    };
+    Ok((transform, size))
+}
+
+#[derive(Clone, Copy)]
+struct Transform2D {
+    x: f32,
+    y: f32,
+    rotation: f32,
+    scale: f32,
+    size_scale: f32,
+}
+
+impl Default for Transform2D {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            rotation: 0.0,
+            scale: 1.0,
+            size_scale: 1.0,
+        }
+    }
+}
+
+impl Transform2D {
+    fn with_entity(self, entity: &Table, scale: f32) -> mlua::Result<Self> {
+        let parent_scale = self.scale.max(0.0);
+        let local_scale = scale.max(0.0);
+        let local_x: f32 = entity.get("x")?;
+        let local_y: f32 = entity.get("y")?;
+        let (anchor_x, anchor_y) = get_local_anchor_offset(entity)?;
+        let (pos_pivot_x, pos_pivot_y) = get_local_position_pivot_offset(entity, local_scale)?;
+        let local_origin_x = anchor_x + local_x - pos_pivot_x;
+        let local_origin_y = anchor_y + local_y - pos_pivot_y;
+        let local_rotation: f32 = entity.get("rotation").unwrap_or(0.0);
+        let (pivot_x, pivot_y) = get_local_rotation_pivot(entity, local_scale)?;
+        let (rp_x, rp_y) = rotate_point(pivot_x, pivot_y, local_rotation);
+        let origin_shift_x = (local_origin_x + pivot_x - rp_x) * parent_scale;
+        let origin_shift_y = (local_origin_y + pivot_y - rp_y) * parent_scale;
+        let (rx, ry) = rotate_point(origin_shift_x, origin_shift_y, self.rotation);
+        Ok(Self {
+            x: self.x + rx,
+            y: self.y + ry,
+            rotation: self.rotation + local_rotation,
+            scale: parent_scale * local_scale,
+            size_scale: self.size_scale * scale,
+        })
+    }
+
+    /// [`Self::with_entity`] with fields that were already read.
+    fn with_level(
+        self,
+        level: &crate::entity_placement::Level,
+        parent: Option<&crate::entity_placement::Level>,
+    ) -> Self {
+        let parent_scale = self.scale.max(0.0);
+        let local_scale = level.scale().max(0.0);
+        let ((x, y), (w, h)) = (level.position(), level.size());
+        let (anchor_x, anchor_y) = level.anchor();
+        let (parent_w, parent_h) = parent.map_or((0.0, 0.0), |parent| parent.size());
+        // Without an anchor even an infinitely large parent adds nothing.
+        let anchored = parent.is_some() && (anchor_x != 0.0 || anchor_y != 0.0);
+        let (anchor_x, anchor_y) = if anchored {
+            (parent_w * anchor_x, parent_h * anchor_y)
+        } else {
+            (0.0, 0.0)
+        };
+        let (position_x, position_y) = level.position_pivot();
+        let local_origin_x = anchor_x + x - w * local_scale * position_x;
+        let local_origin_y = anchor_y + y - h * local_scale * position_y;
+        let (pivot_x, pivot_y) = level.rotation_pivot();
+        let (pivot_x, pivot_y) = (w * local_scale * pivot_x, h * local_scale * pivot_y);
+        let (rp_x, rp_y) = rotate_point(pivot_x, pivot_y, level.rotation());
+        let origin_shift_x = (local_origin_x + pivot_x - rp_x) * parent_scale;
+        let origin_shift_y = (local_origin_y + pivot_y - rp_y) * parent_scale;
+        let (rx, ry) = rotate_point(origin_shift_x, origin_shift_y, self.rotation);
+        Self {
+            x: self.x + rx,
+            y: self.y + ry,
+            rotation: self.rotation + level.rotation(),
+            scale: parent_scale * local_scale,
+            size_scale: self.size_scale * level.scale(),
+        }
+    }
+
+    fn position_rotation(self) -> (f32, f32, f32) {
+        (self.x, self.y, self.rotation)
+    }
+}
+
+/// A screen-space root and its descendants use logical pixels, independently of the 2D camera.
+pub(crate) fn entity_screen_space(entity: &Table) -> bool {
+    let mut current = Some(entity.clone());
+    while let Some(entity) = current {
+        if entity.get::<bool>("screen_space").unwrap_or(false) {
+            return true;
+        }
+        current = entity.get::<Option<Table>>("parent").ok().flatten();
+    }
+    false
+}
+
+fn get_global_transform_2d<const SIZE: bool>(
+    entity: &Table,
+) -> mlua::Result<((f32, f32, f32), Option<f32>)> {
     let mut chain = Vec::<Table>::new();
     let mut current_entity = entity.clone();
 
@@ -1298,34 +1735,78 @@ pub fn get_global_transform(entity: &Table) -> mlua::Result<(f32, f32, f32)> {
         }
     }
 
-    let mut world_x = 0.0f32;
-    let mut world_y = 0.0f32;
-    let mut world_rotation = 0.0f32;
-    let mut world_scale = 1.0f32;
-
+    let mut world = Transform2D::default();
+    let mut cache_size = SIZE;
     for current in chain.into_iter().rev() {
-        let parent_scale = world_scale.max(0.0);
-        let local_scale = read_entity_scale(&current).max(0.0);
-        let local_x: f32 = current.get("x")?;
-        let local_y: f32 = current.get("y")?;
-        let (anchor_x, anchor_y) = get_local_anchor_offset(&current)?;
-        let (pos_pivot_x, pos_pivot_y) = get_local_position_pivot_offset(&current, local_scale)?;
-        let local_origin_x = anchor_x + local_x - pos_pivot_x;
-        let local_origin_y = anchor_y + local_y - pos_pivot_y;
-        let local_rotation: f32 = current.get("rotation").unwrap_or(0.0);
-        let (pivot_x, pivot_y) = get_local_rotation_pivot(&current, local_scale)?;
-        let (rp_x, rp_y) = rotate_point(pivot_x, pivot_y, local_rotation);
-        let origin_shift_x = (local_origin_x + pivot_x - rp_x) * parent_scale;
-        let origin_shift_y = (local_origin_y + pivot_y - rp_y) * parent_scale;
-
-        let (rx, ry) = rotate_point(origin_shift_x, origin_shift_y, world_rotation);
-        world_x += rx;
-        world_y += ry;
-        world_rotation += local_rotation;
-        world_scale = parent_scale * local_scale;
+        let scale = read_entity_scale(&current);
+        // A metatable can resolve scale differently on a later read.
+        cache_size = cache_size && !current.has_metatable();
+        world = world.with_entity(&current, scale)?;
     }
 
-    Ok((world_x, world_y, world_rotation))
+    Ok((
+        world.position_rotation(),
+        cache_size.then(|| world.size_scale.max(0.0)),
+    ))
+}
+
+/// Share ancestor transforms between hit tests in a single pointer scan.
+/// A metatable can run Lua and mutate even unrelated entities, so callers
+/// fall back to uncached reads when any ancestor uses one.
+fn pointer_transform_2d(
+    entity: &Table,
+    cache: &mut HashMap<usize, Transform2D>,
+    depth: usize,
+) -> mlua::Result<Option<Transform2D>> {
+    if entity.has_metatable() || depth >= 64 {
+        return Ok(None);
+    }
+    let id = entity.to_pointer() as usize;
+    if let Some(transform) = cache.get(&id).copied() {
+        return Ok(Some(transform));
+    }
+    let parent = match entity.raw_get::<Option<Table>>("parent").ok().flatten() {
+        Some(parent) => match pointer_transform_2d(&parent, cache, depth + 1)? {
+            Some(transform) => transform,
+            None => return Ok(None),
+        },
+        None => Transform2D::default(),
+    };
+    let transform = parent.with_entity(entity, read_entity_scale(entity))?;
+    cache.insert(id, transform);
+    Ok(Some(transform))
+}
+
+fn pointer_hits_entity(
+    entity: &Table,
+    x: f32,
+    y: f32,
+    cache: &mut HashMap<usize, Transform2D>,
+) -> mlua::Result<bool> {
+    if !entity.has_metatable() {
+        let width = entity.raw_get::<f32>("size_x")?;
+        let height = entity.raw_get::<f32>("size_y")?;
+        if width <= 0.0 || height <= 0.0 {
+            return Ok(false);
+        }
+        // Use the original size-first path on malformed entity data.
+        if let Ok(Some(transform)) = pointer_transform_2d(entity, cache, 0) {
+            let scale = transform.size_scale.max(0.0);
+            let width = width * scale;
+            let height = height * scale;
+            if width <= 0.0 || height <= 0.0 {
+                return Ok(false);
+            }
+            let (lx, ly) = rotate_point(x - transform.x, y - transform.y, -transform.rotation);
+            return Ok(lx >= 0.0
+                && lx <= width
+                && ly >= 0.0
+                && ly <= height
+                && !point_is_clipped(entity, x, y)?);
+        }
+    }
+    cache.clear();
+    point_hits_entity(entity, x, y)
 }
 
 pub fn get_global_position(entity: &Table) -> mlua::Result<(f32, f32)> {
@@ -1377,7 +1858,77 @@ fn point_hits_entity(entity: &Table, point_x: f32, point_y: f32) -> mlua::Result
     }
 
     let (local_x, local_y) = entity_local_point(entity, point_x, point_y)?;
-    Ok(local_x >= 0.0 && local_x <= width && local_y >= 0.0 && local_y <= height)
+    Ok(local_x >= 0.0
+        && local_x <= width
+        && local_y >= 0.0
+        && local_y <= height
+        && !point_is_clipped(entity, point_x, point_y)?)
+}
+
+fn clips_children(entity: &Table) -> bool {
+    matches!(
+        entity.get::<Value>("clip_children"),
+        Ok(Value::Boolean(true))
+    )
+}
+
+/// Whether an ancestor with `clip_children` hides this point of the entity.
+fn point_is_clipped(entity: &Table, point_x: f32, point_y: f32) -> mlua::Result<bool> {
+    let mut current = entity.get::<Option<Table>>("parent")?;
+    while let Some(ancestor) = current {
+        if clips_children(&ancestor) {
+            let bounds = entity_world_bounds(&ancestor)?;
+            if point_x < bounds.x
+                || point_y < bounds.y
+                || point_x > bounds.x + bounds.w
+                || point_y > bounds.y + bounds.h
+            {
+                return Ok(true);
+            }
+        }
+        current = ancestor.get::<Option<Table>>("parent")?;
+    }
+    Ok(false)
+}
+
+/// The upright rectangle around an entity, after its rotation.
+fn entity_world_bounds(entity: &Table) -> mlua::Result<crate::renderer::Rect> {
+    let ((x, y, rotation), (width, height)) = get_global_transform_and_size(entity)?;
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x, y);
+    for corner in [(width, 0.0), (width, height), (0.0, height)] {
+        let (dx, dy) = rotate_point(corner.0, corner.1, rotation);
+        left = left.min(x + dx);
+        top = top.min(y + dy);
+        right = right.max(x + dx);
+        bottom = bottom.max(y + dy);
+    }
+    Ok(crate::renderer::Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    })
+}
+
+/// The area an entity can draw in: every ancestor with `clip_children` limits it.
+fn inherited_clip(
+    entity: &Table,
+    cache: &mut HashMap<usize, Option<crate::renderer::Rect>>,
+) -> mlua::Result<Option<crate::renderer::Rect>> {
+    let Some(parent) = entity.get::<Option<Table>>("parent")? else {
+        return Ok(None);
+    };
+    let id = parent.get::<usize>("id")?;
+    if let Some(clip) = cache.get(&id) {
+        return Ok(*clip);
+    }
+    let mut clip = inherited_clip(&parent, cache)?;
+    if clips_children(&parent) {
+        let bounds = entity_world_bounds(&parent)?;
+        clip = Some(clip.map_or(bounds, |clip| clip.intersection(bounds)));
+    }
+    cache.insert(id, clip);
+    Ok(clip)
 }
 
 /// Accumulated depth of an entity, summed up the parent chain. 2D transforms
@@ -1696,6 +2247,7 @@ enum TriangleCorner {
 enum ColliderShape {
     Box,
     Circle,
+    Capsule,
     RightTriangle(TriangleCorner),
 }
 
@@ -1712,6 +2264,7 @@ fn parse_triangle_corner(raw: &str) -> TriangleCorner {
 fn parse_collider_shape(raw_shape: &str, raw_corner: &str) -> ColliderShape {
     match raw_shape.to_ascii_lowercase().as_str() {
         "circle" => ColliderShape::Circle,
+        "capsule" => ColliderShape::Capsule,
         "triangle" | "right_triangle" | "righttriangle" | "rightangledtriangle" => {
             ColliderShape::RightTriangle(parse_triangle_corner(raw_corner))
         }
@@ -1721,21 +2274,28 @@ fn parse_collider_shape(raw_shape: &str, raw_corner: &str) -> ColliderShape {
 
 struct RapierBodySync {
     entity_id: usize,
+    /// Position in the list of entities with physics, which stays the same
+    /// until the world is rebuilt.
+    info: usize,
     entity: Table,
     rigidbody: Option<Table>,
     body_handle: RigidBodyHandle,
     size_x: f32,
     size_y: f32,
     is_static: bool,
-    // Entity pose (local x, y, rotation) that physics last wrote back to the
-    // entity. Compared against the entity's current pose at the start of the
-    // next step so a script that manually assigns `entity.x/y/rotation` on a
-    // dynamic body teleports the physics body instead of being overwritten.
+    // Last authored world pose after write-back. Comparing world poses also
+    // detects script-driven ancestor motion, which must move descendant bodies.
     last_sync_pose: Cell<Option<(f32, f32, f32)>>,
+    last_acceleration: Cell<Option<(f32, f32)>>,
+    last_mass: Cell<(f32, f32)>,
 }
 
 struct RapierColliderSync {
     entity_id: usize,
+    /// Like [`RapierBodySync::info`].
+    info: usize,
+    owner_id: usize,
+    handle: ColliderHandle,
     collider: Table,
     is_trigger: bool,
 }
@@ -1744,6 +2304,8 @@ struct RapierRopeSync {
     rope: Table,
     body_a: RigidBodyHandle,
     body_b: RigidBodyHandle,
+    anchor_a: nalgebra::Point2<f32>,
+    anchor_b: nalgebra::Point2<f32>,
     joint_handle: ImpulseJointHandle,
 }
 
@@ -1752,7 +2314,19 @@ struct RapierBoltSync {
     joint_handle: ImpulseJointHandle,
 }
 
+struct AttachedCollider2D {
+    handle: ColliderHandle,
+    entity: Table,
+    owner: Table,
+    owner_id: usize,
+    shape_pose: nalgebra::Isometry2<f32>,
+}
+
 struct PhysicsWorld {
+    pipeline: PhysicsPipeline,
+    attached_colliders: Vec<AttachedCollider2D>,
+    joint_handles: HashMap<usize, (ImpulseJointHandle, rapier2d::prelude::GenericJoint)>,
+    body_sync_index: HashMap<usize, usize>,
     islands: IslandManager,
     broad_phase: DefaultBroadPhase,
     narrow_phase: NarrowPhase,
@@ -1765,8 +2339,108 @@ struct PhysicsWorld {
     collider_sync: Vec<RapierColliderSync>,
     collider_map: HashMap<ColliderHandle, usize>,
     body_by_entity_id: HashMap<usize, RigidBodyHandle>,
-    body_sync_by_entity_id: HashMap<usize, usize>,
     entity_by_id: HashMap<usize, Table>,
+}
+
+impl PhysicsWorld {
+    fn body_for_entity(&self, entity: &Table) -> mlua::Result<Option<RigidBodyHandle>> {
+        let mut current = Some(entity.clone());
+        while let Some(entity) = current {
+            if let Some(&handle) = self
+                .body_by_entity_id
+                .get(&entity.get::<usize>("id").unwrap_or(0))
+            {
+                return Ok(Some(handle));
+            }
+            current = entity.get::<Option<Table>>("parent")?;
+        }
+        Ok(None)
+    }
+
+    fn joint_frame(
+        &self,
+        entity: &Table,
+        handle: RigidBodyHandle,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> mlua::Result<nalgebra::Isometry2<f32>> {
+        let owner_id = self.bodies[handle].user_data as usize;
+        let owner = self
+            .entity_by_id
+            .get(&owner_id)
+            .ok_or_else(|| mlua::Error::external("joint body owner is missing"))?;
+        let scale = get_global_scale(entity)?;
+        if owner.to_pointer() == entity.to_pointer() {
+            return Ok(nalgebra::Isometry2::new(
+                vector![offset_x * scale, offset_y * scale],
+                0.0,
+            ));
+        }
+        let (w, h) = get_global_size(entity)?;
+        let (x, y, r, _, _) = physics_body_pose_from_entity(entity, w, h)?;
+        let (dx, dy) = rotate_point(offset_x * scale, offset_y * scale, r);
+        let (ow, oh) = get_global_size(owner)?;
+        let (ox, oy, or, _, _) = physics_body_pose_from_entity(owner, ow, oh)?;
+        // Use the owner's authored frame, including its kinematic target,
+        // rather than adding this frame's movement into the local anchor.
+        let (ax, ay) = rotate_point(x + dx - ox, y + dy - oy, -or);
+        Ok(nalgebra::Isometry2::new(vector![ax, ay], r - or))
+    }
+
+    fn joint_anchor(
+        &self,
+        entity: &Table,
+        handle: RigidBodyHandle,
+        offset_x: f32,
+        offset_y: f32,
+    ) -> mlua::Result<nalgebra::Point2<f32>> {
+        Ok(self
+            .joint_frame(entity, handle, offset_x, offset_y)?
+            .translation
+            .vector
+            .into())
+    }
+
+    fn sync_joint(
+        &mut self,
+        key: usize,
+        a: RigidBodyHandle,
+        b: RigidBodyHandle,
+        data: impl Into<rapier2d::prelude::GenericJoint>,
+    ) -> ImpulseJointHandle {
+        let mut data = data.into();
+        if let Some(&(handle, authored)) = self.joint_handles.get(&key) {
+            if let Some(joint) = self.impulse_joints.get(handle) {
+                if joint.body1 == a && joint.body2 == b {
+                    // World/local round trips introduce sub-pixel noise on
+                    // rotating ancestors. Preserve warm starts and sleep for
+                    // unchanged socket anchors; real edits still wake the joint.
+                    for (frame, previous) in [
+                        (&mut data.local_frame1, &authored.local_frame1),
+                        (&mut data.local_frame2, &authored.local_frame2),
+                    ] {
+                        if (frame.translation.vector - previous.translation.vector).norm_squared()
+                            <= 1e-6
+                        {
+                            frame.translation = previous.translation;
+                        }
+                        if (frame.rotation / previous.rotation).angle().abs() <= 1e-5 {
+                            frame.rotation = previous.rotation;
+                        }
+                    }
+                    if authored != data {
+                        self.impulse_joints.get_mut(handle, true).unwrap().data = data;
+                        self.joint_handles.insert(key, (handle, data));
+                    }
+                    return handle;
+                }
+            }
+            self.impulse_joints.remove(handle, true);
+        }
+        let handle = self.impulse_joints.insert(a, b, data, true);
+        self.joint_handles.insert(key, (handle, data));
+        handle
+    }
 }
 
 struct EntityPhysicsInfo {
@@ -1777,6 +2451,7 @@ struct EntityPhysicsInfo {
     ropes: Vec<Table>,
     bolts: Vec<Table>,
     legacy_bolts: Vec<Table>,
+    fields: EntityFields,
 }
 
 fn extract_physics_components(
@@ -1957,100 +2632,47 @@ fn physics_topology_signature(physics_infos: &[EntityPhysicsInfo]) -> u64 {
 
     for info in physics_infos {
         info.entity_id.hash(&mut hasher);
-
-        if let Ok(size_x) = info.entity.get::<f32>("size_x") {
-            size_x.to_bits().hash(&mut hasher);
+        info.rigidbody
+            .as_ref()
+            .map(|value| value.to_pointer())
+            .hash(&mut hasher);
+        info.collider
+            .as_ref()
+            .map(|value| value.to_pointer())
+            .hash(&mut hasher);
+        let levels = &info.fields.levels;
+        let (size, scale, pivot) = if let Some(level) = levels.first() {
+            for id in &info.fields.parent_ids {
+                id.hash(&mut hasher);
+            }
+            let scale = levels
+                .iter()
+                .rev()
+                .fold(1.0, |scale, level| scale * level.scale());
+            (level.size(), scale.max(0.0), level.rotation_pivot())
+        } else {
+            let mut parent = info.entity.get::<Option<Table>>("parent").ok().flatten();
+            while let Some(entity) = parent {
+                entity.get::<usize>("id").unwrap_or(0).hash(&mut hasher);
+                parent = entity.get::<Option<Table>>("parent").ok().flatten();
+            }
+            (
+                (
+                    info.entity.get::<f32>("size_x").unwrap_or(0.0),
+                    info.entity.get::<f32>("size_y").unwrap_or(0.0),
+                ),
+                get_global_scale(&info.entity).unwrap_or(1.0),
+                physics_pivot_fraction(&info.entity),
+            )
+        };
+        [size.0, size.1, scale, pivot.0, pivot.1]
+            .map(f32::to_bits)
+            .hash(&mut hasher);
+        if info.rigidbody.is_some() {
+            info.fields.rigidbody.hash_topology(&mut hasher);
         }
-        if let Ok(size_y) = info.entity.get::<f32>("size_y") {
-            size_y.to_bits().hash(&mut hasher);
-        }
-        get_global_scale(&info.entity)
-            .unwrap_or(1.0)
-            .to_bits()
-            .hash(&mut hasher);
-        info.entity
-            .get::<String>("rotation_pivot")
-            .or_else(|_| info.entity.get::<String>("rotationPivot"))
-            .unwrap_or_default()
-            .hash(&mut hasher);
-        read_optional_f32(&info.entity, "rotation_pivot_x", "rotationPivotX")
-            .unwrap_or(f32::NAN)
-            .to_bits()
-            .hash(&mut hasher);
-        read_optional_f32(&info.entity, "rotation_pivot_y", "rotationPivotY")
-            .unwrap_or(f32::NAN)
-            .to_bits()
-            .hash(&mut hasher);
-        read_optional_f32(&info.entity, "pivot_x", "pivotX")
-            .unwrap_or(f32::NAN)
-            .to_bits()
-            .hash(&mut hasher);
-        read_optional_f32(&info.entity, "pivot_y", "pivotY")
-            .unwrap_or(f32::NAN)
-            .to_bits()
-            .hash(&mut hasher);
-
-        info.rigidbody.is_some().hash(&mut hasher);
-        if let Some(rb) = info.rigidbody.as_ref() {
-            rb.get::<bool>("is_static")
-                .unwrap_or(true)
-                .hash(&mut hasher);
-            rb.get::<bool>("freeze_x")
-                .unwrap_or(false)
-                .hash(&mut hasher);
-            rb.get::<bool>("freeze_y")
-                .unwrap_or(false)
-                .hash(&mut hasher);
-            rb.get::<bool>("freeze_rotation")
-                .unwrap_or(false)
-                .hash(&mut hasher);
-            rb.get::<bool>("collision_enabled")
-                .unwrap_or(true)
-                .hash(&mut hasher);
-        }
-
-        info.collider.is_some().hash(&mut hasher);
-        if let Some(collider) = info.collider.as_ref() {
-            collider
-                .get::<bool>("enabled")
-                .unwrap_or(true)
-                .hash(&mut hasher);
-            collider
-                .get::<bool>("is_trigger")
-                .unwrap_or(false)
-                .hash(&mut hasher);
-            collider
-                .get::<bool>("non_physics")
-                .unwrap_or(false)
-                .hash(&mut hasher);
-            collider
-                .get::<String>("shape")
-                .unwrap_or_else(|_| "box".to_string())
-                .hash(&mut hasher);
-            collider
-                .get::<String>("triangle_corner")
-                .unwrap_or_else(|_| "bl".to_string())
-                .hash(&mut hasher);
-            collider
-                .get::<f32>("offset_x")
-                .unwrap_or(0.0)
-                .to_bits()
-                .hash(&mut hasher);
-            collider
-                .get::<f32>("offset_y")
-                .unwrap_or(0.0)
-                .to_bits()
-                .hash(&mut hasher);
-            collider
-                .get::<f32>("size_x")
-                .unwrap_or(0.0)
-                .to_bits()
-                .hash(&mut hasher);
-            collider
-                .get::<f32>("size_y")
-                .unwrap_or(0.0)
-                .to_bits()
-                .hash(&mut hasher);
+        if info.collider.is_some() {
+            info.fields.collider.hash_topology(&mut hasher);
         }
 
         info.bolts.len().hash(&mut hasher);
@@ -2060,25 +2682,21 @@ fn physics_topology_signature(physics_infos: &[EntityPhysicsInfo]) -> u64 {
     hasher.finish()
 }
 
-fn physics_pivot_local_from_center(entity: &Table, width: f32, height: f32) -> (f32, f32) {
-    let (pivot_x, pivot_y) = physics_pivot_fraction(entity);
-
-    (width * (pivot_x - 0.5), height * (pivot_y - 0.5))
-}
-
 fn physics_pivot_fraction(entity: &Table) -> (f32, f32) {
-    let default = if uses_middle_rotation_pivot(entity) {
-        0.5
-    } else {
-        0.0
-    };
     let pivot_x = read_optional_f32(entity, "rotation_pivot_x", "rotationPivotX")
-        .or_else(|| read_optional_f32(entity, "pivot_x", "pivotX"))
-        .unwrap_or(default);
+        .or_else(|| read_optional_f32(entity, "pivot_x", "pivotX"));
     let pivot_y = read_optional_f32(entity, "rotation_pivot_y", "rotationPivotY")
-        .or_else(|| read_optional_f32(entity, "pivot_y", "pivotY"))
-        .unwrap_or(default);
-    (pivot_x, pivot_y)
+        .or_else(|| read_optional_f32(entity, "pivot_y", "pivotY"));
+    // Match rendering and editor transforms: specifying either numeric axis
+    // overrides the named pivot, and an unspecified axis is zero.
+    if pivot_x.is_some() || pivot_y.is_some() {
+        return (pivot_x.unwrap_or(0.0), pivot_y.unwrap_or(0.0));
+    }
+    if uses_middle_rotation_pivot(entity) {
+        (0.5, 0.5)
+    } else {
+        (0.0, 0.0)
+    }
 }
 
 fn physics_pivot_local_from_top_left(entity: &Table, width: f32, height: f32) -> (f32, f32) {
@@ -2095,6 +2713,89 @@ fn physics_body_pose_from_entity(
     let (pivot_x, pivot_y) = physics_pivot_local_from_top_left(entity, width, height);
     let (rx, ry) = rotate_point(pivot_x, pivot_y, rotation);
     Ok((origin_x + rx, origin_y + ry, rotation, pivot_x, pivot_y))
+}
+
+impl EntityPhysicsInfo {
+    /// Where the entity's body is; see [`physics_body_pose_from_entity`].
+    fn body_pose(&self, width: f32, height: f32) -> mlua::Result<(f32, f32, f32)> {
+        let levels = &self.fields.levels;
+        if let Some(level) = levels.first() {
+            return Ok(PlacedBody::new(levels).pose(level, width, height));
+        }
+        let (x, y, rotation, _, _) = physics_body_pose_from_entity(&self.entity, width, height)?;
+        Ok((x, y, rotation))
+    }
+}
+
+/// An entity with a body, from levels read at once.
+struct PlacedBody {
+    /// Everything above the entity.
+    parent: Option<(Transform2D, crate::entity_placement::Level)>,
+}
+
+impl PlacedBody {
+    /// From the levels of an entity and its parents, outermost last.
+    fn new(levels: &[crate::entity_placement::Level]) -> Self {
+        let parents = &levels[1..];
+        let mut world = Transform2D::default();
+        for (index, level) in parents.iter().enumerate().rev() {
+            world = world.with_level(level, parents.get(index + 1));
+        }
+        Self {
+            parent: parents.first().map(|level| (world, *level)),
+        }
+    }
+
+    fn pose(
+        &self,
+        level: &crate::entity_placement::Level,
+        width: f32,
+        height: f32,
+    ) -> (f32, f32, f32) {
+        let world = self
+            .parent
+            .map_or_else(Transform2D::default, |(world, _)| world)
+            .with_level(level, self.parent.as_ref().map(|(_, level)| level));
+        let (x, y, rotation) = world.position_rotation();
+        let (pivot_x, pivot_y) = level.rotation_pivot();
+        let (rx, ry) = rotate_point(width * pivot_x, height * pivot_y, rotation);
+        (x + rx, y + ry, rotation)
+    }
+
+    /// See [`physics_entity_position_from_body`].
+    fn entity_position(
+        &self,
+        level: &crate::entity_placement::Level,
+        body_x: f32,
+        body_y: f32,
+    ) -> (f32, f32) {
+        let scale = level.scale().max(0.0);
+        let (w, h) = level.size();
+        let (pivot_x, pivot_y) = level.rotation_pivot();
+        let (pivot_x, pivot_y) = (w.max(0.0) * scale * pivot_x, h.max(0.0) * scale * pivot_y);
+        let (position_x, position_y) = level.position_pivot();
+        let (position_x, position_y) = (w * scale * position_x, h * scale * position_y);
+        let mut anchor = (0.0, 0.0);
+        let (mut x, mut y) = (body_x, body_y);
+        if let Some((world, parent)) = &self.parent {
+            let (anchor_x, anchor_y) = level.anchor();
+            if anchor_x != 0.0 || anchor_y != 0.0 {
+                let (parent_w, parent_h) = parent.size();
+                anchor = (parent_w * anchor_x, parent_h * anchor_y);
+            }
+            let scale = world.size_scale.max(0.0001);
+            let (rx, ry) = rotate_point(body_x - world.x, body_y - world.y, -world.rotation);
+            (x, y) = (rx / scale, ry / scale);
+        }
+        (
+            x - anchor.0 + position_x - pivot_x,
+            y - anchor.1 + position_y - pivot_y,
+        )
+    }
+
+    fn parent_rotation(&self) -> f32 {
+        self.parent.map_or(0.0, |(world, _)| world.rotation)
+    }
 }
 
 fn physics_entity_position_from_body(
@@ -2178,8 +2879,12 @@ fn triangle_local_points(
     }
 }
 
-fn read_id_set_from_table(table: &Table) -> mlua::Result<HashSet<usize>> {
-    let mut ids = HashSet::new();
+/// Values by entity id.
+type IdMap<V> = HashMap<usize, V, std::hash::BuildHasherDefault<crate::hierarchy::IdHasher>>;
+type IdSet = HashSet<usize, std::hash::BuildHasherDefault<crate::hierarchy::IdHasher>>;
+
+fn read_id_set_from_table(table: &Table) -> mlua::Result<IdSet> {
+    let mut ids = IdSet::default();
     for pair in table.pairs::<Value, Value>() {
         let (key, _) = pair?;
         match key {
@@ -2195,12 +2900,76 @@ fn read_id_set_from_table(table: &Table) -> mlua::Result<HashSet<usize>> {
     Ok(ids)
 }
 
-fn write_id_set_to_table(lua: &Lua, ids: &HashSet<usize>) -> mlua::Result<Table> {
+fn write_id_set_to_table(lua: &Lua, ids: &IdSet) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     for id in ids {
         table.set(*id, true)?;
     }
     Ok(table)
+}
+
+fn runtime_luau_compiler() -> Compiler {
+    Compiler::new()
+        .set_optimization_level(2)
+        .set_debug_level(1)
+        .set_type_info_level(1)
+}
+
+#[cfg(any(test, target_os = "emscripten"))]
+#[derive(Default)]
+struct WebSceneCache {
+    entries: std::collections::VecDeque<(PathBuf, Vec<u8>, Rc<[u8]>)>,
+}
+
+#[cfg(any(test, target_os = "emscripten"))]
+impl WebSceneCache {
+    fn load(&mut self, path: PathBuf, source: Vec<u8>) -> mlua::Result<Rc<[u8]>> {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.0 == path && entry.1 == source)
+        {
+            let entry = self
+                .entries
+                .remove(index)
+                .expect("existing web scene cache entry");
+            let bytecode = entry.2.clone();
+            self.entries.push_back(entry);
+            return Ok(bytecode);
+        }
+        let scene = crate::scene::Scene::from_bytes(&source)
+            .map_err(|error| mlua::Error::RuntimeError(format!("loadScene: {error}")))?;
+        let bytecode: Rc<[u8]> = runtime_luau_compiler()
+            .compile(scene.to_luau_runtime())?
+            .into();
+        // Keep recently visited scenes bounded and compare file bytes on every
+        // load so writes to the browser filesystem still take effect.
+        self.entries.retain(|entry| entry.0 != path);
+        if source.len().saturating_add(bytecode.len()) <= 512 * 1024 {
+            if self.entries.len() == 8 {
+                self.entries.pop_front();
+            }
+            self.entries.push_back((path, source, bytecode.clone()));
+        }
+        Ok(bytecode)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn web_scene_cache_reuses_bytecode_and_honors_file_changes() {
+    let mut cache = WebSceneCache::default();
+    let path = PathBuf::from("menu.neoscene");
+    let mut scene = crate::scene::Scene::default();
+    let source = scene.to_bytes().unwrap();
+    let first = cache.load(path.clone(), source.clone()).unwrap();
+    let cached = cache.load(path.clone(), source).unwrap();
+    assert!(Rc::ptr_eq(&first, &cached));
+
+    scene.background = [10, 20, 30, 255];
+    let updated = cache.load(path, scene.to_bytes().unwrap()).unwrap();
+    assert_ne!(first.as_ref(), updated.as_ref());
+    assert_eq!(cache.entries.len(), 1);
 }
 
 impl Runtime {
@@ -2210,9 +2979,17 @@ impl Runtime {
 
     pub fn with_data_root(env: PathBuf, data_root: PathBuf) -> Runtime {
         Runtime {
+            editor_preview: false,
+            editor_hud_layout: false,
+            editor_camera_3d: None,
+            editor_camera_2d: None,
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            script_runtime: None,
+            #[cfg(not(target_os = "android"))]
+            native_modules: None,
             viewport_scene: None,
             viewport_depth: 0,
-            entities: Rc::new(RefCell::new(HashMap::new())),
+            entities: Rc::new(RefCell::new(Default::default())),
             entity_listeners: Rc::new(RefCell::new(HashMap::new())),
             next_entity_listener_id: Rc::new(RefCell::new(1)),
             hovered_entity_ids: Rc::new(RefCell::new(HashSet::new())),
@@ -2222,6 +2999,17 @@ impl Runtime {
             environment: env,
             data_root,
             lua: Lua::new(),
+            #[cfg(not(neolove_2d))]
+            mesh_renderer_update: None,
+            #[cfg(not(neolove_2d))]
+            static_mesh_cache: Default::default(),
+            component_scanner: Default::default(),
+            drawable_updates: None,
+            idle_updates: Vec::new(),
+            physics_access: None,
+            drawable_cache: Default::default(),
+            clipping_used: false,
+            entity_order: Vec::new(),
             entity_max: 1,
             exit_requested: Rc::new(RefCell::new(false)),
             exit_reason: Rc::new(RefCell::new(None)),
@@ -2360,6 +3148,10 @@ impl Runtime {
         platform.set_window(WindowState { width, height });
     }
 
+    pub fn add_platform_raw_mouse_motion(&self, dx: f32, dy: f32) {
+        lock_platform_state(&self.platform).add_raw_mouse_motion(dx, dy);
+    }
+
     pub fn set_platform_mouse_state(&self, x: f32, y: f32) {
         let x = if x.is_finite() { x } else { 0.0 };
         let y = if y.is_finite() { y } else { 0.0 };
@@ -2385,6 +3177,28 @@ impl Runtime {
 
         #[cfg(not(target_os = "emscripten"))]
         self.resolve_app_show_fps().unwrap_or(true)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    pub(crate) fn shutdown_steam(&self) {
+        if let Err(error) = crate::servers::shutdown_steam(&self.lua) {
+            eprintln!("Steam shutdown failed: {error}");
+        }
+        crate::discord::shutdown(&self.lua);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn steam_overlay_active(&self) -> bool {
+        crate::servers::steam_overlay_active(&self.lua)
+    }
+
+    /// True while the Steam or Discord overlay is open over the game.
+    pub(crate) fn platform_overlay_active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.steam_overlay_active() {
+            return true;
+        }
+        crate::discord::overlay_active(&self.lua)
     }
 
     pub fn exit_requested(&self) -> bool {
@@ -2530,6 +3344,25 @@ impl Runtime {
                 Ok(())
             })?,
         )?;
+        let platform = self.platform.clone();
+        window.set(
+            "setFullscreen",
+            self.lua.create_function(move |_, enabled: bool| {
+                let mut state = lock_platform_state(&platform);
+                state.requested_fullscreen = Some(enabled);
+                // Report the new state straight away so a toggle pressed twice in one
+                // frame doesn't read the old value.
+                state.window_fullscreen = enabled;
+                Ok(())
+            })?,
+        )?;
+        let platform = self.platform.clone();
+        window.set(
+            "isFullscreen",
+            self.lua.create_function(move |_, ()| {
+                Ok(lock_platform_state(&platform).window_fullscreen)
+            })?,
+        )?;
         #[cfg(target_os = "emscripten")]
         window.set_readonly(true);
         Ok(())
@@ -2618,7 +3451,7 @@ impl Runtime {
             let advance = !paused || !viewport.rendered || resized;
             let (mouse, input, offset) = {
                 let state = lock_platform_state(&platform);
-                let offset = render_state.lock().map_err(|_| mlua::Error::external("render lock poisoned"))?.camera_offset();
+                let offset = render_state.lock().map_err(|_| mlua::Error::external("render lock poisoned"))?.draw_camera_offset();
                 (state.mouse(), state.input().clone(), offset)
             };
             // Undo the parent camera and entity rotation before scaling into scene coordinates.
@@ -2685,10 +3518,17 @@ impl Runtime {
                 viewport.image.replace_rgba_image(pixels)?;
                 viewport.rendered = true;
             }
+            // Viewports stay pixel-crisp unless the component asks otherwise;
+            // "inherit" follows the project-wide `app.textureFilter`.
+            let viewport_filter = match component.get::<Option<String>>("filter").ok().flatten() {
+                Some(name) if name.trim().eq_ignore_ascii_case("inherit") => crate::core::app_texture_filter(lua),
+                Some(name) => TextureFilter::parse(&name).unwrap_or(TextureFilter::Nearest),
+                None => TextureFilter::Nearest,
+            };
             render_state.lock().map_err(|_| mlua::Error::external("render lock poisoned"))?.queue(DrawCommand::Image {
                 image: viewport.image.clone(), dest: Rect { x, y, w, h }, source: None,
                 rotation, pivot, tint: PlatformColor::rgba(255, 255, 255, 255),
-                filter: TextureFilter::Nearest, shader: None,
+                filter: viewport_filter, shader: None,
             });
             Ok(())
         })?)?;
@@ -2763,8 +3603,14 @@ impl Runtime {
     }
 
     fn resolve_app_nearest_neighbor_scaling(&self) -> mlua::Result<bool> {
-        Ok(self
-            .app_table()?
+        let app = self.app_table()?;
+        if let Some(filter) = app
+            .raw_get::<Option<String>>("textureFilter")?
+            .and_then(|value| crate::renderer::TextureFilter::parse(&value))
+        {
+            return Ok(filter == crate::renderer::TextureFilter::Nearest);
+        }
+        Ok(app
             .raw_get::<Option<bool>>("nearestNeighborScaling")?
             .unwrap_or(true))
     }
@@ -2951,6 +3797,44 @@ impl Runtime {
         *newly_queued = remaining;
     }
 
+    /// The tables of a component found by the entity scan, if it still exists.
+    fn resolve_component_record(
+        &self,
+        record: &ComponentRecord,
+    ) -> mlua::Result<Option<RenderingComponent>> {
+        let entities = self.entities.borrow();
+        let Some(entity) = entities.get(&record.entity) else {
+            return Ok(None);
+        };
+        let entity: Table = self.lua.registry_value(&entity.luau_key)?;
+        drop(entities);
+        let Ok(components) = entity.get::<Table>("components") else {
+            return Ok(None);
+        };
+        let is_record = |component: &Table| component.to_pointer() as usize == record.address;
+        // Usually still in place; otherwise a script removed one before it.
+        let component = components
+            .get::<Table>(record.index)
+            .ok()
+            .filter(&is_record)
+            .or_else(|| {
+                components
+                    .sequence_values::<Table>()
+                    .flatten()
+                    .find(&is_record)
+            });
+        Ok(component.and_then(|component| {
+            let update = component.get::<Function>("update").ok()?;
+            Some(RenderingComponent::Other(
+                record.entity,
+                record.index,
+                entity,
+                component,
+                update,
+            ))
+        }))
+    }
+
     fn has_pending_component_awakes(&self) -> bool {
         !self.pending_component_awakes.borrow().is_empty()
     }
@@ -2963,6 +3847,11 @@ impl Runtime {
             }
 
             for PendingComponentAwake { entity, component } in pending {
+                if self.editor_preview
+                    && !component.get::<bool>("NEOLOVE_RENDERING").unwrap_or(false)
+                {
+                    continue;
+                }
                 if !component_is_attached_to_entity(&entity, &component) {
                     continue;
                 }
@@ -3001,12 +3890,151 @@ impl Runtime {
     }
 
     pub fn start(&mut self) -> mlua::Result<()> {
-        self.lua.set_compiler(
-            Compiler::new()
-                .set_optimization_level(2)
-                .set_debug_level(1)
-                .set_type_info_level(1),
-        );
+        self.start_with_source(None)
+    }
+
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn start_scene_file(&mut self, scene: &str) -> mlua::Result<()> {
+        self.viewport_scene = Some(scene.to_string());
+        self.start()
+    }
+
+    /// Initialize the normal engine modules and authored core components, but
+    /// never execute the project's entry point or behaviour scripts in Edit.
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn start_editor_scene(&mut self, scene: &crate::scene::Scene) -> mlua::Result<()> {
+        self.editor_preview = true;
+        let mut authored = scene.clone();
+        for entity in &mut authored.entities {
+            for component in &mut entity.components {
+                if matches!(component, crate::scene::Component::Script { .. }) {
+                    // Keep authored component indices stable for references.
+                    *component = crate::scene::Component::Core {
+                        name: "__EditorPausedBehaviour".into(),
+                        props: Vec::new(),
+                    };
+                }
+            }
+        }
+        self.start_with_source(Some(&authored.to_luau_runtime()))
+    }
+
+    /// Write authored transform fields straight into live entities of the
+    /// edit-mode preview, keyed by editor source id, so moving parts doesn't
+    /// rebuild the whole preview world. Returns false unless every id was
+    /// found and written (the caller then rebuilds).
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn set_editor_entity_fields(
+        &self,
+        updates: &HashMap<u64, Vec<(&'static str, f32)>>,
+    ) -> bool {
+        if updates.is_empty() {
+            return true;
+        }
+        let entities = self.entities.borrow();
+        let mut written = 0;
+        for entity in entities.values() {
+            let Ok(table) = self.lua.registry_value::<Table>(&entity.luau_key) else {
+                continue;
+            };
+            let Some(fields) = table
+                .raw_get::<u64>("__neolove_editor_source_id")
+                .ok()
+                .and_then(|id| updates.get(&id))
+            else {
+                continue;
+            };
+            if !fields
+                .iter()
+                .all(|(key, value)| table.set(*key, *value).is_ok())
+            {
+                return false;
+            }
+            written += 1;
+        }
+        written == updates.len()
+    }
+
+    /// Draw the meshes of the editor entities in `ids` at `alpha` (0..1) of
+    /// their colour's opacity, and restore every other entity's. The editor
+    /// ghosts parts this way while they are dragged. Each renderer keeps its
+    /// own colour under `__neolove_editor_color` until it is restored, so a
+    /// colour table shared between parts is never modified.
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn set_editor_entity_ghosts(
+        &self,
+        ids: &std::collections::HashSet<u64>,
+        alpha: f32,
+    ) {
+        const SAVED: &str = "__neolove_editor_color";
+        const GHOSTED: &str = "__neolove_editor_ghosted";
+        let entities = self.entities.borrow();
+        for entity in entities.values() {
+            let Ok(table) = self.lua.registry_value::<Table>(&entity.luau_key) else {
+                continue;
+            };
+            let ghost = table
+                .raw_get::<u64>("__neolove_editor_source_id")
+                .is_ok_and(|id| ids.contains(&id));
+            let Ok(components) = table.raw_get::<Table>("components") else {
+                continue;
+            };
+            for component in components.sequence_values::<Table>().flatten() {
+                let is_mesh = component
+                    .get::<String>("__neolove_component")
+                    .is_ok_and(|name| name == "MeshRenderer3D");
+                if !is_mesh {
+                    continue;
+                }
+                let ghosted = component.raw_get::<bool>(GHOSTED).unwrap_or(false);
+                if ghosted && !ghost {
+                    let original = component.raw_get::<Value>(SAVED).unwrap_or(Value::Nil);
+                    let _ = component.set("color", original);
+                    let _ = component.raw_set(SAVED, Value::Nil);
+                    let _ = component.raw_set(GHOSTED, Value::Nil);
+                } else if ghost && !ghosted {
+                    let original = component.get::<Value>("color").unwrap_or(Value::Nil);
+                    let channel = |key: &str, fallback: f32| match &original {
+                        Value::Table(color) => color.get::<f32>(key).unwrap_or(fallback),
+                        _ => fallback,
+                    };
+                    let Ok(faded) = self.lua.create_table() else {
+                        continue;
+                    };
+                    let _ = faded.set("r", channel("r", 255.0));
+                    let _ = faded.set("g", channel("g", 255.0));
+                    let _ = faded.set("b", channel("b", 255.0));
+                    let _ = faded.set("a", (channel("a", 255.0) * alpha.clamp(0.0, 1.0)).round());
+                    if let Value::Table(color) = &original {
+                        let _ = faded.set_metatable(color.metatable());
+                    }
+                    let _ = component.raw_set(SAVED, original);
+                    let _ = component.raw_set(GHOSTED, true);
+                    let _ = component.set("color", faded);
+                }
+            }
+        }
+    }
+
+    /// The HUD layout preview renders only screen-space UI with the editor's
+    /// navigation transform, while retaining real authored hierarchy and references.
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn set_editor_hud_layout(&mut self, active: bool) {
+        self.editor_hud_layout = active;
+    }
+
+    #[cfg(not(neolove_packaged))]
+    pub(crate) fn set_editor_camera(
+        &mut self,
+        camera: Option<crate::render3d::Camera3D>,
+        offset: Option<crate::renderer::Vec2>,
+    ) {
+        self.editor_camera_3d = camera;
+        self.editor_camera_2d = offset;
+    }
+
+    fn start_with_source(&mut self, editor_source: Option<&str>) -> mlua::Result<()> {
+        self.lua.set_compiler(runtime_luau_compiler());
 
         let require = self.lua.create_require_function(TextRequirer::new())?;
         self.lua.globals().set("require", require)?;
@@ -3098,24 +4126,63 @@ impl Runtime {
                 self.lua
                     .create_function(move |lua, enabled: Option<bool>| {
                         let app: Table = lua.globals().get("app")?;
-                        app.set("nearestNeighborScaling", enabled.unwrap_or(true))?;
+                        let enabled = enabled.unwrap_or(true);
+                        app.set("nearestNeighborScaling", enabled)?;
+                        // Keep the newer three-way setting in step.
+                        app.set("textureFilter", if enabled { "nearest" } else { "linear" })?;
                         Ok(())
                     })?;
             app.set("setNearestNeighborScaling", set_nearest_neighbor_scaling)?;
 
             let get_nearest_neighbor_scaling = self.lua.create_function(move |lua, ()| {
                 let app: Table = lua.globals().get("app")?;
+                if let Some(filter) = app
+                    .get::<Option<String>>("textureFilter")?
+                    .and_then(|value| crate::renderer::TextureFilter::parse(&value))
+                {
+                    return Ok(filter == crate::renderer::TextureFilter::Nearest);
+                }
                 Ok(app.get::<bool>("nearestNeighborScaling").unwrap_or(true))
             })?;
             app.set("getNearestNeighborScaling", get_nearest_neighbor_scaling)?;
 
+            let set_texture_filter = self.lua.create_function(move |lua, mode: Option<String>| {
+                let mode = mode.unwrap_or_else(|| "nearest".to_string());
+                let filter = crate::renderer::TextureFilter::parse(&mode).ok_or_else(|| {
+                    mlua::Error::external(format!(
+                        "unknown texture filter '{mode}' (expected \"nearest\", \"linear\" or \"smooth\")"
+                    ))
+                })?;
+                let app: Table = lua.globals().get("app")?;
+                app.set("textureFilter", filter.as_str())?;
+                app.set(
+                    "nearestNeighborScaling",
+                    filter == crate::renderer::TextureFilter::Nearest,
+                )
+            })?;
+            app.set("setTextureFilter", set_texture_filter)?;
+
+            let get_texture_filter = self.lua.create_function(move |lua, ()| {
+                let app: Table = lua.globals().get("app")?;
+                if let Some(filter) = app
+                    .get::<Option<String>>("textureFilter")?
+                    .and_then(|value| crate::renderer::TextureFilter::parse(&value))
+                {
+                    return Ok(filter.as_str());
+                }
+                Ok(
+                    if app.get::<bool>("nearestNeighborScaling").unwrap_or(true) {
+                        "nearest"
+                    } else {
+                        "linear"
+                    },
+                )
+            })?;
+            app.set("getTextureFilter", get_texture_filter)?;
+
             let set_antialiasing = self.lua.create_function(move |lua, mode: Option<String>| {
                 let mode = mode.unwrap_or_else(|| "high".to_string());
-                let normalized = match Antialiasing::parse(&mode) {
-                    Antialiasing::Off => "off",
-                    Antialiasing::Standard => "standard",
-                    Antialiasing::High => "high",
-                };
+                let normalized = Antialiasing::parse(&mode).as_str();
                 let app: Table = lua.globals().get("app")?;
                 app.set("antiAliasing", normalized)
             })?;
@@ -3229,12 +4296,20 @@ impl Runtime {
             self.platform.clone(),
             self.render_state.clone(),
         )?;
-        crate::fs_module::add_fs_module_with_data_root(&self.lua, env_root.clone(), data_root)?;
+        crate::fs_module::add_fs_module_with_data_root(
+            &self.lua,
+            env_root.clone(),
+            data_root.clone(),
+        )?;
         crate::android_module::add_android_module(&self.lua)?;
         crate::mobile_module::add_mobile_module(&self.lua, self.platform.clone())?;
         crate::media::add_media_module(&self.lua)?;
         crate::http::add_http_module(&self.lua)?;
+        crate::websocket::add_websocket_module(&self.lua)?;
+        #[cfg(all(not(target_os = "emscripten"), not(target_os = "android")))]
+        crate::self_update::add_updater_module(&self.lua)?;
         crate::servers::add_servers_module(&self.lua, env_root.clone())?;
+        crate::discord::add_discord_module(&self.lua, env_root.clone(), data_root)?;
         crate::commands::add_commands_module(&self.lua, env_root.clone())?;
         crate::shader::add_shader_module(&self.lua, env_root.clone())?;
         crate::tweening::add_tweening_module(&self.lua)?;
@@ -3253,9 +4328,15 @@ impl Runtime {
         // a project-local preview directory. Only an explicitly launched
         // editor runtime receives this override; ordinary runs and packaged
         // games continue loading the project's real `main.luau`.
+        let language = if editor_source.is_some() {
+            crate::project_language::ProjectLanguage::Luau
+        } else {
+            crate::project_language::ProjectLanguage::read(&env_root)
+                .map_err(mlua::Error::external)?
+        };
         let entry_file = std::env::var_os("NEOLOVE_EDITOR_ENTRY")
             .map(PathBuf::from)
-            .unwrap_or_else(|| env_root.join("main.luau"));
+            .unwrap_or_else(|| env_root.join(language.entry()));
 
         let entry_parent = entry_file
             .parent()
@@ -3630,8 +4711,15 @@ impl Runtime {
 
             let table_remove_delete = table_remove.clone();
             let delete = self.lua.create_function(move |_lua, entity: Table| {
+                // A destroy hook that deletes its own entity (or an ancestor)
+                // must not run the hooks a second time.
+                if entity.raw_get::<bool>("__neolove_deleting").unwrap_or(false) {
+                    return Ok(());
+                }
+
                 // Recursive deletion
                 let mut ids_to_remove = Vec::new();
+                let mut tree = Vec::new();
                 let mut stack = vec![entity.clone()];
 
                 while let Some(current) = stack.pop() {
@@ -3646,7 +4734,10 @@ impl Runtime {
                             }
                         }
                     }
+                    tree.push(current);
                 }
+
+                let first_error = run_entity_tree_destroy_hooks(&tree)?;
 
                 let mut entities = entities_delete.try_borrow_mut().map_err(|_| {
                     mlua::Error::external(
@@ -3675,7 +4766,10 @@ impl Runtime {
                         }
                     }
                 }
-                Ok(())
+                match first_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
             })?;
 
             ecs.set("deleteEntity", delete)?;
@@ -3789,6 +4883,18 @@ impl Runtime {
                 self.render_state.clone(),
                 self.environment.clone(),
             )?; // a lot of heavy lifting
+            let core: Table = self.lua.globals().get("core")?;
+            self.drawable_updates = Some(crate::core::DrawableUpdates::new(&core)?);
+            self.idle_updates = ["Rigidbody2D", "Collider2D"]
+                .iter()
+                .map(|name| core.get::<Table>(*name)?.get("update"))
+                .collect::<mlua::Result<_>>()?;
+            self.physics_access = Some(PhysicsAccess::new(&self.lua)?);
+            #[cfg(not(neolove_2d))]
+            {
+                let mesh_renderer: Table = core.get("MeshRenderer3D")?;
+                self.mesh_renderer_update = Some(mesh_renderer.get("update")?);
+            }
             self.install_viewport_component()?;
 
             let table_remove: Function = self.lua.globals().get::<Table>("table")?.get("remove")?;
@@ -3937,6 +5043,8 @@ impl Runtime {
             let load_scene_pending_awakes = self.pending_component_awakes.clone();
             let load_scene_hovered_entities = self.hovered_entity_ids.clone();
             let load_scene_hover_initialized = self.entity_hover_initialized.clone();
+            #[cfg(target_os = "emscripten")]
+            let web_scene_cache = RefCell::new(WebSceneCache::default());
             let load_scene = self.lua.create_function(move |lua, path: String| {
                 let scene_path = resolve_project_path(&load_scene_root, &path);
                 let bytes = std::fs::read(&scene_path).map_err(|e| {
@@ -3946,11 +5054,14 @@ impl Runtime {
                         scene_path.display()
                     ))
                 })?;
+                #[cfg(target_os = "emscripten")]
+                let bytecode = web_scene_cache.borrow_mut().load(scene_path, bytes)?;
+                #[cfg(not(target_os = "emscripten"))]
                 let scene = crate::scene::Scene::from_bytes(&bytes)
                     .map_err(|e| mlua::Error::RuntimeError(format!("loadScene: {e}")))?;
                 let ecs: Table = lua.globals().get("ecs")?;
                 let root_table: Table = ecs.get("root")?;
-                clear_scene_entities(
+                let destroy_error = clear_scene_entities(
                     lua,
                     &load_scene_entities,
                     &load_scene_entity_listeners,
@@ -3959,9 +5070,19 @@ impl Runtime {
                     &load_scene_hover_initialized,
                     &root_table,
                 )?;
-                lua.load(scene.to_luau_runtime())
-                    .set_name(load_scene_chunk_name.clone())
-                    .exec()
+                #[cfg(target_os = "emscripten")]
+                let chunk = lua
+                    .load(bytecode.as_ref())
+                    .set_mode(mlua::ChunkMode::Binary);
+                #[cfg(not(target_os = "emscripten"))]
+                let chunk = lua.load(scene.to_luau_runtime());
+                chunk.set_name(load_scene_chunk_name.clone()).exec()?;
+                // The new scene is loaded even when an old component's destroy
+                // hook failed; report that failure afterwards.
+                match destroy_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                }
             })?;
             ecs.set("loadScene", load_scene)?;
         }
@@ -3971,14 +5092,70 @@ impl Runtime {
         self.lua.globals().set("transforms", transforms)?;
         crate::prefabs::add_prefab_module(&self.lua, &env_root)?;
 
-        if let Some(scene) = &self.viewport_scene {
+        #[cfg(not(target_os = "android"))]
+        {
+            self.native_modules = Some(crate::native_module::NativeModules::install(
+                &self.lua, &env_root,
+            )?);
+        }
+        if language != crate::project_language::ProjectLanguage::Luau && !language.is_native() {
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            {
+                self.script_runtime = Some(crate::script_runtime::ProjectRuntime::start(
+                    &self.lua, &env_root, language,
+                )?);
+            }
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            return Err(mlua::Error::external(
+                "Non-Luau projects currently require the desktop runtime",
+            ));
+        }
+        if let Some(source) = editor_source {
+            let core: Table = self.lua.globals().get("core")?;
+            let paused = self.lua.create_table()?;
+            paused.set("__neolove_component", "EditorPausedBehaviour")?;
+            paused.set(
+                "update",
+                self.lua.create_function(|_, _: MultiValue| Ok(()))?,
+            )?;
+            core.set("__EditorPausedBehaviour", paused)?;
+            self.lua
+                .load(source)
+                .set_name("@editor-scene-preview")
+                .exec()?;
+        } else if let Some(scene) = &self.viewport_scene {
             let ecs: Table = self.lua.globals().get("ecs")?;
-            ecs.get::<Function>("loadScene")?.call::<()>(scene.clone())?;
+            ecs.get::<Function>("loadScene")?
+                .call::<()>(scene.clone())?;
+        } else if entry_file.extension().is_some_and(|extension| {
+            matches!(extension.to_str(), Some("rs" | "c" | "cc" | "cpp" | "cxx"))
+        }) {
+            #[cfg(not(target_os = "android"))]
+            self.native_modules
+                .as_ref()
+                .ok_or_else(|| mlua::Error::external("Native code runtime was not started"))?
+                .run_entry(&entry_file)?;
+            #[cfg(target_os = "android")]
+            return Err(mlua::Error::external(
+                "Rust, C and C++ projects do not run on Android yet",
+            ));
+        } else if entry_file.extension().is_some_and(|extension| {
+            extension == "py" || extension == "cs" || extension == "js" || extension == "ts"
+        }) {
+            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            self.script_runtime
+                .as_ref()
+                .ok_or_else(|| {
+                    mlua::Error::external(
+                        "External entry requires a matching project.language setting",
+                    )
+                })?
+                .run(&self.lua, &entry_file)?;
         } else {
-        self.lua
-            .load(entry_file.as_path())
-            .set_name(format!("@{}", entry_module.display()))
-            .exec()?;
+            self.lua
+                .load(entry_file.as_path())
+                .set_name(format!("@{}", entry_module.display()))
+                .exec()?;
         }
 
         if let Ok(clear) = self.resolve_app_clear_color() {
@@ -3986,30 +5163,34 @@ impl Runtime {
             platform.set_clear_color(clear);
         }
 
-        #[cfg(target_os = "emscripten")]
-        {
-            self.lua.gc_stop();
-            web_debug_log("web runtime: automatic Luau GC stopped");
-        }
-
         Ok(())
     }
 
     fn poll_http_callbacks(&self) {
-        #[cfg(not(target_os = "emscripten"))]
-        {
-            let globals = self.lua.globals();
-            let http = match globals.get::<Table>("http") {
-                Ok(table) => table,
-                Err(_) => return,
-            };
-            let poll = match http.get::<Function>("_poll") {
-                Ok(function) => function,
-                Err(_) => return,
-            };
-            if let Err(e) = protect_lua_call("polling HTTP callbacks", || poll.call::<()>(())) {
+        let globals = self.lua.globals();
+        let http = match globals.get::<Table>("http") {
+            Ok(table) => table,
+            Err(_) => return,
+        };
+        let poll = match http.get::<Function>("_poll") {
+            Ok(function) => function,
+            Err(_) => return,
+        };
+        if let Err(e) = protect_lua_call("polling HTTP callbacks", || poll.call::<()>(())) {
+            eprintln!(
+                "\x1b[31mLua Error:\x1b[0m Failed to poll HTTP callbacks\n{}",
+                describe_lua_error(&e)
+            );
+        }
+        for module in ["websocket", "updater"] {
+            if let Ok(poll) = globals
+                .get::<Table>(module)
+                .and_then(|table| table.get::<Function>("_poll"))
+                && let Err(e) =
+                    protect_lua_call("polling network callbacks", || poll.call::<()>(()))
+            {
                 eprintln!(
-                    "\x1b[31mLua Error:\x1b[0m Failed to poll HTTP callbacks\n{}",
+                    "\x1b[31mLua Error:\x1b[0m Failed to poll {module} callbacks\n{}",
                     describe_lua_error(&e)
                 );
             }
@@ -4049,6 +5230,17 @@ impl Runtime {
             if let Err(e) = protect_lua_call("polling server callbacks", || poll.call::<()>(())) {
                 eprintln!(
                     "\x1b[31mLua Error:\x1b[0m Failed to poll server callbacks\n{}",
+                    describe_lua_error(&e)
+                );
+            }
+            if let Ok(poll) = globals
+                .get::<Table>("discord")
+                .and_then(|discord| discord.get::<Function>("_poll"))
+                && let Err(e) =
+                    protect_lua_call("polling Discord callbacks", || poll.call::<()>(()))
+            {
+                eprintln!(
+                    "\x1b[31mLua Error:\x1b[0m Failed to poll Discord callbacks\n{}",
                     describe_lua_error(&e)
                 );
             }
@@ -4100,6 +5292,7 @@ impl Runtime {
         }
 
         let mut hovered_entities = Vec::<(Table, f64, usize)>::new();
+        let mut pointer_transforms = HashMap::new();
         {
             let entities = self.entities.borrow();
             for entity_data in entities.values() {
@@ -4107,7 +5300,12 @@ impl Runtime {
                     Ok(entity) => entity,
                     Err(_) => continue,
                 };
-                match point_hits_entity(&entity, world_mouse_x, world_mouse_y) {
+                let (x, y) = if entity_screen_space(&entity) {
+                    (mouse.x, mouse.y)
+                } else {
+                    (world_mouse_x, world_mouse_y)
+                };
+                match pointer_hits_entity(&entity, x, y, &mut pointer_transforms) {
                     Ok(true) => {
                         let z = entity.get::<f64>("z").unwrap_or(0.0);
                         let entity_id = entity.get::<usize>("id").unwrap_or(0);
@@ -4193,11 +5391,12 @@ impl Runtime {
                                 continue;
                             }
                         };
-                        let (local_x, local_y) = match entity_local_point(
-                            &entity,
-                            world_mouse_x,
-                            world_mouse_y,
-                        ) {
+                        let (x, y) = if entity_screen_space(&entity) {
+                            (mouse.x, mouse.y)
+                        } else {
+                            (world_mouse_x, world_mouse_y)
+                        };
+                        let (local_x, local_y) = match entity_local_point(&entity, x, y) {
                             Ok(point) => point,
                             Err(error) => {
                                 eprintln!(
@@ -4252,7 +5451,6 @@ impl Runtime {
         let mut collider_sync: Vec<RapierColliderSync> = Vec::new();
         let mut collider_map: HashMap<ColliderHandle, usize> = HashMap::new();
         let mut body_by_entity_id: HashMap<usize, RigidBodyHandle> = HashMap::new();
-        let mut body_sync_by_entity_id: HashMap<usize, usize> = HashMap::new();
         let mut entity_by_id: HashMap<usize, Table> = HashMap::new();
 
         for info in physics_infos {
@@ -4261,7 +5459,7 @@ impl Runtime {
             }
         }
 
-        for info in physics_infos {
+        for (info_index, info) in physics_infos.iter().enumerate() {
             let entity_id = info.entity_id;
             if entity_id == 0 {
                 continue;
@@ -4279,26 +5477,28 @@ impl Runtime {
             let entity_h = entity_h.max(0.0);
             let (body_x, body_y, entity_rotation, pivot_x, pivot_y) =
                 physics_body_pose_from_entity(entity, entity_w, entity_h)?;
-            let body_mass = rigidbody
-                .as_ref()
-                .and_then(|rb| rb.get::<f32>("mass").ok())
-                .unwrap_or(1.0)
-                .max(0.0001);
-
             let mut is_static = rigidbody
                 .as_ref()
-                .and_then(|rb| rb.get::<bool>("is_static").ok())
+                .and_then(|rb| rb.get::<Option<bool>>("is_static").ok().flatten())
                 .unwrap_or(true);
             if rigidbody.is_none() {
                 is_static = true;
             }
 
+            let is_kinematic = !is_static
+                && rigidbody
+                    .as_ref()
+                    .and_then(|rb| rb.get::<bool>("is_kinematic").ok())
+                    .unwrap_or(false);
             let mut builder = if is_static {
                 RigidBodyBuilder::fixed()
+            } else if is_kinematic {
+                RigidBodyBuilder::kinematic_position_based()
             } else {
                 RigidBodyBuilder::dynamic()
             };
             builder = builder
+                .user_data(entity_id as u128)
                 .translation(vector![body_x, body_y])
                 .rotation(entity_rotation);
 
@@ -4325,9 +5525,9 @@ impl Runtime {
 
             let body_handle = bodies.insert(builder.build());
             body_by_entity_id.insert(entity_id, body_handle);
-            body_sync_by_entity_id.insert(entity_id, body_sync.len());
             body_sync.push(RapierBodySync {
                 entity_id,
+                info: info_index,
                 entity: entity.clone(),
                 rigidbody: rigidbody.clone(),
                 body_handle,
@@ -4335,6 +5535,8 @@ impl Runtime {
                 size_y: entity_h,
                 is_static,
                 last_sync_pose: Cell::new(None),
+                last_acceleration: Cell::new(None),
+                last_mass: Cell::new((f32::NAN, f32::NAN)),
             });
 
             if let Some(collider_component) = collider {
@@ -4347,15 +5549,17 @@ impl Runtime {
 
                 let collision_enabled = rigidbody
                     .as_ref()
-                    .and_then(|rb| rb.get::<bool>("collision_enabled").ok())
+                    .and_then(|rb| rb.get::<Option<bool>>("collision_enabled").ok().flatten())
                     .unwrap_or(true);
                 if !collision_enabled {
                     continue;
                 }
 
-                let offset_x = collider_component.get::<f32>("offset_x").unwrap_or(0.0);
-                let offset_y = collider_component.get::<f32>("offset_y").unwrap_or(0.0);
                 let global_scale = get_global_scale(entity).unwrap_or(1.0);
+                let offset_x =
+                    collider_component.get::<f32>("offset_x").unwrap_or(0.0) * global_scale;
+                let offset_y =
+                    collider_component.get::<f32>("offset_y").unwrap_or(0.0) * global_scale;
                 let collider_w = {
                     let w = collider_component.get::<f32>("size_x").unwrap_or(0.0);
                     if w > 0.0 { w * global_scale } else { entity_w }
@@ -4385,10 +5589,13 @@ impl Runtime {
                 } else {
                     rb_restitution
                 };
-                let collider_friction = collider_component
-                    .get::<f32>("friction")
-                    .unwrap_or(rb_friction)
-                    .max(0.0);
+                let collider_friction_raw =
+                    collider_component.get::<f32>("friction").unwrap_or(-1.0);
+                let collider_friction = if collider_friction_raw >= 0.0 {
+                    collider_friction_raw
+                } else {
+                    rb_friction
+                };
                 let shape = parse_collider_shape(
                     &collider_component
                         .get::<String>("shape")
@@ -4420,6 +5627,19 @@ impl Runtime {
                             offset_y + collider_h * 0.5 - pivot_y,
                         ])
                     }
+                    ColliderShape::Capsule => {
+                        let radius = collider_w.min(collider_h) * 0.5;
+                        let half_segment = (collider_w.max(collider_h) * 0.5 - radius).max(0.0);
+                        let builder = if collider_h >= collider_w {
+                            ColliderBuilder::capsule_y(half_segment, radius)
+                        } else {
+                            ColliderBuilder::capsule_x(half_segment, radius)
+                        };
+                        builder.translation(vector![
+                            offset_x + collider_w * 0.5 - pivot_x,
+                            offset_y + collider_h * 0.5 - pivot_y
+                        ])
+                    }
                     ColliderShape::RightTriangle(corner) => {
                         let (a, b, c) = triangle_local_points(
                             corner, pivot_x, pivot_y, offset_x, offset_y, collider_w, collider_h,
@@ -4435,11 +5655,9 @@ impl Runtime {
                     .sensor(is_trigger || non_physics)
                     .restitution(collider_restitution)
                     .friction(collider_friction);
-                if !is_static {
-                    collider_builder = collider_builder.mass(body_mass);
-                } else {
-                    collider_builder = collider_builder.density(0.0);
-                }
+                // Mass belongs to the Rigidbody, including compound children.
+                // Derive one mass distribution after every shape is attached.
+                collider_builder = collider_builder.density(0.0);
 
                 let collider_handle = colliders.insert_with_parent(
                     collider_builder.build(),
@@ -4449,6 +5667,9 @@ impl Runtime {
                 let index = collider_sync.len();
                 collider_sync.push(RapierColliderSync {
                     entity_id,
+                    info: info_index,
+                    owner_id: entity_id,
+                    handle: collider_handle,
                     collider: collider_component,
                     is_trigger,
                 });
@@ -4456,7 +5677,81 @@ impl Runtime {
             }
         }
 
+        // A descendant shape is part of its nearest ancestor Rigidbody.
+        // Separate transform-driven bodies cannot transmit collision impulses
+        // back to that ancestor and can pass straight through fixed geometry.
+        let mut attached_colliders = Vec::new();
+        let rigidbody_ids: HashSet<_> = physics_infos
+            .iter()
+            .filter(|info| info.rigidbody.is_some())
+            .map(|info| info.entity_id)
+            .collect();
+        let mut attached_entity_ids = HashSet::new();
+        for info in physics_infos.iter().filter(|info| info.rigidbody.is_none()) {
+            let Some(&child_handle) = body_by_entity_id.get(&info.entity_id) else {
+                continue;
+            };
+            let mut parent = info.entity.get::<Option<Table>>("parent")?;
+            while let Some(owner) = parent {
+                let owner_id = owner.get::<usize>("id").unwrap_or(0);
+                if rigidbody_ids.contains(&owner_id) {
+                    let owner_handle = body_by_entity_id[&owner_id];
+                    let child_to_owner =
+                        bodies[owner_handle].position().inverse() * bodies[child_handle].position();
+                    let handles = bodies[child_handle].colliders().to_vec();
+                    for handle in handles {
+                        let shape_pose = *colliders[handle].position_wrt_parent().unwrap();
+                        colliders.set_parent(handle, Some(owner_handle), &mut bodies);
+                        colliders[handle].set_position_wrt_parent(child_to_owner * shape_pose);
+                        if let Some(index) = collider_map.get(&handle) {
+                            collider_sync[*index].owner_id = owner_id;
+                        }
+                        attached_colliders.push(AttachedCollider2D {
+                            handle,
+                            entity: info.entity.clone(),
+                            owner: owner.clone(),
+                            owner_id,
+                            shape_pose,
+                        });
+                    }
+                    attached_entity_ids.insert(info.entity_id);
+                    body_by_entity_id.insert(info.entity_id, owner_handle);
+                    // No collider remains on this temporary body.
+                    bodies.remove(
+                        child_handle,
+                        &mut IslandManager::new(),
+                        &mut colliders,
+                        &mut ImpulseJointSet::new(),
+                        &mut MultibodyJointSet::new(),
+                        false,
+                    );
+                    break;
+                }
+                parent = owner.get::<Option<Table>>("parent")?;
+            }
+        }
+        body_sync.retain(|sync| !attached_entity_ids.contains(&sync.entity_id));
+        // A child with its own body must convert its world pose relative to
+        // its parent's completed pose, even when it predates that parent.
+        body_sync.sort_by_cached_key(|sync| {
+            let mut depth = 0usize;
+            let mut parent = sync.entity.get::<Option<Table>>("parent").ok().flatten();
+            while let Some(entity) = parent {
+                depth += 1;
+                parent = entity.get::<Option<Table>>("parent").ok().flatten();
+            }
+            (depth, sync.entity_id)
+        });
+
         self.physics_world = Some(PhysicsWorld {
+            pipeline: PhysicsPipeline::new(),
+            attached_colliders,
+            body_sync_index: body_sync
+                .iter()
+                .enumerate()
+                .map(|(i, body)| (body.entity_id, i))
+                .collect(),
+            joint_handles: HashMap::new(),
             islands: IslandManager::new(),
             broad_phase: DefaultBroadPhase::new(),
             narrow_phase: NarrowPhase::new(),
@@ -4469,7 +5764,6 @@ impl Runtime {
             collider_sync,
             collider_map,
             body_by_entity_id,
-            body_sync_by_entity_id,
             entity_by_id,
         });
 
@@ -4477,6 +5771,21 @@ impl Runtime {
     }
 
     fn simulate_rapier_physics(&mut self, dt: f32, web_trace: Option<usize>) -> mlua::Result<()> {
+        let mut access = match self.physics_access.take() {
+            Some(access) => access,
+            None => PhysicsAccess::new(&self.lua)?,
+        };
+        let result = self.step_rapier_physics(&mut access, dt, web_trace);
+        self.physics_access = Some(access);
+        result
+    }
+
+    fn step_rapier_physics(
+        &mut self,
+        access: &mut PhysicsAccess,
+        dt: f32,
+        web_trace: Option<usize>,
+    ) -> mlua::Result<()> {
         let step_dt = dt.clamp(0.0, 0.25);
         if step_dt <= f32::EPSILON {
             if let Some(trace) = web_trace {
@@ -4493,102 +5802,63 @@ impl Runtime {
             return Ok(());
         }
 
-        let mut physics_entity_count = 0usize;
-        let scanned_entity_count = {
-            let entities = self.entities.borrow();
-            for entity_data in entities.values() {
-                let Ok(entity) = self.lua.registry_value::<Table>(&entity_data.luau_key) else {
-                    continue;
-                };
-                if entity
-                    .raw_get::<bool>("__neolove_has_physics_components")
-                    .unwrap_or(false)
-                {
-                    physics_entity_count += 1;
-                }
-            }
-            entities.len()
-        };
-        if let Some(trace) = web_trace {
-            web_debug_log(&format!(
-                "runtime.update {trace}: rapier marker scan entities={scanned_entity_count} physics_entities={physics_entity_count}"
-            ));
-        }
-        if physics_entity_count == 0 {
-            if let Some(trace) = web_trace {
-                web_debug_log(&format!(
-                    "runtime.update {trace}: rapier no-physics branch world_present={} signature={}",
-                    self.physics_world.is_some(),
-                    self.physics_signature,
-                ));
-            }
-            self.physics_world = None;
-            self.physics_signature = 0;
-            if let Some(trace) = web_trace {
-                web_debug_log(&format!(
-                    "runtime.update {trace}: cleared rapier world because no physics components are registered"
-                ));
-            }
-            return Ok(());
-        }
-
         let mut physics_infos: Vec<EntityPhysicsInfo> = Vec::new();
-        let mut has_physics_work = false;
         let mut rigidbody_count = 0usize;
         let mut collider_count = 0usize;
         let mut rope_count = 0usize;
         let mut bolt_count = 0usize;
         {
             let entities = self.entities.borrow();
-            physics_infos.try_reserve(entities.len()).map_err(|error| {
-                mlua::Error::external(format!(
-                    "failed to reserve physics info vector for {} entities: {error}",
-                    entities.len()
-                ))
-            })?;
+            let marker = self.lua.create_string("__neolove_has_physics_components")?;
             for entity_data in entities.values() {
-                if let Ok(entity) = self.lua.registry_value::<Table>(&entity_data.luau_key) {
-                    if !entity
-                        .raw_get::<bool>("__neolove_has_physics_components")
-                        .unwrap_or(false)
-                    {
-                        continue;
+                let Ok(entity) = self.lua.registry_value::<Table>(&entity_data.luau_key) else {
+                    continue;
+                };
+                if !entity.raw_get::<bool>(&marker).unwrap_or(false) {
+                    continue;
+                }
+                let info = if let Some((fields, rigidbody, collider)) = access.read(&entity)? {
+                    EntityPhysicsInfo {
+                        entity_id: fields.id,
+                        entity,
+                        rigidbody,
+                        collider,
+                        ropes: Vec::new(),
+                        bolts: Vec::new(),
+                        legacy_bolts: Vec::new(),
+                        fields,
                     }
-                    let entity_id = entity.get::<usize>("id").unwrap_or(0);
+                } else {
                     let (rigidbody, collider, ropes, bolts, legacy_bolts) =
                         if let Ok(components) = entity.get::<Table>("components") {
                             extract_physics_components(&components)?
                         } else {
                             (None, None, Vec::new(), Vec::new(), Vec::new())
                         };
-                    if rigidbody.is_some() {
-                        rigidbody_count += 1;
-                    }
-                    if collider.is_some() {
-                        collider_count += 1;
-                    }
-                    rope_count += ropes.len();
-                    bolt_count += bolts.len() + legacy_bolts.len();
-                    if rigidbody.is_some()
-                        || collider.is_some()
-                        || !ropes.is_empty()
-                        || !bolts.is_empty()
-                        || !legacy_bolts.is_empty()
-                    {
-                        has_physics_work = true;
-                    }
-                    physics_infos.push(EntityPhysicsInfo {
+                    let entity_id = entity.get::<usize>("id").unwrap_or(0);
+                    EntityPhysicsInfo {
                         entity_id,
+                        fields: access.read_components(
+                            entity_id,
+                            rigidbody.as_ref(),
+                            collider.as_ref(),
+                        )?,
                         entity,
                         rigidbody,
                         collider,
                         ropes,
                         bolts,
                         legacy_bolts,
-                    });
-                }
+                    }
+                };
+                rigidbody_count += usize::from(info.rigidbody.is_some());
+                collider_count += usize::from(info.collider.is_some());
+                rope_count += info.ropes.len();
+                bolt_count += info.bolts.len() + info.legacy_bolts.len();
+                physics_infos.push(info);
             }
         }
+        let has_physics_work = rigidbody_count + collider_count + rope_count + bolt_count > 0;
 
         physics_infos.sort_by_key(|info| info.entity_id);
         if let Some(trace) = web_trace {
@@ -4614,7 +5884,8 @@ impl Runtime {
         }
 
         let signature = physics_topology_signature(&physics_infos);
-        if self.physics_world.is_none() || signature != self.physics_signature {
+        let rebuild = self.physics_world.is_none() || signature != self.physics_signature;
+        if rebuild {
             if let Some(trace) = web_trace {
                 web_debug_log(&format!(
                     "runtime.update {trace}: rebuilding rapier world signature={} previous_signature={}",
@@ -4641,81 +5912,207 @@ impl Runtime {
 
         let mut rope_sync: Vec<RapierRopeSync> = Vec::new();
         let mut bolt_sync: Vec<RapierBoltSync> = Vec::new();
-        let mut current_collision_ids: HashMap<usize, HashSet<usize>> = HashMap::new();
-        let mut current_trigger_ids: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut current_collision_ids: IdMap<IdSet> = IdMap::default();
+        let mut current_trigger_ids: IdMap<IdSet> = IdMap::default();
 
+        for attachment in &world.attached_colliders {
+            let (w, h) = get_global_size(&attachment.entity)?;
+            let (x, y, angle, _, _) = physics_body_pose_from_entity(&attachment.entity, w, h)?;
+            let (ow, oh) = get_global_size(&attachment.owner)?;
+            let (ox, oy, oa, _, _) = physics_body_pose_from_entity(&attachment.owner, ow, oh)?;
+            let relative = nalgebra::Isometry2::new(vector![ox, oy], oa).inverse()
+                * nalgebra::Isometry2::new(vector![x, y], angle)
+                * attachment.shape_pose;
+            let collider = &mut world.colliders[attachment.handle];
+            let changed = collider.position_wrt_parent().is_none_or(|previous| {
+                (previous.translation.vector - relative.translation.vector).norm_squared() > 1e-8
+                    || (previous.rotation / relative.rotation).angle().abs() > 1e-5
+            });
+            if changed {
+                collider.set_position_wrt_parent(relative);
+                if let Some(sync) = world
+                    .body_sync_index
+                    .get(&attachment.owner_id)
+                    .map(|index| &world.body_sync[*index])
+                {
+                    sync.last_mass.set((f32::NAN, f32::NAN));
+                }
+            }
+        }
         for sync in &world.collider_sync {
-            sync.collider.set("touching", false)?;
-            sync.collider.set("last_hit_id", 0)?;
+            let collider = &mut world.colliders[sync.handle];
+            let owner = world
+                .body_sync_index
+                .get(&sync.owner_id)
+                .map(|index| &world.body_sync[*index])
+                .filter(|body| body.rigidbody.is_some())
+                .map(|body| &physics_infos[body.info].fields.rigidbody);
+            let fields = &physics_infos[sync.info].fields.collider;
+            // Negative values take those of the body.
+            let restitution = if fields.restitution >= 0.0 {
+                fields.restitution
+            } else {
+                owner.map_or(0.25, |owner| owner.restitution)
+            };
+            collider.set_restitution(restitution.clamp(0.0, 1.0));
+            collider
+                .set_enabled(fields.enabled && owner.is_none_or(|owner| owner.collision_enabled));
+            let friction = if fields.friction >= 0.0 {
+                fields.friction
+            } else {
+                owner.map_or(0.45, |owner| owner.friction)
+            };
+            collider.set_friction(friction.max(0.0));
+            collider.set_collision_groups(rapier2d::prelude::InteractionGroups::new(
+                rapier2d::prelude::Group::from_bits_retain(fields.collision_layer),
+                rapier2d::prelude::Group::from_bits_retain(fields.collision_mask),
+            ));
+            if collider.is_sensor() {
+                collider.set_active_collision_types(rapier2d::prelude::ActiveCollisionTypes::all());
+            }
         }
 
         for sync in &world.body_sync {
             let Some(body) = world.bodies.get_mut(sync.body_handle) else {
                 continue;
             };
-
-            if sync.is_static {
-                let (body_x, body_y, entity_rotation, _, _) =
-                    physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
-                body.set_translation(vector![body_x, body_y], true);
-                body.set_rotation(nalgebra::UnitComplex::new(entity_rotation), true);
-            } else if let Some((last_x, last_y, last_rotation)) = sync.last_sync_pose.get() {
-                // Dynamic body: if a script assigned the entity's position or
-                // rotation since the last step, teleport the physics body to
-                // match. Otherwise the simulation would keep integrating from
-                // its own internal pose and overwrite the script's value on
-                // write-back. Velocities are still applied below.
-                const POSE_EPSILON: f32 = 1e-4;
-                let entity_x = sync.entity.get::<f32>("x").unwrap_or(last_x);
-                let entity_y = sync.entity.get::<f32>("y").unwrap_or(last_y);
-                let entity_rotation = sync.entity.get::<f32>("rotation").unwrap_or(last_rotation);
-                if (entity_x - last_x).abs() > POSE_EPSILON
-                    || (entity_y - last_y).abs() > POSE_EPSILON
-                    || (entity_rotation - last_rotation).abs() > POSE_EPSILON
-                {
-                    let (body_x, body_y, global_rotation, _, _) =
-                        physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
-                    body.set_translation(vector![body_x, body_y], true);
-                    body.set_rotation(nalgebra::UnitComplex::new(global_rotation), true);
+            let info = &physics_infos[sync.info];
+            let fields = &info.fields.rigidbody;
+            if let Some(rb) = sync.rigidbody.as_ref() {
+                let mass = fields.mass.max(0.0001);
+                let inertia = fields.inertia.max(0.0);
+                if sync.last_mass.get() != (mass, inertia) {
+                    let mut props = rapier2d::prelude::MassProperties::default();
+                    for handle in body.colliders() {
+                        let collider = &world.colliders[*handle];
+                        if !collider.is_sensor() {
+                            props += collider
+                                .shape()
+                                .mass_properties(1.0)
+                                .transform_by(collider.position_wrt_parent().unwrap());
+                        }
+                    }
+                    if props.mass() > 0.0 {
+                        props.set_mass(mass, true);
+                    } else {
+                        let (_, _, _, px, py) =
+                            physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
+                        props = rapier2d::prelude::MassProperties::new(
+                            point![sync.size_x * 0.5 - px, sync.size_y * 0.5 - py],
+                            mass,
+                            mass * (sync.size_x.powi(2) + sync.size_y.powi(2)).max(1.0) / 12.0,
+                        );
+                    }
+                    if inertia > 0.0 {
+                        props =
+                            rapier2d::prelude::MassProperties::new(props.local_com, mass, inertia);
+                    }
+                    let inv_sqrt = props.inv_principal_inertia_sqrt;
+                    rb.set(
+                        "__physics_inertia",
+                        if inv_sqrt > 0.0 {
+                            1.0 / (inv_sqrt * inv_sqrt)
+                        } else {
+                            0.0
+                        },
+                    )?;
+                    body.set_additional_mass_properties(props, true);
+                    body.recompute_mass_properties_from_colliders(&world.colliders);
+                    sync.last_mass.set((mass, inertia));
+                }
+                // Pixel-world thresholds: don't let a slowly moving body sleep
+                // at Rapier's default 40 pixels/second threshold.
+                let sleep_threshold = if fields.can_sleep {
+                    fields.sleep_epsilon.max(0.0) / 100.0
+                } else {
+                    -1.0
+                };
+                // activation_mut marks sleeping as explicitly user-controlled.
+                // Touch it only for an authored edit, or contact/joint wakeups
+                // would be ignored by Rapier on every frame.
+                if body.activation().normalized_linear_threshold != sleep_threshold {
+                    body.activation_mut().normalized_linear_threshold = sleep_threshold;
+                    body.wake_up(true);
+                }
+                if sleep_threshold < 0.0 {
+                    body.wake_up(true);
                 }
             }
 
-            if let Some(rb) = sync.rigidbody.as_ref() {
-                let freeze_x = rb.get::<bool>("freeze_x").unwrap_or(false);
-                let freeze_y = rb.get::<bool>("freeze_y").unwrap_or(false);
-                let freeze_rotation = rb.get::<bool>("freeze_rotation").unwrap_or(false);
-                let mut velocity_x = rb.get::<f32>("velocity_x").unwrap_or(0.0);
-                let mut velocity_y = rb.get::<f32>("velocity_y").unwrap_or(0.0);
-                let mut angular_velocity = rb.get::<f32>("angular_velocity").unwrap_or(0.0);
-                let max_speed = rb.get::<f32>("max_speed").unwrap_or(0.0).max(0.0);
-                let max_angular_speed = rb.get::<f32>("max_angular_speed").unwrap_or(0.0).max(0.0);
-                let is_static = rb.get::<bool>("is_static").unwrap_or(false);
-                let body_mass = rb.get::<f32>("mass").unwrap_or(1.0).max(0.0001);
+            // Collider-only entities are synchronized after Rigidbody inputs,
+            // so they can inherit this frame's ancestor motion as surface velocity.
+            if sync.rigidbody.is_none() {
+                continue;
+            }
 
+            // Position-driven bodies sweep toward the authored world pose. Rapier
+            // derives their velocity, so contacts transfer motion and friction.
+            let (body_x, body_y, rotation) = info.body_pose(sync.size_x, sync.size_y)?;
+            if !sync.is_static && fields.is_kinematic {
+                body.set_next_kinematic_position(nalgebra::Isometry2::new(
+                    vector![body_x, body_y],
+                    rotation,
+                ));
+                continue;
+            }
+
+            if sync.is_static {
+                body.set_translation(vector![body_x, body_y], true);
+                body.set_rotation(nalgebra::UnitComplex::new(rotation), true);
+            } else if let Some((last_x, last_y, last_rotation)) = sync.last_sync_pose.get() {
+                let epsilon = 1e-4
+                    + 8.0
+                        * f32::EPSILON
+                        * body_x
+                            .abs()
+                            .max(body_y.abs())
+                            .max(last_x.abs())
+                            .max(last_y.abs());
+                let angle_delta = rotation - last_rotation;
+                if (body_x - last_x).abs() > epsilon
+                    || (body_y - last_y).abs() > epsilon
+                    || angle_delta.sin().atan2(angle_delta.cos()).abs() > 1e-4
+                {
+                    body.set_translation(vector![body_x, body_y], true);
+                    body.set_rotation(nalgebra::UnitComplex::new(rotation), true);
+                }
+            }
+
+            {
+                let (freeze_x, freeze_y) = (fields.freeze_x, fields.freeze_y);
+                let freeze_rotation = fields.freeze_rotation;
+                let (mut velocity_x, mut velocity_y) = (fields.velocity_x, fields.velocity_y);
+                let mut angular_velocity = fields.angular_velocity;
+                let max_speed = fields.max_speed.max(0.0);
+                let max_angular_speed = fields.max_angular_speed.max(0.0);
+                let is_static = fields.is_static;
+                let body_mass = fields.mass.max(0.0001);
+
+                body.reset_forces(false);
+                body.reset_torques(false);
                 if !is_static {
-                    let force_x = rb.get::<f32>("force_x").unwrap_or(0.0);
-                    let force_y = rb.get::<f32>("force_y").unwrap_or(0.0);
-                    let acceleration_x = rb.get::<f32>("acceleration_x").unwrap_or(0.0);
-                    let acceleration_y = rb.get::<f32>("acceleration_y").unwrap_or(0.0);
-                    let gravity_x = rb.get::<f32>("gravity_x").unwrap_or(0.0);
-                    let gravity_y = rb.get::<f32>("gravity_y").unwrap_or(980.0);
-                    let gravity_scale = rb.get::<f32>("gravity_scale").unwrap_or(1.0);
-                    let torque = rb.get::<f32>("torque").unwrap_or(0.0);
-                    let mut inertia = rb.get::<f32>("inertia").unwrap_or(0.0);
-                    if inertia <= 0.0 {
-                        inertia = body_mass
-                            * (sync.size_x * sync.size_x + sync.size_y * sync.size_y).max(1.0)
-                            / 12.0;
+                    let acceleration_x =
+                        fields.acceleration_x + fields.gravity_x * fields.gravity_scale;
+                    let acceleration_y =
+                        fields.acceleration_y + fields.gravity_y * fields.gravity_scale;
+                    let acceleration = (acceleration_x, acceleration_y);
+                    if sync
+                        .last_acceleration
+                        .get()
+                        .is_some_and(|last| last != acceleration)
+                    {
+                        body.wake_up(true);
                     }
-
-                    velocity_x +=
-                        (acceleration_x + gravity_x * gravity_scale + force_x / body_mass)
-                            * step_dt;
-                    velocity_y +=
-                        (acceleration_y + gravity_y * gravity_scale + force_y / body_mass)
-                            * step_dt;
+                    sync.last_acceleration.set(Some(acceleration));
+                    // Let the solver integrate forces on each bounded step.
+                    // Constant gravity must not wake a resting body every frame.
+                    body.add_force(
+                        vector![acceleration_x * body_mass, acceleration_y * body_mass],
+                        false,
+                    );
+                    body.add_force(vector![fields.force_x, fields.force_y], true);
                     if !freeze_rotation {
-                        angular_velocity += (torque / inertia.max(0.0001)) * step_dt;
+                        body.add_torque(fields.torque, true);
                     }
                 }
 
@@ -4753,16 +6150,69 @@ impl Runtime {
                 );
                 body.set_linvel(vector![velocity_x, velocity_y], true);
                 body.set_angvel(angular_velocity, true);
-                body.set_linear_damping(rb.get::<f32>("linear_damping").unwrap_or(0.0).max(0.0));
-                body.set_angular_damping(rb.get::<f32>("angular_damping").unwrap_or(0.0).max(0.0));
+                body.set_linear_damping(fields.linear_damping.max(0.0));
+                body.set_angular_damping(fields.angular_damping.max(0.0));
                 body.set_enabled_translations(!freeze_x, !freeze_y, true);
                 body.lock_rotations(freeze_rotation, true);
-                body.enable_ccd(!is_static);
+                body.enable_ccd(!is_static && fields.continuous_collision);
                 body.set_additional_solver_iterations(if is_static { 0 } else { 4 });
             }
         }
 
-        world.impulse_joints = ImpulseJointSet::new();
+        // A collider without its own Rigidbody is transform-driven. Moving it
+        // as a fixed body teleports the shape with zero contact velocity, so a
+        // box resting on a moving arm/platform never receives lateral friction.
+        // Snapshot ancestor motion after velocity/force inputs have been applied.
+        let ancestor_motion: HashMap<_, _> = world
+            .body_sync
+            .iter()
+            .filter(|sync| sync.rigidbody.is_some())
+            .filter_map(|sync| {
+                let body = world.bodies.get(sync.body_handle)?;
+                let target = if body.is_kinematic() {
+                    *body.next_position()
+                } else if body.is_dynamic() {
+                    body.predict_position_using_velocity_and_forces(step_dt)
+                } else {
+                    *body.position()
+                };
+                Some((sync.entity_id, (*body.position(), target)))
+            })
+            .collect();
+        for sync in &world.body_sync {
+            if sync.rigidbody.is_some() {
+                continue;
+            }
+            let (x, y, rotation) = physics_infos[sync.info].body_pose(sync.size_x, sync.size_y)?;
+            let mut target = nalgebra::Isometry2::new(vector![x, y], rotation);
+            let mut parent = sync.entity.get::<Option<Table>>("parent")?;
+            while let Some(entity) = parent {
+                let id = entity.get::<usize>("id").unwrap_or(0);
+                if let Some((start, end)) = ancestor_motion.get(&id) {
+                    target = end * start.inverse() * target;
+                    break;
+                }
+                parent = entity.get::<Option<Table>>("parent")?;
+            }
+            let Some(body) = world.bodies.get_mut(sync.body_handle) else {
+                continue;
+            };
+            let moved = (target.translation.vector - body.translation()).norm_squared() > 1e-8
+                || (target.rotation / body.rotation()).angle().abs() > 1e-4;
+            if moved {
+                body.set_body_type(
+                    rapier2d::prelude::RigidBodyType::KinematicPositionBased,
+                    true,
+                );
+                body.set_next_kinematic_position(target);
+            } else {
+                body.set_body_type(rapier2d::prelude::RigidBodyType::Fixed, true);
+                body.set_linvel(vector![0.0, 0.0], true);
+                body.set_angvel(0.0, true);
+            }
+        }
+
+        let mut active_joints = HashSet::new();
         for info in &physics_infos {
             for rope in &info.ropes {
                 rope.set("tension", 0.0)?;
@@ -4780,28 +6230,39 @@ impl Runtime {
                     Ok(Some(value)) => value,
                     _ => continue,
                 };
-                let entity_a_id = entity_a.get::<usize>("id").unwrap_or(0);
-                let entity_b_id = entity_b.get::<usize>("id").unwrap_or(0);
-                let Some(&body_a) = world.body_by_entity_id.get(&entity_a_id) else {
+                let Some(body_a) = world.body_for_entity(&entity_a)? else {
                     continue;
                 };
-                let Some(&body_b) = world.body_by_entity_id.get(&entity_b_id) else {
+                let Some(body_b) = world.body_for_entity(&entity_b)? else {
                     continue;
                 };
 
+                if body_a == body_b {
+                    continue;
+                }
                 let min_length = rope.get::<f32>("min_length").unwrap_or(0.0).max(0.0);
                 let max_length = rope.get::<f32>("max_length").unwrap_or(0.0).max(min_length);
                 let rope_length = max_length.max(0.001);
-                let joint_handle = world.impulse_joints.insert(
+                let anchor_a = world.joint_anchor(&entity_a, body_a, 0.0, 0.0)?;
+                let anchor_b = world.joint_anchor(&entity_b, body_b, 0.0, 0.0)?;
+                let key = rope.to_pointer() as usize;
+                active_joints.insert(key);
+                let joint_handle = world.sync_joint(
+                    key,
                     body_a,
                     body_b,
-                    RopeJointBuilder::new(rope_length).contacts_enabled(true),
-                    true,
+                    RopeJointBuilder::new(rope_length)
+                        .local_anchor1(anchor_a)
+                        .local_anchor2(anchor_b)
+                        .contacts_enabled(true)
+                        .build(),
                 );
                 rope_sync.push(RapierRopeSync {
                     rope: rope.clone(),
                     body_a,
                     body_b,
+                    anchor_a,
+                    anchor_b,
                     joint_handle,
                 });
             }
@@ -4835,42 +6296,18 @@ impl Runtime {
                     continue;
                 };
 
-                let target_entity_id = target_entity.get::<usize>("id").unwrap_or(0);
-                let Some(&owner_body) = world.body_by_entity_id.get(&info.entity_id) else {
+                let Some(owner_body) = world.body_for_entity(&info.entity)? else {
                     continue;
                 };
-                let Some(&target_body) = world.body_by_entity_id.get(&target_entity_id) else {
+                let Some(target_body) = world.body_for_entity(&target_entity)? else {
                     continue;
                 };
                 if owner_body == target_body {
                     continue;
                 }
 
-                let Some(&owner_sync_index) = world.body_sync_by_entity_id.get(&info.entity_id)
-                else {
-                    continue;
-                };
-                let Some(&target_sync_index) = world.body_sync_by_entity_id.get(&target_entity_id)
-                else {
-                    continue;
-                };
-                let Some(owner_sync) = world.body_sync.get(owner_sync_index) else {
-                    continue;
-                };
-                let Some(target_sync) = world.body_sync.get(target_sync_index) else {
-                    continue;
-                };
-
-                let (owner_pivot_x, owner_pivot_y) = physics_pivot_local_from_center(
-                    &owner_sync.entity,
-                    owner_sync.size_x,
-                    owner_sync.size_y,
-                );
-                let (target_pivot_x, target_pivot_y) = physics_pivot_local_from_center(
-                    &target_sync.entity,
-                    target_sync.size_x,
-                    target_sync.size_y,
-                );
+                // Bodies are positioned at their rotation pivot, not their
+                // rectangle center. The pivot is therefore body-local (0, 0).
                 let x = bolt.get::<f32>("x").unwrap_or(0.0);
                 let y = bolt.get::<f32>("y").unwrap_or(0.0);
                 let offset_x_alias = bolt.get::<f32>("offset_x").unwrap_or(0.0);
@@ -4886,26 +6323,23 @@ impl Runtime {
                     offset_y_alias
                 };
                 let contacts_enabled = bolt.get::<bool>("contacts_enabled").unwrap_or(true);
+                let target_frame =
+                    world.joint_frame(&target_entity, target_body, offset_x, offset_y)?;
+                let owner_frame = world.joint_frame(&info.entity, owner_body, 0.0, 0.0)?;
 
                 let builder = if legacy_mode {
                     if strength >= 0.999 {
                         GenericJointBuilder::new(JointAxesMask::LIN_AXES)
-                            .local_anchor1(point![
-                                target_pivot_x + offset_x,
-                                target_pivot_y + offset_y
-                            ])
-                            .local_anchor2(point![owner_pivot_x, owner_pivot_y])
+                            .local_frame1(target_frame)
+                            .local_frame2(owner_frame)
                             .contacts_enabled(contacts_enabled)
                     } else {
                         let stiffness = 80.0 + strength * strength * 5000.0;
                         let damping = 2.0 * stiffness.sqrt();
                         let max_force = 20000.0 * strength;
                         GenericJointBuilder::new(JointAxesMask::empty())
-                            .local_anchor1(point![
-                                target_pivot_x + offset_x,
-                                target_pivot_y + offset_y
-                            ])
-                            .local_anchor2(point![owner_pivot_x, owner_pivot_y])
+                            .local_frame1(target_frame)
+                            .local_frame2(owner_frame)
                             .contacts_enabled(contacts_enabled)
                             .motor_position(JointAxis::LinX, 0.0, stiffness, damping)
                             .motor_position(JointAxis::LinY, 0.0, stiffness, damping)
@@ -4914,25 +6348,24 @@ impl Runtime {
                     }
                 } else if strength >= 0.999 {
                     GenericJointBuilder::new(JointAxesMask::LIN_AXES | JointAxesMask::ANG_AXES)
-                        .local_anchor1(point![target_pivot_x + offset_x, target_pivot_y + offset_y])
-                        .local_anchor2(point![owner_pivot_x, owner_pivot_y])
+                        .local_frame1(target_frame)
+                        .local_frame2(owner_frame)
                         .contacts_enabled(contacts_enabled)
                 } else {
                     let angular_stiffness = strength * strength * 2400.0;
                     let angular_damping = 2.0 * angular_stiffness.sqrt();
                     let max_torque = 9000.0 * strength;
                     GenericJointBuilder::new(JointAxesMask::LIN_AXES)
-                        .local_anchor1(point![target_pivot_x + offset_x, target_pivot_y + offset_y])
-                        .local_anchor2(point![owner_pivot_x, owner_pivot_y])
+                        .local_frame1(target_frame)
+                        .local_frame2(owner_frame)
                         .contacts_enabled(contacts_enabled)
                         .motor_position(JointAxis::AngX, 0.0, angular_stiffness, angular_damping)
                         .motor_max_force(JointAxis::AngX, max_torque)
                 };
 
-                let joint_handle =
-                    world
-                        .impulse_joints
-                        .insert(target_body, owner_body, builder, true);
+                let key = bolt.to_pointer() as usize;
+                active_joints.insert(key);
+                let joint_handle = world.sync_joint(key, target_body, owner_body, builder.build());
                 bolt_sync.push(RapierBoltSync {
                     bolt: bolt.clone(),
                     joint_handle,
@@ -4940,7 +6373,15 @@ impl Runtime {
             }
         }
 
-        let mut pipeline = PhysicsPipeline::new();
+        world.joint_handles.retain(|key, (handle, _)| {
+            if active_joints.contains(key) {
+                true
+            } else {
+                world.impulse_joints.remove(*handle, true);
+                false
+            }
+        });
+
         let mut integration_parameters = IntegrationParameters::default();
         integration_parameters.dt = step_dt;
         integration_parameters.length_unit = 100.0;
@@ -4960,21 +6401,153 @@ impl Runtime {
             ));
         }
 
-        pipeline.step(
-            &vector![0.0, 0.0],
-            &integration_parameters,
-            &mut world.islands,
-            &mut world.broad_phase,
-            &mut world.narrow_phase,
-            &mut world.bodies,
-            &mut world.colliders,
-            &mut world.impulse_joints,
-            &mut world.multibody_joints,
-            &mut world.ccd_solver,
-            None,
-            &(),
-            &(),
-        );
+        // Position-driven hitboxes can cross an entire small dynamic object
+        // during a long frame. Interpolate their targets through bounded steps
+        // so narrow-phase contacts and CCD see the intervening motion.
+        let kinematic_motion: Vec<_> = world
+            .bodies
+            .iter()
+            .filter(|(_, body)| body.is_kinematic())
+            .map(|(handle, body)| (handle, *body.position(), *body.next_position()))
+            .collect();
+        // Every world uses the same bounded integration, whether or not it
+        // happens to contain a kinematic body. Never feed a stalled render
+        // frame directly into the constraint solver.
+        let substeps = (step_dt * 120.0).ceil().max(1.0) as usize;
+        integration_parameters.dt = step_dt / substeps as f32;
+        let speed_limits: Vec<_> = world
+            .body_sync
+            .iter()
+            .filter_map(|sync| {
+                sync.rigidbody.as_ref()?;
+                let fields = &physics_infos[sync.info].fields.rigidbody;
+                let (linear, angular) =
+                    (fields.max_speed.max(0.0), fields.max_angular_speed.max(0.0));
+                let body = world.bodies.get(sync.body_handle)?;
+                (body.is_dynamic() && (linear > 0.0 || angular > 0.0)).then_some((
+                    sync.body_handle,
+                    linear,
+                    angular,
+                    body.user_force(),
+                    body.user_torque(),
+                ))
+            })
+            .collect();
+        for step in 1..=substeps {
+            // Limit the force-driven velocity before integration, not just the
+            // reported velocity after the body has already crossed the scene.
+            // Keep each frame's original force so the cap is consistent across
+            // substeps and respect frozen axes via the effective inverse mass.
+            for (handle, max_linear, max_angular, force, torque) in &speed_limits {
+                let body = &mut world.bodies[*handle];
+                let dt = integration_parameters.dt;
+                if *max_linear > 0.0 {
+                    let velocity = body.linvel().cap_magnitude(*max_linear);
+                    body.set_linvel(velocity, false);
+                    let acceleration =
+                        force.component_mul(&body.mass_properties().effective_inv_mass);
+                    let next = (velocity + acceleration * dt).cap_magnitude(*max_linear);
+                    let limited_force = (next - velocity) * (body.mass() / dt);
+                    body.reset_forces(false);
+                    body.add_force(limited_force, false);
+                }
+                if *max_angular > 0.0 {
+                    let inv_inertia = body
+                        .mass_properties()
+                        .effective_world_inv_inertia_sqrt
+                        .powi(2);
+                    if inv_inertia > 0.0 {
+                        let velocity = body.angvel().clamp(-*max_angular, *max_angular);
+                        body.set_angvel(velocity, false);
+                        let next = (velocity + torque * inv_inertia * dt)
+                            .clamp(-*max_angular, *max_angular);
+                        body.reset_torques(false);
+                        body.add_torque((next - velocity) / (inv_inertia * dt), false);
+                    }
+                }
+            }
+            let fraction = step as f32 / substeps as f32;
+            for (handle, start, target) in &kinematic_motion {
+                if let Some(body) = world.bodies.get_mut(*handle) {
+                    let translation = start.translation.vector
+                        + (target.translation.vector - start.translation.vector) * fraction;
+                    let rotation = start.rotation.slerp(&target.rotation, fraction);
+                    body.set_next_kinematic_position(nalgebra::Isometry2::from_parts(
+                        nalgebra::Translation2::from(translation),
+                        rotation,
+                    ));
+                }
+            }
+            world.pipeline.step(
+                &vector![0.0, 0.0],
+                &integration_parameters,
+                &mut world.islands,
+                &mut world.broad_phase,
+                &mut world.narrow_phase,
+                &mut world.bodies,
+                &mut world.colliders,
+                &mut world.impulse_joints,
+                &mut world.multibody_joints,
+                &mut world.ccd_solver,
+                None,
+                &(),
+                &(),
+            );
+            // Retain contacts crossed between render frames, especially narrow
+            // trigger volumes. Callbacks run once after stepping, not while
+            // Rapier holds mutable simulation state.
+            for pair in world
+                .narrow_phase
+                .contact_pairs()
+                .filter(|pair| pair.has_any_active_contact)
+            {
+                let (Some(&ai), Some(&bi)) = (
+                    world.collider_map.get(&pair.collider1),
+                    world.collider_map.get(&pair.collider2),
+                ) else {
+                    continue;
+                };
+                let (a, b) = (&world.collider_sync[ai], &world.collider_sync[bi]);
+                current_collision_ids
+                    .entry(a.entity_id)
+                    .or_default()
+                    .insert(b.entity_id);
+                current_collision_ids
+                    .entry(b.entity_id)
+                    .or_default()
+                    .insert(a.entity_id);
+            }
+            for (a, b, intersects) in world.narrow_phase.intersection_pairs() {
+                if !intersects {
+                    continue;
+                }
+                let (Some(&ai), Some(&bi)) =
+                    (world.collider_map.get(&a), world.collider_map.get(&b))
+                else {
+                    continue;
+                };
+                let (a, b) = (&world.collider_sync[ai], &world.collider_sync[bi]);
+                if a.is_trigger || b.is_trigger {
+                    current_trigger_ids
+                        .entry(a.entity_id)
+                        .or_default()
+                        .insert(b.entity_id);
+                    current_trigger_ids
+                        .entry(b.entity_id)
+                        .or_default()
+                        .insert(a.entity_id);
+                } else {
+                    current_collision_ids
+                        .entry(a.entity_id)
+                        .or_default()
+                        .insert(b.entity_id);
+                    current_collision_ids
+                        .entry(b.entity_id)
+                        .or_default()
+                        .insert(a.entity_id);
+                }
+            }
+        }
         if let Some(trace) = web_trace {
             web_debug_log(&format!(
                 "runtime.update {trace}: after rapier pipeline step contacts={} intersections={}",
@@ -4983,7 +6556,7 @@ impl Runtime {
             ));
         }
 
-        let mut grounded_entities = HashSet::<usize>::new();
+        let mut grounded_entities = IdSet::default();
         for pair in world.narrow_phase.contact_pairs() {
             if !pair.has_any_active_contact {
                 continue;
@@ -4997,11 +6570,6 @@ impl Runtime {
             let a = &world.collider_sync[a_index];
             let b = &world.collider_sync[b_index];
 
-            a.collider.set("touching", true)?;
-            b.collider.set("touching", true)?;
-            a.collider.set("last_hit_id", b.entity_id)?;
-            b.collider.set("last_hit_id", a.entity_id)?;
-
             let is_trigger_pair = a.is_trigger || b.is_trigger;
             let target = if is_trigger_pair {
                 &mut current_trigger_ids
@@ -5011,13 +6579,17 @@ impl Runtime {
             target.entry(a.entity_id).or_default().insert(b.entity_id);
             target.entry(b.entity_id).or_default().insert(a.entity_id);
 
-            if let Some(manifold) = pair.manifolds.first() {
+            for manifold in pair
+                .manifolds
+                .iter()
+                .filter(|manifold| !manifold.data.solver_contacts.is_empty())
+            {
                 let normal = manifold.data.normal;
                 if normal.y > 0.35 {
-                    grounded_entities.insert(a.entity_id);
+                    grounded_entities.insert(a.owner_id);
                 }
                 if normal.y < -0.35 {
-                    grounded_entities.insert(b.entity_id);
+                    grounded_entities.insert(b.owner_id);
                 }
             }
         }
@@ -5034,11 +6606,6 @@ impl Runtime {
             };
             let a = &world.collider_sync[a_index];
             let b = &world.collider_sync[b_index];
-            a.collider.set("touching", true)?;
-            b.collider.set("touching", true)?;
-            a.collider.set("last_hit_id", b.entity_id)?;
-            b.collider.set("last_hit_id", a.entity_id)?;
-
             let is_trigger_pair = a.is_trigger || b.is_trigger;
             let target = if is_trigger_pair {
                 &mut current_trigger_ids
@@ -5049,12 +6616,204 @@ impl Runtime {
             target.entry(b.entity_id).or_default().insert(a.entity_id);
         }
 
-        let mut collider_by_id: HashMap<usize, Table> = HashMap::new();
+        for sync in &world.collider_sync {
+            let hit = current_collision_ids
+                .get(&sync.entity_id)
+                .into_iter()
+                .flatten()
+                .chain(
+                    current_trigger_ids
+                        .get(&sync.entity_id)
+                        .into_iter()
+                        .flatten(),
+                )
+                .min()
+                .copied();
+            let fields = &physics_infos[sync.info].fields.collider;
+            // Rebuilding the world reset what the components report.
+            if rebuild
+                || fields.touching != hit.is_some()
+                || fields.last_hit_id != hit.unwrap_or(0) as f32
+            {
+                access.write_contact(&sync.collider, hit)?;
+            }
+        }
+        let window: Table = self.lua.globals().get("window")?;
+        let window_w = window.get::<f32>("x").unwrap_or(0.0);
+        let window_h = window.get::<f32>("y").unwrap_or(0.0);
+
+        for sync in &world.body_sync {
+            let Some(body) = world.bodies.get(sync.body_handle) else {
+                continue;
+            };
+
+            // Static and position-kinematic transforms are authored by scripts
+            // and hierarchy. Writing their old world pose back after a parent
+            // moves would cancel that movement in the child's local coordinates.
+            if sync.is_static || body.is_kinematic() {
+                if let Some(rb) = sync.rigidbody.as_ref() {
+                    let grounded = grounded_entities.contains(&sync.entity_id);
+                    let velocity = (body.linvel().x, body.linvel().y);
+                    access.write_rigidbody(
+                        rb,
+                        velocity,
+                        body.angvel(),
+                        grounded,
+                        body.is_sleeping(),
+                    )?;
+                }
+                continue;
+            }
+
+            let body_tx = body.translation().x;
+            let body_ty = body.translation().y;
+            let fields = &physics_infos[sync.info].fields;
+            // A parent that is a body itself has moved since the scan.
+            let placed = if let [level] = fields.levels[..] {
+                Some((level, PlacedBody::new(&[level])))
+            } else if fields.levels.is_empty() {
+                None
+            } else {
+                crate::entity_placement::with_levels(&sync.entity, |levels| {
+                    (levels[0], PlacedBody::new(levels))
+                })
+            };
+            // Rapier tracks rotation in world space (parent rotations summed in via
+            // get_global_transform), but the entity's `rotation` field is local to its
+            // parent. Subtract the parent's global rotation so a collider on a child of a
+            // rotated object doesn't inherit the parent's rotation every frame.
+            let ((mut x, mut y), parent_rotation, previous_rotation) =
+                if let Some((level, placed)) = &placed {
+                    (
+                        placed.entity_position(level, body_tx, body_ty),
+                        placed.parent_rotation(),
+                        level.rotation(),
+                    )
+                } else {
+                    (
+                        physics_entity_position_from_body(&sync.entity, body_tx, body_ty)?,
+                        match sync.entity.get::<Option<Table>>("parent")? {
+                            Some(parent) => get_global_rotation(&parent)?,
+                            None => 0.0,
+                        },
+                        sync.entity.get::<f32>("rotation").unwrap_or(0.0),
+                    )
+                };
+            let delta = body.rotation().angle() - parent_rotation - previous_rotation;
+            // Rapier stores a normalized angle. Keep authored local angles
+            // continuous instead of jumping by a full turn at +/- pi.
+            let rotation = previous_rotation + delta.sin().atan2(delta.cos());
+            let mut velocity_x = body.linvel().x;
+            let mut velocity_y = body.linvel().y;
+            let mut angular_velocity = body.angvel();
+            let mut grounded = grounded_entities.contains(&sync.entity_id);
+            let mut position_clamped = false;
+
+            if sync.is_static {
+                velocity_x = 0.0;
+                velocity_y = 0.0;
+                angular_velocity = 0.0;
+            }
+
+            if let Some(rigidbody) = sync.rigidbody.as_ref() {
+                let fields = &fields.rigidbody;
+                let restitution = fields.restitution.clamp(0.0, 1.0);
+
+                if access.bounded_by_window(rigidbody, fields.bounds_mode) {
+                    if x < 0.0 {
+                        x = 0.0;
+                        position_clamped = true;
+                        if velocity_x < 0.0 {
+                            velocity_x = -velocity_x * restitution;
+                        }
+                    } else if x + sync.size_x > window_w {
+                        x = (window_w - sync.size_x).max(0.0);
+                        position_clamped = true;
+                        if velocity_x > 0.0 {
+                            velocity_x = -velocity_x * restitution;
+                        }
+                    }
+
+                    if y < 0.0 {
+                        y = 0.0;
+                        position_clamped = true;
+                        if velocity_y < 0.0 {
+                            velocity_y = -velocity_y * restitution;
+                        }
+                    } else if y + sync.size_y > window_h {
+                        y = (window_h - sync.size_y).max(0.0);
+                        position_clamped = true;
+                        if velocity_y > 0.0 {
+                            velocity_y = -velocity_y * restitution;
+                        }
+                        grounded = true;
+                    }
+                }
+
+                let max_speed = fields.max_speed.max(0.0);
+                if max_speed > 0.0 {
+                    let speed_sq = velocity_x * velocity_x + velocity_y * velocity_y;
+                    if speed_sq > max_speed * max_speed {
+                        let speed = speed_sq.sqrt().max(0.0001);
+                        let scale = max_speed / speed;
+                        velocity_x *= scale;
+                        velocity_y *= scale;
+                    }
+                }
+                let max_angular_speed = fields.max_angular_speed.max(0.0);
+                if max_angular_speed > 0.0 {
+                    angular_velocity =
+                        angular_velocity.clamp(-max_angular_speed, max_angular_speed);
+                }
+                let sleep_epsilon = fields.sleep_epsilon.max(0.0);
+                if grounded && velocity_y.abs() <= sleep_epsilon {
+                    velocity_y = 0.0;
+                }
+
+                access.write_rigidbody(
+                    rigidbody,
+                    (velocity_x, velocity_y),
+                    angular_velocity,
+                    grounded,
+                    body.is_sleeping(),
+                )?;
+            }
+
+            if let Some(body) = world.bodies.get_mut(sync.body_handle) {
+                body.set_linvel(vector![velocity_x, velocity_y], false);
+                body.set_angvel(angular_velocity, false);
+                if position_clamped {
+                    let (clamped_body_x, clamped_body_y) =
+                        physics_body_position_from_entity_position(&sync.entity, x, y)?;
+                    body.set_translation(vector![clamped_body_x, clamped_body_y], true);
+                }
+            }
+
+            access.write_pose(&sync.entity, x, y, rotation)?;
+            let (world_x, world_y, world_rotation) = if let Some((level, placed)) = &placed {
+                placed.pose(&level.moved(x, y, rotation), sync.size_x, sync.size_y)
+            } else {
+                let (x, y, rotation, _, _) =
+                    physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
+                (x, y, rotation)
+            };
+            sync.last_sync_pose
+                .set(Some((world_x, world_y, world_rotation)));
+        }
+
+        let mut collider_by_id: IdMap<Table> = IdMap::default();
         for sync in &world.collider_sync {
             collider_by_id.insert(sync.entity_id, sync.collider.clone());
         }
 
         for sync in &world.collider_sync {
+            // Most colliders touch nothing, and didn't in the last frame.
+            if !physics_infos[sync.info].fields.had_contacts
+                && !current_collision_ids.contains_key(&sync.entity_id)
+                && !current_trigger_ids.contains_key(&sync.entity_id)
+            {
+                continue;
+            }
             let Some(self_entity) = world.entity_by_id.get(&sync.entity_id).cloned() else {
                 continue;
             };
@@ -5063,13 +6822,13 @@ impl Runtime {
                 if let Ok(table) = sync.collider.get::<Table>("__prev_collision_ids") {
                     read_id_set_from_table(&table)?
                 } else {
-                    HashSet::new()
+                    IdSet::default()
                 };
             let previous_trigger_ids =
                 if let Ok(table) = sync.collider.get::<Table>("__prev_trigger_ids") {
                     read_id_set_from_table(&table)?
                 } else {
-                    HashSet::new()
+                    IdSet::default()
                 };
 
             let active_collision_ids = current_collision_ids
@@ -5087,18 +6846,22 @@ impl Runtime {
                               collider: &Table,
                               self_entity: &Table|
              -> mlua::Result<()> {
-                let other_entity = world.entity_by_id.get(&other_id).cloned();
-                let other_collider = collider_by_id.get(&other_id).cloned();
-
+                let other = || {
+                    (
+                        world.entity_by_id.get(&other_id).cloned(),
+                        collider_by_id.get(&other_id).cloned(),
+                    )
+                };
                 if let Ok(callback) = collider.get::<Function>(event_name) {
                     protect_lua_call(
                         &format!("running collider event callback '{event_name}'"),
                         || {
+                            let (other_entity, other_collider) = other();
                             callback.call::<()>((
                                 self_entity.clone(),
                                 collider.clone(),
-                                other_entity.clone(),
-                                other_collider.clone(),
+                                other_entity,
+                                other_collider,
                                 other_id,
                             ))
                         },
@@ -5110,6 +6873,7 @@ impl Runtime {
                     protect_lua_call(
                         &format!("running collider event callback '{event_name_alt}'"),
                         || {
+                            let (other_entity, other_collider) = other();
                             callback.call::<()>((
                                 self_entity.clone(),
                                 collider.clone(),
@@ -5185,140 +6949,23 @@ impl Runtime {
                 }
             }
 
-            sync.collider.set(
-                "__prev_collision_ids",
-                write_id_set_to_table(&self.lua, &active_collision_ids)?,
-            )?;
-            sync.collider.set(
-                "__prev_trigger_ids",
-                write_id_set_to_table(&self.lua, &active_trigger_ids)?,
-            )?;
-        }
-
-        let window: Table = self.lua.globals().get("window")?;
-        let window_w = window.get::<f32>("x").unwrap_or(0.0);
-        let window_h = window.get::<f32>("y").unwrap_or(0.0);
-
-        for sync in &world.body_sync {
-            let Some(body) = world.bodies.get(sync.body_handle) else {
-                continue;
-            };
-
-            let body_tx = body.translation().x;
-            let body_ty = body.translation().y;
-            let (mut x, mut y) = physics_entity_position_from_body(&sync.entity, body_tx, body_ty)?;
-            // Rapier tracks rotation in world space (parent rotations summed in via
-            // get_global_transform), but the entity's `rotation` field is local to its
-            // parent. Subtract the parent's global rotation so a collider on a child of a
-            // rotated object doesn't inherit the parent's rotation every frame.
-            let mut rotation = body.rotation().angle();
-            if let Some(parent) = sync.entity.get::<Option<Table>>("parent")? {
-                rotation -= get_global_rotation(&parent)?;
-            }
-            let mut velocity_x = body.linvel().x;
-            let mut velocity_y = body.linvel().y;
-            let mut angular_velocity = body.angvel();
-            let mut grounded = grounded_entities.contains(&sync.entity_id);
-            let mut position_clamped = false;
-
-            if sync.is_static {
-                velocity_x = 0.0;
-                velocity_y = 0.0;
-                angular_velocity = 0.0;
-            }
-
-            if let Some(rigidbody) = sync.rigidbody.as_ref() {
-                let bounds_mode = rigidbody
-                    .get::<String>("bounds_mode")
-                    .unwrap_or_else(|_| "none".to_string())
-                    .to_ascii_lowercase();
-                let restitution = rigidbody
-                    .get::<f32>("restitution")
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 1.0);
-
-                if bounds_mode == "window" {
-                    if x < 0.0 {
-                        x = 0.0;
-                        position_clamped = true;
-                        if velocity_x < 0.0 {
-                            velocity_x = -velocity_x * restitution;
-                        }
-                    } else if x + sync.size_x > window_w {
-                        x = (window_w - sync.size_x).max(0.0);
-                        position_clamped = true;
-                        if velocity_x > 0.0 {
-                            velocity_x = -velocity_x * restitution;
-                        }
-                    }
-
-                    if y < 0.0 {
-                        y = 0.0;
-                        position_clamped = true;
-                        if velocity_y < 0.0 {
-                            velocity_y = -velocity_y * restitution;
-                        }
-                    } else if y + sync.size_y > window_h {
-                        y = (window_h - sync.size_y).max(0.0);
-                        position_clamped = true;
-                        if velocity_y > 0.0 {
-                            velocity_y = -velocity_y * restitution;
-                        }
-                        grounded = true;
-                    }
-                }
-
-                let max_speed = rigidbody.get::<f32>("max_speed").unwrap_or(0.0).max(0.0);
-                if max_speed > 0.0 {
-                    let speed_sq = velocity_x * velocity_x + velocity_y * velocity_y;
-                    if speed_sq > max_speed * max_speed {
-                        let speed = speed_sq.sqrt().max(0.0001);
-                        let scale = max_speed / speed;
-                        velocity_x *= scale;
-                        velocity_y *= scale;
-                    }
-                }
-                let max_angular_speed = rigidbody
-                    .get::<f32>("max_angular_speed")
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                if max_angular_speed > 0.0 {
-                    angular_velocity =
-                        angular_velocity.clamp(-max_angular_speed, max_angular_speed);
-                }
-                let sleep_epsilon = rigidbody
-                    .get::<f32>("sleep_epsilon")
-                    .unwrap_or(1.0)
-                    .max(0.0);
-                if grounded && velocity_y.abs() <= sleep_epsilon {
-                    velocity_y = 0.0;
-                }
-
-                rigidbody.set("velocity_x", velocity_x)?;
-                rigidbody.set("velocity_y", velocity_y)?;
-                rigidbody.set("angular_velocity", angular_velocity)?;
-                rigidbody.set("force_x", 0.0)?;
-                rigidbody.set("force_y", 0.0)?;
-                rigidbody.set("torque", 0.0)?;
-                rigidbody.set("grounded", grounded)?;
-            }
-
-            if let Some(body) = world.bodies.get_mut(sync.body_handle) {
-                body.set_linvel(vector![velocity_x, velocity_y], true);
-                body.set_angvel(angular_velocity, true);
-                if position_clamped {
-                    let (clamped_body_x, clamped_body_y) =
-                        physics_body_position_from_entity_position(&sync.entity, x, y)?;
-                    body.set_translation(vector![clamped_body_x, clamped_body_y], true);
+            for (key, previous, active) in [
+                (
+                    "__prev_collision_ids",
+                    &previous_collision_ids,
+                    &active_collision_ids,
+                ),
+                (
+                    "__prev_trigger_ids",
+                    &previous_trigger_ids,
+                    &active_trigger_ids,
+                ),
+            ] {
+                if previous != active {
+                    sync.collider
+                        .set(key, write_id_set_to_table(&self.lua, active)?)?;
                 }
             }
-
-            sync.entity.set("x", x)?;
-            sync.entity.set("y", y)?;
-            sync.entity.set("rotation", rotation)?;
-            // Remember the pose we just wrote so next step can detect a
-            // script-driven position/rotation change and teleport the body.
-            sync.last_sync_pose.set(Some((x, y, rotation)));
         }
 
         for rope in rope_sync {
@@ -5328,12 +6975,12 @@ impl Runtime {
             let Some(body_b) = world.bodies.get(rope.body_b) else {
                 continue;
             };
-            let dx = body_b.translation().x - body_a.translation().x;
-            let dy = body_b.translation().y - body_a.translation().y;
-            let distance = (dx * dx + dy * dy).sqrt();
+            let point_a = body_a.position() * rope.anchor_a;
+            let point_b = body_b.position() * rope.anchor_b;
+            let distance = (point_b - point_a).norm();
             let mut tension = 0.0f32;
             if let Some(joint) = world.impulse_joints.get(rope.joint_handle) {
-                tension = joint.impulses.norm() / step_dt.max(0.0001);
+                tension = joint.impulses.norm() / integration_parameters.dt.max(0.0001);
             }
 
             rope.rope.set("current_length", distance)?;
@@ -5349,7 +6996,7 @@ impl Runtime {
         for bolt in bolt_sync {
             let mut force = 0.0f32;
             if let Some(joint) = world.impulse_joints.get(bolt.joint_handle) {
-                force = joint.impulses.norm() / step_dt.max(0.0001);
+                force = joint.impulses.norm() / integration_parameters.dt.max(0.0001);
             }
             bolt.bolt.set("current_force", force)?;
             bolt.bolt.set("force", force)?;
@@ -5358,6 +7005,9 @@ impl Runtime {
         Ok(())
     }
     pub fn update(&mut self, dt: f32) -> Result<(), String> {
+        if !dt.is_finite() || dt < 0.0 {
+            return Err("runtime dt must be finite and non-negative".into());
+        }
         let update_index = next_web_update_index();
         let web_trace = web_update_trace(update_index);
         let panic_stage = Cell::new("initializing runtime.update");
@@ -5374,6 +7024,22 @@ impl Runtime {
         })?
     }
 
+    fn set_draw_clip(
+        &self,
+        interaction_surface: usize,
+        clip: Option<crate::renderer::Rect>,
+    ) -> Result<(), String> {
+        crate::widget_interaction::set_clip(
+            interaction_surface,
+            clip.map(|clip| [clip.x, clip.y, clip.w, clip.h]),
+        );
+        self.render_state
+            .lock()
+            .map_err(|_| "render state lock poisoned while clipping")?
+            .queue(crate::renderer::DrawCommand::Clip(clip));
+        Ok(())
+    }
+
     fn update_inner(
         &mut self,
         dt: f32,
@@ -5381,6 +7047,12 @@ impl Runtime {
         panic_stage: &Cell<&'static str>,
     ) -> Result<(), String> {
         panic_stage.set("runtime.update startup");
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        if let Some(runtime) = &self.script_runtime {
+            runtime
+                .tick()
+                .map_err(|error| format!("script event loop failed: {error}"))?;
+        }
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: begin dt={dt:.6}"));
             web_debug_log(&format!(
@@ -5606,6 +7278,10 @@ impl Runtime {
             .map_err(|error| format!("component awake failed:\n{}", describe_lua_error(&error)))?;
 
         let mut ordered_entities: Vec<(usize, f64, usize)> = Vec::new();
+        let z_key = self
+            .lua
+            .create_string("z")
+            .map_err(|error| describe_lua_error(&error))?;
 
         {
             panic_stage.set("ordered entity collection");
@@ -5624,9 +7300,15 @@ impl Runtime {
                         entities.len()
                     )
                 })?;
-            for entity in entities.values() {
-                if let Ok(table) = self.lua.registry_value::<Table>(&entity.luau_key) {
-                    let z = table.get::<f64>("z").unwrap_or(0.0);
+            // Starting from the last frame's order leaves little to sort.
+            let order = &mut self.entity_order;
+            if order.len() != entities.len() || !order.iter().all(|id| entities.contains_key(id)) {
+                order.clear();
+                order.extend(entities.keys());
+            }
+            for id in order.iter() {
+                let entity = &entities[id];
+                if let Some(z) = entity_z(&self.lua, &z_key, entity) {
                     ordered_entities.push((entity.id, z, entity.id));
                 }
             }
@@ -5640,12 +7322,38 @@ impl Runtime {
 
         panic_stage.set("ordered entity sort");
         ordered_entities.sort_by(|a, b| compare_entity_order(a.1, a.2, b.1, b.2));
+        self.entity_order.clear();
+        self.entity_order
+            .extend(ordered_entities.iter().map(|(id, _, _)| *id));
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: after entity sort"));
         }
 
         let mut rendering_component_count = 0usize;
-        let mut rendering_components: Vec<(usize, usize, Table, Table, Function)> = Vec::new();
+        let mut editor_scalers = Vec::new();
+        let mut rendering_components: Vec<RenderingComponent> = Vec::new();
+        let mut cached_records = Vec::new();
+        #[cfg(not(neolove_2d))]
+        let mesh_update = self
+            .mesh_renderer_update
+            .as_ref()
+            .map(|update| update.to_pointer() as usize);
+        let kind_of_update =
+            |updates: &Option<crate::core::DrawableUpdates>, idle: &[Function], update: usize| {
+                #[cfg(not(neolove_2d))]
+                if mesh_update == Some(update) {
+                    return Some(UpdateKind::Draw(CachedKind::Mesh));
+                }
+                if updates
+                    .as_ref()
+                    .is_some_and(|updates| updates.contains(update))
+                {
+                    return Some(UpdateKind::Draw(CachedKind::Drawable));
+                }
+                idle.iter()
+                    .any(|known| known.to_pointer() as usize == update)
+                    .then_some(UpdateKind::Idle)
+            };
         panic_stage.set("rendering component reservation");
         rendering_components
             .try_reserve(ordered_entities.len())
@@ -5662,6 +7370,35 @@ impl Runtime {
                 let Some(entity_data) = entities.get(entity_id) else {
                     continue;
                 };
+                // Entities that only draw what the caches can need nothing
+                // else here.
+                let drawables = &self.drawable_cache;
+                #[cfg(not(neolove_2d))]
+                let meshes = &self.static_mesh_cache;
+                let known = |address: usize| {
+                    #[cfg(not(neolove_2d))]
+                    if meshes.knows(address) {
+                        return Some(CachedKind::Mesh);
+                    }
+                    drawables.knows(address).then_some(CachedKind::Drawable)
+                };
+                if self
+                    .component_scanner
+                    .scan(
+                        &self.lua,
+                        *entity_id,
+                        &entity_data.luau_key,
+                        known,
+                        |update| kind_of_update(&self.drawable_updates, &self.idle_updates, update),
+                        &mut cached_records,
+                    )
+                    .map_err(|error| describe_lua_error(&error))?
+                {
+                    rendering_component_count += cached_records.len();
+                    rendering_components
+                        .extend(cached_records.drain(..).map(RenderingComponent::Cached));
+                    continue;
+                }
                 match self.lua.registry_value::<Table>(&entity_data.luau_key) {
                     Ok(table) => table,
                     Err(e) => {
@@ -5673,6 +7410,9 @@ impl Runtime {
                     }
                 }
             };
+            if !self.clipping_used {
+                self.clipping_used = clips_children(&ent);
+            }
             let components: Table = match ent.get("components") {
                 Ok(c) => c,
                 Err(e) => {
@@ -5703,10 +7443,10 @@ impl Runtime {
                         continue;
                     }
                 };
-                let component_name = describe_component_name(&component, Some(&ent));
                 let update: Function = match component.get::<Value>("update") {
                     Ok(Value::Function(update)) => update,
                     Ok(other) => {
+                        let component_name = describe_component_name(&component, Some(&ent));
                         let location = describe_component_source(&component)
                             .map(|loc| format!(" (defined in {loc})"))
                             .unwrap_or_default();
@@ -5723,6 +7463,7 @@ impl Runtime {
                         continue;
                     }
                     Err(e) => {
+                        let component_name = describe_component_name(&component, Some(&ent));
                         let location = describe_component_source(&component)
                             .map(|loc| format!(" (defined in {loc})"))
                             .unwrap_or_default();
@@ -5735,18 +7476,58 @@ impl Runtime {
                 };
 
                 let is_rendering = component.get::<bool>("NEOLOVE_RENDERING").unwrap_or(false);
-                if !is_rendering {
+                if self.editor_preview
+                    && !is_rendering
+                    && component
+                        .get::<bool>("__neolove_core_component")
+                        .unwrap_or(false)
+                    && component
+                        .get::<String>("__neolove_component")
+                        .is_ok_and(|name| name == "EntityScaler")
+                {
+                    // Responsive layout must run in Edit as well as Play. Its
+                    // parent can change size, so resolve shallower roots first.
+                    let mut depth = 0usize;
+                    let mut current = ent.get::<Option<Table>>("parent").ok().flatten();
+                    while let Some(parent) = current {
+                        depth += 1;
+                        if depth > ordered_entities.len() {
+                            break;
+                        }
+                        current = parent.get::<Option<Table>>("parent").ok().flatten();
+                    }
+                    editor_scalers.push((depth, ent.clone(), component, update));
+                } else if !is_rendering && !self.editor_preview {
                     panic_stage.set("component update callback");
-                    protect_lua_call(
-                        &format!("running component update callback ({component_name})"),
-                        || update.call::<()>((ent.clone(), component, dt)),
+                    protect_lua_call_with(
+                        || {
+                            format!(
+                                "running component update callback ({})",
+                                describe_component_name(&component, Some(&ent)),
+                            )
+                        },
+                        || update.call::<()>((&ent, &component, dt)),
                     )
                     .map_err(|error| {
                         format!("component update failed:\n{}", describe_lua_error(&error))
                     })?;
-                } else {
+                } else if is_rendering {
                     rendering_component_count += 1;
-                    rendering_components.push((
+                    if let Some(UpdateKind::Draw(kind)) =
+                        kind_of_update(&self.drawable_updates, &[], update.to_pointer() as usize)
+                        && !ent.has_metatable()
+                        && !component.has_metatable()
+                        && !component.get::<bool>("NEOLOVE_CAMERA").unwrap_or(false)
+                    {
+                        rendering_components.push(RenderingComponent::Cached(ComponentRecord {
+                            kind,
+                            entity: *entity_id,
+                            index: component_index,
+                            address: component.to_pointer() as usize,
+                        }));
+                        continue;
+                    }
+                    rendering_components.push(RenderingComponent::Other(
                         *entity_id,
                         component_index,
                         ent.clone(),
@@ -5775,7 +7556,7 @@ impl Runtime {
                 "runtime.update {trace}: before simulate_rapier_physics"
             ));
         }
-        self.simulate_rapier_physics(dt, web_trace)
+        self.simulate_rapier_physics(if self.editor_preview { 0.0 } else { dt }, web_trace)
             .map_err(|error| {
                 format!(
                     "Rapier2D physics update failed:\n{}",
@@ -5788,14 +7569,29 @@ impl Runtime {
             ));
         }
 
+        editor_scalers.sort_by_key(|(depth, _, _, _)| *depth);
+        for (_, entity, component, update) in editor_scalers {
+            update
+                .call::<()>((entity, component, 0.0f32))
+                .map_err(|error| {
+                    format!(
+                        "editor layout update failed:\n{}",
+                        describe_lua_error(&error)
+                    )
+                })?;
+        }
+
         // Resolve cameras after physics has written final entity transforms but
         // before any drawable component performs culling, input hit-testing, or
         // queues commands. Commands themselves remain in world space until the
         // renderer drains the frame, so one camera offset applies atomically.
         let (camera_components, rendering_components): (Vec<_>, Vec<_>) = rendering_components
             .into_iter()
-            .partition(|(_, _, _, component, _)| {
-                component.get::<bool>("NEOLOVE_CAMERA").unwrap_or(false)
+            .partition(|component| match component {
+                RenderingComponent::Cached(_) => false,
+                RenderingComponent::Other(_, _, _, component, _) => {
+                    component.get::<bool>("NEOLOVE_CAMERA").unwrap_or(false)
+                }
             });
         {
             let mut state = self
@@ -5805,7 +7601,10 @@ impl Runtime {
             state.begin_camera_frame();
         }
         panic_stage.set("camera pre-pass");
-        for (_entity_id, _component_index, ent, component, update) in camera_components {
+        for camera in camera_components {
+            let RenderingComponent::Other(_, _, ent, component, update) = camera else {
+                continue;
+            };
             let component_name = describe_component_name(&component, Some(&ent));
             protect_lua_call(
                 &format!("running camera component update callback ({component_name})"),
@@ -5823,46 +7622,184 @@ impl Runtime {
             .map_err(|_| "render state lock poisoned while finishing camera frame")?
             .finish_camera_frame();
 
-        #[cfg(not(neolove_2d))]
-        let fast_mesh_camera = self
-            .render_state
-            .lock()
-            .map_err(|_| "render state lock poisoned while reading 3D camera")?
-            .camera_3d();
+        if self.editor_preview {
+            let mut state = self
+                .render_state
+                .lock()
+                .map_err(|_| "editor camera state lock poisoned")?;
+            state.override_editor_camera(self.editor_camera_3d, self.editor_camera_2d);
+        }
+
         #[cfg(not(neolove_2d))]
         let fast_mesh_aspect = {
             let window = lock_platform_state(&self.platform).window();
             window.width.max(1.0) / window.height.max(1.0)
         };
+        let mut cached_commands = Vec::new();
         #[cfg(not(neolove_2d))]
-        let mut fast_mesh_commands = Vec::new();
-        #[cfg(not(neolove_2d))]
-        let mut fast_mesh_transform_cache = HashMap::new();
+        self.static_mesh_cache.begin_frame();
+        self.drawable_cache.begin_frame();
 
         panic_stage.set("rendering pass");
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: before rendering pass"));
         }
-        for (entity_id, component_index, ent, component, update) in rendering_components {
-            let component_name = describe_component_name(&component, Some(&ent));
-
-            #[cfg(not(neolove_2d))]
-            if component_name == "MeshRenderer3D" {
-                let transform = crate::window::get_global_transform_3d_cached(
-                    &ent,
-                    &mut fast_mesh_transform_cache,
-                )
-                .map_err(|error| {
+        let interaction_surface = crate::renderer::interaction_surface_id(&self.render_state);
+        let mut clip_cache = HashMap::new();
+        let mut current_clip = None;
+        let camera_offset = self
+            .render_state
+            .lock()
+            .map_err(|_| "render state lock poisoned while reading draw space")?
+            .camera_offset();
+        let camera_offset = [camera_offset.x, camera_offset.y];
+        crate::widget_interaction::set_draw_space(interaction_surface, camera_offset, false);
+        let mut screen_space = false;
+        let mut screen_space_cache = HashMap::new();
+        let mut run: Vec<ComponentRecord> = Vec::new();
+        let mut run_position = 0;
+        let mut texture_filter = None;
+        let mut rendering_components = rendering_components.into_iter().peekable();
+        loop {
+            // Collect components that the same cache draws.
+            if run_position == run.len() {
+                run_position = 0;
+                run.clear();
+                while let Some(RenderingComponent::Cached(record)) =
+                    rendering_components.next_if(|next| {
+                        matches!(next, RenderingComponent::Cached(record)
+                        if run.first().is_none_or(|first| first.kind == record.kind))
+                    })
+                {
+                    run.push(record);
+                }
+            }
+            let next = if run_position < run.len() {
+                let rest = &run[run_position..];
+                run_position += match rest[0].kind {
+                    // Neither clipping nor screen space applies to 3D meshes.
+                    #[cfg(not(neolove_2d))]
+                    CachedKind::Mesh if !self.editor_hud_layout => {
+                        let render_state = &self.render_state;
+                        self.static_mesh_cache
+                            .queue_unchanged(
+                                &self.lua,
+                                &self.entities.borrow(),
+                                rest,
+                                || {
+                                    render_state.lock().map(|state| state.camera_3d()).map_err(
+                                        |_| {
+                                            "render state lock poisoned while reading 3D camera"
+                                                .to_string()
+                                        },
+                                    )
+                                },
+                                fast_mesh_aspect,
+                                &mut cached_commands,
+                            )
+                            .map_err(|error| {
+                                format!(
+                                    "static MeshRenderer3D fast path failed:\n{}",
+                                    describe_lua_error(&error)
+                                )
+                            })?
+                    }
+                    CachedKind::Drawable
+                        if !self.editor_hud_layout && !self.clipping_used && !screen_space =>
+                    {
+                        let filter = *texture_filter
+                            .get_or_insert_with(|| crate::core::app_texture_filter(&self.lua));
+                        self.drawable_cache
+                            .queue_unchanged(&self.lua, rest, filter, &mut cached_commands)
+                            .map_err(|error| {
+                                format!("2D drawable cache failed:\n{}", describe_lua_error(&error))
+                            })?
+                    }
+                    _ => 0,
+                };
+                let Some(record) = run.get(run_position) else {
+                    continue;
+                };
+                run_position += 1;
+                match self
+                    .resolve_component_record(record)
+                    .map_err(|error| describe_lua_error(&error))?
+                {
+                    Some(component) => component,
+                    // Removed by a script since the scan.
+                    None => continue,
+                }
+            } else {
+                match rendering_components.next() {
+                    Some(component) => component,
+                    None => break,
+                }
+            };
+            let RenderingComponent::Other(entity_id, component_index, ent, component, update) =
+                next
+            else {
+                unreachable!("cached components were resolved above");
+            };
+            let is_hud = *screen_space_cache
+                .entry(entity_id)
+                .or_insert_with(|| entity_screen_space(&ent));
+            if self.editor_hud_layout {
+                let name = component
+                    .get::<String>("__neolove_component")
+                    .unwrap_or_default();
+                if !is_hud
+                    || name.ends_with("3D")
+                    || matches!(name.as_str(), "Light2D" | "LightOccluder2D")
+                {
+                    continue;
+                }
+            }
+            let next_screen_space = is_hud && !self.editor_hud_layout;
+            if next_screen_space != screen_space {
+                if current_clip.take().is_some() {
+                    self.set_draw_clip(interaction_surface, None)?;
+                }
+                screen_space = next_screen_space;
+                self.render_state
+                    .lock()
+                    .map_err(|_| "render state lock poisoned while changing draw space")?
+                    .set_screen_space(screen_space);
+                crate::widget_interaction::set_draw_space(
+                    interaction_surface,
+                    camera_offset,
+                    screen_space,
+                );
+            }
+            // Projects that never set `clip_children` skip walking their parents.
+            if self.clipping_used {
+                let clip = inherited_clip(&ent, &mut clip_cache).map_err(|error| {
                     format!(
-                        "static MeshRenderer3D transform failed [entity_id={entity_id} component_index={component_index} component=MeshRenderer3D]:\n{}",
+                        "clipping failed [entity_id={entity_id}]:\n{}",
                         describe_lua_error(&error)
                     )
                 })?;
-                match crate::core::prepare_static_mesh_renderer_3d(
+                if clip != current_clip {
+                    current_clip = clip;
+                    self.set_draw_clip(interaction_surface, clip)?;
+                }
+            }
+            #[cfg(not(neolove_2d))]
+            if self.mesh_renderer_update.as_ref() == Some(&update)
+                && !ent.has_metatable()
+                && !component.has_metatable()
+            {
+                let render_state = &self.render_state;
+                match self.static_mesh_cache.prepare(
+                    &self.lua,
                     &component,
-                    Some(&ent),
-                    transform.model,
-                    fast_mesh_camera,
+                    &ent,
+                    entity_id,
+                    || {
+                        render_state
+                            .lock()
+                            .map(|state| state.camera_3d())
+                            .map_err(|_| "render state lock poisoned while reading 3D camera".to_string())
+                    },
                     fast_mesh_aspect,
                 )
                 .map_err(|error| {
@@ -5872,39 +7809,72 @@ impl Runtime {
                     )
                 })? {
                     crate::core::StaticMeshRenderer3DUpdate::Handled(command) => {
-                        fast_mesh_commands.extend(command);
+                        cached_commands.extend(command);
                         continue;
                     }
                     crate::core::StaticMeshRenderer3DUpdate::Fallback => {}
                 }
             }
 
-            #[cfg(not(neolove_2d))]
-            if !fast_mesh_commands.is_empty() {
+            if !self.clipping_used
+                && !screen_space
+                && let Some(drawable) = self.drawable_updates.as_ref().and_then(|updates| {
+                    let filter = *texture_filter
+                        .get_or_insert_with(|| crate::core::app_texture_filter(&self.lua));
+                    updates.prepare(&update, &component, &ent, filter)
+                })
+            {
+                drawable
+                    .and_then(|drawable| {
+                        cached_commands.extend(drawable.command.clone());
+                        self.drawable_cache.remember(&self.lua, &component, &ent, entity_id, drawable)
+                    })
+                    .map_err(|error| {
+                        let component_name = describe_component_name(&component, Some(&ent));
+                        format!(
+                            "rendering component update failed [entity_id={entity_id} component_index={component_index} {component_name}]:\n{}",
+                            describe_lua_error(&error)
+                        )
+                    })?;
+                continue;
+            }
+
+            if !cached_commands.is_empty() {
                 self.render_state
                     .lock()
-                    .map_err(|_| "render state lock poisoned while queueing static 3D meshes")?
-                    .queue_all(fast_mesh_commands.drain(..));
+                    .map_err(|_| "render state lock poisoned while queueing cached components")?
+                    .queue_all(cached_commands.drain(..));
             }
+            // The callback may be a script's, which can change anything.
+            #[cfg(not(neolove_2d))]
+            self.static_mesh_cache.scripts_ran();
+            self.drawable_cache.scripts_ran();
+            texture_filter = None;
 
             panic_stage.set("rendering component update callback");
             if let Some(trace) = web_trace {
+                let component_name = describe_component_name(&component, Some(&ent));
                 web_debug_log(&format!(
                     "runtime.update {trace}: before rendering component entity={} index={} name={component_name}",
                     entity_id, component_index
                 ));
             }
-            protect_lua_call(
-                &format!("running rendering component update callback ({component_name})"),
-                || update.call::<()>((ent.clone(), component, dt)),
+            protect_lua_call_with(
+                || format!(
+                    "running rendering component update callback ({})",
+                    describe_component_name(&component, Some(&ent)),
+                ),
+                || update.call::<()>((&ent, &component, dt)),
             )
             .map_err(|error| {
+                let component_name = describe_component_name(&component, Some(&ent));
                 format!(
                     "rendering component update failed [entity_id={entity_id} component_index={component_index} {component_name}]:\n{}",
                     describe_lua_error(&error)
                 )
             })?;
             if let Some(trace) = web_trace {
+                let component_name = describe_component_name(&component, Some(&ent));
                 web_debug_log(&format!(
                     "runtime.update {trace}: after rendering component entity={} index={} name={component_name}",
                     entity_id, component_index
@@ -5912,11 +7882,27 @@ impl Runtime {
             }
         }
         #[cfg(not(neolove_2d))]
-        if !fast_mesh_commands.is_empty() {
+        self.static_mesh_cache
+            .end_frame()
+            .map_err(|error| describe_lua_error(&error))?;
+        self.drawable_cache
+            .end_frame()
+            .map_err(|error| describe_lua_error(&error))?;
+        if !cached_commands.is_empty() {
             self.render_state
                 .lock()
-                .map_err(|_| "render state lock poisoned while queueing static 3D meshes")?
-                .queue_all(fast_mesh_commands);
+                .map_err(|_| "render state lock poisoned while queueing cached components")?
+                .queue_all(cached_commands);
+        }
+        if current_clip.is_some() {
+            self.set_draw_clip(interaction_surface, None)?;
+        }
+        if screen_space {
+            self.render_state
+                .lock()
+                .map_err(|_| "render state lock poisoned while resetting draw space")?
+                .set_screen_space(false);
+            crate::widget_interaction::set_draw_space(interaction_surface, camera_offset, false);
         }
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: after rendering pass"));
@@ -5937,6 +7923,975 @@ impl Runtime {
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn reading_a_placement_at_once_matches_reading_field_by_field() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let mut rng = crate::rng::Rng::from_seed(7);
+        let mut below = move |limit: u64| rng.next_u64() % limit;
+        let mut fast = 0;
+        for round in 0..4000 {
+            let mut entity: Option<Table> = None;
+            for _ in 0..1 + below(5) {
+                let table = lua.create_table()?;
+                for name in ["x", "y", "size_x", "size_y"] {
+                    table.set(name, below(4000) as f64 / 10.0 - 150.0)?;
+                }
+                for name in [
+                    "rotation",
+                    "scale",
+                    "anchor_x",
+                    "anchorX",
+                    "anchor_y",
+                    "anchorY",
+                    "pivot_x",
+                    "pivotX",
+                    "pivot_y",
+                    "pivotY",
+                    "position_pivot_x",
+                    "positionPivotX",
+                    "position_pivot_y",
+                    "positionPivotY",
+                    "rotation_pivot_x",
+                    "rotationPivotX",
+                    "rotation_pivot_y",
+                    "rotationPivotY",
+                ] {
+                    match below(60) {
+                        0..=9 => table.set(name, below(300) as f64 / 100.0 - 1.0)?,
+                        10 if round % 4 == 0 => table.set(name, f64::INFINITY)?,
+                        11 if round % 4 == 0 => table.set(name, "0.5")?,
+                        12 if round % 4 == 0 => table.set(name, "text")?,
+                        _ => {}
+                    }
+                }
+                for name in [
+                    "rotation_pivot",
+                    "rotationPivot",
+                    "position_pivot",
+                    "positionPivot",
+                ] {
+                    let names = [
+                        "middle",
+                        "Center",
+                        "top_right",
+                        "TopRight",
+                        "left",
+                        "center",
+                    ];
+                    if below(8) == 0 {
+                        table.set(name, names[below(names.len() as u64) as usize])?;
+                    }
+                }
+                if below(6) == 0 {
+                    table.set("rotation_pivot_middle", below(2) == 0)?;
+                }
+                table.set("parent", entity.take())?;
+                entity = Some(table);
+            }
+            let entity = entity.expect("at least one level");
+            let (transform, scale) = get_global_transform_2d::<true>(&entity)?;
+            let scale = scale.expect("no metatables");
+            let expected = Placement {
+                transform,
+                size: (
+                    entity.get::<f32>("size_x")? * scale,
+                    entity.get::<f32>("size_y")? * scale,
+                ),
+                middle_pivot: uses_middle_rotation_pivot(&entity),
+            };
+            if let Some(placement) = entity_placement(&entity) {
+                fast += 1;
+                // As text, because NaN is not equal to itself.
+                assert_eq!(
+                    format!("{placement:?}"),
+                    format!("{expected:?}"),
+                    "round {round}"
+                );
+            }
+        }
+        assert!(fast > 3000, "only {fast} entities used the reader");
+
+        let meta: Table = lua
+            .load("setmetatable({ x = 1, y = 2, size_x = 3, size_y = 4 }, {})")
+            .eval()?;
+        assert_eq!(entity_placement(&meta), None);
+        let broken: Table = lua
+            .load("{ x = {}, y = 2, size_x = 3, size_y = 4 }")
+            .eval()?;
+        assert_eq!(entity_placement(&broken), None);
+        assert!(get_placement(&broken).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_pointer_hits_match_uncached_hits_with_shared_parents_and_clipping() -> mlua::Result<()>
+    {
+        let lua = Lua::new();
+        let (first, second): (Table, Table) = lua
+            .load(
+                r#"
+            local parent = { x = 40, y = 50, size_x = 80, size_y = 90,
+                rotation = 0.32, scale = 1.25, clip_children = true }
+            return { parent = parent, x = 40, y = 35, size_x = 60, size_y = 40,
+                rotation = -0.12, anchor_x = 0.25, pivot_x = 0.5, pivot_y = 0.5 },
+                { parent = parent, x = -12, y = 35, size_x = 35, size_y = 20 }
+            "#,
+            )
+            .eval()?;
+        let mut cache = HashMap::new();
+        for y in 2..25 {
+            for x in 2..35 {
+                let (x, y) = ((x * 5) as f32, (y * 5) as f32);
+                for entity in [&first, &second] {
+                    assert_eq!(
+                        pointer_hits_entity(entity, x, y, &mut cache)?,
+                        point_hits_entity(entity, x, y)?,
+                    );
+                }
+            }
+        }
+        assert_eq!(cache.len(), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn v8_dodge_samples_run_until_game_over() -> mlua::Result<()> {
+        for (language, extension) in [("javascript", "js"), ("typescript", "ts")] {
+            let root = temp_project_root(language);
+            std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+            std::fs::write(
+                root.join("neolove.toml"),
+                format!("[project]\nlanguage = \"{language}\"\n"),
+            )
+            .map_err(mlua::Error::external)?;
+            // Test the published source without requiring a sibling samples checkout.
+            let docs = include_str!("../docs/javascript-typescript-samples.md");
+            let fence = format!("```{language}\n");
+            let source = docs
+                .split_once(&fence)
+                .expect("sample code block")
+                .1
+                .split_once("```")
+                .expect("closed sample code block")
+                .0;
+            // Place falling blocks over the player to exercise the game-over path.
+            std::fs::write(
+                root.join(format!("main.{extension}")),
+                format!("Math.random = () => 0.5;\n{source}"),
+            )
+            .map_err(mlua::Error::external)?;
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            runtime
+                .lua
+                .load("window.x = 640; window.y = 480; mouse.x = 320")
+                .exec()?;
+            for _ in 0..240 {
+                runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+            }
+            runtime
+                .lua
+                .load(
+                    r#"
+                local label = ecs.findFirstChild(ecs.root, "Score")
+                local renderer
+                for _, component in pairs(label.components) do
+                    if component.text then renderer = component end
+                end
+                assert(renderer, "score text component missing")
+                assert(string.find(renderer.text, "Game over!", 1, true), renderer.text)
+                local player = ecs.findFirstChild(ecs.root, "Player")
+                assert(player.x >= 0 and player.y >= 0)
+            "#,
+                )
+                .exec()?;
+            drop(runtime);
+            std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn v8_languages_run_components_and_scene_loading() -> mlua::Result<()> {
+        for (language, extension) in [("javascript", "js"), ("typescript", "ts")] {
+            let root = temp_project_root(language);
+            std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+            std::fs::write(
+                root.join("neolove.toml"),
+                format!("[project]\nlanguage = \"{language}\"\n"),
+            )
+            .map_err(mlua::Error::external)?;
+            let typed = extension == "ts";
+            let component = if typed {
+                "const Behaviour = {speed: Inspector(10), awake(entity: Entity, self: ComponentInstance) { entity.y = 11; }, update(entity: Entity, self: ComponentInstance, dt: number) { entity.x += self.speed * dt; }}; IComponentPicker(Behaviour); export default Behaviour;"
+            } else {
+                "const Behaviour = {speed: Inspector(10), awake(entity, self) { entity.y = 11; }, update(entity, self, dt) { entity.x += self.speed * dt; }}; IComponentPicker(Behaviour); module.exports = Behaviour;"
+            };
+            std::fs::write(root.join(format!("behaviour.{extension}")), component)
+                .map_err(mlua::Error::external)?;
+            let entry = format!(
+                "const entity = ecs.newEntity('V8 Entity', ecs.root, 5, 7); entity.AddComponent(requireJavaScript('./behaviour.{extension}')); const slider = entity.AddComponent(core.Slider); slider.SetValue(0.7);"
+            );
+            std::fs::write(root.join(format!("main.{extension}")), entry)
+                .map_err(mlua::Error::external)?;
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            runtime.update(0.5).map_err(mlua::Error::external)?;
+            let ecs: Table = runtime.lua.globals().get("ecs")?;
+            let entity: Table = ecs
+                .get::<Function>("findFirstChild")?
+                .call((ecs.get::<Table>("root")?, "V8 Entity"))?;
+            assert_eq!(entity.get::<f64>("x")?, 10.0);
+            assert_eq!(entity.get::<f64>("y")?, 11.0);
+            let mut scene = crate::scene::Scene::default();
+            scene.entities[0].name = "V8 Scene Entity".into();
+            scene.entities[0]
+                .components
+                .push(crate::scene::Component::Script {
+                    path: format!("behaviour.{extension}"),
+                    variables: vec![],
+                });
+            runtime.lua.load(scene.to_luau_runtime()).exec()?;
+            runtime.update(0.25).map_err(mlua::Error::external)?;
+            drop(runtime);
+            std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn errors_name_the_script_copy_whose_reference_is_empty() -> mlua::Result<()> {
+        use crate::scene::{
+            Component, ComponentReference, Scene, SceneKind, ScriptVar, VarControl, VarValue,
+        };
+        let root = temp_project_root("empty_reference");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("walk.luau"),
+            "return { controller = Inspector(IComponent), update = function(entity, self) self.controller.velocity_x = 1 end }",
+        )
+        .map_err(mlua::Error::external)?;
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        scene.entities.clear();
+        let id = scene.add_entity("Player", 0.0, 0.0).id;
+        let script = |reference: Option<ComponentReference>| Component::Script {
+            path: "walk.luau".into(),
+            variables: vec![ScriptVar {
+                name: "controller".into(),
+                value: VarValue::Component(reference),
+                control: VarControl::Field,
+            }],
+        };
+        let assigned = Some(ComponentReference {
+            entity: id,
+            component: 0,
+        });
+        let components = vec![
+            Component::core("CharacterController3D"),
+            script(assigned.clone()),
+        ];
+        scene.entity_mut(id).unwrap().components = components;
+        let start = |scene: &Scene| -> mlua::Result<Runtime> {
+            scene
+                .save(&root.join("scene.neoscene"))
+                .map_err(mlua::Error::external)?;
+            std::fs::write(root.join("main.luau"), r#"ecs.loadScene("scene.neoscene")"#)
+                .map_err(mlua::Error::external)?;
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            Ok(runtime)
+        };
+        start(&scene)?.update(0.1).map_err(mlua::Error::external)?;
+
+        scene.entity_mut(id).unwrap().components.push(script(None));
+        let error = start(&scene)?.update(0.1).unwrap_err();
+        let expected = "script 'walk.luau' on entity 'Player', component 3 of 3; \
+                        nothing is assigned to its 'controller' in the Inspector";
+        assert!(error.contains(expected), "{error}");
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    #[cfg(feature = "embedded-python")]
+    #[ignore = "manual full update/command generation benchmark; choose NEOLOVE_PYTHON_BACKEND"]
+    fn benchmark_python_project_component_frames() -> mlua::Result<()> {
+        benchmark_script_project_frames(
+            "python",
+            r#"
+from neolove import ecs, core
+def update(entity, self, dt):
+    entity.x += dt
+    self.frames += 1
+behaviour = {'frames': 0, 'update': update}
+for _ in range(1000):
+    entity = ecs.newEntity('bench', ecs.root, 0, 0)
+    entity.AddComponent(behaviour)
+    entity.AddComponent(core.Rect2D)
+"#,
+        )
+    }
+    #[test]
+    #[cfg(feature = "embedded-csharp")]
+    #[ignore = "manual full update/command generation benchmark; choose NEOLOVE_CSHARP_BACKEND"]
+    fn benchmark_csharp_project_component_frames() -> mlua::Result<()> {
+        benchmark_script_project_frames(
+            "csharp",
+            r#"
+using NeoLOVE;
+public class Motion : Component {
+ public long frames = 0;
+ public Motion(GameContext game) : base(game) { }
+ public override void Update(Entity entity, ComponentState self, double dt) {
+  entity.X += dt;
+  self.Set("frames", self.Get<long>("frames") + 1);
+ }
+}
+public class Game : IGame {
+ public void Start(GameContext game) {
+  for(int i=0;i<1000;i++) {
+   Entity entity=game.Ecs.NewEntity("bench",game.Ecs.Root,0,0);
+   entity.AddComponent(new Motion(game));
+   entity.AddComponent(game.core.Rect2D);
+  }
+ }
+}
+"#,
+        )
+    }
+    #[test]
+    #[cfg(feature = "embedded-node")]
+    #[ignore = "manual full update/command generation benchmark; choose NEOLOVE_NODE_BACKEND"]
+    fn benchmark_node_project_component_frames() -> mlua::Result<()> {
+        for language in ["javascript", "typescript"] {
+            benchmark_script_project_frames(
+                language,
+                r#"
+const behaviour = {frames: 0, update(entity, self, dt) {
+    entity.x += dt;
+    self.frames += 1;
+}};
+for (let i = 0; i < 1000; i++) {
+    const entity = ecs.newEntity('bench', ecs.root, 0, 0);
+    entity.AddComponent(behaviour);
+    entity.AddComponent(core.Rect2D);
+}
+"#,
+            )?;
+        }
+        Ok(())
+    }
+    #[cfg(any(
+        feature = "embedded-python",
+        feature = "embedded-csharp",
+        feature = "embedded-node"
+    ))]
+    fn benchmark_script_project_frames(other_language: &str, other_code: &str) -> mlua::Result<()> {
+        for language in ["luau", other_language] {
+            let root = temp_project_root("language_frames");
+            std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+            std::fs::write(
+                root.join("neolove.toml"),
+                format!("[project]\nlanguage = \"{language}\"\n"),
+            )
+            .map_err(mlua::Error::external)?;
+            let code = if language == "luau" {
+                r#"
+local behaviour = { frames = 0, update = function(entity, self, dt)
+    entity.x += dt
+    self.frames += 1
+end }
+for i = 1, 1000 do
+    local entity = ecs.newEntity("bench", ecs.root, 0, 0)
+    entity:AddComponent(behaviour)
+    entity:AddComponent(core.Rect2D)
+end
+"#
+            } else {
+                other_code
+            };
+            std::fs::write(
+                root.join(match language {
+                    "luau" => "main.luau",
+                    "python" => "main.py",
+                    "javascript" => "main.js",
+                    "typescript" => "main.ts",
+                    _ => "main.cs",
+                }),
+                code,
+            )
+            .map_err(mlua::Error::external)?;
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            runtime.set_platform_window_state(640.0, 480.0);
+            for trial in 0..6 {
+                let start = std::time::Instant::now();
+                for _ in 0..10 {
+                    runtime.update(0.125).map_err(mlua::Error::external)?;
+                    let commands = crate::renderer::drain_commands(&runtime.render_state())
+                        .map_err(mlua::Error::external)?;
+                    assert_eq!(
+                        commands
+                            .iter()
+                            .filter(|command| matches!(
+                                command,
+                                crate::renderer::DrawCommand::Rect { .. }
+                            ))
+                            .count(),
+                        1000
+                    );
+                }
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
+                if trial > 0 {
+                    println!(
+                        "{language} project frame trial {trial}: {elapsed:.3} ms/frame; 1000 components + 1000 rectangles"
+                    );
+                }
+                // Every entity and component must reflect every completed frame.
+                let frame_count = (trial + 1) * 10;
+                let entities = runtime
+                    .lua
+                    .globals()
+                    .get::<Table>("ecs")?
+                    .get::<Table>("root")?
+                    .get::<Table>("children")?;
+                assert_eq!(entities.len()?, 1000);
+                for entity in entities.sequence_values::<Table>() {
+                    let entity = entity?;
+                    assert_eq!(entity.get::<f64>("x")?, frame_count as f64 * 0.125);
+                    assert_eq!(
+                        entity
+                            .get::<Table>("components")?
+                            .get::<Table>(1)?
+                            .get::<i64>("frames")?,
+                        frame_count
+                    );
+                }
+            }
+            drop(runtime);
+            std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn language_templates_bind_live_component_state() -> mlua::Result<()> {
+        for (language, filename, source, entry, field) in [
+            (
+                "python",
+                "script.py",
+                include_str!("project_template/script.py").replace("# self.entity", "self.entity"),
+                "",
+                "speed",
+            ),
+            (
+                "javascript",
+                "script.js",
+                include_str!("project_template/script.js").replace("// this.entity", "this.entity"),
+                "",
+                "speed",
+            ),
+            (
+                "typescript",
+                "script.ts",
+                include_str!("project_template/script.ts").replace("// this.entity", "this.entity"),
+                "",
+                "speed",
+            ),
+            (
+                "csharp",
+                "Script.cs",
+                include_str!("project_template/Script.cs").replace("// Entity.X", "Entity.X"),
+                "using NeoLOVE; public class Game : IGame { public void Start(GameContext game) {} }",
+                "Speed",
+            ),
+        ] {
+            let root = temp_project_root(language);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("neolove.toml"),
+                format!("[project]\nlanguage = \"{language}\"\n"),
+            )
+            .unwrap();
+            let ext = filename.split_once('.').unwrap().1;
+            std::fs::write(root.join(format!("main.{ext}")), entry).unwrap();
+            std::fs::write(root.join(filename), source).unwrap();
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            let mut scene = crate::scene::Scene::default();
+            scene.entities[0].name = "Runner".into();
+            scene.entities[0].x = 1.0;
+            scene.entities[0].components.clear();
+            scene.entities[0]
+                .components
+                .push(crate::scene::Component::Script {
+                    path: filename.into(),
+                    variables: vec![],
+                });
+            let mut other = scene.entities[0].clone();
+            other.id = 999;
+            other.name = "Other".into();
+            scene.entities.push(other);
+            runtime.lua.load(scene.to_luau_runtime()).exec()?;
+            runtime
+                .lua
+                .load(format!(
+                    "runner = ecs.root:FindFirstChild('Runner'); runner.components[1].{field} = 12"
+                ))
+                .exec()?;
+            if language == "python" {
+                runtime
+                    .lua
+                    .load("assert(runner.components[1].tint ~= nil)")
+                    .exec()?;
+            }
+            runtime.update(0.5).map_err(mlua::Error::external)?;
+            assert_eq!(
+                runtime.lua.load("return runner.x").eval::<f64>()?,
+                7.0,
+                "{language}"
+            );
+            let other = runtime
+                .lua
+                .load("return ecs.root:FindFirstChild('Other').x")
+                .eval::<f64>()?;
+            assert_eq!(other, 51.0, "{language}");
+            drop(runtime);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn script_runtime_runs_the_shared_ecs_lifecycle() -> mlua::Result<()> {
+        let root = temp_project_root("python_lifecycle");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"python\"\n",
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.py"),
+            r#"
+from neolove import ecs, core, Color4, app, requirePython, Rng
+import behaviour
+behaviour.import_marker = 99
+app.bg = Color4(10, 20, 30)
+entity = ecs.newEntity("Python Entity", ecs.root, 5, 7)
+entity.AddComponent(requirePython("./behaviour.py"))
+assert entity.GetWorldPosition() == (5, 7)
+assert ecs.root.FindFirstChild("Python Entity") == entity
+slider = entity.AddComponent(core.Slider)
+slider.SetValue(0.7)
+assert abs(slider.value - 0.7) < 0.001
+connection = entity.listen("leftClick", lambda entity, event: None)
+assert connection.IsConnected()
+assert connection.Disconnect()
+assert not connection.IsConnected()
+assert Rng(123).integer(1, 1) == 1
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("behaviour.py"),
+            r#"
+from neolove import Inspector
+import_marker = 0
+
+def awake(entity, self):
+    assert import_marker == 99, "scene adapter must share normal imports"
+    entity.y = 11
+
+def update(entity, self, dt):
+    entity.x += self.speed * dt
+
+Behaviour = {"speed": Inspector(10), "awake": awake, "update": update}
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        let ecs: Table = runtime.lua.globals().get("ecs")?;
+        let entity: Table = ecs
+            .get::<Function>("findFirstChild")?
+            .call((ecs.get::<Table>("root")?, "Python Entity"))?;
+        assert_eq!(entity.get::<f64>("x")?, 10.0);
+        assert_eq!(entity.get::<f64>("y")?, 11.0);
+        let mut scene = crate::scene::Scene::default();
+        scene.entities[0].name = "Python Scene Entity".into();
+        scene.entities[0].x = 3.0;
+        scene.entities[0]
+            .components
+            .push(crate::scene::Component::Script {
+                path: "behaviour.py".into(),
+                variables: vec![],
+            });
+        scene
+            .save(&root.join("scene.neoscene"))
+            .map_err(mlua::Error::external)?;
+        ecs.get::<Function>("loadScene")?
+            .call::<()>("scene.neoscene")?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        let entity: Table = ecs
+            .get::<Function>("findFirstChild")?
+            .call((ecs.get::<Table>("root")?, "Python Scene Entity"))?;
+        assert_eq!(entity.get::<f64>("x")?, 8.0);
+        assert_eq!(entity.get::<f64>("y")?, 11.0);
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn csharp_typed_components_use_live_state_and_engine_lifecycle() -> mlua::Result<()> {
+        let root = temp_project_root("csharp_typed_lifecycle");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"csharp\"\n",
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(root.join("main.cs"), r#"
+using NeoLOVE;
+public class Game : IGame {
+ public void Start(GameContext game) {
+  var parent = game.Ecs.NewEntity("Parent", game.Ecs.Root, 1, 2);
+  var entity = game.Ecs.NewEntity("Typed", parent, 3, 4);
+  var state = entity.AddComponent(() => new Motion(game));
+  if (entity.GetWorldPosition() != (4.0, 6.0)) throw new System.Exception("world position");
+  if (parent.FindFirstChild("Typed").Name != "Typed" || parent.Children.Length != 1) throw new System.Exception("hierarchy");
+  if (entity.Get<int>("missing", 17) != 17 || entity.Get<int?>("missing") != null) throw new System.Exception("missing values");
+  state.Set("speed", 22); // A live engine edit, just like a scene Inspector override.
+  var rows = Engine.ReadFields(new[] { entity }, new[] { "x", "y" });
+  if (System.Convert.ToDouble(rows[0][0]) != 3 || System.Convert.ToDouble(rows[0][1]) != 4) throw new System.Exception("typed field batch");
+  Engine.WriteFields(new[] { entity }, new[] { "x", "y" }, rows);
+  entity.Set("motion", state);
+  entity.Set("passive", entity.AddComponent(new Passive(game)));
+  game.Ecs.AddSystem(new Monitor(game, entity));
+ }
+}
+public sealed class Passive : Component { public Passive(GameContext game) : base(game) { } }
+public sealed class Monitor : GameSystem {
+ private readonly Entity entity;
+ public Monitor(GameContext game, Entity entity) : base(game) { this.entity = entity; }
+ public override void Awake(SystemState self) { self.Set("ticks", 0); entity.Set("systemAwake", true); }
+ public override void Update(SystemState self, double dt) { self.Set("ticks", self.Get<int>("ticks") + 1); entity.Set("systemTicks", self.Get<int>("ticks")); }
+}
+"#).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("Motion.cs"),
+            r#"
+using NeoLOVE;
+public abstract class Moving : Component {
+ private int ticks;
+ protected Moving(GameContext game) : base(game) { }
+ public override void Awake(Entity entity, ComponentState self) { entity.Y = 11; }
+ public override void Update(Entity entity, ComponentState self, double dt) {
+  entity.X += self.Get<double>("speed") * dt;
+  self.Set("ticks", ++ticks);
+  if (self.Entity.Name != entity.Name) throw new System.Exception("component owner");
+ }
+ public override void Destroy(Entity entity, ComponentState self) { entity.Set("destroyed", true); }
+}
+[ComponentPicker]
+public sealed class Motion : Moving {
+ public Motion(GameContext game) : base(game) { }
+ [Inspector] public double speed = 10;
+}
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        runtime
+            .lua
+            .load(
+                r#"
+            local parent = ecs.root:FindFirstChild("Parent")
+            typedEntity = parent:FindFirstChild("Typed")
+            assert(typedEntity.systemAwake)
+            assert(typedEntity.passive.awake == nil and typedEntity.passive.destroy == nil)
+            assert(typedEntity.motion.Awake == nil and typedEntity.motion.Update == nil)
+        "#,
+            )
+            .exec()?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+            assert(typedEntity.x == 14 and typedEntity.y == 11)
+            assert(typedEntity.systemTicks == 1 and typedEntity.motion.ticks == 1)
+            assert(typedEntity.motion:Remove())
+            assert(typedEntity.destroyed)
+        "#,
+            )
+            .exec()?;
+        // Loading the typed component through the scene loader uses the same
+        // lifecycle, and creates independent C# instances for each attachment.
+        let mut scene = crate::scene::Scene::default();
+        scene.entities[0].name = "Typed Scene".into();
+        scene.entities[0].x = 3.0;
+        scene.entities[0]
+            .components
+            .push(crate::scene::Component::Script {
+                path: "Motion.cs".into(),
+                variables: vec![],
+            });
+        runtime.lua.load(scene.to_luau_runtime()).exec()?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+            local entity = ecs.root:FindFirstChild("Typed Scene")
+            assert(entity.x == 8 and entity.y == 11)
+        "#,
+            )
+            .exec()?;
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn csharp_generated_typed_api_reaches_the_runtime() -> mlua::Result<()> {
+        let root = temp_project_root("csharp_generated_api");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"csharp\"\n",
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.cs"),
+            r#"
+using NeoLOVE;
+using System;
+public class Game : IGame {
+ static void Check(bool ok, string what) { if (!ok) throw new Exception("typed API: " + what); }
+ public void Start(GameContext game) {
+  EcsModule ecs = game.Ecs;
+  Entity entity = ecs.NewEntity("Typed", ecs.Root, 3, 4);
+  entity.PositionZ = 2;
+  Light3D light = entity.AddComponent(game.Core.Light3D);
+  light.Kind = Light3DKind.Spot;
+  light.Intensity = 2.5;
+  light.Color = new Color4Value(10, 20, 30, 255);
+  Check(light.Intensity == 2.5 && light.Kind == "spot", "typed component fields");
+  Check(light.Color.G == 20, "record property round trip");
+  Rect2D rect = entity.AddComponent(game.Core.Rect2D);
+  Check(entity.Components.Length == 2, "typed component array");
+  var (x, y, z) = entity.GetWorldPosition3D();
+  Check(x == 3 && y == 4 && z == 2, "tuple result");
+  Check(entity.RemoveComponent(rect), "union overload");
+  Check(entity.Components.Length == 1, "component removed");
+  Color4Value tint = game.Color4(1, 2, 3);
+  Check(tint.R == 1 && tint.B == 3, "typed global function");
+  game.App.Bg = new Color4Value(9, 8, 7, 255);
+  Check(game.App.Bg.R == 9, "module record property");
+  Check(ecs.FindByTag("nothing").Length == 0, "typed entity list");
+  Check(ecs.FindFirstChild(ecs.Root, "missing") == null, "optional result");
+  entity["custom"] = 5;
+  Check(Convert.ToInt64(entity["custom"]) == 5, "dynamic indexer");
+  Check(game.Global<Entity>("missing") == null, "typed global lookup");
+  entity.Name = "Typed done";
+ }
+}
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        let ecs: Table = runtime.lua.globals().get("ecs")?;
+        let entity: Option<Table> = ecs
+            .get::<Function>("findFirstChild")?
+            .call((ecs.get::<Table>("root")?, "Typed done"))?;
+        assert!(entity.is_some(), "the typed C# script did not finish");
+        let _ = std::fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn csharp_runtime_runs_the_shared_ecs_lifecycle() -> mlua::Result<()> {
+        let root = temp_project_root("csharp_lifecycle");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"csharp\"\n",
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.cs"),
+            r#"
+using NeoLOVE;
+public class Game : IGame {
+ public void Start(GameContext game) {
+  dynamic entity = game.ecs.newEntity("C# Entity", game.ecs.root, 5, 7);
+  entity.AddComponent(new Behaviour(game));
+  dynamic slider = entity.AddComponent(game.core.Slider);
+  slider.SetValue(0.7);
+ }
+}
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("Behaviour.cs"),
+            r#"
+using NeoLOVE;
+public abstract class MovingComponent : Component {
+ private int updates;
+ protected MovingComponent(GameContext game) : base(game) { }
+ public override void awake(dynamic entity, dynamic self) { entity.y = Game.Rng(123).integer(11, 11); }
+ public override void update(dynamic entity, dynamic self, double dt) {
+  entity.x += self.speed * dt;
+  self.updateCount = ++updates;
+ }
+}
+public class Behaviour : MovingComponent {
+ public Behaviour(GameContext game) : base(game) { }
+ [Inspector] public double speed = 10;
+}
+"#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        let ecs: Table = runtime.lua.globals().get("ecs")?;
+        let entity: Table = ecs
+            .get::<Function>("findFirstChild")?
+            .call((ecs.get::<Table>("root")?, "C# Entity"))?;
+        assert_eq!(entity.get::<f64>("x")?, 10.0);
+        assert_eq!(entity.get::<f64>("y")?, 11.0);
+        let mut scene = crate::scene::Scene::default();
+        scene.entities[0].name = "C# Scene Entity".into();
+        scene.entities[0].x = 3.0;
+        scene.entities[0]
+            .components
+            .push(crate::scene::Component::Script {
+                path: "Behaviour.cs".into(),
+                variables: vec![],
+            });
+        let mut second = scene.add_entity("Second C# Entity", 20.0, 0.0);
+        second.components.push(crate::scene::Component::Script {
+            path: "Behaviour.cs".into(),
+            variables: vec![],
+        });
+        scene.replace_entity(second.id, second);
+        scene
+            .save(&root.join("scene.neoscene"))
+            .map_err(mlua::Error::external)?;
+        ecs.get::<Function>("loadScene")?
+            .call::<()>("scene.neoscene")?;
+        runtime.update(0.5).map_err(mlua::Error::external)?;
+        let entity: Table = ecs
+            .get::<Function>("findFirstChild")?
+            .call((ecs.get::<Table>("root")?, "C# Scene Entity"))?;
+        assert_eq!(entity.get::<f64>("x")?, 8.0);
+        assert_eq!(entity.get::<f64>("y")?, 11.0);
+        runtime.lua.load(r#"
+            local first = ecs.findFirstChild(ecs.root, "C# Scene Entity")
+            local second = ecs.findFirstChild(ecs.root, "Second C# Entity")
+            local function updates(entity)
+                for _, component in entity.components do
+                    if component.updateCount ~= nil then return component.updateCount end
+                end
+            end
+            assert(updates(first) == 1 and updates(second) == 1, "scene components must have independent private fields")
+        "#).exec()?;
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn dodge_language_ports_run_gameplay() -> mlua::Result<()> {
+        fn copy(from: &std::path::Path, to: &std::path::Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name().to_string_lossy().starts_with('.')
+                    || entry.file_name() == "__pycache__"
+                {
+                    continue;
+                }
+                if entry.path().is_dir() {
+                    copy(&entry.path(), &to.join(entry.file_name()));
+                } else {
+                    std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+                }
+            }
+        }
+        for language in ["python", "csharp"] {
+            let root = temp_project_root(language);
+            copy(
+                &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("examples/dodge-{language}")),
+                &root,
+            );
+            let mut runtime = Runtime::new(root.clone());
+            runtime.start()?;
+            runtime.set_platform_window_state(600.0, 800.0);
+            runtime.update(0.1).map_err(mlua::Error::external)?;
+            runtime
+                .lua
+                .load(
+                    r#"
+                local player = ecs.findFirstChild(ecs.root, "player")
+                assert(player.y == 700)
+                assert(ecs.findFirstChild(ecs.root, "label").textRenderer.text == "Incoming in 4")
+            "#,
+                )
+                .exec()?;
+            // A large interval forces the bounded spawn probability to one.
+            runtime.update(6.0).map_err(mlua::Error::external)?;
+            runtime
+                .lua
+                .load(
+                    r#"
+                local holder = ecs.findFirstChild(ecs.root, "enemyHolder")
+                assert(ecs.findFirstChild(holder, "enemy") ~= nil)
+                assert(ecs.findFirstChild(ecs.root, "label").textRenderer.text == "Score: 1")
+            "#,
+                )
+                .exec()?;
+            runtime
+                .lua
+                .load(
+                    r#"
+                local player = ecs.findFirstChild(ecs.root, "player")
+                for _, component in player.components do
+                    if component.health ~= nil then component.health = 0 end
+                end
+            "#,
+                )
+                .exec()?;
+            runtime.update(0.1).map_err(mlua::Error::external)?;
+            runtime
+                .lua
+                .load(
+                    r#"
+                assert(ecs.findFirstChild(ecs.root, "enemyHolder") == nil)
+                assert(ecs.findFirstChild(ecs.root, "player").size_x < 30)
+            "#,
+                )
+                .exec()?;
+            runtime.update(4.0).map_err(mlua::Error::external)?;
+            runtime
+                .lua
+                .load("assert(ecs.findFirstChild(ecs.root, 'player') == nil)")
+                .exec()?;
+            drop(runtime);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+        Ok(())
+    }
+
+    include!("physics2d_tests.rs");
 
     fn assert_close(actual: f32, expected: f32) {
         let diff = (actual - expected).abs();
@@ -5969,13 +8924,21 @@ mod tests {
     #[test]
     fn window_controls_validate_and_queue_requests() -> mlua::Result<()> {
         let (runtime, root) = start_test_runtime("window_controls")?;
-        runtime.lua.load("assert(window.setPosition(20, 30) == false)").exec()?;
+        runtime
+            .lua
+            .load("assert(window.setPosition(20, 30) == false)")
+            .exec()?;
         lock_platform_state(&runtime.platform).allow_window_movement = true;
-        runtime.lua.load(r#"
+        runtime
+            .lua
+            .load(
+                r#"
             assert(window.setPosition(-20, 30))
             window.setDecorations(false)
             assert(not pcall(window.setPosition, 0/0, 0))
-        "#).exec()?;
+        "#,
+            )
+            .exec()?;
         {
             let state = lock_platform_state(&runtime.platform);
             assert_eq!(state.requested_window_position, Some((-20.0, 30.0)));
@@ -5996,11 +8959,19 @@ mod tests {
         scene.entities[0].y = 0.0;
         scene.entities[0].size_x = 10.0;
         scene.entities[0].size_y = 10.0;
-        scene.entities[0].components.push(crate::scene::Component::core("Rect2D"));
-        scene.save(&root.join("inside.neoscene")).map_err(mlua::Error::external)?;
+        scene.entities[0]
+            .components
+            .push(crate::scene::Component::core("Rect2D"));
+        scene
+            .save(&root.join("inside.neoscene"))
+            .map_err(mlua::Error::external)?;
         // The nested scene must never run the host entry point.
-        std::fs::write(root.join("main.luau"), "error('host entry point rerun')").map_err(mlua::Error::external)?;
-        runtime.lua.load(r#"
+        std::fs::write(root.join("main.luau"), "error('host entry point rerun')")
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
             local entity = ecs.newEntity("Viewport", ecs.root, 100, 50)
             entity.size_x = 200
             entity.size_y = 100
@@ -6009,7 +8980,9 @@ mod tests {
             view.resolution_x = 80
             view.resolution_y = 40
             view.input_enabled = true
-        "#).exec()?;
+        "#,
+            )
+            .exec()?;
         runtime.set_platform_mouse_state(150.0, 75.0);
         {
             let mut state = lock_platform_state(&runtime.platform);
@@ -6025,16 +8998,31 @@ mod tests {
             let child = data.borrow::<ViewportScene>()?;
             assert_eq!(child.renderer.dimensions(), (80, 40));
             let pixels = child.renderer.pixels();
-            assert_ne!(&pixels[0..4], &pixels[(39 * 80 + 79) * 4..(39 * 80 + 80) * 4]);
+            assert_ne!(
+                &pixels[0..4],
+                &pixels[(39 * 80 + 79) * 4..(39 * 80 + 80) * 4]
+            );
             let state = lock_platform_state(&child.runtime.platform);
             assert_close(state.mouse().x, 20.0);
             assert_close(state.mouse().y, 10.0);
             assert!(state.input().mouse_down.contains("left"));
             assert!(state.input().keys_down.contains("a"));
-            assert!(child.runtime.snapshot_entities().iter().any(|e| e.name == "InsideViewport"));
+            assert!(
+                child
+                    .runtime
+                    .snapshot_entities()
+                    .iter()
+                    .any(|e| e.name == "InsideViewport")
+            );
         }
-        assert!(!runtime.snapshot_entities().iter().any(|e| e.name == "InsideViewport"));
-        let commands = crate::renderer::drain_commands(&runtime.render_state()).map_err(mlua::Error::external)?;
+        assert!(
+            !runtime
+                .snapshot_entities()
+                .iter()
+                .any(|e| e.name == "InsideViewport")
+        );
+        let commands = crate::renderer::drain_commands(&runtime.render_state())
+            .map_err(mlua::Error::external)?;
         assert!(commands.iter().any(|command| matches!(command, crate::renderer::DrawCommand::Image { dest, .. } if dest.w == 200.0 && dest.h == 100.0)));
         view.set("paused", true)?;
         view.set("input_enabled", false)?;
@@ -6051,7 +9039,10 @@ mod tests {
             assert!(state.input().keys_released.contains("a"));
         }
         // A rotated panel still maps screen input to the same scene coordinates.
-        runtime.lua.load("view.entity.rotation = math.pi / 2; view.input_enabled = true").exec()?;
+        runtime
+            .lua
+            .load("view.entity.rotation = math.pi / 2; view.input_enabled = true")
+            .exec()?;
         runtime.set_platform_mouse_state(75.0, 100.0);
         runtime.update(0.016).map_err(mlua::Error::external)?;
         {
@@ -6060,7 +9051,10 @@ mod tests {
             assert_close(state.mouse().x, 20.0);
             assert_close(state.mouse().y, 10.0);
         }
-        runtime.lua.load("copy = view.entity:Duplicate(); copyView = copy.components[1]").exec()?;
+        runtime
+            .lua
+            .load("copy = view.entity:Duplicate(); copyView = copy.components[1]")
+            .exec()?;
         runtime.update(0.016).map_err(mlua::Error::external)?;
         let copy: Table = runtime.lua.globals().get("copyView")?;
         let copy_data: mlua::AnyUserData = copy.raw_get("__viewport_state")?;
@@ -6446,6 +9440,95 @@ mod tests {
             )
             .exec()?;
 
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn editor_hud_layout_filters_world_and_resolves_responsive_parent_sizes() -> mlua::Result<()> {
+        use crate::scene::{Component, Scene, SceneKind};
+        let root = temp_project_root("editor_hud_layout");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let mut world = scene.add_entity("World rectangle", 10.0, 10.0);
+        world.components.push(Component::core("Rect2D"));
+        scene.replace_entity(world.id, world);
+        let mut hud = scene.add_entity("HUD", 0.0, 0.0);
+        hud.components.push(Component::core("ScreenSpace"));
+        let mut root_scaler = Component::core("EntityScaler");
+        root_scaler.set_core_number("size_x_percent", 1.0);
+        root_scaler.set_core_number("size_y_percent", 1.0);
+        hud.components.push(root_scaler);
+        let hud_id = hud.id;
+        scene.replace_entity(hud_id, hud);
+        let mut child = scene.add_entity("Anchored", 0.0, 0.0);
+        child.parent = Some(hud_id);
+        child.z = -1.0; // Draw order must not change layout dependency order.
+        let mut scaler = Component::core("EntityScaler");
+        scaler.set_core_number("x_percent", 0.5);
+        scaler.set_core_number("y_percent", 0.5);
+        scaler.set_core_number("size_x_percent", 0.25);
+        scaler.set_core_number("size_y_percent", 0.25);
+        child.components.push(scaler);
+        child.components.push(Component::core("Rect2D"));
+        scene.replace_entity(child.id, child);
+
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start_editor_scene(&scene)?;
+        runtime.set_platform_window_state(640.0, 360.0);
+        runtime.set_editor_hud_layout(true);
+        runtime.set_editor_camera(None, Some(crate::renderer::Vec2 { x: 12.0, y: 24.0 }));
+        runtime.update(0.0).map_err(mlua::Error::external)?;
+        let commands = crate::renderer::drain_commands(&runtime.render_state())
+            .map_err(mlua::Error::external)?;
+        let rects: Vec<_> = commands
+            .iter()
+            .filter_map(|command| match command {
+                crate::renderer::DrawCommand::Rect { x, y, w, h, .. } => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects, [(332.0, 204.0, 160.0, 90.0)]);
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, crate::renderer::DrawCommand::Mesh3D(_)))
+        );
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn screen_space_hud_descendants_ignore_camera_and_draw_last() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("screen_space_hud")?;
+        runtime
+            .lua
+            .load(
+                r#"
+            local camera = ecs.newEntity("Camera", nil, 100, 50)
+            camera:AddComponent(core.Camera)
+            local hud = ecs.newEntity("HUD", nil, 5, 6)
+            hud:AddComponent(core.ScreenSpace)
+            local child = ecs.newEntity("Child", hud, 10, 20)
+            child.z = -10
+            child:AddComponent(core.Rect2D)
+            local world = ecs.newEntity("World", nil, 100, 50)
+            world:AddComponent(core.Rect2D)
+        "#,
+            )
+            .exec()?;
+        runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+        let commands = crate::renderer::drain_commands(&runtime.render_state())
+            .map_err(mlua::Error::external)?;
+        let rects: Vec<_> = commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                crate::renderer::DrawCommand::Rect { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects, [(320.0, 240.0), (15.0, 26.0)]);
+        assert!(runtime.render_state().lock().unwrap().hud_start().is_some());
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
     }
@@ -7128,6 +10211,36 @@ mod tests {
 
         assert_eq!(runtime.max_fps(), Some(72.0));
         assert!(!runtime.show_fps());
+
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn texture_filter_and_ultra_antialiasing_api() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("texture_filter_api")?;
+        runtime
+            .lua
+            .load(
+                r#"
+            assert(app.getTextureFilter() == "nearest", "default filter")
+            app.setTextureFilter("smooth")
+            assert(app.getTextureFilter() == "smooth", "smooth filter")
+            assert(app.getNearestNeighborScaling() == false, "smooth is not nearest")
+            app.setNearestNeighborScaling(false)
+            assert(app.getTextureFilter() == "linear", "legacy setter keeps filter in step")
+            app.setTextureFilter("trilinear")
+            assert(app.textureFilter == "smooth", "aliases normalize")
+            assert(not pcall(app.setTextureFilter, "blurry"), "unknown filter errors")
+            app.setAntiAliasing("ultra")
+            assert(app.getAntiAliasing() == "ultra", "ultra antialiasing")
+            app.setAntiAliasing("8x")
+            assert(app.getAntiAliasing() == "ultra", "8x alias")
+            "#,
+            )
+            .exec()?;
+        assert!(!runtime.resolve_app_nearest_neighbor_scaling()?);
+        assert_eq!(runtime.resolve_app_antialiasing()?, Antialiasing::Ultra);
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
@@ -8140,6 +11253,66 @@ mod tests {
     }
 
     #[test]
+    fn editor_scene_preview_uses_runtime_components_without_running_game_code_or_physics()
+    -> mlua::Result<()> {
+        let root = temp_project_root("editor_scene_preview");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.luau"),
+            "error('game entry must not run in Edit')",
+        )
+        .map_err(mlua::Error::external)?;
+        let mut scene = crate::scene::Scene::default();
+        let entity = scene.entities.first_mut().unwrap();
+        entity
+            .components
+            .push(crate::scene::Component::core("Shape2D"));
+        entity
+            .components
+            .push(crate::scene::Component::core("Rigidbody2D"));
+        entity.components.push(crate::scene::Component::Script {
+            path: "missing-behaviour.luau".into(),
+            variables: Vec::new(),
+        });
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start_editor_scene(&scene)?;
+        runtime.set_platform_window_state(1280.0, 720.0);
+        runtime.set_editor_camera(None, Some(crate::renderer::Vec2 { x: 20.0, y: 30.0 }));
+        let before = runtime
+            .snapshot_entities()
+            .into_iter()
+            .find(|entity| entity.name == "Entity")
+            .unwrap();
+        runtime.update(1.0).map_err(mlua::Error::external)?;
+        let after = runtime
+            .snapshot_entities()
+            .into_iter()
+            .find(|entity| entity.name == "Entity")
+            .unwrap();
+        assert_eq!(
+            (before.x, before.y),
+            (after.x, after.y),
+            "Edit must not step physics"
+        );
+        assert_eq!(
+            after.components.len(),
+            3,
+            "pausing behaviour must preserve component reference indices"
+        );
+        let commands = crate::renderer::drain_commands(&runtime.render_state())
+            .map_err(mlua::Error::external)?;
+        assert!(
+            commands
+                .iter()
+                .any(|command| matches!(command, crate::renderer::DrawCommand::Triangle { .. })),
+            "Shape2D must come from the normal runtime component"
+        );
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
     fn load_scene_resolves_paths_from_project_root() -> mlua::Result<()> {
         use crate::scene::{Component, Scene};
 
@@ -8190,6 +11363,114 @@ mod tests {
         assert!(names.contains(&"LoadedFromScene".to_string()));
         assert!(!names.contains(&"StaleRootChild".to_string()));
         assert!(!names.contains(&"StaleOrphan".to_string()));
+
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn delete_entity_runs_destroy_hooks_children_first_once() -> mlua::Result<()> {
+        let root = temp_project_root("delete_entity_destroy_hooks");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.luau"),
+            r#"
+                order = {}
+                local parent = ecs.newEntity("Parent", ecs.root)
+                local child = ecs.newEntity("Child", parent)
+                child:AddComponent({ destroy = function() table.insert(order, "child") end })
+                parent:AddComponent({ onDestroy = function() table.insert(order, "parent-a") end })
+                parent:AddComponent({ destroy = function(entity)
+                    table.insert(order, "parent-b")
+                    entity:delete() -- re-entrant delete must not run hooks again
+                end })
+                parent:delete()
+
+                local outer = ecs.newEntity("Outer", ecs.root)
+                local inner = ecs.newEntity("Inner", outer)
+                inner:AddComponent({ destroy = function()
+                    table.insert(order, "inner")
+                    outer:delete() -- deleting an ancestor must not rerun this hook
+                end })
+                inner:delete()
+
+                local failing = ecs.newEntity("Failing", ecs.root)
+                failing:AddComponent({ destroy = function() error("hook failed") end })
+                failing:AddComponent({ destroy = function() table.insert(order, "after-error") end })
+                deleteOk, deleteError = pcall(function() failing:delete() end)
+                deleteError = tostring(deleteError)
+            "#,
+        )
+        .map_err(mlua::Error::external)?;
+
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        let order: Vec<String> = runtime
+            .lua
+            .globals()
+            .get::<Table>("order")?
+            .sequence_values()
+            .collect::<mlua::Result<_>>()?;
+        assert_eq!(
+            order,
+            ["child", "parent-b", "parent-a", "inner", "after-error"]
+        );
+        assert!(!runtime.lua.globals().get::<bool>("deleteOk")?);
+        assert!(
+            runtime
+                .lua
+                .globals()
+                .get::<String>("deleteError")?
+                .contains("hook failed")
+        );
+        let names: Vec<String> = runtime
+            .snapshot_entities()
+            .into_iter()
+            .map(|entity| entity.name)
+            .collect();
+        assert_eq!(names, ["root"]);
+
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn load_scene_runs_destroy_hooks_of_replaced_entities() -> mlua::Result<()> {
+        use crate::scene::Scene;
+
+        let root = temp_project_root("load_scene_destroy_hooks");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.luau"),
+            r#"
+                destroyed = {}
+                ecs.loadScene("first.neoscene")
+                for _, entity in ecs.root.children do
+                    entity:AddComponent({ destroy = function(e) table.insert(destroyed, e.name) end })
+                end
+                ecs.loadScene("second.neoscene")
+            "#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut first = Scene::default();
+        let first_id = first.entities[0].id;
+        first.entity_mut(first_id).expect("first").name = "FirstScene".into();
+        first
+            .save(&root.join("first.neoscene"))
+            .map_err(mlua::Error::external)?;
+        Scene::default()
+            .save(&root.join("second.neoscene"))
+            .map_err(mlua::Error::external)?;
+
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        let destroyed: Vec<String> = runtime
+            .lua
+            .globals()
+            .get::<Table>("destroyed")?
+            .sequence_values()
+            .collect::<mlua::Result<_>>()?;
+        assert_eq!(destroyed, ["FirstScene"]);
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
@@ -8498,6 +11779,80 @@ mod tests {
         );
         let settings: Table = instance.get("settings")?;
         assert!(settings.get::<bool>("aggressive")?);
+
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn neoprefab_with_font_list_and_sequence_assets_loads_and_runs() -> mlua::Result<()> {
+        use crate::scene::{Component, PropValue, Scene};
+
+        let (mut runtime, root) = start_test_runtime("load_neoprefab_assets")?;
+        std::fs::create_dir_all(root.join("fonts")).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("fonts/label.ttf"),
+            include_bytes!("editor/assets/OpenSans-Regular.ttf"),
+        )
+        .map_err(mlua::Error::external)?;
+
+        let set_prop = |component: &mut Component, name: &str, value: PropValue| {
+            let Component::Core { props, .. } = component else {
+                panic!("core component");
+            };
+            props
+                .iter_mut()
+                .find(|prop| prop.name == name)
+                .unwrap_or_else(|| panic!("missing prop {name}"))
+                .value = value;
+        };
+        let mut label = Component::core("TextLabel");
+        set_prop(
+            &mut label,
+            "font",
+            PropValue::Font("fonts/label.ttf".into()),
+        );
+        set_prop(&mut label, "text", PropValue::Text("Hello".into()));
+        let mut dropdown = Component::core("Dropdown");
+        set_prop(
+            &mut dropdown,
+            "options",
+            PropValue::StringList(vec!["Easy".into(), "Hard".into()]),
+        );
+        let particles = Component::core("ParticleSystem2D");
+
+        let mut prefab_scene = Scene::default();
+        let root_id = prefab_scene.entities[0].id;
+        {
+            let entity = prefab_scene.entity_mut(root_id).expect("prefab root");
+            entity.size_x = 120.0;
+            entity.size_y = 40.0;
+            entity.components = vec![label, dropdown, particles];
+        }
+        let json =
+            serde_json::to_string(&prefab_scene.subtree(root_id)).map_err(mlua::Error::external)?;
+        std::fs::write(root.join("label.neoprefab"), json).map_err(mlua::Error::external)?;
+
+        let prefabs: Table = runtime.lua.globals().get("prefabs")?;
+        let template: Table = prefabs.get::<Function>("load")?.call("label.neoprefab")?;
+        let ecs: Table = runtime.lua.globals().get("ecs")?;
+        let instance: Table = prefabs
+            .get::<Function>("instantiate")?
+            .call((template, ecs.get::<Table>("root")?))?;
+        let components: Table = instance.get("components")?;
+        assert_eq!(components.len()?, 3);
+        let label: Table = components.get(1)?;
+        assert_eq!(label.get::<String>("font")?, "fonts/label.ttf");
+        let dropdown: Table = components.get(2)?;
+        let options: Table = dropdown.get("options")?;
+        assert_eq!(options.get::<String>(2)?, "Hard");
+        let particles: Table = components.get(3)?;
+        let colors: Table = particles.get("color_sequence")?;
+        assert!(colors.len()? >= 2);
+        assert!(colors.get::<Table>(1)?.get::<Table>("color").is_ok());
+
+        // A frame renders the label with the prefab's font without erroring.
+        runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
@@ -8932,6 +12287,51 @@ mod tests {
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
         assert_eq!(*call_count.borrow(), 1);
 
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn clip_children_limits_drawing_and_pointer_hits() -> mlua::Result<()> {
+        let root = temp_project_root("clip_children");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(
+            root.join("main.luau"),
+            r#"
+            panel = ecs.newEntity("panel", ecs.root, 10, 10)
+            panel.size_x, panel.size_y, panel.clip_children = 100, 50, true
+            panel:AddComponent(core.Rect2D)
+            child = ecs.newEntity("child", panel, 80, 0)
+            child.size_x, child.size_y = 60, 20
+            child:AddComponent(core.Rect2D)
+            "#,
+        )
+        .map_err(mlua::Error::external)?;
+        let mut runtime = Runtime::new(root.clone());
+        runtime.start()?;
+        runtime.update(0.0).map_err(mlua::Error::external)?;
+        let commands = crate::renderer::drain_commands(&runtime.render_state())
+            .map_err(mlua::Error::external)?;
+        let clips = commands
+            .iter()
+            .map(|command| match command {
+                crate::renderer::DrawCommand::Clip(clip) => clip.map(|c| [c.x, c.y, c.w, c.h]),
+                _ => Some([-1.0; 4]),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            clips,
+            [
+                Some([-1.0; 4]),
+                Some([10.0, 10.0, 100.0, 50.0]),
+                Some([-1.0; 4]),
+                None
+            ]
+        );
+        let child: Table = runtime.lua.globals().get("child")?;
+        assert!(point_hits_entity(&child, 100.0, 15.0)?);
+        assert!(!point_hits_entity(&child, 130.0, 15.0)?);
+        drop(runtime);
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
     }

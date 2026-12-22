@@ -74,6 +74,9 @@ export type Entity = {
 	scale_y: number,
 	scale_z: number,
 	raycastable: boolean?,
+	-- Hides the parts of descendants that fall outside this entity's bounds.
+	clip_children: boolean?,
+	screen_space: boolean?,
 	parent: Entity?,
 	children: { Entity },
 	components: { ComponentInstance },
@@ -310,7 +313,32 @@ export type PhysicsMaterial3DHandle = {
 	set: (self: PhysicsMaterial3DHandle, friction: number, restitution: number) -> number,
 }
 
-export type PrimitiveMeshKind = "cube" | "sphere" | "plane" | "cylinder" | "capsule" | "cone"
+export type PrimitiveMeshKind = "cube" | "sphere" | "plane" | "cylinder" | "capsule" | "cone" | "quad"
+
+--- Options for `assets.terrainMesh`. Without `heightmap`, heights come from seeded fractal noise.
+export type TerrainMeshOptions = {
+	--- Uniform width/depth in world units (default 64).
+	size: number?,
+	width: number?,
+	depth: number?,
+	--- Grid cells per side, 1..1024 (default 128).
+	resolution: number?,
+	resolution_x: number?,
+	resolution_z: number?,
+	--- World height of a fully white / maximum sample (default 8).
+	height: number?,
+	--- Sample value that sits at y = 0 (default 0).
+	midlevel: number?,
+	--- Grayscale heightmap image or path; UV (0, 0) is the top-left pixel.
+	heightmap: (ImageHandle | string)?,
+	seed: number?,
+	--- Noise features per world unit (default 0.05).
+	frequency: number?,
+	--- Noise detail layers, 1..12 (default 5).
+	octaves: number?,
+	persistence: number?,
+	lacunarity: number?,
+}
 
 export type PrimitiveMeshOptions = {
 	-- `size` sets all three axes; axis-specific fields override it.
@@ -360,6 +388,12 @@ export type MeshHandle = {
 	animationDuration: (self: MeshHandle, name: string) -> number?,
 	sampleAnimation: (self: MeshHandle, name: string, time: number, looped: boolean?) -> number,
 	playAnimation: (self: MeshHandle, name: string, looped: boolean?, speed: number?) -> (),
+	--- Start `name` while the current clip keeps playing and fades out over `duration` seconds.
+	--- Move vertices along their normals by `(height(u, v) - midlevel) * strength`, then rebuild normals.
+	displace: (self: MeshHandle, heightmap: ImageHandle | string | (u: number, v: number) -> number, strength: number, midlevel: number?) -> number,
+	crossFadeAnimation: (self: MeshHandle, name: string, duration: number, looped: boolean?, speed: number?) -> (),
+	--- Weight (0..1) of the incoming clip during a crossfade, or nil when none is in progress.
+	animationBlendWeight: (self: MeshHandle) -> number?,
 	updateAnimation: (self: MeshHandle, deltaSeconds: number) -> boolean,
 	pauseAnimation: (self: MeshHandle, paused: boolean?) -> (),
 	stopAnimation: (self: MeshHandle) -> (),
@@ -396,9 +430,16 @@ export type RaycastOptions = {
 	ignoreEntity: Entity | { Entity }?,
 }
 
+-- "nearest": crisp pixel art. "linear": bilinear. "smooth": mipmapped
+-- trilinear filtering with alpha-correct edges, best for sprites drawn
+-- smaller or larger than their source image.
+export type TextureFilterMode = "nearest" | "linear" | "smooth"
+
 export type AppModule = {
 	bg: Color4Value,
-	antiAliasing: "off" | "standard" | "high",
+	antiAliasing: "off" | "standard" | "high" | "ultra",
+	-- Sprite scaling filter. "smooth" = mipmapped, halo-free scaling.
+	textureFilter: TextureFilterMode?,
 	setMaxFps: (fps: number?) -> (),
 	getMaxFps: () -> number?,
 	setShowFps: (enabled: boolean?) -> (),
@@ -406,8 +447,10 @@ export type AppModule = {
 	nearestNeighborScaling: boolean,
 	setNearestNeighborScaling: (enabled: boolean?) -> (),
 	getNearestNeighborScaling: () -> boolean,
-	setAntiAliasing: (mode: ("off" | "standard" | "high")?) -> (),
-	getAntiAliasing: () -> "off" | "standard" | "high",
+	setTextureFilter: (mode: TextureFilterMode?) -> (),
+	getTextureFilter: () -> TextureFilterMode,
+	setAntiAliasing: (mode: ("off" | "standard" | "high" | "ultra")?) -> (),
+	getAntiAliasing: () -> "off" | "standard" | "high" | "ultra",
 }
 
 export type InputModule = {
@@ -424,12 +467,22 @@ export type InputModule = {
 	getMouseDelta: () -> (number, number),
 	setMouseLocked: (locked: boolean) -> (),
 	isMouseLocked: () -> boolean,
+	--- Player preference for MouseLook3D: flips each component's own invert settings.
+	setInvertMouse: (invertX: boolean, invertY: boolean) -> (),
+	getInvertMouse: () -> (boolean, boolean),
 	getLastKeyPressed: () -> string?,
 	getCharPressed: () -> string?,
 	showKeyboard: (implicit: boolean?) -> boolean,
 	openKeyboard: (implicit: boolean?) -> boolean,
 	hideKeyboard: (implicitOnly: boolean?) -> boolean,
 	closeKeyboard: (implicitOnly: boolean?) -> boolean,
+}
+
+export type CsgOperation = "union" | "difference" | "intersection"
+export type CsgTransform = {
+	position: Vec3?,
+	rotation: Vec3?,
+	scale: Vec3?,
 }
 
 export type AssetsModule = {
@@ -443,6 +496,9 @@ export type AssetsModule = {
 	-- dependencies and supported glTF/ASCII-FBX armatures are retained by the mesh.
 	loadMesh: (path: string) -> MeshHandle,
 	primitiveMesh: (kind: PrimitiveMeshKind | string, options: PrimitiveMeshOptions?) -> MeshHandle,
+	booleanMesh: (left: MeshHandle, right: MeshHandle, operation: CsgOperation, transform: CsgTransform?) -> MeshHandle,
+	--- Build an independent heightmap or procedural-noise terrain grid centered on the origin.
+	terrainMesh: (options: TerrainMeshOptions?) -> MeshHandle,
 	newMesh: (vertices: { MeshVertexInput }, indices: { number }?) -> MeshHandle,
 	newMaterial3D: (options: Material3DOptions?) -> Material3DHandle,
 	newMaterial: (options: Material3DOptions?) -> Material3DHandle,
@@ -767,6 +823,7 @@ export type CommandsModule = {
 }
 
 export type ServerHostOptions = {
+	transport: ("http" | "steam")?,
 	host: string?,
 	certPath: string?,
 	keyPath: string?,
@@ -785,11 +842,15 @@ export type ServerClientHandle = {
 	getKey: () -> string,
 	isHost: () -> boolean,
 	getKickReason: () -> string?,
-	on: ((self: ServerClientHandle, eventName: string, callback: (data: any, eventName: string, client: ServerClientHandle) -> ()) -> ((data: any, eventName: string, client: ServerClientHandle) -> ()))?,
-	once: ((self: ServerClientHandle, eventName: string, callback: (data: any, eventName: string, client: ServerClientHandle) -> ()) -> ((data: any, eventName: string, client: ServerClientHandle) -> ()))?,
-	off: ((self: ServerClientHandle, eventName: string, callback: (...any) -> ()) -> boolean)?,
-	onAny: ((self: ServerClientHandle, callback: (eventName: string, data: any, client: ServerClientHandle) -> ()) -> ((eventName: string, data: any, client: ServerClientHandle) -> ()))?,
-	emit: ((self: ServerClientHandle, eventName: string, data: any) -> boolean)?,
+}
+
+export type ServerEventClientHandle = ServerClientHandle & {
+	on: (self: ServerEventClientHandle, eventName: string, callback: (data: any, eventName: string, client: ServerEventClientHandle) -> ()) -> ((data: any, eventName: string, client: ServerEventClientHandle) -> ()),
+	once: (self: ServerEventClientHandle, eventName: string, callback: (data: any, eventName: string, client: ServerEventClientHandle) -> ()) -> ((data: any, eventName: string, client: ServerEventClientHandle) -> ()),
+	off: (self: ServerEventClientHandle, eventName: string, callback: (...any) -> ()) -> boolean,
+	onAny: (self: ServerEventClientHandle, callback: (eventName: string, data: any, client: ServerEventClientHandle) -> ()) -> ((eventName: string, data: any, client: ServerEventClientHandle) -> ()),
+	emit: (self: ServerEventClientHandle, eventName: string, data: any) -> boolean,
+	sendEvent: (self: ServerEventClientHandle, eventName: string, data: any) -> boolean,
 }
 
 export type HostedServerHandle = {
@@ -803,12 +864,17 @@ export type HostedServerHandle = {
 	broadcast: (self: HostedServerHandle, payload: buffer) -> number,
 	getClients: (self: HostedServerHandle) -> { string },
 	getClientCount: (self: HostedServerHandle) -> number,
-	emit: ((self: HostedServerHandle, eventName: string, data: any) -> number)?,
-	sendEvent: ((self: HostedServerHandle, clientKey: string, eventName: string, data: any) -> boolean)?,
+}
+
+export type HostedServerServiceHandle = HostedServerHandle & {
+	service: ServerService,
+	emit: (self: HostedServerServiceHandle, eventName: string, data: any) -> number,
+	sendEvent: (self: HostedServerServiceHandle, clientKey: string, eventName: string, data: any) -> boolean,
 }
 
 export type ServerPeer = {
 	key: string,
+	steamId: string?,
 	is_host: boolean,
 	tags: { string },
 	send: (self: ServerPeer, payload: buffer) -> boolean,
@@ -819,16 +885,124 @@ export type ServerPeer = {
 
 export type ServerService = {
 	name: string?,
-	onStart: ((self: ServerService, host: HostedServerHandle) -> ())?,
+	onStart: ((self: ServerService, host: HostedServerServiceHandle) -> ())?,
 	onConnect: ((self: ServerService, client: ServerPeer) -> ())?,
 	onMessage: ((self: ServerService, client: ServerPeer, eventName: string, data: any) -> ())?,
 	onDisconnect: ((self: ServerService, client: ServerPeer) -> ())?,
-	host: (self: ServerService, port: number, options: ServerHostOptions?) -> HostedServerHandle,
-	connect: (self: ServerService, url: string) -> ServerClientHandle,
+	host: (self: ServerService, port: number, options: ServerHostOptions?) -> HostedServerServiceHandle,
+	connect: (self: ServerService, url: string) -> ServerEventClientHandle,
 	[string]: any,
 }
 
+export type DiscordActivity = {
+	type: ("playing" | "streaming" | "listening" | "watching" | "competing")?,
+	state: string?,
+	details: string?,
+	startTimestamp: number?,
+	endTimestamp: number?,
+	largeImage: string?,
+	largeText: string?,
+	smallImage: string?,
+	smallText: string?,
+	partyId: string?,
+	partySize: number?,
+	partyMax: number?,
+	partyPublic: boolean?,
+	joinSecret: string?,
+	matchSecret: string?, -- Game SDK only
+	spectateSecret: string?, -- Game SDK only
+	instance: boolean?, -- Game SDK only
+}
+
+export type DiscordUser = {
+	id: string,
+	username: string,
+	displayName: string,
+	globalName: string?,
+	avatarUrl: string,
+	discriminator: string?,
+	provisional: boolean,
+}
+
+export type DiscordFriend = DiscordUser & {
+	status: "online" | "idle" | "dnd" | "offline",
+	playing: boolean,
+}
+
+export type DiscordRequest = {
+	type: "join" | "spectate",
+	userId: string,
+	username: string,
+	displayName: string,
+}
+
+export type DiscordStatus =
+	"disconnected"
+	| "signingIn"
+	| "connecting"
+	| "connected"
+	| "ready"
+	| "reconnecting"
+	| "disconnecting"
+	| "httpWait"
+
+export type DiscordModule = {
+	init: (applicationId: (string | number)?) -> (boolean, string?),
+	getBackend: () -> ("social" | "game")?,
+	isReady: () -> boolean,
+	getStatus: () -> DiscordStatus,
+	signIn: () -> (boolean, string?),
+	signOut: () -> (),
+	isSignedIn: () -> boolean,
+	getUser: () -> DiscordUser?,
+	getAppUser: (() -> DiscordUser?)?,
+	setActivity: (activity: DiscordActivity) -> (boolean, string?),
+	clearActivity: () -> boolean,
+	registerCommand: (command: string) -> boolean,
+	registerSteam: (steamAppId: number) -> boolean,
+	takeJoinRequest: () -> string?,
+	takeSpectateRequest: () -> string?,
+	takeJoinAsk: () -> DiscordRequest?,
+	respondJoinAsk: (userId: string, accept: boolean) -> boolean,
+	takeInvite: () -> DiscordRequest?,
+	acceptInvite: (userId: string) -> boolean,
+	getFriends: () -> { DiscordFriend },
+	sendInvite: (userId: string, message: string?) -> (boolean, string?),
+	askToJoin: (userId: string) -> (boolean, string?),
+	isOverlayActive: () -> boolean,
+	getLastError: () -> string?,
+	now: () -> number,
+	shutdown: () -> (),
+	_poll: () -> (),
+}
+
+export type ServerTemplate<T> = {
+	create: (options: { [string]: any }) -> T,
+}
+
+export type SteamFriend = {
+	steamId: string,
+	name: string,
+	status: "online" | "busy" | "away" | "offline",
+	playing: boolean,
+}
+
 export type ServersModule = {
+	template: <T>(factory: (options: { [string]: any }) -> T) -> ServerTemplate<T>,
+	use: <T>(template: ServerTemplate<T>, options: { [string]: any }?) -> T,
+	initSteam: () -> (boolean, string?),
+	getSteamId: () -> string?,
+	getSteamPersonaName: () -> string?,
+	inviteSteam: (url: string) -> boolean,
+	getSteamFriends: () -> { SteamFriend },
+	inviteSteamFriend: (steamId: string, url: string) -> (boolean, string?),
+	publishSteamJoinCode: ((code: string, address: string) -> (boolean, string?))?,
+	findSteamJoinCode: ((code: string) -> (boolean, string?))?,
+	requestSteamTicket: ((identity: string) -> (boolean, string?))?,
+	pollSteamTicket: (() -> (string?, string?))?,
+	pollSteamJoinCode: (() -> (("published" | "found" | "error")?, string?))?,
+	clearSteamJoinCode: (() -> ())?,
+	takeSteamJoinRequest: () -> string?,
 	host: (scriptPath: string, port: number, options: ServerHostOptions?) -> HostedServerHandle,
 	connect: (url: string) -> ServerClientHandle,
 	define: (definition: { [string]: any }) -> ServerService,
@@ -849,6 +1023,8 @@ export type ServersModule = {
 }
 
 export type ShaderLoadOptions = {
+	-- Render 2D effects at half size in WebAssembly. Useful for soft backgrounds.
+	webHalfResolution: boolean?,
 	uniforms: { string }?,
 	images: { string }?,
 	textures: { string }?,
@@ -1108,6 +1284,13 @@ export type Camera = ComponentInstance & {
 
 -- Camera transforms use entity x/y/position_z and XYZ Euler degrees. The
 -- first enabled Camera3D is selected automatically unless SetActive is used.
+export type ScreenPoint3D = {
+	x: number,
+	y: number,
+	z: number,
+	visible: boolean,
+}
+
 export type Camera3D = ComponentInstance & {
 	__neolove_component: "Camera3D",
 	NEOLOVE_RENDERING: boolean,
@@ -1123,6 +1306,8 @@ export type Camera3D = ComponentInstance & {
 	setActive: (self: Camera3D) -> boolean,
 	IsActive: (self: Camera3D) -> boolean,
 	isActive: (self: Camera3D) -> boolean,
+	worldToScreen: (self: Camera3D, point: Vec3) -> ScreenPoint3D?,
+	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3,
 }
 
 export type Environment3DMode = "solid" | "gradient" | "equirectangular" | "cubemap"
@@ -1150,6 +1335,10 @@ export type Environment3D = ComponentInstance & {
 	negative_z: ImageHandle?,
 	rotation: number,
 	intensity: number,
+	-- World-space sky and ground fill light, independent of the backdrop.
+	ambient_sky: Color4Value,
+	ambient_ground: Color4Value,
+	ambient_intensity: number,
 	fog_enabled: boolean,
 	fog_mode: Fog3DMode,
 	fog_color: Color4Value,
@@ -1160,6 +1349,10 @@ export type Environment3D = ComponentInstance & {
 	ao_radius: number,
 	ao_intensity: number,
 	ao_bias: number,
+	--- What occluded surfaces fade towards. Black (default) darkens; a colour tints.
+	ao_color: Color4Value,
+	--- What shadowed light fades towards. Black (default) is a full shadow.
+	shadow_color: Color4Value,
 }
 
 export type Skybox3D = Environment3D
@@ -1255,11 +1448,13 @@ export type LODGroup3D = ComponentInstance & {
 
 export type MeshRenderer3D = ComponentInstance & {
 	__neolove_component: "MeshRenderer3D",
+	-- Texture filter override; "inherit" keeps mipmapped smooth filtering.
+	filter: ("inherit" | TextureFilterMode)?,
 	NEOLOVE_RENDERING: boolean,
 	mesh: MeshHandle?,
 	mesh_path: string,
 	-- An imported path takes precedence. Use "none" for a script-assigned mesh.
-	primitive: PrimitiveMeshKind | "none" | string,
+	primitive: PrimitiveMeshKind | "none" | "terrain" | string,
 	primitive_size_x: number,
 	primitive_size_y: number,
 	primitive_size_z: number,
@@ -1267,6 +1462,31 @@ export type MeshRenderer3D = ComponentInstance & {
 	primitive_height: number,
 	primitive_segments: number,
 	primitive_rings: number,
+	csg_operation: CsgOperation | "none",
+	csg_primitive: PrimitiveMeshKind,
+	csg_position_x: number,
+	csg_position_y: number,
+	csg_position_z: number,
+	csg_rotation_x: number,
+	csg_rotation_y: number,
+	csg_rotation_z: number,
+	csg_scale_x: number,
+	csg_scale_y: number,
+	csg_scale_z: number,
+	--- `primitive = "terrain"` settings. Without a heightmap, seeded noise is used.
+	terrain_size_x: number,
+	terrain_size_z: number,
+	terrain_resolution: number,
+	terrain_height: number,
+	terrain_heightmap: (ImageHandle | string)?,
+	terrain_seed: number,
+	terrain_frequency: number,
+	terrain_octaves: number,
+	--- Displace any managed (non-terrain) mesh along its normals by a heightmap.
+	displacement_map: (ImageHandle | string)?,
+	displacement_strength: number,
+	--- Heightmap value left in place; also the zero level for terrain.
+	displacement_midlevel: number,
 	-- Assign an ImageHandle here to texture the mesh immediately.
 	texture: ImageHandle?,
 	-- A singular override for material slot 1, or per-submesh-slot overrides.
@@ -1280,6 +1500,7 @@ export type MeshRenderer3D = ComponentInstance & {
 	-- Legacy authoring metadata. Use Material3D PBR factors for native shading.
 	metallic: number,
 	roughness: number,
+	surface_shader: "pbr" | "toon" | "rim" | "unlit",
 	visible: boolean,
 	-- Live on native Vulkan shadow maps; retained by other backends for parity.
 	casts_shadows: boolean,
@@ -1292,8 +1513,13 @@ export type MeshRenderer3D = ComponentInstance & {
 	animation_playing: boolean,
 	-- Component-managed playback currently accepts finite non-negative speeds.
 	animation_speed: number,
+	--- Seconds to crossfade when `animation` changes during playback; 0 cuts instantly.
+	animation_blend_time: number,
 	playAnimation: (self: MeshRenderer3D, clip: string?) -> (),
 	PlayAnimation: (self: MeshRenderer3D, clip: string?) -> (),
+	--- Blend into `clip` over `duration` seconds (defaults to `animation_blend_time`).
+	crossFade: (self: MeshRenderer3D, clip: string, duration: number?) -> (),
+	CrossFade: (self: MeshRenderer3D, clip: string, duration: number?) -> (),
 	pauseAnimation: (self: MeshRenderer3D) -> (),
 	PauseAnimation: (self: MeshRenderer3D) -> (),
 	stopAnimation: (self: MeshRenderer3D) -> (),
@@ -1311,15 +1537,25 @@ export type Light3D = ComponentInstance & {
 	range: number,
 	spot_angle: number,
 	spot_softness: number,
-	-- Live for the selected native Vulkan directional/spot shadow source.
+	-- -1 uses spot_softness. Otherwise angle in degrees, clamped to spot_angle.
+	spot_inner_angle: number,
+	-- 0 selects the automatic near plane; point and spot lights only.
+	shadow_near_clip: number,
+	falloff: number,
+	specular_strength: number,
+	-- Live shadow controls. Distance applies to directional lights.
 	casts_shadows: boolean,
 	shadow_bias: number,
+	shadow_distance: number,
+	shadow_strength: number,
+	shadow_softness: number,
 	visible: boolean,
 }
 
 export type ParticleEmissionShape3D = "point" | "box" | "sphere" | "cone"
 
 export type ParticleSystem3D = ComponentInstance & {
+	filter: ("inherit" | TextureFilterMode)?,
 	__neolove_component: "ParticleSystem3D",
 	NEOLOVE_RENDERING: boolean,
 	enabled: boolean,
@@ -1377,9 +1613,19 @@ export type Rigidbody3D = ComponentInstance & {
 	__neolove_component: "Rigidbody3D",
 	enabled: boolean,
 	is_static: boolean,
-	-- Reserved metadata until the lightweight solver gains mass-coupled impulses.
+	is_kinematic: boolean,
 	mass: number,
 	gravity_scale: number,
+	gravity_x: number,
+	gravity_y: number,
+	gravity_z: number,
+	angular_inertia: number,
+	max_linear_speed: number,
+	max_angular_speed: number,
+	addForce: (self: Rigidbody3D, force: Vec3) -> (),
+	addImpulse: (self: Rigidbody3D, impulse: Vec3) -> (),
+	addTorque: (self: Rigidbody3D, torque: Vec3) -> (),
+	addAngularImpulse: (self: Rigidbody3D, impulse: Vec3) -> (),
 	linear_damping: number,
 	angular_damping: number,
 	velocity_x: number,
@@ -1424,6 +1670,9 @@ export type Collider3D = ComponentInstance & {
 	mesh_path: string,
 	-- Reserved metadata; mesh raycasts always use the exact triangle BVH.
 	convex: boolean,
+	-- Editor setting: keep the collider sized to the MeshRenderer3D primitive.
+	-- Ignored at runtime; the size fields below are what physics uses.
+	fit_to_mesh: boolean?,
 	size_x: number,
 	size_y: number,
 	size_z: number,
@@ -1602,6 +1851,7 @@ export type ParticleColorKeypoint = { time: number, color: Color4Value }
 export type ParticleNumberKeypoint = { time: number, value: number }
 
 export type ParticleSystem2D = BaseDrawableComponent & {
+	filter: ("inherit" | TextureFilterMode)?,
 	__neolove_component: "ParticleSystem2D",
 	image: ImageHandle?,
 	playing: boolean,
@@ -1613,6 +1863,7 @@ export type ParticleSystem2D = BaseDrawableComponent & {
 	speed: number,
 	direction: number,
 	spread: number,
+	spin: number, -- maximum spin in degrees per second
 	start_size: number,
 	end_size: number,
 	start_color: Color4Value,
@@ -1676,6 +1927,22 @@ export type AudioSource3D = ComponentInstance & {
 	Play: (self: AudioSource3D) -> boolean,
 	stop: (self: AudioSource3D) -> (),
 	Stop: (self: AudioSource3D) -> (),
+}
+
+--- Rotates its entity from mouse motion: yaw on `rotation_y`, pitch on `rotation_x`.
+export type MouseLook3D = ComponentInstance & {
+	__neolove_component: "MouseLook3D",
+	enabled: boolean,
+	--- Degrees per pixel of mouse motion.
+	sensitivity: number,
+	invert_x: boolean,
+	invert_y: boolean,
+	--- "both", or "yaw"/"pitch" to split body and head rotation across entities.
+	axes: "both" | "yaw" | "pitch",
+	min_pitch: number,
+	max_pitch: number,
+	--- Lock and hide the cursor while enabled; set false (e.g. in a pause menu) to free it.
+	lock_cursor: boolean,
 }
 
 export type AudioListener3D = ComponentInstance & {
@@ -1815,6 +2082,7 @@ export type TextInput = BaseDrawableComponent & UiTextStyle & {
 -- A customizable UI container. Defaults match Visual Studio Code's Dark+ theme.
 export type Panel = BaseDrawableComponent & {
 	__neolove_component: "Panel",
+	filter: ("inherit" | TextureFilterMode)?,
 	background_color: Color4Value,
 	border_color: Color4Value,
 	border_width: number,
@@ -2054,6 +2322,8 @@ export type ScrollList = BaseDrawableComponent & UiTextStyle & {
 }
 
 export type Sprite2D = BaseDrawableComponent & {
+	-- Overrides app.textureFilter for this component.
+	filter: ("inherit" | TextureFilterMode)?,
 	__neolove_component: "Sprite2D" | "Image2D",
 	image: ImageHandle?,
 	source_x: number?,
@@ -2073,6 +2343,8 @@ export type Sprite2D = BaseDrawableComponent & {
 export type Image2D = Sprite2D
 
 export type SpriteSheet2D = BaseDrawableComponent & {
+	-- Overrides app.textureFilter for this component.
+	filter: ("inherit" | TextureFilterMode)?,
 	__neolove_component: "SpriteSheet2D",
 	image: ImageHandle?,
 	frame_width: number,
@@ -2094,6 +2366,8 @@ export type SpriteSheet2D = BaseDrawableComponent & {
 
 export type Viewport2D = ComponentInstance & {
     __neolove_component: "Viewport2D",
+    -- Defaults to "nearest"; "inherit" follows app.textureFilter.
+    filter: ("inherit" | TextureFilterMode)?,
     scene: string,
     visible: boolean,
     paused: boolean,
@@ -2107,6 +2381,8 @@ export type Viewport2D = ComponentInstance & {
 }
 
 export type NineSliceSprite2D = BaseDrawableComponent & {
+	-- Overrides app.textureFilter for this component.
+	filter: ("inherit" | TextureFilterMode)?,
 	__neolove_component: "NineSliceSprite2D",
 	image: ImageHandle?,
 	source_x: number?,
@@ -2132,6 +2408,8 @@ export type NineSliceSprite2D = BaseDrawableComponent & {
 }
 
 export type TileTexture2D = BaseDrawableComponent & {
+	-- Overrides app.textureFilter for this component.
+	filter: ("inherit" | TextureFilterMode)?,
 	image: ImageHandle?,
 	tile_width: number,
 	tile_height: number,
@@ -2140,6 +2418,8 @@ export type TileTexture2D = BaseDrawableComponent & {
 }
 
 export type Tilemap2D = BaseDrawableComponent & {
+	-- Overrides app.textureFilter for this component.
+	filter: ("inherit" | TextureFilterMode)?,
 	image: ImageHandle?,
 	map_width: number,
 	map_height: number,
@@ -2171,6 +2451,8 @@ export type Collider2D = ComponentInstance & {
 	__neolove_component: "Collider2D",
 	enabled: boolean,
 	is_trigger: boolean,
+	collision_layer: number,
+	collision_mask: number,
 	non_physics: boolean,
 	offset_x: number,
 	offset_y: number,
@@ -2216,11 +2498,15 @@ export type Rigidbody2D = ComponentInstance & {
 	restitution: number,
 	friction: number,
 	sleep_epsilon: number,
+	can_sleep: boolean,
+	continuous_collision: boolean,
+	is_sleeping: boolean,
 	bounds_mode: RigidbodyBoundsMode | string,
 	freeze_x: boolean,
 	freeze_y: boolean,
 	freeze_rotation: boolean,
 	is_static: boolean,
+	is_kinematic: boolean,
 	collision_enabled: boolean,
 	grounded: boolean,
 	max_speed: number,
@@ -2530,6 +2816,7 @@ export type PostProcessEffectName =
 -- Only fields used by an effect are read. All effect passes are ordered and
 -- use one-based stack indices in Luau.
 export type PostProcessOptions = {
+	soft: boolean?,
 	enabled: boolean?,
 	threshold: number?,
 	intensity: number?,
@@ -2569,6 +2856,8 @@ export type Environment3DModule = {
 	setCubemap: (cubemap: CubemapHandle, rotationDegrees: number?) -> (),
 	setEnabled: (enabled: boolean) -> (),
 	setIntensity: (intensity: number) -> (),
+	setAmbient: (sky: Color4Value, ground: Color4Value, intensity: number?) -> (),
+	clearAmbient: () -> (),
 	setFog: (color: Color4Value, options: {
 		mode: Fog3DMode?,
 		start_distance: number?,
@@ -2582,12 +2871,18 @@ export type Environment3DModule = {
 		radius: number?,
 		intensity: number?,
 		bias: number?,
+		color: Color4Value?,
 	}?) -> (),
 	clearAmbientOcclusion: () -> (),
 	clear: () -> (),
 }
 
+export type ScreenSpace = ComponentInstance & {
+	__neolove_component: "ScreenSpace",
+}
+
 export type CoreModule = {
+	ScreenSpace: ScreenSpace,
 	Rect2D: Rect2D,
 	Light2D: Light2D,
 	LightOccluder2D: LightOccluder2D,
@@ -2618,6 +2913,7 @@ export type CoreModule = {
 	SpatialSound2D: SpatialSound2D,
 	AudioSource3D: AudioSource3D,
 	AudioListener3D: AudioListener3D,
+	MouseLook3D: MouseLook3D,
 	TextBox: TextBox,
 	TextLabel: TextLabel,
 	RudimentaryTextLabel: RudimentaryTextLabel,
@@ -2689,7 +2985,7 @@ declare IAnimation: AnimationClip
 -- so it can be attached to entities like a core component. Call it at module
 -- scope, e.g. `IComponentPicker(Behaviour)`.
 declare function IComponentPicker(behaviour: any): ()
-declare function die(): ()
+declare function die(reason: string?): ()
 declare function softrequire(modulePathOrSource: string, allowedModules: { [string]: any } | { string }?): any
 
 declare app: AppModule
@@ -2706,6 +3002,7 @@ declare http: HttpModule
 declare commands: CommandsModule
 declare command: CommandsModule
 declare servers: ServersModule
+declare discord: DiscordModule
 declare shaders: ShadersModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
@@ -2734,9 +3031,9 @@ declare window: Vec2 & {
     setPosition: (x: number, y: number) -> boolean,
     getPosition: () -> (number?, number?),
     setDecorations: (enabled: boolean) -> (),
+    setFullscreen: (enabled: boolean) -> (),
+    isFullscreen: () -> boolean,
 }
-
-return nil
 
 -- A* over axis-adjacent cells. Cell coordinates are zero-based; paths use world coordinates.
 export type NavigationPoint = { x: number, y: number, z: number? }
@@ -2755,3 +3052,138 @@ declare pathfinding: {
     newGrid2D: (options: NavigationGridOptions) -> NavigationGrid,
     newGrid3D: (options: NavigationGridOptions) -> NavigationGrid,
 }
+
+-- Native code (Rust, C, C++) compiled from the project's native/ folder.
+-- See "Native code" in the docs. Works from every project language.
+--- access = "data" loads a module that can only compute and return values:
+--- its functions get copies of their arguments (tables, strings, numbers,
+--- buffers) and cannot read or change the game. "engine" (the default) gives
+--- full engine access.
+export type NativeOptions = {
+    access: ("data" | "engine")?,
+}
+export type NativeModule = {
+    -- Functions registered with export (Rust), neo_export (C) or neo::export_fn (C++).
+    [string]: any,
+}
+declare native: {
+    -- True when the project has native/ sources or a packaged native library.
+    available: boolean,
+    -- The library's exported functions; with a name, a registered component module.
+    require: (name: string?, options: NativeOptions?) -> NativeModule,
+    -- Recompiles native/ (the running game keeps the library it loaded).
+    rebuild: () -> (),
+}
+-- Loads a native component module by script path, e.g. "native/src/player.rs".
+declare function requireNative(path: string, options: NativeOptions?): NativeModule
+export type FormsEvent = "click" | "change" | "mousedown" | "mousemove" | "mouseup" | "close"
+-- Pixel color: "#rgb", "#rrggbb", "#rrggbbaa", a name like "red", or {r, g, b, a} (0-255).
+export type FormsColor = string | { r: number, g: number, b: number, a: number? }
+-- forms.canvas(name): draw on a Canvas control. Call methods with ':'.
+export type FormsCanvas = {
+    name: string,
+    clear: (self: FormsCanvas, color: FormsColor?) -> (),
+    fillRect: (self: FormsCanvas, x: number, y: number, width: number, height: number, color: FormsColor?) -> (),
+    strokeRect: (self: FormsCanvas, x: number, y: number, width: number, height: number, color: FormsColor?, lineWidth: number?) -> (),
+    line: (self: FormsCanvas, x1: number, y1: number, x2: number, y2: number, color: FormsColor?, lineWidth: number?) -> (),
+    -- points = {x1, y1, x2, y2, ...}
+    polyline: (self: FormsCanvas, points: { number }, color: FormsColor?, lineWidth: number?) -> (),
+    fillPolygon: (self: FormsCanvas, points: { number }, color: FormsColor?) -> (),
+    fillCircle: (self: FormsCanvas, x: number, y: number, radius: number, color: FormsColor?) -> (),
+    strokeCircle: (self: FormsCanvas, x: number, y: number, radius: number, color: FormsColor?, lineWidth: number?) -> (),
+    text: (self: FormsCanvas, text: string, x: number, y: number, color: FormsColor?, size: number?) -> (),
+    -- Draw a project image file, optionally scaled to width x height.
+    image: (self: FormsCanvas, path: string, x: number, y: number, width: number?, height: number?) -> (),
+    setPixel: (self: FormsCanvas, x: number, y: number, color: FormsColor) -> (),
+    -- "#rrggbbaa"
+    getPixel: (self: FormsCanvas, x: number, y: number) -> string,
+    width: (self: FormsCanvas) -> number,
+    height: (self: FormsCanvas) -> number,
+    -- Save the drawing as a PNG (project-relative path).
+    save: (self: FormsCanvas, path: string) -> (),
+}
+-- forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
+-- combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+export type FormsControlSpec = {
+    kind: string,
+    name: string?,
+    -- Dialog form to add to (default "main").
+    form: string?,
+    -- Panel, group box or scroll box to put it in; x/y are then relative to it.
+    parent: string?,
+    x: number?, y: number?, width: number?, height: number?,
+    text: string?, items: { string }?, value: number?, min: number?, max: number?,
+    selectedIndex: number?, checked: boolean?, enabled: boolean?, visible: boolean?,
+    border: boolean?, group: string?, image: string?,
+    -- "contain" | "cover" | "stretch" | "center"
+    fit: string?,
+    -- File pickers: "open" | "save" | "folder", and the file types offered,
+    -- like "Images: png jpg | All files: *".
+    mode: string?,
+    filter: string?,
+}
+-- Options for forms.openFile/openFiles/saveFile/pickFolder. filters is a
+-- list like { {"Images", "png", "jpg"}, {"All files", "*"} }; folder may be
+-- relative to the project; name is the suggested file name (saveFile).
+export type FormsFileOptions = {
+    title: string?,
+    folder: string?,
+    name: string?,
+    filters: { { string } }?,
+}
+export type FormsModule = {
+    -- Host OS: "windows", "macos" or "linux". Native projects only.
+    platform: string,
+    -- True when the form uses Unify UI (one look on every OS).
+    unified: boolean,
+    -- Run callback(controlName) when the user clicks or changes a control.
+    -- Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
+    -- mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
+    -- runs when the user closes a dialog window.
+    -- Controls on dialog forms are named "form.control".
+    on: (control: string, event: FormsEvent, callback: (control: string, x: number, y: number) -> ()) -> (),
+    -- Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
+    -- selectedItem, items, enabled, visible, x, y, width, height, image, fit,
+    -- group; parent and kind (read only). Hiding or disabling a panel or
+    -- group box hides or disables everything in it.
+    get: (control: string, property: string) -> any,
+    set: (control: string, property: string, value: any) -> (),
+    -- Names of the controls on a form (default "main").
+    controls: (form: string?) -> { string },
+    -- Add a control at runtime; returns its name.
+    create: (spec: FormsControlSpec) -> string,
+    -- Remove a control (and everything inside a panel, group box or scroll box).
+    -- Scroll boxes also have "scrollX"/"scrollY" (forms.get/forms.set).
+    destroy: (control: string) -> (),
+    exists: (control: string) -> boolean,
+    canvas: (control: string) -> FormsCanvas,
+    -- Names of every form: "main" first, then dialogs.
+    forms: () -> { string },
+    -- Show a dialog form; modal defaults to the form's own setting.
+    open: (form: string, modal: boolean?) -> (),
+    -- Hide a dialog ("main" ends the app).
+    close: (form: string) -> (),
+    isOpen: (form: string) -> boolean,
+    -- Click a button, check box or radio button as the user would.
+    click: (control: string) -> (),
+    messageBox: (text: string, title: string?) -> (),
+    -- Native OS dialogs. Each blocks until the user answers and returns nil
+    -- (or an empty list / false) when they cancel. Paths are absolute.
+    openFile: (options: FormsFileOptions?) -> string?,
+    openFiles: (options: FormsFileOptions?) -> { string },
+    saveFile: (options: FormsFileOptions?) -> string?,
+    pickFolder: (options: FormsFileOptions?) -> string?,
+    -- Yes/No question: true for Yes.
+    confirm: (text: string, title: string?) -> boolean,
+    -- The OS color picker: "#rrggbb", or nil when cancelled.
+    pickColor: (initial: FormsColor?, title: string?) -> string?,
+    setTitle: (title: string, form: string?) -> (),
+    -- Repeating / one-shot timers; both return an id for cancel.
+    every: (seconds: number, callback: () -> ()) -> number,
+    after: (seconds: number, callback: () -> ()) -> number,
+    cancel: (timer: number) -> (),
+    -- Close the window and end the app.
+    quit: () -> (),
+}
+-- Native app forms (projects with kind = "native"): OS-native controls.
+declare forms: FormsModule

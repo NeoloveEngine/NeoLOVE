@@ -20,10 +20,38 @@ use std::sync::Arc;
 use crate::mesh::{MeshError, MeshHandle};
 use crate::render3d::{Mat4, Vec3};
 
+/// Integrate dv/dt = acceleration - damping * velocity, with exact distance.
+/// f64 intermediates avoid cancellation for small damping * dt.
+pub(crate) fn integrate_damped_axis(
+    velocity: f32,
+    acceleration: f32,
+    damping: f32,
+    dt: f32,
+) -> (f32, f32) {
+    let (v, a, d, t) = (
+        velocity as f64,
+        acceleration as f64,
+        damping.max(0.0) as f64,
+        dt as f64,
+    );
+    if d < 1e-8 {
+        return ((v + a * t) as f32, (v * t + 0.5 * a * t * t) as f32);
+    }
+    let decay = (-d * t).exp();
+    let integral = -(-d * t).exp_m1() / d;
+    (
+        (v * decay + a * integral) as f32,
+        (v * integral + a / d * (t - integral)) as f32,
+    )
+}
+
 const TRANSFORM_EPSILON: f32 = 1.0e-8;
 const DIRECTION_EPSILON: f32 = 1.0e-8;
 const TRIANGLE_LEAF_SIZE: usize = 4;
 const MESH_BVH_STACK_SIZE: usize = usize::BITS as usize;
+
+mod registry;
+pub(crate) use registry::{ColliderRegistry, Reach};
 
 pub(crate) type Physics3dResult<T> = Result<T, Physics3dError>;
 
@@ -855,14 +883,19 @@ fn round_geometry_under_scale(
         ColliderShape3D::Capsule {
             radius,
             half_height,
-        } if !scale_is_uniform(lengths) => Some((
-            ColliderShape3D::Capsule {
-                // The segment runs along local Y; the cap radius spans X and Z.
-                radius: radius * lengths[0].max(lengths[2]),
-                half_height: half_height * lengths[1],
-            },
-            unit_scale,
-        )),
+        } if !scale_is_uniform(lengths) => {
+            // The radius spans X and Z; the overall height follows Y and the
+            // ends stay round, matching a capsule mesh on the same entity.
+            let scaled_radius = radius * lengths[0].max(lengths[2]);
+            let overall_half = (half_height + radius) * lengths[1];
+            Some((
+                ColliderShape3D::Capsule {
+                    radius: scaled_radius,
+                    half_height: (overall_half - scaled_radius).max(0.0),
+                },
+                unit_scale,
+            ))
+        }
         _ => None,
     }
 }
@@ -1074,8 +1107,24 @@ pub(crate) struct RaycastHit3D {
     pub is_trigger: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn raycast_nearest(
     colliders: &[Collider3D],
+    ray: Ray3D,
+    max_distance: f32,
+    query: QueryFilter3D,
+) -> Physics3dResult<Option<RaycastHit3D>> {
+    nearest_ray_hit(
+        colliders.iter().map(|collider| (collider, None)),
+        ray,
+        max_distance,
+        query,
+    )
+}
+
+/// The nearest hit among colliders, given with their bounds where known.
+fn nearest_ray_hit<'a>(
+    colliders: impl Iterator<Item = (&'a Collider3D, Option<Aabb3D>)>,
     ray: Ray3D,
     max_distance: f32,
     query: QueryFilter3D,
@@ -1088,18 +1137,18 @@ pub(crate) fn raycast_nearest(
     };
     let mut best_distance = max_distance;
     let mut best = None;
-    for collider in colliders {
+    for (collider, bounds) in colliders {
         if !collider.enabled
             || (!query.include_triggers && collider.is_trigger)
             || !query.collision.allows(collider.filter)
         {
             continue;
         }
-        if collider
-            .world_aabb()?
-            .ray_interval(broadphase_ray, best_distance)
-            .is_none()
-        {
+        let bounds = match bounds {
+            Some(bounds) => bounds,
+            None => collider.world_aabb()?,
+        };
+        if bounds.ray_interval(broadphase_ray, best_distance).is_none() {
             continue;
         }
         if let Some(hit) = collider.raycast_prepared(ray, best_distance)? {
@@ -2126,12 +2175,14 @@ pub(crate) fn broadphase_pairs(colliders: &[Collider3D]) -> Physics3dResult<Vec<
             .then_with(|| left.collider_index.cmp(&right.collider_index))
     });
 
-    let mut active = Vec::<Entry>::new();
+    // Later minima are sorted, so the first gap ends this interval's scan.
     let mut pairs = Vec::new();
-    for entry in entries {
-        let entry_min = component(entry.bounds.min, axis);
-        active.retain(|candidate| component(candidate.bounds.max, axis) >= entry_min);
-        for candidate in &active {
+    for (index, entry) in entries.iter().enumerate() {
+        let end = component(entry.bounds.max, axis);
+        for candidate in &entries[index + 1..] {
+            if component(candidate.bounds.min, axis) > end {
+                break;
+            }
             if !candidate.bounds.overlaps(entry.bounds) {
                 continue;
             }
@@ -2150,7 +2201,6 @@ pub(crate) fn broadphase_pairs(colliders: &[Collider3D]) -> Physics3dResult<Vec<
                 has_trigger: first.is_trigger || second.is_trigger,
             });
         }
-        active.push(entry);
     }
     pairs.sort_unstable_by_key(|pair| (pair.first_index, pair.second_index));
     Ok(pairs)
@@ -2302,6 +2352,15 @@ pub(crate) fn contact_pair(
     }
     let first_bounds = first.world_aabb()?;
     let second_bounds = second.world_aabb()?;
+    contact_with_bounds(first, second, first_bounds, second_bounds)
+}
+
+fn contact_with_bounds(
+    first: &Collider3D,
+    second: &Collider3D,
+    first_bounds: Aabb3D,
+    second_bounds: Aabb3D,
+) -> Physics3dResult<Option<Contact3D>> {
     if !first_bounds.overlaps(second_bounds) {
         return Ok(None);
     }
@@ -2359,6 +2418,53 @@ pub(crate) fn contact_pair(
         has_trigger: first.is_trigger || second.is_trigger,
         quality,
     }))
+}
+
+/// Keep the same pair orientation and ordering as filtering contacts().
+/// A single target needs one linear scan, even in a dense scene.
+pub(crate) fn contacts_for(
+    colliders: &[Collider3D],
+    selected: impl Fn(usize, &Collider3D) -> bool,
+) -> Physics3dResult<Vec<Contact3D>> {
+    let mut targets = colliders
+        .iter()
+        .enumerate()
+        .filter(|(i, collider)| collider.enabled && selected(*i, collider));
+    let Some((index, target)) = targets.next() else {
+        return Ok(Vec::new());
+    };
+    if targets.next().is_some() {
+        // Compound bodies may own many colliders. Keep sweep-and-prune here.
+        let mut result = contacts(colliders)?;
+        result.retain(|c| {
+            selected(c.first_index, &colliders[c.first_index])
+                || selected(c.second_index, &colliders[c.second_index])
+        });
+        return Ok(result);
+    }
+    let bounds = target.world_aabb()?;
+    let mut result = Vec::new();
+    for (other_index, other) in colliders.iter().enumerate() {
+        if index == other_index || !other.enabled {
+            continue;
+        }
+        let other_bounds = other.world_aabb()?;
+        let (a, b, first, second) = if index < other_index {
+            (index, other_index, bounds, other_bounds)
+        } else {
+            (other_index, index, other_bounds, bounds)
+        };
+        if colliders[a].filter.allows(colliders[b].filter) {
+            if let Some(mut contact) =
+                contact_with_bounds(&colliders[a], &colliders[b], first, second)?
+            {
+                contact.first_index = a;
+                contact.second_index = b;
+                result.push(contact);
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Sweep-and-prune followed by narrow-phase contact generation. Output order is
@@ -3887,8 +3993,9 @@ mod tests {
             .expect("ray hits the stretched sphere");
         assert_close(hit.distance, 3.0);
 
-        // A stretched capsule keeps its own local-Y segment and takes the
-        // larger of the two perpendicular scales for its cap radius.
+        // A stretched capsule takes the larger of the two perpendicular
+        // scales for its cap radius, and its overall height (0.5 + 1.0 + 0.5)
+        // follows Y; the ends stay round, like a capsule mesh.
         let mut capsule = Collider3D::new(
             23,
             ColliderShape3D::Capsule {
@@ -3899,7 +4006,7 @@ mod tests {
         capsule.transform.scale = Vec3::new(2.0, 3.0, 1.0);
         let capsule_bounds = capsule.world_aabb().expect("stretched capsule bounds");
         assert_close(capsule_bounds.max.x, 1.0);
-        assert_close(capsule_bounds.max.y, 4.0);
+        assert_close(capsule_bounds.max.y, 4.5);
         let capsule_contact = contact_pair(&capsule, &sphere)
             .expect("stretched capsule query")
             .expect("capsule overlaps the sphere");
@@ -3923,6 +4030,56 @@ mod tests {
             1.0,
         );
         assert_eq!(unchanged, Vec3::new(-1.0, 2.0, 3.0));
+    }
+
+    #[test]
+    #[ignore = "diagnostic performance benchmark"]
+    fn benchmark_dense_target_contacts() {
+        let scene: Vec<_> = (0..400)
+            .map(|id| Collider3D::new(id, ColliderShape3D::Sphere { radius: 1.0 }))
+            .collect();
+        let start = Instant::now();
+        let mut all = contacts(&scene).unwrap();
+        all.retain(|c| c.first_id == 200 || c.second_id == 200);
+        let full = start.elapsed();
+        let start = Instant::now();
+        let targeted = contacts_for(&scene, |_, c| c.id == 200).unwrap();
+        eprintln!(
+            "400 overlapping spheres: full={full:?}, targeted={:?}",
+            start.elapsed()
+        );
+        assert_eq!(all.len(), 399);
+        assert_eq!(targeted, all);
+    }
+
+    #[test]
+    fn targeted_contacts_match_filtered_scene_in_pair_order() {
+        let mut scene = Vec::new();
+        for id in [1, 2, 3, 1, 4, 5] {
+            let mut body = Collider3D::new(
+                id,
+                ColliderShape3D::Box {
+                    half_extents: Vec3::new(1.0, 1.0, 1.0),
+                },
+            );
+            body.enabled = id != 4;
+            body.is_trigger = id == 2;
+            body.transform.position.x = id as f32 * 0.6;
+            scene.push(body);
+        }
+        let all = contacts(&scene).unwrap();
+        assert!(!all.is_empty());
+        for id in 1..=6 {
+            let expected: Vec<_> = all
+                .iter()
+                .copied()
+                .filter(|c| c.first_id == id || c.second_id == id)
+                .collect();
+            assert_eq!(
+                contacts_for(&scene, |_, body| body.id == id).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]

@@ -1,13 +1,24 @@
 <h1 align="center">NeoLOVE</h1>
 
 <p align="center">
-  A Rust game engine for building 2D games and early 3D projects with Luau.
+  A Rust game engine for building 2D games and early 3D projects with Luau, Python, C#, JavaScript, TypeScript, Rust, C, or C++.
 </p>
 
-NeoLOVE combines a Luau scripting runtime with an entity-component-system,
+NeoLOVE combines Luau, Python, C#, JavaScript, TypeScript, Rust, C, and C++ code with an entity-component-system,
 2D/3D rendering, physics, audio, input, networking, and native, Android, iOS
-simulator, or WebAssembly packaging. A game is a directory containing a `main.luau` entry point and an
-optional `neolove.toml` configuration file.
+simulator, or WebAssembly packaging. A game uses `main.luau`, `main.py`, `main.cs`,
+`main.js`, `main.ts`, or `native/src/game.rs|.c|.cpp`, selected by `[project].language` in `neolove.toml`. Existing projects
+default to Luau. Python and C# currently support desktop and require Python 3.10+ or the .NET 8+
+SDK respectively, including for exported games. JavaScript and TypeScript use
+Node.js 22.18+ (V8) on desktop. See
+[programming languages](docs/programming-languages.md) for setup and the shared API.
+
+Besides 2D and 3D games, NeoLOVE has a **Native** project kind for desktop
+applications built from OS-native controls (Qt on Linux, Win32 on Windows, AppKit on
+macOS) with a WinForms-style visual designer. See [Native apps](docs/native-apps.md).
+
+Try the runnable [JavaScript and TypeScript Dodge samples](docs/javascript-typescript-samples.md),
+with complete source code and setup instructions.
 
 > [!NOTE]
 > NeoLOVE is in early development. APIs and project formats may change before
@@ -15,7 +26,11 @@ optional `neolove.toml` configuration file.
 
 ## Features
 
-- Luau scripting with generated type definitions
+- Luau, Python, C#, JavaScript, TypeScript, Rust, C, and C++ through a shared engine API
+- [Native code](docs/native-code.md): compile Rust, C, or C++ from `native/` for hot paths such as pathfinding or custom interpreters, from any project language
+- Instance-based C# games, components, and systems with constructor-injected dependencies
+- Language selection and optional Git initialization in the project Hub
+- Luau and TypeScript type definitions, Python API name stubs, and C# dynamic engine declarations
 - Entities, hierarchy, components, systems, linked prefabs, tweening, and keyframe animation controllers
 - Shapes, text, sprites, nine-slice sprites, particle images, tilemaps, tile textures, and custom shaders
 - Deterministic topmost widget routing, drag capture, exclusive focus, Tab traversal,
@@ -92,8 +107,11 @@ cargo install --path .
 neolove --version
 ```
 
-Use `cargo install --path . --features vulkan` if you need Vulkan rendering and
-custom desktop shaders. The smaller software renderer is used by default.
+The default build renders on the GPU through Vulkan, and falls back to a
+software Vulkan driver or the CPU renderer when no GPU driver is found.
+`cargo install --path . --no-default-features` builds a smaller CPU-only
+engine; it runs the same 2D and 3D fragment shaders, but 3D is much slower.
+Web builds require WebGL for custom 3D fragments.
 
 ## Quick Start
 
@@ -104,6 +122,13 @@ neolove new --2d my-game # --2d is optional and remains the default
 cd my-game
 neolove run
 ```
+
+Try the editable [Shader Gallery](examples/shader-gallery) with
+`neolove run examples/shader-gallery`. Press **1–5** to inspect a surface and **0** to return.
+
+Try [Night Signal](examples/bloom-2d) with `neolove run examples/bloom-2d`. Press **B** for bloom and **V** for vignette.
+
+Try the [3D Lighting example](examples/3d-lighting) with `neolove run examples/3d-lighting` to view point, spot, and directional shadows, cutouts, and ambient fill.
 
 Create a 3D project from either the CLI or the Hub:
 
@@ -130,6 +155,8 @@ my-game/
 
 Replace `main.luau` with a simple scene:
 
+::: tabs
+== Luau
 ```luau
 app.bg = Color4(24, 26, 32)
 
@@ -141,7 +168,55 @@ local rectangle = box:AddComponent(core.Rect2D)
 rectangle.color = Color4(80, 140, 255)
 ```
 
-`run` and `build` require `main.luau` at the project root.
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+app.bg = Color4(24, 26, 32)
+box = ecs.newEntity("box", ecs.root, 100, 100)
+box.size_x = 160
+box.size_y = 90
+rectangle = box.AddComponent(core.Rect2D)
+rectangle.color = Color4(80, 140, 255)
+```
+
+== C#
+```csharp
+app.bg = Color4(24, 26, 32);
+dynamic box = ecs.newEntity("box", ecs.root, 100, 100);
+box.size_x = 160;
+box.size_y = 90;
+dynamic rectangle = box.AddComponent(core.Rect2D);
+rectangle.color = Color4(80, 140, 255);
+```
+
+== JavaScript
+```javascript
+app.bg = Color4(24, 26, 32);
+let box = ecs.newEntity("box", ecs.root, 100, 100);
+box.size_x = 160;
+box.size_y = 90;
+let rectangle = box.AddComponent(core.Rect2D);
+rectangle.color = Color4(80, 140, 255);
+```
+
+== TypeScript
+```typescript
+app.bg = Color4(24, 26, 32);
+let box = ecs.newEntity("box", ecs.root, 100, 100);
+box.size_x = 160;
+box.size_y = 90;
+let rectangle = box.AddComponent(core.Rect2D);
+rectangle.color = Color4(80, 140, 255);
+```
+:::
+
+`run` and `build` require the selected entry point at the project root.
+To start with Python and Git, use `neolove new --language python --git my-python-game`.
+For C#, use `neolove new --language csharp --git my-csharp-game`.
+The Hub provides the same language choice and an **Initialize Git repository** checkbox.
 
 ## Visual Editor
 
@@ -200,7 +275,9 @@ The editor opens a window with a dockable or detachable **Hierarchy**, a
 - Use move, scale, and rotate scene tools with explicit handles. Holding `Ctrl`
   while moving a parent keeps descendants in their world positions.
 - Dock, undock, close, and restore the Hierarchy, Inspector, and Project
-  browser from the Window menu; resize panels with draggable splitters.
+  browser from the Window menu and resize panels with draggable splitters.
+  **Window → Docs** opens the searchable Markdown manual with component
+  references and copyable examples for the project language.
 - Browse, create, and open project files from the bottom Project panel; reveal
   folders in your OS file manager. Create shader and animation assets from the
   editor, open `.neoanim` clips in the Bezier animation editor, and toggle the
@@ -223,12 +300,39 @@ The editor opens a window with a dockable or detachable **Hierarchy**, a
 
 Scenes can also be loaded at runtime from Luau:
 
+::: tabs
+== Luau
 ```luau
 ecs.loadScene("scene.neoscene")
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+ecs.loadScene("scene.neoscene")
+```
+
+== C#
+```csharp
+ecs.loadScene("scene.neoscene");
+```
+
+== JavaScript
+```javascript
+ecs.loadScene("scene.neoscene");
+```
+
+== TypeScript
+```typescript
+ecs.loadScene("scene.neoscene");
+```
+:::
+
 Scenes are saved as compressed `scene.neoscene` documents (legacy JSON remains
-readable). **Export main.luau** generates a runnable entry point from the scene,
+readable). **Export Entry Point** generates a runnable entry point from the scene,
 **Run** launches a live preview, and
 **Build** exports then asks whether to package for desktop, WebAssembly,
 Android, or iOS. The **Mobile** control runs previews in a locked phone-sized
@@ -239,11 +343,19 @@ Project window defaults live in `neolove.toml` under `[window]`:
 ```toml
 [window]
 title = "My Game"
+icon = "assets/icon.png"
 width = 1280
 height = 720
 fullscreen = false
 resizable = true
 ```
+
+The icon is used for the Linux window and taskbar, and for the Windows title
+bar, taskbar, and exported `.exe`.
+
+In the Inspector, choose a **Font** on a Button, TextInput, Dropdown, ScrollList,
+or text label. The picker uses project font assets. In Luau, the same setting
+can be assigned with `button.font = "assets/fonts/MyFont.ttf"`.
 
 Global editor preferences are stored in your user config directory
 (`%APPDATA%\NeoLOVE\editor.json` on Windows,
@@ -265,8 +377,9 @@ a fallback.
 | Command | Description |
 | --- | --- |
 | `neolove hub` | Open the project Hub |
-| `neolove new [--2d\|--3d] <project-name>` | Create a 2D (default) or 3D project |
+| `neolove new [--2d\|--3d] [--language luau\|python\|csharp\|javascript\|typescript] [--git] <project-name>` | Create a project with language and optional Git initialization |
 | `neolove run [project-dir]` | Run a project |
+| `neolove run [project-dir] --perf` | Show top-left performance stats and run without the game’s FPS cap |
 | `neolove run [project-dir] --mobile` | Run with the locked mobile emulator |
 | `neolove validate-3d [project-dir] --baseline <png>` | Capture the real 3D runtime, compare it with a backend-tagged baseline, write JSON/diff artifacts, and fail the process on regression |
 | `neolove editor [project-dir]` | Open the visual scene editor |
@@ -274,7 +387,8 @@ a fallback.
 | `neolove build [project-dir] --webasm` | Build an HTML5 bundle and upload zip |
 | `neolove build [project-dir] --android` | Build a signed Android APK |
 | `neolove build [project-dir] --ios` | Build an iOS simulator app on macOS |
-| `neolove api [project-dir]` | Refresh the Luau API type definitions |
+| `neolove language [install\|remove <language>]` | List, download, or remove the runtimes and compilers languages need |
+| `neolove api [project-dir]` | Refresh API declarations for the selected language |
 | `neolove update` | Pull, rebuild, and install the latest engine revision |
 | `neolove setup-path` | Add NeoLOVE to the user PATH |
 | `neolove setup-start-menu` | Refresh the user application-launcher entry |
@@ -288,7 +402,8 @@ local engine changes must be committed or stashed first.
 
 ## Runtime API
 
-NeoLOVE exposes its APIs as Luau globals:
+NeoLOVE exposes the same APIs as Luau globals, Python’s `neolove` imports, and C#’s injected `GameContext` members.
+Names, properties, and callback arguments are shared; the following examples use Luau:
 
 | Area | Globals |
 | --- | --- |
@@ -311,6 +426,8 @@ and draw-order `z` fields. World-space values are available through
 `entity:GetWorldPosition3D()`, `entity:GetWorldRotation3D()`, and the matching
 functions on `transform`.
 
+::: tabs
+== Luau
 ```luau
 local cameraEntity = ecs.newEntity("Camera", ecs.root, 0, 0)
 cameraEntity.position_z = 5
@@ -334,12 +451,106 @@ end
 app.setAntiAliasing("high")
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+cameraEntity = ecs.newEntity("Camera", ecs.root, 0, 0)
+cameraEntity.position_z = 5
+camera = cameraEntity.AddComponent(core.Camera3D)
+camera.fov = 70
+lightEntity = ecs.newEntity("Key light", ecs.root, 3, 4)
+lightEntity.position_z = 5
+light = lightEntity.AddComponent(core.Light3D)
+light.kind = "point"
+light.intensity = 2
+light.range = 20
+modelEntity = ecs.newEntity("Model", ecs.root, 0, 0)
+renderer = modelEntity.AddComponent(core.MeshRenderer3D)
+renderer.mesh = assets.loadMesh("assets/model.glb")
+renderer.texture = assets.loadImage("assets/albedo.png")
+if bool(shaders.supports3DShaders()):
+    renderer.shader = shaders.load3DFragment("assets/model.frag")
+app.setAntiAliasing("high")
+```
+
+== C#
+```csharp
+dynamic cameraEntity = ecs.newEntity("Camera", ecs.root, 0, 0);
+cameraEntity.position_z = 5;
+dynamic camera = cameraEntity.AddComponent(core.Camera3D);
+camera.fov = 70;
+dynamic lightEntity = ecs.newEntity("Key light", ecs.root, 3, 4);
+lightEntity.position_z = 5;
+dynamic light = lightEntity.AddComponent(core.Light3D);
+light.kind = "point";
+light.intensity = 2;
+light.range = 20;
+dynamic modelEntity = ecs.newEntity("Model", ecs.root, 0, 0);
+dynamic renderer = modelEntity.AddComponent(core.MeshRenderer3D);
+renderer.mesh = assets.loadMesh("assets/model.glb");
+renderer.texture = assets.loadImage("assets/albedo.png");
+if (Engine.Truth(shaders.supports3DShaders())) {
+    renderer.shader = shaders.load3DFragment("assets/model.frag");
+}
+app.setAntiAliasing("high");
+```
+
+== JavaScript
+```javascript
+let cameraEntity = ecs.newEntity("Camera", ecs.root, 0, 0);
+cameraEntity.position_z = 5;
+let camera = cameraEntity.AddComponent(core.Camera3D);
+camera.fov = 70;
+let lightEntity = ecs.newEntity("Key light", ecs.root, 3, 4);
+lightEntity.position_z = 5;
+let light = lightEntity.AddComponent(core.Light3D);
+light.kind = "point";
+light.intensity = 2;
+light.range = 20;
+let modelEntity = ecs.newEntity("Model", ecs.root, 0, 0);
+let renderer = modelEntity.AddComponent(core.MeshRenderer3D);
+renderer.mesh = assets.loadMesh("assets/model.glb");
+renderer.texture = assets.loadImage("assets/albedo.png");
+if (neolove.truth(shaders.supports3DShaders())) {
+    renderer.shader = shaders.load3DFragment("assets/model.frag");
+}
+app.setAntiAliasing("high");
+```
+
+== TypeScript
+```typescript
+let cameraEntity = ecs.newEntity("Camera", ecs.root, 0, 0);
+cameraEntity.position_z = 5;
+let camera = cameraEntity.AddComponent(core.Camera3D);
+camera.fov = 70;
+let lightEntity = ecs.newEntity("Key light", ecs.root, 3, 4);
+lightEntity.position_z = 5;
+let light = lightEntity.AddComponent(core.Light3D);
+light.kind = "point";
+light.intensity = 2;
+light.range = 20;
+let modelEntity = ecs.newEntity("Model", ecs.root, 0, 0);
+let renderer = modelEntity.AddComponent(core.MeshRenderer3D);
+renderer.mesh = assets.loadMesh("assets/model.glb");
+renderer.texture = assets.loadImage("assets/albedo.png");
+if (neolove.truth(shaders.supports3DShaders())) {
+    renderer.shader = shaders.load3DFragment("assets/model.frag");
+}
+app.setAntiAliasing("high");
+```
+:::
+
 `Camera3D` supports perspective and orthographic projections, near/far clips,
 and explicit `SetActive()` selection. `Light3D` supports point, spot, and
-directional direct-PBR lighting. On native Vulkan, the first shadow-enabled
-directional light (or first spot light when no directional light qualifies)
-drives a reusable 2048×2048 depth map with 3×3 PCF. `casts_shadows`,
-`receives_shadows`, and `shadow_bias` are live. `MeshRenderer3D` accepts an imported or
+directional direct-PBR lighting. Native Vulkan and software lighting support
+four nested directional shadow views, spotlight maps, and six-face point-light
+shadows within a shared twelve-map budget. Shadow-casting meshes support
+cutout materials, and lights expose live bias, distance, strength, and softness
+controls. Environment3D also offers independently colored sky and ground fill
+lighting. `MeshRenderer3D` accepts an imported or
 script-created mesh, tint, base texture, custom mesh shader, and double-sided
 rendering. Imported glTF/GLB base-color images are decoded from relative URIs,
 data URIs, or GLB buffer views and selected per submesh automatically when
@@ -350,7 +561,7 @@ sampler, and the normal shader-uniform methods across Vulkan and WebGL. Native
 software-only builds retain unshaded 3D and report unsupported GLSL explicitly.
 The global `off`/`standard`/`high` antialiasing setting controls software 3D
 edge smoothing, Vulkan MSAA, and WebGL shader-surface quality without blurring
-the 2D overlay stream. See `docs.md` for the portable shader contract and exact
+the 2D overlay stream. See [Shader API](docs/manual/shaders.md) for the portable shader contract and exact
 backend table.
 The focused [`3d-shaders-aa`](../samples/3d-shaders-aa) project demonstrates
 the portable material and live quality switching end to end.
@@ -372,6 +583,8 @@ The editor's `MeshRenderer3D` Inspector can create a cube, sphere, plane,
 cylinder, capsule, or cone without an external model. The same cached meshes
 are available to scripts:
 
+::: tabs
+== Luau
 ```luau
 local sphere = assets.primitiveMesh("sphere", {
     radius = 0.75,
@@ -381,6 +594,35 @@ local sphere = assets.primitiveMesh("sphere", {
 renderer.mesh = sphere
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+sphere = assets.primitiveMesh("sphere", {"radius": 0.75, "segments": 32, "rings": 16})
+renderer.mesh = sphere
+```
+
+== C#
+```csharp
+dynamic sphere = assets.primitiveMesh("sphere", Engine.Table(("radius", 0.75), ("segments", 32), ("rings", 16)));
+renderer.mesh = sphere;
+```
+
+== JavaScript
+```javascript
+let sphere = assets.primitiveMesh("sphere", {"radius": 0.75, "segments": 32, "rings": 16});
+renderer.mesh = sphere;
+```
+
+== TypeScript
+```typescript
+let sphere = assets.primitiveMesh("sphere", {"radius": 0.75, "segments": 32, "rings": 16});
+renderer.mesh = sphere;
+```
+:::
+
 Editor-authored mesh components default to a cube. Script-created components
 default to `primitive = "none"`, preserving direct `renderer.mesh = ...`
 assignment; set `primitive` explicitly when a script wants generated geometry.
@@ -389,6 +631,8 @@ Imported glTF/GLB skins and animation clips can be played directly. Each
 `MeshRenderer3D` automatically takes a detached pose copy when its `animation`
 field is set, so instances can animate independently:
 
+::: tabs
+== Luau
 ```luau
 renderer.mesh = assets.loadMesh("assets/character.glb")
 renderer.animation = "Walk"
@@ -400,6 +644,58 @@ for _, name in ipairs(renderer.mesh:animationNames()) do
     print(name, renderer.mesh:animationDuration(name))
 end
 ```
+
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+renderer.mesh = assets.loadMesh("assets/character.glb")
+renderer.animation = "Walk"
+renderer.animation_looping = True
+renderer.animation_speed = 1.0
+renderer.PlayAnimation()
+for name in renderer.mesh.animationNames():
+    print(name, renderer.mesh.animationDuration(name))
+```
+
+== C#
+```csharp
+renderer.mesh = assets.loadMesh("assets/character.glb");
+renderer.animation = "Walk";
+renderer.animation_looping = true;
+renderer.animation_speed = 1.0;
+renderer.PlayAnimation();
+foreach (dynamic name in renderer.mesh.animationNames()) {
+    print(name, renderer.mesh.animationDuration(name));
+}
+```
+
+== JavaScript
+```javascript
+renderer.mesh = assets.loadMesh("assets/character.glb");
+renderer.animation = "Walk";
+renderer.animation_looping = true;
+renderer.animation_speed = 1.0;
+renderer.PlayAnimation();
+for (const name of renderer.mesh.animationNames()) {
+    print(name, renderer.mesh.animationDuration(name));
+}
+```
+
+== TypeScript
+```typescript
+renderer.mesh = assets.loadMesh("assets/character.glb");
+renderer.animation = "Walk";
+renderer.animation_looping = true;
+renderer.animation_speed = 1.0;
+renderer.PlayAnimation();
+for (const name of renderer.mesh.animationNames()) {
+    print(name, renderer.mesh.animationDuration(name));
+}
+```
+:::
 
 Scripts that drive a mesh handle manually can use `cloneDetached()`,
 `sampleAnimation`, `playAnimation`, `updateAnimation`, `pauseAnimation`, and
@@ -415,6 +711,8 @@ one handle are visible to every renderer and mesh collider using that identity.
 `assets.newMesh(vertices, indices)` creates geometry from one-based Luau index
 tables. Omitting indices treats every three vertices as a triangle.
 
+::: tabs
+== Luau
 ```luau
 local mesh = assets.loadMesh("assets/terrain.obj")
 
@@ -430,6 +728,59 @@ mesh:setMaterialColor(1, Color4(255, 180, 120))
 mesh:setMaterialTexture(1, "base_color", assets.loadImage("assets/albedo.png"))
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+mesh = assets.loadMesh("assets/terrain.obj")
+mesh.setPosition(1, -(1), 0.5, 0, True)
+mesh.setIndex(1, 3)
+mesh.recomputeNormals()
+vertex = mesh.getVertex(1)
+bounds = mesh.bounds()
+mesh.setMaterialColor(1, Color4(255, 180, 120))
+mesh.setMaterialTexture(1, "base_color", assets.loadImage("assets/albedo.png"))
+```
+
+== C#
+```csharp
+dynamic mesh = assets.loadMesh("assets/terrain.obj");
+mesh.setPosition(1, -(1), 0.5, 0, true);
+mesh.setIndex(1, 3);
+mesh.recomputeNormals();
+dynamic vertex = mesh.getVertex(1);
+dynamic bounds = mesh.bounds();
+mesh.setMaterialColor(1, Color4(255, 180, 120));
+mesh.setMaterialTexture(1, "base_color", assets.loadImage("assets/albedo.png"));
+```
+
+== JavaScript
+```javascript
+let mesh = assets.loadMesh("assets/terrain.obj");
+mesh.setPosition(1, -(1), 0.5, 0, true);
+mesh.setIndex(1, 3);
+mesh.recomputeNormals();
+let vertex = mesh.getVertex(1);
+let bounds = mesh.bounds();
+mesh.setMaterialColor(1, Color4(255, 180, 120));
+mesh.setMaterialTexture(1, "base_color", assets.loadImage("assets/albedo.png"));
+```
+
+== TypeScript
+```typescript
+let mesh = assets.loadMesh("assets/terrain.obj");
+mesh.setPosition(1, -(1), 0.5, 0, true);
+mesh.setIndex(1, 3);
+mesh.recomputeNormals();
+let vertex = mesh.getVertex(1);
+let bounds = mesh.bounds();
+mesh.setMaterialColor(1, Color4(255, 180, 120));
+mesh.setMaterialTexture(1, "base_color", assets.loadImage("assets/albedo.png"));
+```
+:::
+
 `replaceGeometry`, `setVertex`, `setPosition`, and `setIndex` validate a new
 snapshot before committing it, so a failed edit does not corrupt the live mesh.
 `assets.unloadMesh(path)` evicts the cache entry but does not invalidate handles already
@@ -438,6 +789,8 @@ held by scripts or components.
 Reusable PBR materials are independent revisioned assets, so several renderers
 can share one mesh while selecting or live-editing different appearances:
 
+::: tabs
+== Luau
 ```luau
 local steel = assets.newMaterial3D({
     name = "Steel",
@@ -451,11 +804,50 @@ renderer.material = steel -- renderer.materials assigns individual submesh slots
 steel:setPbr(0.9, 0.4) -- every bound renderer sees revision 1 next frame
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+steel = assets.newMaterial3D({"name": "Steel", "color": Color4(150, 165, 190), "metallic": 0.9, "roughness": 0.25, "normal_texture": assets.loadImage("assets/steel-normal.png")})
+renderer.mesh = assets.primitiveMesh("sphere")
+renderer.material = steel
+steel.setPbr(0.9, 0.4)
+```
+
+== C#
+```csharp
+dynamic steel = assets.newMaterial3D(Engine.Table(("name", "Steel"), ("color", Color4(150, 165, 190)), ("metallic", 0.9), ("roughness", 0.25), ("normal_texture", assets.loadImage("assets/steel-normal.png"))));
+renderer.mesh = assets.primitiveMesh("sphere");
+renderer.material = steel;
+steel.setPbr(0.9, 0.4);
+```
+
+== JavaScript
+```javascript
+let steel = assets.newMaterial3D({"name": "Steel", "color": Color4(150, 165, 190), "metallic": 0.9, "roughness": 0.25, "normal_texture": assets.loadImage("assets/steel-normal.png")});
+renderer.mesh = assets.primitiveMesh("sphere");
+renderer.material = steel;
+steel.setPbr(0.9, 0.4);
+```
+
+== TypeScript
+```typescript
+let steel = assets.newMaterial3D({"name": "Steel", "color": Color4(150, 165, 190), "metallic": 0.9, "roughness": 0.25, "normal_texture": assets.loadImage("assets/steel-normal.png")});
+renderer.mesh = assets.primitiveMesh("sphere");
+renderer.material = steel;
+steel.setPbr(0.9, 0.4);
+```
+:::
+
 `assets.saveMaterial3D(steel, "assets/materials/steel.neomaterial")` writes a
 readable versioned asset; `loadMaterial3D` caches its shared identity and
 resolves texture sources relative to that file. Runtime-only images must first
 be exported and rebound by path before the material itself can be saved. The
-editor exposes `.neomaterial` files in the `MeshRenderer3D` Material picker.
+editor exposes `.neomaterial` files in the `MeshRenderer3D` Material picker,
+after the built-in `builtin:grid` material: a world-space prototyping grid that
+new 3D scenes' Baseplate and **Insert Part** use by default.
 In a 3D project, right-click the Project panel and choose **New 3D Material**,
 or double-click an existing material, to open the dedicated PBR editor. It
 edits factors, alpha/culling state, four texture slots and UV-set indices,
@@ -474,6 +866,8 @@ New 3D scenes include an editable `Environment3D` component. It supports a
 solid color, vertical gradient, camera-rotated equirectangular panorama, or a
 six-face cubemap:
 
+::: tabs
+== Luau
 ```luau
 skybox.setEquirectangular(assets.loadImage("assets/studio-panorama.png"), 25)
 skybox.setIntensity(1.2)
@@ -490,10 +884,49 @@ skybox.setAmbientOcclusion({
 -- `environment3d` and `environment3D` are aliases of `skybox`.
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+skybox.setEquirectangular(assets.loadImage("assets/studio-panorama.png"), 25)
+skybox.setIntensity(1.2)
+skybox.setFog(Color4(110, 125, 145), {"mode": "linear", "start_distance": 12, "end_distance": 90})
+skybox.setAmbientOcclusion({"radius": 2.5, "intensity": 0.65, "bias": 0.025})
+```
+
+== C#
+```csharp
+skybox.setEquirectangular(assets.loadImage("assets/studio-panorama.png"), 25);
+skybox.setIntensity(1.2);
+skybox.setFog(Color4(110, 125, 145), Engine.Table(("mode", "linear"), ("start_distance", 12), ("end_distance", 90)));
+skybox.setAmbientOcclusion(Engine.Table(("radius", 2.5), ("intensity", 0.65), ("bias", 0.025)));
+```
+
+== JavaScript
+```javascript
+skybox.setEquirectangular(assets.loadImage("assets/studio-panorama.png"), 25);
+skybox.setIntensity(1.2);
+skybox.setFog(Color4(110, 125, 145), {"mode": "linear", "start_distance": 12, "end_distance": 90});
+skybox.setAmbientOcclusion({"radius": 2.5, "intensity": 0.65, "bias": 0.025});
+```
+
+== TypeScript
+```typescript
+skybox.setEquirectangular(assets.loadImage("assets/studio-panorama.png"), 25);
+skybox.setIntensity(1.2);
+skybox.setFog(Color4(110, 125, 145), {"mode": "linear", "start_distance": 12, "end_distance": 90});
+skybox.setAmbientOcclusion({"radius": 2.5, "intensity": 0.65, "bias": 0.025});
+```
+:::
+
 Cubemaps use explicit `positive_x`, `negative_x`, `positive_y`, `negative_y`,
 `positive_z`, and `negative_z` faces. They can drive the visible background,
 global built-in PBR lighting, or a local `ReflectionProbe3D` volume:
 
+::: tabs
+== Luau
 ```luau
 local warmRoom = assets.loadCubemap({
     positive_x = "assets/warm-room/px.png",
@@ -511,10 +944,56 @@ probe.blend_distance = 1.5
 probe.priority = 10
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+warmRoom = assets.loadCubemap({"positive_x": "assets/warm-room/px.png", "negative_x": "assets/warm-room/nx.png", "positive_y": "assets/warm-room/py.png", "negative_y": "assets/warm-room/ny.png", "positive_z": "assets/warm-room/pz.png", "negative_z": "assets/warm-room/nz.png"})
+probe = room.AddComponent(core.ReflectionProbe3D)
+probe.cubemap = warmRoom
+probe.size_x, probe.size_y, probe.size_z = 12, 5, 9
+probe.blend_distance = 1.5
+probe.priority = 10
+```
+
+== C#
+```csharp
+dynamic warmRoom = assets.loadCubemap(Engine.Table(("positive_x", "assets/warm-room/px.png"), ("negative_x", "assets/warm-room/nx.png"), ("positive_y", "assets/warm-room/py.png"), ("negative_y", "assets/warm-room/ny.png"), ("positive_z", "assets/warm-room/pz.png"), ("negative_z", "assets/warm-room/nz.png")));
+dynamic probe = room.AddComponent(core.ReflectionProbe3D);
+probe.cubemap = warmRoom;
+(probe.size_x, probe.size_y, probe.size_z) = (12, 5, 9);
+probe.blend_distance = 1.5;
+probe.priority = 10;
+```
+
+== JavaScript
+```javascript
+let warmRoom = assets.loadCubemap({"positive_x": "assets/warm-room/px.png", "negative_x": "assets/warm-room/nx.png", "positive_y": "assets/warm-room/py.png", "negative_y": "assets/warm-room/ny.png", "positive_z": "assets/warm-room/pz.png", "negative_z": "assets/warm-room/nz.png"});
+let probe = room.AddComponent(core.ReflectionProbe3D);
+probe.cubemap = warmRoom;
+[probe.size_x, probe.size_y, probe.size_z] = [12, 5, 9];
+probe.blend_distance = 1.5;
+probe.priority = 10;
+```
+
+== TypeScript
+```typescript
+let warmRoom = assets.loadCubemap({"positive_x": "assets/warm-room/px.png", "negative_x": "assets/warm-room/nx.png", "positive_y": "assets/warm-room/py.png", "negative_y": "assets/warm-room/ny.png", "positive_z": "assets/warm-room/pz.png", "negative_z": "assets/warm-room/nz.png"});
+let probe = room.AddComponent(core.ReflectionProbe3D);
+probe.cubemap = warmRoom;
+[probe.size_x, probe.size_y, probe.size_z] = [12, 5, 9];
+probe.blend_distance = 1.5;
+probe.priority = 10;
+```
+:::
+
 The Environment inspector exposes the same fog and ambient-occlusion controls.
 Fog includes linear, exponential, and exponential-squared distance modes.
-Real-time 3D AO uses transformed mesh bounds in world units, considers the 32
-nearest occluders per receiver, and obeys `MeshRenderer3D.casts_shadows` and
+Real-time 3D AO uses transformed mesh bounds in world units. Vulkan considers
+every occluder within `ao_radius` of each pixel; Software and Web consider the 32
+nearest to the receiver. All of them obey `MeshRenderer3D.casts_shadows` and
 `receives_shadows`. Software/Web shade both effects per pixel and Vulkan's
 built-in PBR path shades them per fragment; Scene View follows the same bounded
 world-space policy while embedded Game View remains the runtime authority.
@@ -562,6 +1041,8 @@ policy is used by Scene View and the real runtime. Editor-only **Render Layers**
 and **Entity Visibility** diagnostics explain pass/block and local/ancestor
 visibility decisions without changing the scene.
 
+::: tabs
+== Luau
 ```luau
 local tag = actor:AddComponent(core.Tag)
 tag.tag = "Player"
@@ -571,6 +1052,51 @@ camera.render_mask = 0x4
 
 assert(actor:HasTag("Player") and actor:IsInLayer(2))
 ```
+
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+tag = actor.AddComponent(core.Tag)
+tag.tag = "Player"
+actor.AddComponent(core.Layer).layer = 2
+actor.AddComponent(core.RenderLayer3D).mask = 0x4
+camera.render_mask = 0x4
+assert((actor.HasTag("Player") and actor.IsInLayer(2)))
+```
+
+== C#
+```csharp
+dynamic tag = actor.AddComponent(core.Tag);
+tag.tag = "Player";
+actor.AddComponent(core.Layer).layer = 2;
+actor.AddComponent(core.RenderLayer3D).mask = 0x4;
+camera.render_mask = 0x4;
+Engine.Global("assert")((Engine.Truth(actor.HasTag("Player")) ? actor.IsInLayer(2) : actor.HasTag("Player")));
+```
+
+== JavaScript
+```javascript
+let tag = actor.AddComponent(core.Tag);
+tag.tag = "Player";
+actor.AddComponent(core.Layer).layer = 2;
+actor.AddComponent(core.RenderLayer3D).mask = 0x4;
+camera.render_mask = 0x4;
+neolove.assert((neolove.truth(actor.HasTag("Player")) ? actor.IsInLayer(2) : actor.HasTag("Player")));
+```
+
+== TypeScript
+```typescript
+let tag = actor.AddComponent(core.Tag);
+tag.tag = "Player";
+actor.AddComponent(core.Layer).layer = 2;
+actor.AddComponent(core.RenderLayer3D).mask = 0x4;
+camera.render_mask = 0x4;
+neolove.assert((neolove.truth(actor.HasTag("Player")) ? actor.IsInLayer(2) : actor.HasTag("Player")));
+```
+:::
 
 ### 3D level of detail
 
@@ -599,6 +1125,8 @@ Filters use integer `layer` and `mask` fields. Raycasts test the exact triangle
 surface rather than the mesh bounds; mesh-to-body contacts remain bounds-only
 as described below.
 
+::: tabs
+== Luau
 ```luau
 local collider = modelEntity:AddComponent(core.Collider3D)
 collider.shape = "mesh"
@@ -634,9 +1162,117 @@ for _, contact in ipairs(physics3d.contacts({ include_bounds = true })) do
 end
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+collider = modelEntity.AddComponent(core.Collider3D)
+collider.shape = "mesh"
+collider.mesh = renderer.mesh
+collider.physics_material = assets.loadPhysicsMaterial3D("assets/materials/stone.neophysicsmaterial")
+hit = physics3d.raycast(0, 2, 5, 0, -(0.25), -(1), 100, {"layer": 1, "mask": 0xFFFFFFFF, "include_triggers": False})
+if bool(hit):
+    print(hit.entity_id, hit.distance, hit.triangle_index, hit.barycentric)
+sensor = modelEntity.AddComponent(core.Raycast3D)
+sensor.direction_z = -(1)
+sensor.max_distance = 20
+sensor.exclude_self = True
+def onEvent1(componentHit):
+    print("sensor hit", componentHit.entity_id, componentHit.normal_z)
+sensor.setOnHit(onEvent1)
+sensorHit = sensor.cast()
+for pair in physics3d.broadphasePairs():
+    print(pair.first_id, pair.second_id, pair.has_trigger)
+for contact in physics3d.contacts({"include_bounds": True}):
+    print(contact.first_id, contact.second_id, contact.quality, contact.penetration)
+```
+
+== C#
+```csharp
+dynamic collider = modelEntity.AddComponent(core.Collider3D);
+collider.shape = "mesh";
+collider.mesh = renderer.mesh;
+collider.physics_material = assets.loadPhysicsMaterial3D("assets/materials/stone.neophysicsmaterial");
+dynamic hit = physics3d.raycast(0, 2, 5, 0, -(0.25), -(1), 100, Engine.Table(("layer", 1), ("mask", 0xFFFFFFFF), ("include_triggers", false)));
+if (Engine.Truth(hit)) {
+    print(hit.entity_id, hit.distance, hit.triangle_index, hit.barycentric);
+}
+dynamic sensor = modelEntity.AddComponent(core.Raycast3D);
+sensor.direction_z = -(1);
+sensor.max_distance = 20;
+sensor.exclude_self = true;
+sensor.setOnHit((Action<dynamic>)((componentHit) => {
+    print("sensor hit", componentHit.entity_id, componentHit.normal_z);
+}));
+dynamic sensorHit = sensor.cast();
+foreach (dynamic pair in physics3d.broadphasePairs()) {
+    print(pair.first_id, pair.second_id, pair.has_trigger);
+}
+foreach (dynamic contact in physics3d.contacts(Engine.Table(("include_bounds", true)))) {
+    print(contact.first_id, contact.second_id, contact.quality, contact.penetration);
+}
+```
+
+== JavaScript
+```javascript
+let collider = modelEntity.AddComponent(core.Collider3D);
+collider.shape = "mesh";
+collider.mesh = renderer.mesh;
+collider.physics_material = assets.loadPhysicsMaterial3D("assets/materials/stone.neophysicsmaterial");
+let hit = physics3d.raycast(0, 2, 5, 0, -(0.25), -(1), 100, {"layer": 1, "mask": 0xFFFFFFFF, "include_triggers": false});
+if (neolove.truth(hit)) {
+    print(hit.entity_id, hit.distance, hit.triangle_index, hit.barycentric);
+}
+let sensor = modelEntity.AddComponent(core.Raycast3D);
+sensor.direction_z = -(1);
+sensor.max_distance = 20;
+sensor.exclude_self = true;
+sensor.setOnHit((componentHit) => {
+    print("sensor hit", componentHit.entity_id, componentHit.normal_z);
+});
+let sensorHit = sensor.cast();
+for (const pair of physics3d.broadphasePairs()) {
+    print(pair.first_id, pair.second_id, pair.has_trigger);
+}
+for (const contact of physics3d.contacts({"include_bounds": true})) {
+    print(contact.first_id, contact.second_id, contact.quality, contact.penetration);
+}
+```
+
+== TypeScript
+```typescript
+let collider = modelEntity.AddComponent(core.Collider3D);
+collider.shape = "mesh";
+collider.mesh = renderer.mesh;
+collider.physics_material = assets.loadPhysicsMaterial3D("assets/materials/stone.neophysicsmaterial");
+let hit = physics3d.raycast(0, 2, 5, 0, -(0.25), -(1), 100, {"layer": 1, "mask": 0xFFFFFFFF, "include_triggers": false});
+if (neolove.truth(hit)) {
+    print(hit.entity_id, hit.distance, hit.triangle_index, hit.barycentric);
+}
+let sensor = modelEntity.AddComponent(core.Raycast3D);
+sensor.direction_z = -(1);
+sensor.max_distance = 20;
+sensor.exclude_self = true;
+sensor.setOnHit((componentHit: any) => {
+    print("sensor hit", componentHit.entity_id, componentHit.normal_z);
+});
+let sensorHit = sensor.cast();
+for (const pair of physics3d.broadphasePairs()) {
+    print(pair.first_id, pair.second_id, pair.has_trigger);
+}
+for (const contact of physics3d.contacts({"include_bounds": true})) {
+    print(contact.first_id, contact.second_id, contact.quality, contact.penetration);
+}
+```
+:::
+
 Reusable physics materials share friction and restitution across colliders and
 remain live after binding:
 
+::: tabs
+== Luau
 ```luau
 local rubber = assets.newPhysicsMaterial3D({
     name = "Rubber",
@@ -648,6 +1284,43 @@ collider.physics_material = rubber
 rubber:setRestitution(0.3) -- bound colliders read this next update
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+rubber = assets.newPhysicsMaterial3D({"name": "Rubber", "friction": 0.85, "restitution": 0.65})
+assets.savePhysicsMaterial3D(rubber, "assets/materials/rubber")
+collider.physics_material = rubber
+rubber.setRestitution(0.3)
+```
+
+== C#
+```csharp
+dynamic rubber = assets.newPhysicsMaterial3D(Engine.Table(("name", "Rubber"), ("friction", 0.85), ("restitution", 0.65)));
+assets.savePhysicsMaterial3D(rubber, "assets/materials/rubber");
+collider.physics_material = rubber;
+rubber.setRestitution(0.3);
+```
+
+== JavaScript
+```javascript
+let rubber = assets.newPhysicsMaterial3D({"name": "Rubber", "friction": 0.85, "restitution": 0.65});
+assets.savePhysicsMaterial3D(rubber, "assets/materials/rubber");
+collider.physics_material = rubber;
+rubber.setRestitution(0.3);
+```
+
+== TypeScript
+```typescript
+let rubber = assets.newPhysicsMaterial3D({"name": "Rubber", "friction": 0.85, "restitution": 0.65});
+assets.savePhysicsMaterial3D(rubber, "assets/materials/rubber");
+collider.physics_material = rubber;
+rubber.setRestitution(0.3);
+```
+:::
+
 Values are validated transactionally in the `0..1` range. A collider's inline
 `friction` and `restitution` are explicit fallbacks when no material is bound.
 The Project panel's **New Physics Material** action and dedicated editor author
@@ -658,6 +1331,8 @@ uses a typed searchable picker.
 mesh BVH, transforms, and layer/mask filtering as Collider3D, but permanently
 enforces trigger/non-physics behavior:
 
+::: tabs
+== Luau
 ```luau
 local trigger = sensorEntity:AddComponent(core.Trigger3D)
 trigger.shape = "sphere"
@@ -666,6 +1341,75 @@ trigger:setOnEnter(function(overlap) print("entered", overlap.entity_id) end)
 trigger:setOnStay(function(overlap) print("inside", overlap.entity_id) end)
 trigger:setOnExit(function(overlap) print("exited", overlap.entity_id) end)
 ```
+
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+trigger = sensorEntity.AddComponent(core.Trigger3D)
+trigger.shape = "sphere"
+trigger.radius = 2
+def onEvent1(overlap):
+    print("entered", overlap.entity_id)
+trigger.setOnEnter(onEvent1)
+def onEvent2(overlap):
+    print("inside", overlap.entity_id)
+trigger.setOnStay(onEvent2)
+def onEvent3(overlap):
+    print("exited", overlap.entity_id)
+trigger.setOnExit(onEvent3)
+```
+
+== C#
+```csharp
+dynamic trigger = sensorEntity.AddComponent(core.Trigger3D);
+trigger.shape = "sphere";
+trigger.radius = 2;
+trigger.setOnEnter((Action<dynamic>)((overlap) => {
+    print("entered", overlap.entity_id);
+}));
+trigger.setOnStay((Action<dynamic>)((overlap) => {
+    print("inside", overlap.entity_id);
+}));
+trigger.setOnExit((Action<dynamic>)((overlap) => {
+    print("exited", overlap.entity_id);
+}));
+```
+
+== JavaScript
+```javascript
+let trigger = sensorEntity.AddComponent(core.Trigger3D);
+trigger.shape = "sphere";
+trigger.radius = 2;
+trigger.setOnEnter((overlap) => {
+    print("entered", overlap.entity_id);
+});
+trigger.setOnStay((overlap) => {
+    print("inside", overlap.entity_id);
+});
+trigger.setOnExit((overlap) => {
+    print("exited", overlap.entity_id);
+});
+```
+
+== TypeScript
+```typescript
+let trigger = sensorEntity.AddComponent(core.Trigger3D);
+trigger.shape = "sphere";
+trigger.radius = 2;
+trigger.setOnEnter((overlap: any) => {
+    print("entered", overlap.entity_id);
+});
+trigger.setOnStay((overlap: any) => {
+    print("inside", overlap.entity_id);
+});
+trigger.setOnExit((overlap: any) => {
+    print("exited", overlap.entity_id);
+});
+```
+:::
 
 `overlap_count` and sorted `overlapping_entity_ids` are refreshed each frame;
 enter fires only for new identities, stay for current identities, and exit
@@ -705,19 +1449,97 @@ velocity fields, and grounded controllers inherit the supporting collider's
 world translation for moving platforms. The Collider Shapes diagnostic draws
 the exact upright capsule used by runtime movement.
 
+::: tabs
+== Luau
 ```luau
 local controller = actor:AddComponent(core.CharacterController3D)
 controller.radius = 0.45
 controller.height = 1.8
 controller.max_slope_degrees = 50
 controller.step_height = 0.3
-controller.velocity_x = input.getAxis("move_x") * 5
-controller.velocity_z = input.getAxis("move_z") * 5
+controller.velocity_x = ((input.isKeyDown("d") and 1 or 0) - (input.isKeyDown("a") and 1 or 0)) * 5
+controller.velocity_z = ((input.isKeyDown("s") and 1 or 0) - (input.isKeyDown("w") and 1 or 0)) * 5
 controller:setOnGrounded(function(hit) print("landed on", hit.entity_id) end)
 
 local result = controller:Move(0, 0.8, 0)
 if result.grounded then print("landed on", result.ground_entity_id) end
 ```
+
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+controller = actor.AddComponent(core.CharacterController3D)
+controller.radius = 0.45
+controller.height = 1.8
+controller.max_slope_degrees = 50
+controller.step_height = 0.3
+controller.velocity_x = ((int(input.isKeyDown("d")) - int(input.isKeyDown("a"))) * 5)
+controller.velocity_z = ((int(input.isKeyDown("s")) - int(input.isKeyDown("w"))) * 5)
+def onEvent1(hit):
+    print("landed on", hit.entity_id)
+controller.setOnGrounded(onEvent1)
+result = controller.Move(0, 0.8, 0)
+if bool(result.grounded):
+    print("landed on", result.ground_entity_id)
+```
+
+== C#
+```csharp
+dynamic controller = actor.AddComponent(core.CharacterController3D);
+controller.radius = 0.45;
+controller.height = 1.8;
+controller.max_slope_degrees = 50;
+controller.step_height = 0.3;
+controller.velocity_x = (((input.isKeyDown("d") ? 1 : 0) - (input.isKeyDown("a") ? 1 : 0)) * 5);
+controller.velocity_z = (((input.isKeyDown("s") ? 1 : 0) - (input.isKeyDown("w") ? 1 : 0)) * 5);
+controller.setOnGrounded((Action<dynamic>)((hit) => {
+    print("landed on", hit.entity_id);
+}));
+dynamic result = controller.Move(0, 0.8, 0);
+if (Engine.Truth(result.grounded)) {
+    print("landed on", result.ground_entity_id);
+}
+```
+
+== JavaScript
+```javascript
+let controller = actor.AddComponent(core.CharacterController3D);
+controller.radius = 0.45;
+controller.height = 1.8;
+controller.max_slope_degrees = 50;
+controller.step_height = 0.3;
+controller.velocity_x = ((Number(input.isKeyDown("d")) - Number(input.isKeyDown("a"))) * 5);
+controller.velocity_z = ((Number(input.isKeyDown("s")) - Number(input.isKeyDown("w"))) * 5);
+controller.setOnGrounded((hit) => {
+    print("landed on", hit.entity_id);
+});
+let result = controller.Move(0, 0.8, 0);
+if (neolove.truth(result.grounded)) {
+    print("landed on", result.ground_entity_id);
+}
+```
+
+== TypeScript
+```typescript
+let controller = actor.AddComponent(core.CharacterController3D);
+controller.radius = 0.45;
+controller.height = 1.8;
+controller.max_slope_degrees = 50;
+controller.step_height = 0.3;
+controller.velocity_x = ((Number(input.isKeyDown("d")) - Number(input.isKeyDown("a"))) * 5);
+controller.velocity_z = ((Number(input.isKeyDown("s")) - Number(input.isKeyDown("w"))) * 5);
+controller.setOnGrounded((hit: any) => {
+    print("landed on", hit.entity_id);
+});
+let result = controller.Move(0, 0.8, 0);
+if (neolove.truth(result.grounded)) {
+    print("landed on", result.ground_entity_id);
+}
+```
+:::
 
 `setOnGrounded` fires once on each airborne-to-grounded transition, while
 `setOnCollision` reports blocking sweep hits. `physics3d.sweepCapsule(...)`
@@ -730,6 +1552,8 @@ the collider-authored CCD path described above.
 
 The ordered post-process stack uses one-based pass indices:
 
+::: tabs
+== Luau
 ```luau
 postprocess.clear()
 postprocess.setEnabled(true)
@@ -746,6 +1570,55 @@ postprocess.add("quantization", { levels = 16, dither_strength = 0.35 })
 postprocess.move(bloom, postprocess.count())
 postprocess.setPassEnabled(bloom, false)
 ```
+
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+postprocess.clear()
+postprocess.setEnabled(True)
+bloom = postprocess.add("bloom", {"threshold": 0.75, "intensity": 0.9, "radius": 5})
+postprocess.add("chromatic_aberration", {"offset_pixels": 1.5, "angle_degrees": 0})
+postprocess.add("quantization", {"levels": 16, "dither_strength": 0.35})
+postprocess.move(bloom, postprocess.count())
+postprocess.setPassEnabled(bloom, False)
+```
+
+== C#
+```csharp
+postprocess.clear();
+postprocess.setEnabled(true);
+dynamic bloom = postprocess.add("bloom", Engine.Table(("threshold", 0.75), ("intensity", 0.9), ("radius", 5)));
+postprocess.add("chromatic_aberration", Engine.Table(("offset_pixels", 1.5), ("angle_degrees", 0)));
+postprocess.add("quantization", Engine.Table(("levels", 16), ("dither_strength", 0.35)));
+postprocess.move(bloom, postprocess.count());
+postprocess.setPassEnabled(bloom, false);
+```
+
+== JavaScript
+```javascript
+postprocess.clear();
+postprocess.setEnabled(true);
+let bloom = postprocess.add("bloom", {"threshold": 0.75, "intensity": 0.9, "radius": 5});
+postprocess.add("chromatic_aberration", {"offset_pixels": 1.5, "angle_degrees": 0});
+postprocess.add("quantization", {"levels": 16, "dither_strength": 0.35});
+postprocess.move(bloom, postprocess.count());
+postprocess.setPassEnabled(bloom, false);
+```
+
+== TypeScript
+```typescript
+postprocess.clear();
+postprocess.setEnabled(true);
+let bloom = postprocess.add("bloom", {"threshold": 0.75, "intensity": 0.9, "radius": 5});
+postprocess.add("chromatic_aberration", {"offset_pixels": 1.5, "angle_degrees": 0});
+postprocess.add("quantization", {"levels": 16, "dither_strength": 0.35});
+postprocess.move(bloom, postprocess.count());
+postprocess.setPassEnabled(bloom, false);
+```
+:::
 
 Available effects are bloom, pixelation, chromatic aberration (the legacy
 `chromatic_abberation` spelling is accepted), motion blur, quantization with
@@ -803,20 +1676,23 @@ as feature-parity with a mature 3D engine:
   applies CPU lighting/effects and presents the result. Ordinary web frames
   avoid that readback. Native Vulkan applies HDR bloom and
   exposure/None/Reinhard/ACES/gamma on the GPU; the other ordered effects do
-  not yet have native ping-pong implementations. Its first
-  production shadow path supports one directional or spot source at 2048²;
-  four-cascade directional shadows, point-light cubemaps, multiple sources,
-  alpha-mask caster silhouettes, and software/Web parity remain.
+  currently use the software path. Vulkan uses a lazily allocated 4096×3072
+  shadow atlas with twelve 1024² tiles, while software uses 512² depth maps.
+  The primary directional light has four nested camera-stabilized views.
+  Spotlights require one tile and point lights require six. Custom mesh
+  fragment shaders continue to receive vertex lighting and have no built-in
+  shadow sampler.
 - The editor provides a perspective imported/primitive-mesh preview, live
   environment preview, point/spot/directional lighting, recognizable camera/
   light/collider proxies, depth-aware picking, model drag-and-drop, X/Y/Z move,
   XY/XZ/YZ plane movement, camera-facing free movement, scale, and Euler-
   rotation handles, Alt+LMB orbit around selection, independent horizontal and
   vertical mouse-look inversion, and optional hovered WASD/QE fly navigation
-  without holding RMB. Move handles switch
-  explicitly between orthogonal Local and World bases; multi-object movement
-  is converted through each object's parent transform, including negative and
-  non-uniform scales. The 3D move and rotation snap intervals are editable and
+  without holding RMB. Move and rotation handles switch between orthogonal
+  Local and World bases. The Pivot/Center control changes whether selected
+  roots rotate and scale around individual origins or their common center.
+  Multi-object movement is converted through each object's parent transform,
+  including negative and non-uniform scales. The 3D move and rotation snap intervals are editable and
   independent from the legacy 2D pixel grid. Ctrl-dragging a selected move
   handle duplicates and places the copied subtree as one undoable command.
   Scene View tools can also snap the active selection pivot to perspective-
@@ -837,9 +1713,10 @@ as feature-parity with a mature 3D engine:
   camera-centered adaptive ground grid uses bounded fine/coarse line budgets
   to appear continuous while moving and clips lines at the camera near plane.
   Scene View mesh triangles use a shared per-pixel depth buffer, so intersecting
-  and adjacent faces are not resolved by whole-triangle painter order. Mesh
-  textures, custom shaders, and post-processing are not yet previewed in the
-  lightweight Scene view. For 3D scenes, Run now stages the current unsaved
+  and adjacent faces render in depth order. Picking uses interpolated
+  per-cursor depth, selection outlines omit interior triangles, and Scene View
+  uses the game renderer for materials, lighting, shadows, and post-processing.
+  The Scene lighting button switches to neutral studio lighting for editing. For 3D scenes, Run now stages the current unsaved
   document without modifying its authored file and opens an embedded Game View
   fed by the isolated real runtime. Vulkan builds use the native HDR/tonemap
   renderer with an RGBA8 GPU readback target when Vulkan is available and fall
@@ -867,6 +1744,8 @@ as feature-parity with a mature 3D engine:
 Servers can be declared in-process as class-like services; no separate server
 script is needed:
 
+::: tabs
+== Luau
 ```luau
 local Chat = servers.define({
     onMessage = function(self, client, event, data)
@@ -885,12 +1764,101 @@ client:on("chat", function(message) print(message.text) end)
 client:emit("chat", { text = "hello" })
 ```
 
+== Python
+```python
+import math
+import neolove as neo
+from neolove import *
+
+def onEvent1(self, client, event, data):
+    if bool((event == "chat")):
+        self.hostHandle.emit("chat", {"from": client.key, "text": data.text})
+def onEvent2(self, host):
+    self.hostHandle = host
+Chat = servers.define({"onMessage": onEvent1, "onStart": onEvent2})
+host = Chat.host(4040)
+client = Chat.connect(host.url)
+def onEvent3(message):
+    print(message.text)
+client.on("chat", onEvent3)
+client.emit("chat", {"text": "hello"})
+```
+
+== C#
+```csharp
+dynamic Chat = servers.define(Engine.Table(("onMessage", (Action<dynamic, dynamic, dynamic, dynamic>)((self, client, @event, data) => {
+    if (Engine.Truth((@event == "chat"))) {
+        self.hostHandle.emit("chat", Engine.Table(("from", client.key), ("text", data.text)));
+    }
+})), ("onStart", (Action<dynamic, dynamic>)((self, host) => {
+    self.hostHandle = host;
+}))));
+dynamic host = Chat.host(4040);
+dynamic client = Chat.connect(host.url);
+client.on("chat", (Action<dynamic>)((message) => {
+    print(message.text);
+}));
+client.emit("chat", Engine.Table(("text", "hello")));
+```
+
+== JavaScript
+```javascript
+let Chat = servers.define({"onMessage": (self, client, event, data) => {
+    if (neolove.truth((event == "chat"))) {
+        self.hostHandle.emit("chat", {"from": client.key, "text": data.text});
+    }
+}, "onStart": (self, host) => {
+    self.hostHandle = host;
+}});
+let host = Chat.host(4040);
+let client = Chat.connect(host.url);
+client.on("chat", (message) => {
+    print(message.text);
+});
+client.emit("chat", {"text": "hello"});
+```
+
+== TypeScript
+```typescript
+let Chat = servers.define({"onMessage": (self: any, client: any, event: any, data: any) => {
+    if (neolove.truth((event == "chat"))) {
+        self.hostHandle.emit("chat", {"from": client.key, "text": data.text});
+    }
+}, "onStart": (self: any, host: any) => {
+    self.hostHandle = host;
+}});
+let host = Chat.host(4040);
+let client = Chat.connect(host.url);
+client.on!("chat", (message: any) => {
+    print(message.text);
+});
+client.emit!("chat", {"text": "hello"});
+```
+:::
+
 The complete typed API is defined in
 [`neolove_engine_api.d.luau`](src/project_template/neolove_engine_api.d.luau). Running
 `neolove api` copies the current definitions into a project's `types/`
-directory for Luau language-server support.
+directory for Luau language-server support, `types/neolove.pyi` for Python, or C#
+engine declarations and `NeoLOVE.csproj`. See [the complete manual](docs/manual/overview.md). Developers contributing to the manual can follow the [documentation authoring guide](docs/writing-documentation.md).
+
+Desktop games can use [Steam peer-to-peer transport](docs/manual/servers.md#steam-transport)
+with the existing `servers` API and a Steamworks redistributable supplied by the developer.
+Discord Rich Presence, invitations and "Sign in with Discord" (display name and
+avatar) are available through the `discord` global when the developer supplies the
+Discord Social SDK library. The older Discord Game SDK also works. See [Discord](docs/manual/discord.md).
 
 ## Building Games
+
+Python and C# exports currently target desktop and require Python 3.10+ or the
+.NET 8+ SDK, respectively, plus project dependencies on the player’s machine. Mobile exports require Luau; web exports support Luau, Rust, C and C++ (native
+code is compiled to WebAssembly and linked into the game).
+
+Default desktop builds host C# inside the engine with direct native calls.
+Typed entity/component views and cached typed function handles share the normal
+engine API. Set `NEOLOVE_CSHARP_BACKEND=worker` to use a separate C# process.
+See [C# backend selection](docs/programming-languages.md#embedded-c)
+and [typed C# APIs](docs/programming-languages.md#typed-c-components-and-entities).
 
 Build a standalone executable:
 
@@ -981,15 +1949,15 @@ Use `fs.getDataDirectory()` to inspect that location or `fs.dataPath("save.json"
 to build a path for APIs such as image and sound export. Absolute paths and
 normalized parent-relative paths are also supported by `fs` and asset export.
 They are not restricted to the project, data, or executable directory; normal
-operating-system permissions still apply. See [`docs.md`](docs.md) for path and
+operating-system permissions still apply. See the [File System API](docs/manual/filesystem.md) for path and
 async task examples.
 
 ## Development
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --all-features
-cargo test --all-targets --all-features
+cargo clippy --all-targets --features embedded-python,vulkan,packaged-launcher
+cargo test --all-targets --features embedded-python,vulkan,packaged-launcher
 cargo check --target wasm32-unknown-unknown
 ```
 
@@ -1008,3 +1976,23 @@ NeoLOVE is licensed under the [GNU AGPL v3](LICENSE).
 See [platform APIs, crash reports, installation and samples](docs/platform-diagnostics.md) for binary filesystem I/O, metadata, microphone meters, and Windows update recovery.
 
 The standalone empty Vulkan export currently exceeds 512 KB. See the [measured size breakdown and repeatable check](docs/desktop-size.md).
+
+### JavaScript and TypeScript
+
+Choose JavaScript or TypeScript in the Hub, or use `neolove new --language typescript my-game`.
+Both run on Chromium's V8 engine through Node.js 22.18+. TypeScript projects include
+engine declarations and `tsconfig.json`; use TypeScript 5.8+ and `tsc --noEmit` for
+checking. Desktop exports require Node (`NEOLOVE_NODE` overrides its path).
+See [language setup and sample conventions](docs/programming-languages.md).
+An optional [embedded Node build](docs/programming-languages.md#embedded-javascript-and-typescript)
+removes process round trips from engine calls and callbacks. It requires matching
+shared Node development files; include `embedded-node` in build/test features
+when those dependencies are installed.
+The gameplay examples above provide the scripting languages; C# fragments use
+`using NeoLOVE; using System; using static NeoLOVE.Engine;` inside `IGame.Start`.
+
+### Agent tools through MCP
+
+Run `neolove mcp --project /path/to/project` to expose native scene/entity/component
+edits, prefabs, asset import, PNG screenshots, and searchable engine docs to MCP
+clients. See [MCP setup and tools](docs/mcp.md), including Codex registration.

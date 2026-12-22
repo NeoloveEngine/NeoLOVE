@@ -1,0 +1,111 @@
+{
+  "mcp_server": "neolove",
+  "tool_count": 16,
+  "codex_connection": {
+    "registered": true,
+    "session_connection": "connected",
+    "verified_by": "Live Codex MCP tools, including read_docs, native scene edits, prefab creation/instantiation, asset import, and screenshot capture.",
+    "binary_revision_verified": "369ad072cbc46fb3953936f292b42bbcf9df047ce982f19b9393371b6f52af44"
+  },
+  "validation": {
+    "full_suite_passed": 683,
+    "failed": 0,
+    "ignored": 24,
+    "mcp_unit_tests_passed": 5,
+    "stdio_end_to_end": true,
+    "timeout_and_cancellation": true,
+    "scene_and_game_captures": true,
+    "rendered_2d_pixels_verified": true,
+    "rendered_3d_cube_verified": true,
+    "editor_live_sync": {
+      "passed": true,
+      "poll_interval_ms": 250,
+      "verified": [
+        "independent and conflicting unsaved scene edits",
+        "simultaneous entity ID allocation and typed references",
+        "component index references after component removal",
+        "invalid merged hierarchy rejection",
+        "inactive document reload",
+        "merge before save and baseline after save",
+        "direct texture edits and MCP cache invalidation",
+        "clean material and animation refresh",
+        "unsaved material and animation drafts retained"
+      ],
+      "live_mcp_scene_notification_verified": true,
+      "new_binary_screenshot": "target/mcp-validation/project/live-sync-proof.png"
+    },
+    "full_suite_profile": "debug; embedded-node, embedded-python, default embedded-csharp",
+    "prior_language_release_suite": {
+      "passed": 656,
+      "ignored": 24,
+      "failed": 0,
+      "binary_sha256": "b316eb88f494446ea3c64c26979d74bb19d48187f18da06aaad5838b3b3ac07e"
+    },
+    "current_release_build": true,
+    "release_physics_capture": {
+      "frames": 300,
+      "project": "examples/physics-2d",
+      "image": "target/physics-validation/demo.png",
+      "errors": 0
+    },
+    "new_physics_docs_and_schema_via_live_mcp": true,
+    "named_field_regression": true,
+    "previous_release_suite": {
+      "passed": 671,
+      "failed": 0,
+      "ignored": 24,
+      "test_binary_sha256": "c9f91767ec18bb3cce56521db3f26f3a22ae0746dbf296f32b7ce664d9cd759f"
+    },
+    "release_physics_bugfixes": {
+      "passed": true,
+      "fixture_frames": 122,
+      "regressions": 4
+    },
+    "release_parent_rotation_capture": {
+      "passed": true,
+      "frames": 301,
+      "fixture": "target/physics-parent-rotation/release-fixture/main.luau"
+    }
+  },
+  "live_proof": {
+    "project": "target/mcp-validation/project",
+    "editedEntity": 3,
+    "prefab": "prefabs/codex-proof-1795035677167.neoprefab",
+    "instantiatedEntity": 4,
+    "importedAsset": "assets/codex-proof-1795035677167.txt",
+    "verifiedTools": [
+      "read_docs",
+      "read_scene",
+      "edit_scene",
+      "create_prefab",
+      "instantiate_prefab",
+      "import_asset",
+      "take_screenshot"
+    ]
+  },
+  "screenshot": "codex-proof-1795035677167.png",
+  "documentation": "docs/mcp.md",
+  "limits": [
+    "MCP reads and edits saved native project files; open editors merge changes automatically. Unsaved editor values win conflicts.",
+    "Screenshots use the real software renderer; GPU-only canvas features are not supported in this capture backend.",
+    "Executed locally on Linux x86_64."
+  ],
+  "binary_sha256": "369ad072cbc46fb3953936f292b42bbcf9df047ce982f19b9393371b6f52af44",
+  "source_sha256": {
+    "src/mcp.rs": "63b6afc4947cb0631c6f68b5bb7e3c345e661247fed25b7d70e429d7835372eb",
+    "src/main_desktop.rs": "0a95b043132ac51c344990eb10ea3c5d3715fce1c86e2bc2c9b9b1168893c8a9",
+    "src/window.rs": "b395e09ef801387e2c7b6e32f4868eb3c35785003fa59827e6b3a6e0693c52b3",
+    "docs/mcp.md": "fded690be74fc8b8227a246184b00396c0d063fada29122d834d73cdbdc7c78d",
+    "DOCS.md": "939617d26bb7a955ce32c288b2ef8c1de461b142091f3f4543ffb0767f117280",
+    "src/project_changes.rs": "8236af74e9e11f789941dec6d2b9801cc9dae3d984ac46fd429856d32309f2fa",
+    "src/editor/app.rs": "f6188f20e75dc915f263e78c75cf23f335d0a2df5d218516f9299c1dffe5196c",
+    "src/native_runtime.rs": "f5eb1c36517cb742f9bae20916e6606fb89d66cc7e44025b1eb131dfaf5f7bdd",
+    "src/python_embedded.rs": "49b4295cc074f30ea9e28963cb549e45214976e21a5a5a19766aa85f225cd129",
+    "src/script_handles.rs": "d5a175940df76ee05e179b97494bd588ac653f1db6748f57a2d7d385755f84c6",
+    "src/csharp/Bridge.cs": "675c7ae4a068ad753b867ca41ac30d53f4730c70295dd05ba6a6c60e8aaf767e",
+    "src/csharp/Native.cs": "95444e57194bf4f89e1ff3b11a6e218564a12443ac9d03760d9a8b948258feb7",
+    "src/javascript_worker.cjs": "735095a1cafd236a490b59c953b55e1377519d90305f3862f9a1e41912c16330",
+    "src/node_host.rs": "a8e4f4920171d58601f6f23a21e9869e7553b97c4677cb74076ff5c73f25605a",
+    "src/node/host.cpp": "ceff56f4146b84bbfe7e41e330c61733c730c6d7cd8ab271582ba2a679adf9de"
+  }
+}

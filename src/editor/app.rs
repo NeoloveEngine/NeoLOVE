@@ -14,13 +14,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+use base64::Engine as _;
 use rodio::Source;
 use serde::{Deserialize, Serialize};
-use base64::Engine as _;
 
-use crate::assets::{
-    AssetManager, Material3DFile, MaterialTextureFile, PhysicsMaterial3DFile,
-};
+use crate::assets::{AssetManager, Material3DFile, MaterialTextureFile, PhysicsMaterial3DFile};
 use crate::mesh::{PrimitiveOptions, primitive_mesh};
 use crate::platform::Color;
 use crate::post_process::{
@@ -33,10 +32,7 @@ use crate::render3d::{
     Camera3D as RenderCamera3D, Light3D as RenderLight3D, LightKind3D, Mat4, Mesh3DCommand,
     ProjectedTriangle, Projection3D, Vec3, project_mesh,
 };
-use crate::renderer::{
-    self, FontHandle, Rect as RenderRect, TextAlignX, TextAlignY, TextAntialiasing,
-    TextRenderRequest, TextScaleMode, TextWrapMode, Vec2 as RenderVec2,
-};
+use crate::renderer::{self, Vec2 as RenderVec2};
 use crate::scene::{
     ADVANCED_COMPONENTS, AttachedValue, CORE_COMPONENTS, ColorKeypoint, Component,
     ComponentReference, DictionaryEntry, Entity, NumberKeypoint, Prop, PropValue, Scene, SceneKind,
@@ -45,16 +41,28 @@ use crate::scene::{
 };
 use crate::update::AvailableUpdate;
 
+use self::drag_card::DragCard;
+use self::selection_motion::{BoxMotion, OutlineEdge, OutlineMotion};
+use super::frame_pacer::FrameLimit;
 use super::inspector::{parse_inspector_variables, script_registers_component_picker};
 use super::parity3d::{ParityMismatch, ParityReport};
-use super::ui::{Painter, Rect, Rgba, Theme, Ui, icon};
-use super::visual_regression3d::{
-    VisualBaselineMetadata, VisualDiffReport, comparison_tolerance,
-};
+use super::ui::{self, INSET_RADIUS, PANEL_RADIUS, Painter, Rect, Rgba, Theme, Ui, icon};
+use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, comparison_tolerance};
 
 const TOOLBAR_H: f32 = 40.0;
+
+#[path = "studio.rs"]
+mod studio;
+#[path = "settings_dialog.rs"]
+mod settings_dialog;
+#[path = "mesh_edit.rs"]
+mod mesh_edit;
+#[path = "drag_card.rs"]
+mod drag_card;
+#[path = "selection_motion.rs"]
+mod selection_motion;
 const STATUS_H: f32 = 24.0;
-const HEADER_H: f32 = 26.0;
+pub(super) const HEADER_H: f32 = 26.0;
 const ROW_H: f32 = 24.0;
 const FIELD_H: f32 = 22.0;
 const PAD: f32 = 10.0;
@@ -291,6 +299,7 @@ enum Panel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditorWidget {
+    Docs,
     Hierarchy,
     Inspector,
     Project,
@@ -305,8 +314,119 @@ enum Splitter {
     BinHeight,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplacementBrushMode {
+    Raise,
+    Lower,
+    Smooth,
+    Flatten,
+}
+
+impl DisplacementBrushMode {
+    const ALL: [Self; 4] = [Self::Raise, Self::Lower, Self::Smooth, Self::Flatten];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Raise => "Raise",
+            Self::Lower => "Lower",
+            Self::Smooth => "Smooth",
+            Self::Flatten => "Flatten",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DisplacementBrush {
+    mode: DisplacementBrushMode,
+    /// World-space brush radius.
+    radius: f32,
+    /// 0..1; full strength moves the center by half the height range per second.
+    strength: f32,
+}
+
+impl Default for DisplacementBrush {
+    fn default() -> Self {
+        Self {
+            mode: DisplacementBrushMode::Raise,
+            radius: 4.0,
+            strength: 0.5,
+        }
+    }
+}
+
+/// Editable heightmap pixels. Values accumulate in `f32` so slow strokes are
+/// not lost to 8-bit rounding, while previews/saves use the quantized values
+/// the runtime will load.
+struct DisplacementCanvas {
+    full_path: PathBuf,
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
+    revision: u64,
+}
+
+impl DisplacementCanvas {
+    fn quantized(&self) -> Vec<f32> {
+        self.values
+            .iter()
+            .map(|value| (value.clamp(0.0, 1.0) * 255.0).round() / 255.0)
+            .collect()
+    }
+
+    fn height_field(&self) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
+        crate::mesh::HeightField::from_values(self.width, self.height, self.quantized())
+    }
+
+    fn sample(&self, u: f32, v: f32) -> f32 {
+        let x = ((u.clamp(0.0, 1.0) * (self.width - 1) as f32).round() as usize).min(self.width - 1);
+        let y = ((v.clamp(0.0, 1.0) * (self.height - 1) as f32).round() as usize).min(self.height - 1);
+        self.values[y * self.width + x]
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let image = image::GrayImage::from_fn(self.width as u32, self.height as u32, |x, y| {
+            let value = self.values[y as usize * self.width + x as usize];
+            image::Luma([(value.clamp(0.0, 1.0) * 255.0).round() as u8])
+        });
+        if let Some(parent) = self.full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        image
+            .save(&self.full_path)
+            .map_err(|error| format!("could not save {}: {error}", self.full_path.display()))
+    }
+}
+
+struct DisplacementPaint {
+    entity: u64,
+    component: usize,
+    /// `terrain_heightmap` or `displacement_map`.
+    field: &'static str,
+    canvas: Option<DisplacementCanvas>,
+    stroking: bool,
+    flatten_level: f32,
+    last_apply: Option<Instant>,
+    /// Canvas values before each stroke, newest last.
+    undo: Vec<Vec<f32>>,
+}
+
+/// A ray hit on the painted mesh, with the surface parameterization needed
+/// to turn a world-space brush radius into heightmap pixels.
+#[derive(Clone, Copy, Debug)]
+struct DisplacementPaintHit {
+    position: Vec3,
+    normal: Vec3,
+    uv: [f32; 2],
+    /// World-space derivatives of position with respect to U and V.
+    d_du: Vec3,
+    d_dv: Vec3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ViewTool {
+    /// Click to select and drag bodies across the ground, with no gizmo,
+    /// like Roblox Studio's Select tool (Ctrl+1).
+    Select,
     Move,
     Scale,
     Rotate,
@@ -331,10 +451,16 @@ enum OrthographicView3D {
     Top,
     Front,
     Right,
+    Bottom,
+    Back,
+    Left,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewportDiagnostic3D {
+    Grid,
+    ViewGizmo,
+    HintBar,
     Wireframe,
     Normals,
     Tangents,
@@ -355,11 +481,15 @@ enum ViewportDiagnostic3D {
     LodState,
     RenderLayers,
     EntityVisibility,
+    EntityIcons,
     Statistics,
 }
 
 impl ViewportDiagnostic3D {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 25] = [
+        Self::Grid,
+        Self::ViewGizmo,
+        Self::HintBar,
         Self::Wireframe,
         Self::Normals,
         Self::Tangents,
@@ -380,11 +510,15 @@ impl ViewportDiagnostic3D {
         Self::LodState,
         Self::RenderLayers,
         Self::EntityVisibility,
+        Self::EntityIcons,
         Self::Statistics,
     ];
 
     fn label(self) -> &'static str {
         match self {
+            Self::Grid => "Grid",
+            Self::ViewGizmo => "View Gizmo",
+            Self::HintBar => "Camera Hint Bar",
             Self::Wireframe => "Wireframe Overlay",
             Self::Normals => "Surface Normals",
             Self::Tangents => "Surface Tangents",
@@ -405,6 +539,7 @@ impl ViewportDiagnostic3D {
             Self::LodState => "LOD State",
             Self::RenderLayers => "Render Layers",
             Self::EntityVisibility => "Entity Visibility",
+            Self::EntityIcons => "Entity Icons",
             Self::Statistics => "Viewport Statistics",
         }
     }
@@ -487,10 +622,10 @@ fn recovery_source_hash(source: &str) -> u64 {
 
 fn recovery_snapshot_path(project_root: &Path, source_path: &Path) -> PathBuf {
     let source = recovery_source_key(project_root, source_path);
-    project_root
-        .join(".neolove")
-        .join("recovery")
-        .join(format!("{:016x}.neorecovery", recovery_source_hash(&source)))
+    project_root.join(".neolove").join("recovery").join(format!(
+        "{:016x}.neorecovery",
+        recovery_source_hash(&source)
+    ))
 }
 
 fn recovery_backup_path(path: &Path) -> PathBuf {
@@ -704,7 +839,10 @@ fn load_recovery_snapshot(
         let scene = match Scene::from_json(&snapshot.scene_json) {
             Ok(scene) => scene,
             Err(error) => {
-                errors.push(format!("{} contains an invalid scene: {error}", candidate.display()));
+                errors.push(format!(
+                    "{} contains an invalid scene: {error}",
+                    candidate.display()
+                ));
                 continue;
             }
         };
@@ -773,6 +911,8 @@ struct OpenDocument {
     scene: Scene,
     kind: DocumentKind,
     dirty: bool,
+    baseline_scene: Scene,
+    disk_stamp: Option<crate::project_changes::Stamp>,
 }
 
 /// Persisted dock layout, grid and snapping preferences.
@@ -793,11 +933,14 @@ pub struct Layout {
     /// Angular increment used by the 3D rotation gizmo while snapping is on.
     pub rotation_snap_3d: f32,
     pub show_grid: bool,
+    /// The axis widget in the Scene view's corner.
+    pub show_view_gizmo_3d: bool,
     pub bin_h: f32,
     /// Use the HSV square/hue-strip color picker instead of plain RGBA sliders.
     pub hsv_picker: bool,
     /// Whether the bottom Project browser is visible.
     pub show_project: bool,
+    pub project_grid: bool,
     /// Whether the Hierarchy panel is visible.
     pub show_hierarchy: bool,
     /// Whether the Inspector panel is visible.
@@ -810,6 +953,8 @@ pub struct Layout {
     pub view_tool: ViewTool,
     /// Local/world orientation for 3D placement handles.
     pub transform_orientation_3d: TransformOrientation3D,
+    /// Transform a multi-selection around its common world-space center.
+    pub center_pivot_3d: bool,
     /// Snap 3D placement pivots to transformed mesh surfaces under the cursor.
     pub surface_snap_3d: bool,
     /// Refine surface snapping to the nearest visible mesh vertex.
@@ -831,6 +976,9 @@ pub struct Layout {
     pub show_triggers_3d: bool,
     pub show_raycasts_3d: bool,
     pub show_camera_frustums_3d: bool,
+    /// Icons marking entities that have nothing else to see (and any with
+    /// an icon chosen in the Inspector).
+    pub show_entity_icons_3d: bool,
     pub show_light_ranges_3d: bool,
     pub show_spot_cones_3d: bool,
     pub show_shadow_frustums_3d: bool,
@@ -856,9 +1004,11 @@ impl Default for Layout {
             grid_3d: 1.0,
             rotation_snap_3d: 15.0,
             show_grid: true,
+            show_view_gizmo_3d: true,
             bin_h: 170.0,
             hsv_picker: true,
             show_project: true,
+            project_grid: false,
             show_hierarchy: true,
             show_inspector: true,
             undock_hierarchy: false,
@@ -866,6 +1016,7 @@ impl Default for Layout {
             undock_project: false,
             view_tool: ViewTool::Move,
             transform_orientation_3d: TransformOrientation3D::Local,
+            center_pivot_3d: false,
             surface_snap_3d: false,
             vertex_snap_3d: false,
             align_surface_normal_3d: false,
@@ -884,6 +1035,7 @@ impl Default for Layout {
             show_triggers_3d: false,
             show_raycasts_3d: false,
             show_camera_frustums_3d: true,
+            show_entity_icons_3d: true,
             show_light_ranges_3d: true,
             show_spot_cones_3d: false,
             show_shadow_frustums_3d: false,
@@ -928,6 +1080,7 @@ struct EnumPropMenuTarget {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorConfig {
+    pub onboarding: OnboardingPreferences,
     pub theme: Theme,
     /// The user's editable palette is retained even while a named preset is
     /// active, so switching themes never destroys custom work.
@@ -936,14 +1089,27 @@ pub struct EditorConfig {
     pub settings: EditorSettings,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OnboardingPreferences {
+    pub completed: bool,
+    pub projects_dir: String,
+    pub default_language: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
     pub theme_name: String,
     pub font_path: String,
+    /// The most frames per second editor windows draw: `display`,
+    /// `unlimited`, or a number.
+    pub max_frame_rate: String,
     pub show_tooltips: bool,
     pub show_window_bounds: bool,
     pub show_transform_hud: bool,
+    /// Smooth (anti-aliased) edges on Scene View selection and hover outlines.
+    pub outline_antialiasing: bool,
     pub preview_lighting: bool,
     pub autosave_before_run: bool,
     pub autosave_before_build: bool,
@@ -961,6 +1127,16 @@ pub struct EditorSettings {
     /// Allow WASD/QE fly translation while the 3D viewport is hovered instead
     /// of requiring the right mouse button to be held.
     pub viewport_fly_without_mouse_hold: bool,
+    /// Show the slim tool strip above 3D scenes.
+    pub studio_ribbon: bool,
+    /// Show the hotkey help card while dragging in the 3D Scene view.
+    pub hotkey_help: bool,
+    /// Shift slows fly-camera movement (precise framing) instead of speeding
+    /// it up.
+    pub shift_slows_camera: bool,
+    /// Ease dragged parts towards the cursor over a few milliseconds instead
+    /// of jumping, so moves, snaps and resizes look smooth.
+    pub smooth_transform_drags: bool,
     pub mobile_emulator: bool,
     pub mobile_orientation: String,
     pub mobile_wifi: bool,
@@ -968,14 +1144,22 @@ pub struct EditorSettings {
     pub mobile_low_power: bool,
 }
 
+impl EditorSettings {
+    pub(super) fn frame_limit(&self) -> FrameLimit {
+        FrameLimit::from_setting(&self.max_frame_rate)
+    }
+}
+
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             theme_name: "dark_plus".to_string(),
             font_path: String::new(),
+            max_frame_rate: "display".to_string(),
             show_tooltips: true,
             show_window_bounds: true,
             show_transform_hud: true,
+            outline_antialiasing: true,
             preview_lighting: true,
             autosave_before_run: true,
             autosave_before_build: true,
@@ -985,6 +1169,10 @@ impl Default for EditorSettings {
             viewport_invert_mouse_x: false,
             viewport_invert_mouse_look: false,
             viewport_fly_without_mouse_hold: true,
+            studio_ribbon: true,
+            hotkey_help: true,
+            shift_slows_camera: true,
+            smooth_transform_drags: true,
             mobile_emulator: false,
             mobile_orientation: "portrait".to_string(),
             mobile_wifi: true,
@@ -1026,6 +1214,11 @@ impl BuildTarget {
             Self::Ios => Some("--ios"),
         }
     }
+}
+
+enum EditorBuildEvent {
+    Progress { fraction: f32, message: String },
+    Finished(Result<PathBuf, String>),
 }
 
 /// A target a color picker writes back to.
@@ -1075,9 +1268,18 @@ enum Action {
     AddScriptComponent(u64, String),
     PasteComponent(u64),
     AddEntity(Option<u64>),
+    /// Set an entity's Scene View icon (see `Entity::editor_icon`).
+    SetEntityIcon(u64, String),
+    /// Choose an image for an entity's Scene View icon.
+    PickEntityIcon(u64),
     /// Add an entity at a specific world position (viewport context menu).
     AddEntityAt(f32, f32),
     AddEntityAt3D(Vec3),
+    AddHudRoot,
+    AddHudElement(&'static str),
+    /// Insert a solid grid-material part of this primitive, resting on the
+    /// ground at the given point or where the camera is looking.
+    InsertPart3D(&'static str, Option<Vec3>),
     Rename(u64),
     Duplicate(u64),
     Copy(u64),
@@ -1085,6 +1287,7 @@ enum Action {
     Paste,
     Unparent(u64),
     ResetTransform(u64),
+    FitCollider3D(u64),
     FrameSelected(u64),
     ToggleActive(u64),
     NewFolder,
@@ -1114,7 +1317,9 @@ enum Action {
     ToggleHierarchyUndocked,
     ToggleInspectorUndocked,
     ToggleProjectUndocked,
+    ToggleDocs,
     SetSceneAntialiasing(String),
+    SetSceneTextureFilter(String),
     SetPropEnum {
         entity: u64,
         component: usize,
@@ -1339,6 +1544,9 @@ struct Viewport3DTransformStart {
     position: Vec3,
     rotation: Vec3,
     scale: Vec3,
+    parent_model: Mat4,
+    parent_rotation: Mat4,
+    world_position: Vec3,
     /// One authored-local position delta for each active world-space gizmo
     /// basis direction. Capturing this at press time keeps multi-selection
     /// stable when objects have differently transformed parents.
@@ -1365,8 +1573,14 @@ enum Viewport3DDragMode {
     /// `screen_length` logical pixels from the origin and follows that ray.
     ScaleAxis {
         axis: Viewport3DAxis,
+        /// Dragging the handle on the negative end: that face moves.
+        negative: bool,
         screen_direction: (f32, f32),
         screen_length: f32,
+        /// World size of the selection along the axis when the drag began.
+        /// With the axis ray this maps the cursor's world distance onto the
+        /// scale, so the dragged face stays under the cursor.
+        world_extent: Option<f32>,
     },
     /// Uniform scaling uses a fixed screen-space diagonal, so the gesture is
     /// independent of object size, camera distance, and degenerate parents.
@@ -1391,7 +1605,35 @@ enum Viewport3DDragMode {
 struct Viewport3DDrag {
     start_mouse: (f32, f32),
     start: Vec<Viewport3DTransformStart>,
+    pivot_world: Option<Vec3>,
+    world_axes: [Vec3; 3],
     mode: Viewport3DDragMode,
+    /// Exact pointer tracking for move gestures. When present, each frame
+    /// intersects the mouse ray with the captured plane or axis so the grabbed
+    /// point stays under the cursor at any depth; `mode` is the fallback for
+    /// edge-on planes and rays that miss.
+    ray: Option<Viewport3DRayDrag>,
+    /// The pointer has moved far enough to count as a drag. A plain click
+    /// selects without moving anything.
+    armed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Viewport3DRayDrag {
+    Plane {
+        point: Vec3,
+        normal: Vec3,
+        start_hit: Vec3,
+        /// Orthonormal in-plane directions used for snapping.
+        axes: [Vec3; 2],
+        max_distance: f32,
+    },
+    Axis {
+        origin: Vec3,
+        axis: Vec3,
+        start_param: f32,
+        max_distance: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1437,12 +1679,18 @@ struct Viewport3DGizmoPlane {
 struct Viewport3DRotationRing {
     axis: Viewport3DAxis,
     points: [Option<(f32, f32)>; ROTATION_RING_SAMPLES],
+    /// Whether each sample is on the camera's side of the ring, so the far
+    /// half can be drawn fainter.
+    front: [bool; ROTATION_RING_SAMPLES],
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Viewport3DGizmo {
     origin: (f32, f32),
     axes: [Option<Viewport3DGizmoAxis>; 3],
+    /// Scale handles on the negative end of each axis (Scale tool only), so
+    /// either face of a part can be dragged.
+    negative_axes: [Option<Viewport3DGizmoAxis>; 3],
     planes: [Option<Viewport3DGizmoPlane>; 3],
     rotation_rings: [Viewport3DRotationRing; 3],
 }
@@ -1453,6 +1701,7 @@ enum Viewport3DGizmoHit {
     MoveAxis(Viewport3DAxis),
     MovePlane(Viewport3DPlane),
     ScaleAxis(Viewport3DAxis),
+    ScaleAxisNegative(Viewport3DAxis),
     ScaleUniform,
     RotateAxis(Viewport3DAxis),
 }
@@ -1480,7 +1729,7 @@ struct Viewport3DOrbit {
     pitch: f32,
     yaw: f32,
     target: Vec3,
-    distance: f32,
+    local_offset: Vec3,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1488,13 +1737,15 @@ struct Viewport3DHit {
     id: u64,
     points: [(f32, f32); 3],
     bounds: Rect,
-    depth: f32,
+    depths: [f32; 3],
     world_points: [Vec3; 3],
     world_normals: [Vec3; 3],
     world_tangents: [Vec3; 3],
     uvs: [[f32; 2]; 3],
     clip_w: [f32; 3],
     pickable: bool,
+    /// A collider's surface rather than the visible mesh.
+    collider: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1518,12 +1769,6 @@ struct Viewport3DProxyHit {
 struct Viewport3DDrawTriangle {
     id: u64,
     points: [(f32, f32); 3],
-    depths: [f32; 3],
-    color: Rgba,
-    world_points: [Vec3; 3],
-    world_normals: [Vec3; 3],
-    active: bool,
-    receives_shadows: bool,
 }
 
 /// Active rotation drag via the gizmo knob. The pivot is the entity's world
@@ -1533,6 +1778,40 @@ struct RotateDrag {
     id: u64,
     center_x: f32,
     center_y: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResizeDrag {
+    id: u64,
+    anchor: (f32, f32),
+    mouse_start: (f32, f32),
+    size: (f32, f32),
+    corner: (f32, f32),
+    world_scale: f32,
+    angle: f32,
+}
+
+impl ResizeDrag {
+    fn size_at(self, mouse: (f32, f32), lock_aspect: bool) -> (f32, f32) {
+        let (dx, dy) = rotate_vector(
+            mouse.0 - self.mouse_start.0,
+            mouse.1 - self.mouse_start.1,
+            -self.angle,
+        );
+        let width = self.size.0 + dx * (2.0 * self.corner.0 - 1.0) / self.world_scale;
+        let height = self.size.1 + dy * (2.0 * self.corner.1 - 1.0) / self.world_scale;
+        if lock_aspect && self.size.0 > 0.0 && self.size.1 > 0.0 {
+            // Project onto the original corner diagonal to give a continuous
+            // resize factor even when the dominant mouse axis changes.
+            let (w, h) = self.size;
+            let length = w.hypot(h);
+            let factor =
+                ((width * (w / length) + height * (h / length)) / length).max(1.0 / w.min(h));
+            (w * factor, h * factor)
+        } else {
+            (width.max(1.0), height.max(1.0))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1569,6 +1848,7 @@ enum Pending {
     RenameEntity(u64),
     CloseDocument(usize),
     UpdateEngine,
+    DownloadLanguage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1629,9 +1909,7 @@ impl AssetKind {
             }
             Self::Mesh => matches_ignore_ascii_case(extension, &["obj", "fbx", "gltf", "glb"]),
             Self::Material => matches_ignore_ascii_case(extension, &["neomaterial"]),
-            Self::PhysicsMaterial => {
-                matches_ignore_ascii_case(extension, &["neophysicsmaterial"])
-            }
+            Self::PhysicsMaterial => matches_ignore_ascii_case(extension, &["neophysicsmaterial"]),
             Self::Shader => matches_ignore_ascii_case(extension, &["glsl", "frag", "fs", "shader"]),
             Self::Animation => {
                 matches_ignore_ascii_case(extension, &["neoanim", "animation", "anim"])
@@ -1770,6 +2048,10 @@ struct ColorPickerPanelResponse {
 
 #[derive(Clone, Debug)]
 enum AssetTarget {
+    /// An entity's Scene View icon image.
+    EntityIcon {
+        entity: u64,
+    },
     Prop {
         entity: u64,
         component: usize,
@@ -1852,7 +2134,16 @@ struct ComponentPickerEntry {
     action: Action,
 }
 
+#[derive(Clone)]
 enum Popup {
+    /// Material picker: project materials and the ambientCG catalogue.
+    MaterialBrowser {
+        online: bool,
+        query: String,
+        scroll: f32,
+    },
+    /// Colour palette for the selected parts.
+    PartColor { x: f32, y: f32, hue: f32 },
     Menu {
         x: f32,
         y: f32,
@@ -1916,6 +2207,7 @@ enum Popup {
         diff: Option<PathBuf>,
     },
     BuildTarget,
+    BuildProgress { target: BuildTarget, fraction: f32, message: String },
     ProjectWindow {
         start_scene: String,
         width: String,
@@ -1934,22 +2226,7 @@ enum Popup {
         low_power: bool,
     },
     EditorSettings {
-        theme_name: String,
-        custom_theme: Theme,
-        original_theme: Theme,
-        font_path: String,
-        show_tooltips: bool,
-        show_window_bounds: bool,
-        show_transform_hud: bool,
-        preview_lighting: bool,
-        autosave_before_run: bool,
-        autosave_before_build: bool,
-        viewport_camera_sensitivity: f32,
-        viewport_camera_speed: f32,
-        viewport_camera_fov: f32,
-        viewport_invert_mouse_x: bool,
-        viewport_invert_mouse_look: bool,
-        viewport_fly_without_mouse_hold: bool,
+        draft: Box<settings_dialog::SettingsDraft>,
     },
     AnimationEditor {
         path: PathBuf,
@@ -1974,6 +2251,10 @@ enum Popup {
 }
 
 pub struct EditorApp {
+    /// Studio-style 3D workflow state: ribbon pickers, ambientCG jobs, drags.
+    studio: studio::StudioState,
+    docs: super::docs::Docs,
+    show_docs: bool,
     project_root: PathBuf,
     scene_path: PathBuf,
     config_path: PathBuf,
@@ -1991,11 +2272,15 @@ pub struct EditorApp {
     /// local fractions). The fractions (0 or 1 on each axis) identify which
     /// corner is being dragged so resizes stay correct when the entity is
     /// rotated.
-    resizing: Option<(u64, f32, f32, f32, f32)>,
+    resizing: Option<ResizeDrag>,
     /// Active rotation drag via the gizmo knob.
     rotating: Option<RotateDrag>,
     active_splitter: Option<Splitter>,
     hierarchy_scroll: f32,
+    /// The open document and its entities, to notice new ones.
+    known_entities: Option<(usize, HashSet<u64>)>,
+    /// When entities were added, while their rows flash.
+    new_entities: HashMap<u64, Instant>,
     inspector_scroll: f32,
     hierarchy_content_h: f32,
     inspector_content_h: f32,
@@ -2003,6 +2288,10 @@ pub struct EditorApp {
     bin_back: Vec<PathBuf>,
     bin_forward: Vec<PathBuf>,
     bin_scroll: f32,
+    bin_search_open: bool,
+    bin_search: String,
+    bin_search_index: Option<Rc<ProjectDirectoryListing>>,
+    bin_search_results: Option<(String, Rc<ProjectDirectoryListing>)>,
     bin_content_h: f32,
     /// Viewport pan offset (middle-mouse drag) and zoom (scroll wheel).
     cam_x: f32,
@@ -2018,18 +2307,72 @@ pub struct EditorApp {
     viewport_3d_look: Option<Viewport3DLook>,
     viewport_3d_pan_anchor: Option<(f32, f32, Vec3, Option<Vec3>)>,
     viewport_3d_drag: Option<Viewport3DDrag>,
+    /// What dragged parts show while easing towards the drag's exact target.
+    drag_smoothing: Option<DragSmoothing>,
     viewport_3d_last_frame: Instant,
     /// Reused CPU preview/picking storage. Complex scenes otherwise allocate
     /// and free several large vectors on every continuously-redrawn frame.
     viewport_3d_triangles: Vec<Viewport3DDrawTriangle>,
     viewport_3d_triangle_hits: Vec<Viewport3DHit>,
     viewport_3d_proxy_hits: Vec<Viewport3DProxyHit>,
-    viewport_3d_depth: Vec<f32>,
     viewport_3d_renderer: Option<renderer::SoftwareRenderer>,
-    viewport_3d_assets: Option<AssetManager>,
-    viewport_3d_lua: mlua::Lua,
-    viewport_inline_materials: crate::render3d::InlineMeshMaterialCache,
-    viewport_lighting_tables: Vec<(Vec<Prop>, mlua::Table)>,
+    preview_runtime: Option<crate::window::Runtime>,
+    /// The Scene View picture on screen and what it shows.
+    preview_frame: PreviewFrame,
+    /// What the preview was built from: the 3D scene minus its transforms,
+    /// plus each entity's transform. Lets a transform-only edit update the
+    /// live preview instead of rebuilding it.
+    preview_built: Option<(serde_json::Value, HashMap<u64, [f32; 13]>)>,
+    /// An edit happened since the preview was last checked against the scene.
+    preview_stale: bool,
+    /// How many times the preview world has been built (for tests).
+    preview_builds: u64,
+    /// Entities currently drawn see-through in the preview while dragged.
+    preview_ghosts: HashSet<u64>,
+    /// Quarter turns (R / T) still easing into place on screen. The scene
+    /// already holds the final rotation; only what is drawn animates.
+    turn_animations: HashMap<u64, TurnAnimation>,
+    /// This frame's on-screen rotation of each animating part.
+    turn_display: HashMap<u64, Vec3>,
+    /// Parts whose turn just finished, to settle in the preview.
+    turn_finished: Vec<u64>,
+    /// The Scene camera easing from a jump (view gizmo, F, Home): where it
+    /// started from and when. The camera itself is already at its target.
+    camera_glide: Option<CameraGlide3D>,
+    /// The open menu or colour picker unrolling into view.
+    popup_unroll: Option<PopupUnroll>,
+    /// Dialogs and pickers fade and grow into place: which popup (by kind
+    /// and anchor) and when it opened.
+    popup_appear: Option<(u64, Instant)>,
+    /// Left column, right column and project bin: shown last frame (None
+    /// before the first layout) and when each last slid open.
+    panels_shown: Option<[bool; 3]>,
+    panels_shown_next: [bool; 3],
+    panel_reveal: [Option<Instant>; 3],
+    /// The status message shown, and since when, for its entrance.
+    status_since: Option<(u64, Instant)>,
+    language: crate::ProjectLanguage,
+    language_tools: crate::language_tools::LanguageTools,
+    /// Whether the project's language was being downloaded last frame.
+    language_downloading: bool,
+    /// How the hover and selection outlines are moving.
+    hover_motion: RefCell<OutlineMotion>,
+    selection_motion: RefCell<OutlineMotion>,
+    selection_box_motion: BoxMotion,
+    /// What the selection outline was last around.
+    outlined_selection: RefCell<HashSet<u64>>,
+    /// Newly inserted parts popping in: when each started.
+    pop_animations: HashMap<u64, Instant>,
+    /// Last mesh shape and collider shape seen per entity, so a collider
+    /// that fits its mesh keeps fitting as the mesh is edited.
+    collider_fit_keys: HashMap<u64, (ColliderFitKey3D, [f32; 8])>,
+    /// This frame's on-screen scale factor of each popping part.
+    pop_display: HashMap<u64, f32>,
+    /// Parts whose pop just finished, to settle in the preview.
+    pop_finished: Vec<u64>,
+    preview_hidden: HashSet<u64>,
+    preview_light_count: usize,
+    preview_shadow_maps: [Option<crate::render3d::ShadowMap3D>; crate::render3d::MAX_SHADOW_MAPS_3D],
     /// Anchor captured when a middle-mouse pan begins: (mouse x, mouse y, cam x,
     /// cam y). Panning relative to a fixed anchor avoids the camera jumping by
     /// accumulated hover movement.
@@ -2050,9 +2393,22 @@ pub struct EditorApp {
     undo_stack: Vec<String>,
     redo_stack: Vec<String>,
     undo_baseline: String,
+    /// Only serialize after an authored change. Idle frames must not walk and
+    /// allocate a pretty-printed copy of the entire scene for undo detection.
+    undo_pending: bool,
+    /// An Inspector axis label being dragged: field id, pointer x and value
+    /// when the drag began.
+    inspector_scrub: Option<(String, f32, f32)>,
+    /// Screen area of the open popup that shields the panels beneath it.
+    popup_block: Option<Rect>,
+    /// The popup that just closed, while it fades away.
+    closing_popup: Option<(Popup, Instant)>,
+    /// Eased opacity of the Scene view's corner axis gizmo.
+    view_gizmo_opacity: f32,
     /// Collapsed section keys (component bodies / advanced groups).
     collapsed: HashSet<String>,
-    clipboard: Option<Entity>,
+    clipboard: Vec<Entity>,
+    hierarchy_anchor: Option<u64>,
     /// A copied component, pasteable onto any entity.
     component_clipboard: Option<Component>,
     /// Hierarchy drag-to-reparent: the entity being dragged.
@@ -2062,14 +2418,21 @@ pub struct EditorApp {
     inspector_reference_drag: Option<InspectorReferenceDrag>,
     /// A `.neoprefab` file being dragged from the project bin into the scene.
     prefab_drag: Option<PathBuf>,
-    /// A Luau component script being dragged onto a hierarchy or viewport entity.
+    /// A component script being dragged onto a hierarchy or viewport entity.
     script_drag: Option<PathBuf>,
     /// A model asset being dragged from the Project browser into a 3D scene or
     /// onto a hierarchy entity.
     mesh_drag: Option<PathBuf>,
+    /// The detached panel whose pointer is dragging, if not the main window's.
+    drag_window: Option<EditorWidget>,
+    drag_card: DragCard,
     /// Active tilemap paint target (entity id, component index) and selected tile id.
     tile_paint: Option<(u64, usize)>,
     tile_paint_tile: i32,
+    /// Active 3D displacement/terrain height painting session.
+    displacement_paint: Option<DisplacementPaint>,
+    /// Brush settings, kept between paint sessions.
+    displacement_brush: DisplacementBrush,
     popup: Option<Popup>,
     /// Lazily-loaded image assets for accurate viewport previews. `None` marks
     /// a path that failed to load so we don't retry it every frame.
@@ -2085,10 +2448,6 @@ pub struct EditorApp {
     /// gizmos, and collider previews. Cache each hierarchy walk once per frame.
     world_transform_cache: RefCell<HashMap<u64, EditorWorldTransform>>,
     world_model_3d_cache: RefCell<HashMap<u64, Mat4>>,
-    /// Cached viewport light grid. The editor redraws continuously, so this
-    /// avoids re-tracing shadow rays every frame while the camera and lighting
-    /// inputs are unchanged (see [`EditorApp::composite_preview_lighting`]).
-    preview_light_cache: RefCell<Option<PreviewLightGrid>>,
     /// Parsed Inspector schemas cached by source path and modification time.
     script_schema_cache: ScriptSchemaCache,
     /// Receiver for the outcome of a launched `Run` (None when finished).
@@ -2100,9 +2459,13 @@ pub struct EditorApp {
     /// session also feeds the optional detached logger window.
     runtime_state: Option<std::sync::Arc<std::sync::Mutex<crate::editor_ipc::LoggerState>>>,
     game_view_active: bool,
+    hud_layout_active: bool,
+    hud_fit_pending: bool,
     game_view_focused: bool,
     game_frame: Option<Rc<image::RgbaImage>>,
     game_frame_serial: u64,
+    /// Counts every Game View frame shown, across runs (the texture revision).
+    game_frame_revision: u64,
     game_frame_backend: String,
     game_frame_fps: f32,
     game_frame_update_ms: f32,
@@ -2114,16 +2477,28 @@ pub struct EditorApp {
     /// scene. It is never part of the authored document or build output.
     run_stage_dir: Option<PathBuf>,
     /// Receiver for the outcome of a launched `Build` (None when finished).
-    build_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    build_rx: Option<std::sync::mpsc::Receiver<EditorBuildEvent>>,
     /// A freshly created logger IPC session waiting to be picked up by the
     /// windowing layer to open/show the logger window.
-    pending_logger_session: Option<crate::editor_ipc::LoggerSession>,
+    /// The live connection to the running game, kept for the run.
+    runtime_session: Option<crate::editor_ipc::LoggerSession>,
+    /// The Runtime tab's panel; it stays after the game exits so its log can
+    /// still be read, until the next run replaces it.
+    runtime_panel: Option<crate::editor::logger::LoggerWindow>,
+    runtime_tab_active: bool,
+    /// Copy / select-all presses routed to the Runtime tab this frame.
+    runtime_panel_keys: crate::editor::logger::PanelKeys,
     /// Background Git upstream check; network work never blocks editor frames.
     update_rx: Option<std::sync::mpsc::Receiver<Result<Option<AvailableUpdate>, String>>>,
     /// An update result waiting for another modal popup to close.
     pending_update: Option<AvailableUpdate>,
     status: String,
     scene_dirty: bool,
+    last_external_poll: Option<Instant>,
+    external_marker: Option<String>,
+    asset_watch_dirty: bool,
+    animation_disk_baseline: Option<(PathBuf, serde_json::Value)>,
+    asset_stamps: HashMap<PathBuf, Option<crate::project_changes::Stamp>>,
     last_recovery_snapshot: Instant,
     should_quit: bool,
     dirty: bool,
@@ -2156,6 +2531,7 @@ impl EditorApp {
         config: EditorConfig,
         config_path: PathBuf,
     ) -> Self {
+        let language = crate::ProjectLanguage::read(&project_root).unwrap_or_default();
         let scene_json = scene.to_json().unwrap_or_default();
         let project_window = load_project_window_settings(&project_root);
         let documents = vec![OpenDocument {
@@ -2163,8 +2539,14 @@ impl EditorApp {
             scene: scene.clone(),
             kind: DocumentKind::Scene,
             dirty: false,
+            baseline_scene: scene.clone(),
+            disk_stamp: crate::project_changes::stamp(&scene_path),
         }];
+        let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
+            studio: studio::StudioState::default(),
+            docs: super::docs::Docs::default(),
+            show_docs: false,
             bin_dir: project_root.clone(),
             project_root,
             scene_path,
@@ -2183,12 +2565,18 @@ impl EditorApp {
             rotating: None,
             active_splitter: None,
             hierarchy_scroll: 0.0,
+            known_entities: None,
+            new_entities: HashMap::new(),
             inspector_scroll: 0.0,
             hierarchy_content_h: 0.0,
             inspector_content_h: 0.0,
             bin_back: Vec::new(),
             bin_forward: Vec::new(),
             bin_scroll: 0.0,
+            bin_search_open: false,
+            bin_search: String::new(),
+            bin_search_index: None,
+            bin_search_results: None,
             bin_content_h: 0.0,
             cam_x: 0.0,
             cam_y: 0.0,
@@ -2200,16 +2588,42 @@ impl EditorApp {
             viewport_3d_look: None,
             viewport_3d_pan_anchor: None,
             viewport_3d_drag: None,
+            drag_smoothing: None,
             viewport_3d_last_frame: Instant::now(),
             viewport_3d_triangles: Vec::new(),
             viewport_3d_triangle_hits: Vec::new(),
             viewport_3d_proxy_hits: Vec::new(),
-            viewport_3d_depth: Vec::new(),
             viewport_3d_renderer: None,
-            viewport_3d_assets: None,
-            viewport_3d_lua: mlua::Lua::new(),
-            viewport_inline_materials: Default::default(),
-            viewport_lighting_tables: Vec::new(),
+            preview_runtime: None,
+            preview_frame: PreviewFrame::default(),
+            preview_built: None,
+            preview_stale: false,
+            preview_builds: 0,
+            preview_ghosts: HashSet::new(),
+            turn_animations: HashMap::new(),
+            turn_display: HashMap::new(),
+            turn_finished: Vec::new(),
+            pop_animations: HashMap::new(),
+            collider_fit_keys: HashMap::new(),
+            camera_glide: None,
+            popup_unroll: None,
+            popup_appear: None,
+            panels_shown: None,
+            panels_shown_next: [false; 3],
+            panel_reveal: [None; 3],
+            status_since: None,
+            language_tools: crate::language_tools::LanguageTools::new(&[language]),
+            language,
+            language_downloading: false,
+            hover_motion: RefCell::default(),
+            selection_motion: RefCell::default(),
+            selection_box_motion: BoxMotion::default(),
+            outlined_selection: RefCell::default(),
+            pop_display: HashMap::new(),
+            pop_finished: Vec::new(),
+            preview_hidden: HashSet::new(),
+            preview_light_count: 0,
+            preview_shadow_maps: [None; crate::render3d::MAX_SHADOW_MAPS_3D],
             pan_anchor: None,
             last_viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             hierarchy_filter: String::new(),
@@ -2220,16 +2634,26 @@ impl EditorApp {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             undo_baseline: scene_json,
+            undo_pending: false,
+            inspector_scrub: None,
+            popup_block: None,
+            closing_popup: None,
+            view_gizmo_opacity: 0.62,
             collapsed: HashSet::new(),
-            clipboard: None,
+            clipboard: Vec::new(),
+            hierarchy_anchor: None,
             component_clipboard: None,
             reparent_drag: None,
             inspector_reference_drag: None,
             prefab_drag: None,
             script_drag: None,
             mesh_drag: None,
+            drag_window: None,
+            drag_card: DragCard::default(),
             tile_paint: None,
             tile_paint_tile: 0,
+            displacement_paint: None,
+            displacement_brush: DisplacementBrush::default(),
             popup: None,
             image_cache: RefCell::new(HashMap::new()),
             mesh_cache: RefCell::new(HashMap::new()),
@@ -2238,7 +2662,6 @@ impl EditorApp {
             project_directory_cache: RefCell::new(HashMap::new()),
             world_transform_cache: RefCell::new(HashMap::new()),
             world_model_3d_cache: RefCell::new(HashMap::new()),
-            preview_light_cache: RefCell::new(None),
             script_schema_cache: HashMap::new(),
             run_rx: None,
             run_command_tx: None,
@@ -2246,9 +2669,12 @@ impl EditorApp {
             restart_run_after_exit: false,
             runtime_state: None,
             game_view_active: false,
+            hud_layout_active: false,
+            hud_fit_pending: false,
             game_view_focused: false,
             game_frame: None,
             game_frame_serial: 0,
+            game_frame_revision: 0,
             game_frame_backend: String::new(),
             game_frame_fps: 0.0,
             game_frame_update_ms: 0.0,
@@ -2258,11 +2684,19 @@ impl EditorApp {
             game_view_size: (960, 540),
             run_stage_dir: None,
             build_rx: None,
-            pending_logger_session: None,
+            runtime_session: None,
+            runtime_panel: None,
+            runtime_tab_active: false,
+            runtime_panel_keys: Default::default(),
             update_rx: None,
             pending_update: None,
             status: "Ready".to_string(),
             scene_dirty: false,
+            last_external_poll: None,
+            external_marker,
+            asset_watch_dirty: true,
+            animation_disk_baseline: None,
+            asset_stamps: HashMap::new(),
             last_recovery_snapshot: Instant::now(),
             should_quit: false,
             dirty: false,
@@ -2289,6 +2723,7 @@ impl EditorApp {
 
     pub(crate) fn widget_title(widget: EditorWidget) -> &'static str {
         match widget {
+            EditorWidget::Docs => "NeoLOVE - Docs",
             EditorWidget::Hierarchy => "NeoLOVE - Hierarchy",
             EditorWidget::Inspector => "NeoLOVE - Inspector",
             EditorWidget::Project => "NeoLOVE - Project",
@@ -2297,6 +2732,7 @@ impl EditorApp {
 
     pub(crate) fn widget_undocked(&self, widget: EditorWidget) -> bool {
         match widget {
+            EditorWidget::Docs => self.show_docs,
             EditorWidget::Hierarchy => {
                 self.config.layout.show_hierarchy && self.config.layout.undock_hierarchy
             }
@@ -2310,25 +2746,16 @@ impl EditorApp {
     }
 
     pub(crate) fn close_detached_widget(&mut self, widget: EditorWidget) {
-        match widget {
-            EditorWidget::Hierarchy => {
-                self.config.layout.show_hierarchy = false;
-                self.config.layout.undock_hierarchy = false;
-            }
-            EditorWidget::Inspector => {
-                self.config.layout.show_inspector = false;
-                self.config.layout.undock_inspector = false;
-            }
-            EditorWidget::Project => {
-                self.config.layout.show_project = false;
-                self.config.layout.undock_project = false;
-            }
+        if widget == EditorWidget::Docs {
+            self.show_docs = false;
+        } else {
+            self.dock_widget(widget);
         }
-        self.dirty = true;
     }
 
     pub(crate) fn dock_widget(&mut self, widget: EditorWidget) {
         match widget {
+            EditorWidget::Docs => return,
             EditorWidget::Hierarchy => {
                 self.config.layout.show_hierarchy = true;
                 self.config.layout.undock_hierarchy = false;
@@ -2345,7 +2772,26 @@ impl EditorApp {
         self.dirty = true;
     }
 
+    pub(super) fn frame_limit(&self) -> FrameLimit {
+        self.config.settings.frame_limit()
+    }
+
     pub(crate) fn frame_detached_widget(&mut self, ui: &mut Ui, widget: EditorWidget) {
+        if widget == EditorWidget::Docs {
+            self.docs.frame(ui, &self.project_root);
+            if self.config.settings.show_tooltips {
+                ui.draw_tooltip();
+            }
+            return;
+        }
+        // The window whose pointer went down last carries what is dragged.
+        if ui.input.mouse_pressed {
+            self.drag_window = Some(widget);
+        }
+        let aside = self.set_aside_drags(Some(widget));
+        if aside.is_none() {
+            self.track_drag(ui);
+        }
         let w = ui.painter.width();
         let h = ui.painter.height();
         let area = Rect::new(0.0, 0.0, w, h);
@@ -2355,6 +2801,9 @@ impl EditorApp {
         if self.popup.is_some() {
             ui.input.mouse_pressed = false;
             ui.input.right_pressed = false;
+            // Shield the panel beneath the popup (see `frame`). A press is
+            // already withheld here, so an overly wide shield costs nothing.
+            ui.input_block = self.popup_block;
         }
 
         // A maximized viewport must always have an immediate keyboard escape,
@@ -2367,15 +2816,30 @@ impl EditorApp {
         }
         ui.painter.clear(self.config.theme.panel);
         match widget {
+            EditorWidget::Docs => unreachable!("Docs frames are handled above"),
             EditorWidget::Hierarchy => self.render_panel(ui, area, Panel::Hierarchy),
             EditorWidget::Inspector => self.render_panel(ui, area, Panel::Inspector),
             EditorWidget::Project => self.project_bin(ui, area),
         }
+        if aside.is_none() {
+            self.cancel_released_drags(ui);
+            self.prefab_drag = self.prefab_drag.take().filter(|_| ui.input.mouse_down);
+        }
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
+        ui.input_block = None;
+        ui.reset_input_clip();
+        self.popup_block = None;
         self.handle_popup(ui, w, h, popup_interactive);
         self.commit_undo_if_settled(ui);
-        if self.config.settings.show_tooltips {
+        if aside.is_none() {
+            self.draw_drag_card(ui);
+            if !ui.input.mouse_down {
+                self.drag_window = None;
+            }
+        }
+        self.put_back_drags(aside);
+        if self.config.settings.show_tooltips && !self.is_dragging_item() {
             ui.draw_tooltip();
         }
     }
@@ -2512,7 +2976,7 @@ impl EditorApp {
             return;
         }
 
-        let executable = match std::env::current_exe() {
+        let executable = match super::own_executable() {
             Ok(executable) => executable,
             Err(error) => {
                 self.popup = Some(Popup::Error {
@@ -2522,9 +2986,13 @@ impl EditorApp {
                 return;
             }
         };
-        match std::process::Command::new(executable).args(["update", "--restart"]).spawn() {
+        match std::process::Command::new(executable)
+            .args(["update", "--restart"])
+            .spawn()
+        {
             Ok(_) => {
-                self.status = "Updating NeoLOVE; the editor will reopen after installation".to_string();
+                self.status =
+                    "Updating NeoLOVE; the editor will reopen after installation".to_string();
                 self.should_quit = true;
             }
             Err(error) => {
@@ -2549,9 +3017,14 @@ impl EditorApp {
     }
 
     fn mark_dirty(&mut self) {
+        self.asset_watch_dirty = true;
+        self.undo_pending = true;
         self.world_transform_cache.borrow_mut().clear();
         self.world_model_3d_cache.borrow_mut().clear();
         self.scene_dirty = true;
+        // Checked at the next draw: a transform-only edit updates the live
+        // preview in place, anything else rebuilds it.
+        self.preview_stale = true;
         if let Some(document) = self.documents.get_mut(self.active_document) {
             document.dirty = true;
         }
@@ -2571,9 +3044,7 @@ impl EditorApp {
                 let source = recovery_source_key(&self.project_root, &path);
                 self.status = format!("Unsaved 3D recovery available for {source}");
                 self.open_confirm(
-                    &format!(
-                        "NeoLOVE found unsaved 3D changes for '{source}'. Recover them?"
-                    ),
+                    &format!("NeoLOVE found unsaved 3D changes for '{source}'. Recover them?"),
                     Pending::RecoverDocument(path),
                 );
             }
@@ -2598,13 +3069,7 @@ impl EditorApp {
             .documents
             .iter()
             .filter(|document| document.dirty && document.scene.kind == SceneKind::ThreeD)
-            .map(|document| {
-                (
-                    document.path.clone(),
-                    document.kind,
-                    document.scene.clone(),
-                )
-            })
+            .map(|document| (document.path.clone(), document.kind, document.scene.clone()))
             .collect::<Vec<_>>();
         if documents.is_empty() {
             // Keep the timer overdue while the editor is clean. The first edit
@@ -2615,9 +3080,7 @@ impl EditorApp {
 
         let mut errors = Vec::new();
         for (path, kind, scene) in documents {
-            if let Err(error) =
-                write_recovery_snapshot(&self.project_root, &path, kind, &scene)
-            {
+            if let Err(error) = write_recovery_snapshot(&self.project_root, &path, kind, &scene) {
                 errors.push(format!("{}: {error}", path.display()));
             }
         }
@@ -2654,7 +3117,9 @@ impl EditorApp {
         let authored = self.scene.to_json().unwrap_or_default();
         let recovered_json = recovered.to_json().unwrap_or_default();
         self.scene = recovered.clone();
+        self.preview_runtime = None;
         self.scene_dirty = true;
+        self.preview_runtime = None;
         if let Some(document) = self.documents.get_mut(index) {
             document.scene = recovered;
             document.dirty = true;
@@ -2665,6 +3130,7 @@ impl EditorApp {
         }
         self.redo_stack.clear();
         self.undo_baseline = recovered_json;
+        self.undo_pending = false;
         self.clear_scene_view_state();
         self.last_recovery_snapshot = Instant::now();
         self.status = format!(
@@ -2750,6 +3216,7 @@ impl EditorApp {
     }
 
     fn switch_document(&mut self, index: usize) {
+        self.asset_watch_dirty = true;
         if index == self.active_document || index >= self.documents.len() {
             return;
         }
@@ -2758,11 +3225,13 @@ impl EditorApp {
         let document = self.documents[index].clone();
         self.scene_path = document.path;
         self.scene = document.scene;
+        self.preview_runtime = None;
         self.document_kind = document.kind;
         self.scene_dirty = document.dirty;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.undo_baseline = self.scene.to_json().unwrap_or_default();
+        self.undo_pending = false;
         self.clear_scene_view_state();
         self.status = format!("Switched to {}", self.scene.name);
     }
@@ -2810,17 +3279,20 @@ impl EditorApp {
             let document = self.documents[self.active_document].clone();
             self.scene_path = document.path;
             self.scene = document.scene;
+            self.preview_runtime = None;
             self.document_kind = document.kind;
             self.scene_dirty = document.dirty;
             self.undo_stack.clear();
             self.redo_stack.clear();
             self.undo_baseline = self.scene.to_json().unwrap_or_default();
+            self.undo_pending = false;
             self.clear_scene_view_state();
         }
         self.status = format!("Closed {closed_name}");
     }
 
     fn add_document(&mut self, path: PathBuf, scene: Scene, kind: DocumentKind) {
+        self.asset_watch_dirty = true;
         if let Some(index) = self
             .documents
             .iter()
@@ -2835,15 +3307,19 @@ impl EditorApp {
             scene: scene.clone(),
             kind,
             dirty: false,
+            baseline_scene: scene.clone(),
+            disk_stamp: crate::project_changes::stamp(&path),
         });
         self.active_document = self.documents.len() - 1;
         self.scene_path = path;
         self.scene = scene;
+        self.preview_runtime = None;
         self.document_kind = kind;
         self.scene_dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.undo_baseline = self.scene.to_json().unwrap_or_default();
+        self.undo_pending = false;
         self.clear_scene_view_state();
         let recovery_path = self.scene_path.clone();
         self.offer_recovery_for_document(recovery_path, kind);
@@ -2881,11 +3357,13 @@ impl EditorApp {
     }
 
     fn clear_selection(&mut self) {
+        self.hierarchy_anchor = None;
         self.selected = None;
         self.selected_ids.clear();
     }
 
     fn clear_scene_view_state(&mut self) {
+        self.set_hud_layout_active(false);
         self.clear_selection();
         self.hidden_ids.clear();
         self.locked_ids.clear();
@@ -2893,12 +3371,14 @@ impl EditorApp {
     }
 
     fn select_only(&mut self, id: u64) {
+        self.hierarchy_anchor = Some(id);
         self.selected = Some(id);
         self.selected_ids.clear();
         self.selected_ids.insert(id);
     }
 
     fn add_to_selection(&mut self, id: u64) {
+        self.hierarchy_anchor = Some(id);
         self.selected = Some(id);
         self.selected_ids.insert(id);
     }
@@ -2943,6 +3423,9 @@ impl EditorApp {
     /// Once an interaction settles (no mouse button held, no field focused),
     /// coalesce any change since the last baseline into a single undo entry.
     fn commit_undo_if_settled(&mut self, ui: &Ui) {
+        if !self.undo_pending {
+            return;
+        }
         let settled = !ui.input.mouse_down
             && !ui.has_focus()
             && self.dragging.is_none()
@@ -2954,6 +3437,7 @@ impl EditorApp {
             return;
         }
         if let Ok(cur) = self.scene.to_json() {
+            self.undo_pending = false;
             if cur != self.undo_baseline {
                 self.undo_stack
                     .push(std::mem::replace(&mut self.undo_baseline, cur));
@@ -2966,11 +3450,18 @@ impl EditorApp {
     }
 
     fn undo(&mut self) {
+        // While height painting, undo strokes before scene edits.
+        if self.undo_displacement_stroke() {
+            return;
+        }
         if let Some(prev) = self.undo_stack.pop() {
             if let Ok(scene) = Scene::from_json(&prev) {
                 self.redo_stack
                     .push(std::mem::replace(&mut self.undo_baseline, prev));
                 self.scene = scene;
+                // A moved part is synced into the live preview in place.
+                self.preview_stale = true;
+                self.undo_pending = false;
                 self.clear_selection();
                 self.scene_dirty = true;
                 self.status = "Undo".to_string();
@@ -2986,6 +3477,9 @@ impl EditorApp {
                 self.undo_stack
                     .push(std::mem::replace(&mut self.undo_baseline, next));
                 self.scene = scene;
+                // A moved part is synced into the live preview in place.
+                self.preview_stale = true;
+                self.undo_pending = false;
                 self.clear_selection();
                 self.scene_dirty = true;
                 self.status = "Redo".to_string();
@@ -3032,8 +3526,9 @@ impl EditorApp {
         if ids.is_empty() {
             return;
         }
-        if self.scene.kind == SceneKind::ThreeD {
+        if self.uses_3d_view_tools() {
             if let Some(target) = self.selection_center_3d() {
+                let before = self.viewport_camera_3d;
                 let count = ids.len() as f32;
                 let forward = camera_forward(self.viewport_camera_3d.euler);
                 let distance = 6.0_f32.max(count.sqrt() * 2.0);
@@ -3048,11 +3543,13 @@ impl EditorApp {
                         (count.sqrt() * 1.5).max(2.0);
                 }
                 self.status = "Framed 3D selection".to_string();
+                self.start_camera_glide_3d(before);
             }
             return;
         }
         let mut bounds: Option<(f32, f32, f32, f32)> = None;
         for id in ids {
+            if !self.hud_layout_contains(id) { continue; }
             if let Some(e) = self.scene.entity(id) {
                 let world = self
                     .entity_world_transform(id)
@@ -3090,7 +3587,11 @@ impl EditorApp {
     }
 
     fn reset_view(&mut self) {
-        if self.scene.kind == SceneKind::ThreeD {
+        if self.editing_hud_layout() {
+            self.fit_hud_canvas(self.last_viewport);
+            return;
+        }
+        if self.uses_3d_view_tools() {
             self.viewport_camera_3d =
                 default_editor_camera_3d(self.config.settings.viewport_camera_fov);
             self.config.layout.viewport_orthographic_3d = false;
@@ -3110,8 +3611,7 @@ impl EditorApp {
         if self.scene.kind != SceneKind::ThreeD {
             return;
         }
-        self.config.layout.viewport_orthographic_3d =
-            !self.config.layout.viewport_orthographic_3d;
+        self.config.layout.viewport_orthographic_3d = !self.config.layout.viewport_orthographic_3d;
         self.dirty = true;
         self.status = if self.config.layout.viewport_orthographic_3d {
             "3D Scene View: orthographic".to_string()
@@ -3120,16 +3620,88 @@ impl EditorApp {
         };
     }
 
+    /// Ease the Scene camera from `from` to wherever it now is.
+    fn start_camera_glide_3d(&mut self, from: RenderCamera3D) {
+        let to = self.viewport_camera_3d;
+        let moved = length_vec3(sub_vec3(to.position, from.position)) > 1.0e-4
+            || length_vec3(sub_vec3(to.euler, from.euler)) > 1.0e-3;
+        if moved && !ui::motion::reduced() {
+            // Start from wherever the camera is shown now, if mid-glide.
+            let shown = self.glided_camera_3d().unwrap_or(from);
+            self.camera_glide = Some(CameraGlide3D {
+                from_position: shown.position,
+                from_euler: shown.euler,
+                started: Instant::now(),
+            });
+        }
+    }
+
+    /// The camera as drawn this instant while a glide is running.
+    fn glided_camera_3d(&self) -> Option<RenderCamera3D> {
+        let glide = self.camera_glide.as_ref()?;
+        let t = glide.started.elapsed().as_secs_f32() / CAMERA_GLIDE_SECONDS;
+        if t >= 1.0 {
+            return None;
+        }
+        let e = ui::motion::ease_out_cubic(t);
+        let mut camera = self.viewport_camera_3d;
+        camera.position = add_vec3(
+            glide.from_position,
+            scale_vec3(sub_vec3(camera.position, glide.from_position), e),
+        );
+        let turn = |from: f32, to: f32| {
+            let delta = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+            from + delta * e
+        };
+        camera.euler = Vec3::new(
+            turn(glide.from_euler.x, camera.euler.x),
+            turn(glide.from_euler.y, camera.euler.y),
+            turn(glide.from_euler.z, camera.euler.z),
+        );
+        Some(camera)
+    }
+
+    /// Draw the Scene view through the gliding camera, if one is running.
+    /// Any camera input during the glide takes over from where it is shown.
+    fn viewport_3d_with_glide(&mut self, ui: &mut Ui, area: Rect) {
+        let Some(shown) = self.glided_camera_3d() else {
+            self.camera_glide = None;
+            return self.viewport_3d(ui, area);
+        };
+        let target = self.viewport_camera_3d;
+        self.viewport_camera_3d = shown;
+        self.world_model_3d_cache.borrow_mut().clear();
+        self.viewport_3d(ui, area);
+        let after = self.viewport_camera_3d;
+        let touched = length_vec3(sub_vec3(after.position, shown.position)) > 1.0e-5
+            || length_vec3(sub_vec3(after.euler, shown.euler)) > 1.0e-4;
+        if touched {
+            self.camera_glide = None;
+        } else {
+            self.viewport_camera_3d = target;
+        }
+        ui.wants_redraw = true;
+    }
+
     fn set_orthographic_view_3d(&mut self, view: OrthographicView3D) {
         if self.scene.kind != SceneKind::ThreeD {
             return;
         }
+        let before = self.viewport_camera_3d;
+        self.set_orthographic_view_3d_now(view);
+        self.start_camera_glide_3d(before);
+    }
+
+    fn set_orthographic_view_3d_now(&mut self, view: OrthographicView3D) {
         let target = self.navigation_target_3d();
         let distance = length_vec3(sub_vec3(self.viewport_camera_3d.position, target)).max(6.0);
         self.viewport_camera_3d.euler = match view {
             OrthographicView3D::Top => Vec3::new(-90.0, 0.0, 0.0),
             OrthographicView3D::Front => Vec3::ZERO,
             OrthographicView3D::Right => Vec3::new(0.0, 90.0, 0.0),
+            OrthographicView3D::Bottom => Vec3::new(90.0, 0.0, 0.0),
+            OrthographicView3D::Back => Vec3::new(0.0, 180.0, 0.0),
+            OrthographicView3D::Left => Vec3::new(0.0, -90.0, 0.0),
         };
         let forward = camera_forward(self.viewport_camera_3d.euler);
         self.viewport_camera_3d.position = sub_vec3(target, scale_vec3(forward, distance));
@@ -3147,6 +3719,9 @@ impl EditorApp {
                 OrthographicView3D::Top => "top",
                 OrthographicView3D::Front => "front",
                 OrthographicView3D::Right => "right",
+                OrthographicView3D::Bottom => "bottom",
+                OrthographicView3D::Back => "back",
+                OrthographicView3D::Left => "left",
             }
         );
     }
@@ -3205,11 +3780,8 @@ impl EditorApp {
             bookmark.position[1],
             bookmark.position[2],
         );
-        self.viewport_camera_3d.euler = Vec3::new(
-            bookmark.euler[0],
-            bookmark.euler[1],
-            bookmark.euler[2],
-        );
+        self.viewport_camera_3d.euler =
+            Vec3::new(bookmark.euler[0], bookmark.euler[1], bookmark.euler[2]);
         self.config.layout.viewport_orthographic_3d = bookmark.orthographic;
         self.config.layout.viewport_orthographic_size_3d =
             bookmark.orthographic_size.clamp(0.01, 100_000.0);
@@ -3221,6 +3793,9 @@ impl EditorApp {
 
     fn viewport_diagnostic_enabled_3d(&self, diagnostic: ViewportDiagnostic3D) -> bool {
         match diagnostic {
+            ViewportDiagnostic3D::Grid => self.config.layout.show_grid,
+            ViewportDiagnostic3D::ViewGizmo => self.config.layout.show_view_gizmo_3d,
+            ViewportDiagnostic3D::HintBar => self.config.settings.show_transform_hud,
             ViewportDiagnostic3D::Wireframe => self.config.layout.show_wireframe_3d,
             ViewportDiagnostic3D::Normals => self.config.layout.show_normals_3d,
             ViewportDiagnostic3D::Tangents => self.config.layout.show_tangents_3d,
@@ -3232,21 +3807,16 @@ impl EditorApp {
             ViewportDiagnostic3D::RigidBodies => self.config.layout.show_rigid_bodies_3d,
             ViewportDiagnostic3D::Triggers => self.config.layout.show_triggers_3d,
             ViewportDiagnostic3D::Raycasts => self.config.layout.show_raycasts_3d,
-            ViewportDiagnostic3D::CameraFrustums => {
-                self.config.layout.show_camera_frustums_3d
-            }
+            ViewportDiagnostic3D::CameraFrustums => self.config.layout.show_camera_frustums_3d,
             ViewportDiagnostic3D::LightRanges => self.config.layout.show_light_ranges_3d,
             ViewportDiagnostic3D::SpotCones => self.config.layout.show_spot_cones_3d,
             ViewportDiagnostic3D::ShadowFrustums => self.config.layout.show_shadow_frustums_3d,
-            ViewportDiagnostic3D::ReflectionProbes => {
-                self.config.layout.show_reflection_probes_3d
-            }
+            ViewportDiagnostic3D::ReflectionProbes => self.config.layout.show_reflection_probes_3d,
             ViewportDiagnostic3D::ParticleBounds => self.config.layout.show_particle_bounds_3d,
             ViewportDiagnostic3D::LodState => self.config.layout.show_lod_state_3d,
             ViewportDiagnostic3D::RenderLayers => self.config.layout.show_render_layers_3d,
-            ViewportDiagnostic3D::EntityVisibility => {
-                self.config.layout.show_entity_visibility_3d
-            }
+            ViewportDiagnostic3D::EntityVisibility => self.config.layout.show_entity_visibility_3d,
+            ViewportDiagnostic3D::EntityIcons => self.config.layout.show_entity_icons_3d,
             ViewportDiagnostic3D::Statistics => self.config.layout.show_statistics_3d,
         }
     }
@@ -3257,6 +3827,9 @@ impl EditorApp {
         }
         let enabled = !self.viewport_diagnostic_enabled_3d(diagnostic);
         match diagnostic {
+            ViewportDiagnostic3D::Grid => self.config.layout.show_grid = enabled,
+            ViewportDiagnostic3D::ViewGizmo => self.config.layout.show_view_gizmo_3d = enabled,
+            ViewportDiagnostic3D::HintBar => self.config.settings.show_transform_hud = enabled,
             ViewportDiagnostic3D::Wireframe => self.config.layout.show_wireframe_3d = enabled,
             ViewportDiagnostic3D::Normals => self.config.layout.show_normals_3d = enabled,
             ViewportDiagnostic3D::Tangents => self.config.layout.show_tangents_3d = enabled,
@@ -3272,6 +3845,9 @@ impl EditorApp {
             ViewportDiagnostic3D::Raycasts => self.config.layout.show_raycasts_3d = enabled,
             ViewportDiagnostic3D::CameraFrustums => {
                 self.config.layout.show_camera_frustums_3d = enabled;
+            }
+            ViewportDiagnostic3D::EntityIcons => {
+                self.config.layout.show_entity_icons_3d = enabled;
             }
             ViewportDiagnostic3D::LightRanges => {
                 self.config.layout.show_light_ranges_3d = enabled;
@@ -3306,7 +3882,7 @@ impl EditorApp {
     }
 
     fn select_all(&mut self) {
-        let ids = self.scene.entities.iter().map(|entity| entity.id).collect();
+        let ids = self.scene.entities.iter().filter(|entity| self.hud_layout_contains(entity.id)).map(|entity| entity.id).collect();
         self.select_many(ids, false);
         self.status = format!("Selected {} entities", self.selection_count());
     }
@@ -3317,7 +3893,7 @@ impl EditorApp {
             .scene
             .entities
             .iter()
-            .filter(|entity| !previous.contains(&entity.id))
+            .filter(|entity| !previous.contains(&entity.id) && self.hud_layout_contains(entity.id))
             .map(|entity| entity.id)
             .collect();
         self.select_many(ids, false);
@@ -3353,7 +3929,7 @@ impl EditorApp {
     }
 
     fn duplicate_selection(&mut self) {
-        let offset = if self.scene.kind == SceneKind::ThreeD {
+        let offset = if self.uses_3d_view_tools() {
             Vec3::new(1.0, 0.0, 1.0)
         } else {
             Vec3::new(16.0, 16.0, 0.0)
@@ -3366,23 +3942,7 @@ impl EditorApp {
         if selected.is_empty() {
             return;
         }
-        let selected_set: HashSet<u64> = selected.iter().copied().collect();
-        let roots: Vec<u64> = selected
-            .into_iter()
-            .filter(|id| {
-                let mut parent = self.scene.entity(*id).and_then(|entity| entity.parent);
-                while let Some(parent_id) = parent {
-                    if selected_set.contains(&parent_id) {
-                        return false;
-                    }
-                    parent = self
-                        .scene
-                        .entity(parent_id)
-                        .and_then(|entity| entity.parent);
-                }
-                true
-            })
-            .collect();
+        let roots = self.selection_roots(selected);
         let mut new_roots = Vec::new();
         for root in roots {
             let original_parent = self.scene.entity(root).and_then(|entity| entity.parent);
@@ -3410,64 +3970,182 @@ impl EditorApp {
     }
 
     fn group_selected(&mut self) {
-        let selected = self.selection_ids_ordered();
-        if selected.is_empty() {
+        let roots = self.selection_roots(self.selection_ids_ordered());
+        if roots.is_empty() {
             return;
         }
-        let selected_set: HashSet<u64> = selected.iter().copied().collect();
-        let roots: Vec<u64> = selected
-            .into_iter()
-            .filter(|id| {
-                !self
-                    .scene
-                    .entity(*id)
-                    .and_then(|entity| entity.parent)
-                    .is_some_and(|parent| selected_set.contains(&parent))
-            })
-            .collect();
-        let positions: Vec<(u64, f32, f32)> = roots
-            .iter()
-            .filter_map(|id| {
-                self.entity_world_transform(*id)
-                    .map(|world| (*id, world.x, world.y))
-            })
-            .collect();
-        if positions.is_empty() {
+        let screen_space = self.scene.kind == SceneKind::ThreeD
+            && roots.iter().all(|&id| self.scene.entity_screen_space(id));
+        if self.scene.kind == SceneKind::ThreeD && !screen_space
+            && roots.iter().any(|&id| self.scene.entity_screen_space(id)) {
+            self.status = "Group world objects and screen-space UI separately".into();
             return;
         }
-        let gx = positions.iter().map(|(_, x, _)| *x).sum::<f32>() / positions.len() as f32;
-        let gy = positions.iter().map(|(_, _, y)| *y).sum::<f32>() / positions.len() as f32;
-        let group = self.scene.add_entity("Group", gx, gy).id;
-        for (id, world_x, world_y) in positions {
-            if let Some(entity) = self.scene.entity_mut(id) {
-                entity.parent = Some(group);
-                entity.x = world_x - gx;
-                entity.y = world_y - gy;
+        let is_3d = self.scene.kind == SceneKind::ThreeD && !screen_space;
+        let positions = roots.iter().filter_map(|&id| {
+            if is_3d {
+                self.entity_world_model_3d(id)
+                    .map(|matrix| matrix.transform_point(Vec3::ZERO))
+            } else {
+                self.entity_world_transform(id)
+                    .map(|world| Vec3::new(world.x, world.y, 0.0))
+            }
+        });
+        let center = scale_vec3(
+            positions.fold(Vec3::ZERO, add_vec3),
+            1.0 / roots.len() as f32,
+        );
+        let group = self.scene.add_entity("Group", center.x, center.y).id;
+        if let Some(entity) = self.scene.entity_mut(group) {
+            entity.position_z = center.z;
+            if screen_space {
+                entity.components.push(Component::core("ScreenSpace"));
             }
         }
+        self.reparent_entities(roots, Some(group));
         self.select_only(group);
         self.mark_dirty();
         self.status = "Grouped selection".to_string();
     }
 
-    fn unparent_selected(&mut self) {
-        let updates: Vec<(u64, f32, f32)> = self
-            .selection_ids_ordered()
-            .into_iter()
-            .filter_map(|id| {
-                self.entity_world_transform(id)
-                    .map(|world| (id, world.x, world.y))
+    fn selection_roots(&self, ids: Vec<u64>) -> Vec<u64> {
+        let selected: HashSet<_> = ids.iter().copied().collect();
+        ids.into_iter()
+            .filter(|id| {
+                let mut parent = self.scene.entity(*id).and_then(|entity| entity.parent);
+                while let Some(ancestor) = parent {
+                    if selected.contains(&ancestor) {
+                        return false;
+                    }
+                    parent = self.scene.entity(ancestor).and_then(|entity| entity.parent);
+                }
+                true
             })
-            .collect();
-        for (id, world_x, world_y) in updates {
-            if let Some(entity) = self.scene.entity_mut(id) {
-                entity.parent = None;
-                entity.x = world_x;
-                entity.y = world_y;
+            .collect()
+    }
+
+    fn reparent_drag_selection(&mut self, drag: u64, parent: Option<u64>) {
+        let ids = if self.is_selected(drag) {
+            self.selection_ids_ordered()
+        } else {
+            vec![drag]
+        };
+        self.reparent_entities(ids, parent);
+    }
+
+    fn reparent_entities(&mut self, ids: Vec<u64>, parent: Option<u64>) {
+        let roots = self.selection_roots(ids);
+        if parent.is_some_and(|target| roots.iter().any(|&id| self.scene.would_cycle(id, target))) {
+            self.status = "Cannot parent a selection to itself or a descendant".into();
+            return;
+        }
+        let mut updates = Vec::new();
+        for id in roots {
+            let Some(mut entity) = self.scene.entity(id).cloned() else {
+                continue;
+            };
+            if entity.parent == parent {
+                continue;
             }
+            let was_hud = self.scene.entity_screen_space(id);
+            let parent_is_hud = parent.is_some_and(|parent| self.scene.entity_screen_space(parent));
+            entity.parent = parent;
+            if was_hud && !parent_is_hud
+                && !entity.is_screen_space_root() {
+                entity.components.push(Component::core("ScreenSpace"));
+            }
+            let solved = if self.scene.kind == SceneKind::ThreeD && !was_hud && !parent_is_hud {
+                self.entity_world_model_3d(id).and_then(|model| {
+                    let (local, basis) = if let Some(parent) = parent {
+                        let parent_model = self.entity_world_model_3d(parent)?;
+                        let local = inverse_transform_direction_3d(
+                            parent_model,
+                            sub_vec3(
+                                model.transform_point(Vec3::ZERO),
+                                parent_model.transform_point(Vec3::ZERO),
+                            ),
+                        )?;
+                        let mut basis = [Vec3::ZERO; 3];
+                        for (index, column) in basis.iter_mut().enumerate() {
+                            *column = inverse_transform_direction_3d(
+                                parent_model,
+                                model_basis_column(model, index),
+                            )?;
+                        }
+                        (local, basis)
+                    } else {
+                        (
+                            model.transform_point(Vec3::ZERO),
+                            [0, 1, 2].map(|index| model_basis_column(model, index)),
+                        )
+                    };
+                    entity.x = local.x;
+                    entity.y = local.y;
+                    entity.position_z = local.z;
+                    // Preserve rotation and scale when the relative transform
+                    // can be represented by the editor's TRS fields.
+                    if let Some((rotation, scale)) = decompose_orthogonal_basis(basis) {
+                        entity.rotation_x = rotation.x;
+                        entity.rotation_y = rotation.y;
+                        entity.rotation_z = rotation.z;
+                        entity.scale_x = scale.x;
+                        entity.scale_y = scale.y;
+                        entity.scale_z = scale.z;
+                    }
+                    Some(())
+                })
+            } else {
+                self.entity_world_transform(id).and_then(|world| {
+                    let parent_world = parent.and_then(|id| self.entity_world_transform(id));
+                    let parent_scale = parent_world.map_or(1.0, |world| world.scale);
+                    if parent_scale <= f32::EPSILON {
+                        return None;
+                    }
+                    entity.scale = world.scale / parent_scale;
+                    entity.rotation =
+                        world.rotation - parent_world.map_or(0.0, |world| world.rotation);
+                    let root_size = self.preview_root_size();
+                    let (x, y) = editor_local_position_for_world_origin(
+                        &self.scene,
+                        &entity,
+                        parent_world,
+                        world.x,
+                        world.y,
+                        root_size,
+                    );
+                    if entity_scaler_editor_state(&entity).is_some() {
+                        set_entity_scaler_numbers(
+                            &mut entity,
+                            &[("offset_x", "Offset X", x), ("offset_y", "Offset Y", y)],
+                        );
+                    } else {
+                        entity.x = x;
+                        entity.y = y;
+                    }
+                    Some(())
+                })
+            };
+            if solved.is_none() {
+                self.status = "Cannot preserve position under this parent".into();
+                return;
+            }
+            updates.push((id, entity));
+        }
+        if updates.is_empty() {
+            return;
+        }
+        for (id, entity) in updates {
+            self.scene.replace_entity(id, entity);
         }
         self.mark_dirty();
-        self.status = "Unparented selection".to_string();
+        self.status = match parent.and_then(|id| self.scene.entity(id)) {
+            Some(entity) => format!("Reparented to {}", entity.name),
+            None => "Unparented selection".into(),
+        };
+    }
+
+    fn unparent_selected(&mut self) {
+        self.reparent_entities(self.selection_ids_ordered(), None);
     }
 
     fn hide_selected(&mut self) {
@@ -3853,18 +4531,324 @@ impl EditorApp {
         self.status = format!("Nudged selection Z by {}", format_num(delta));
     }
 
+    /// Check only open documents and referenced/cached assets, at 4 Hz. MCP's
+    /// tiny change marker also catches imports and edits to unreferenced assets.
+    fn poll_external_changes(&mut self, force: bool) {
+        let now = Instant::now();
+        if !force
+            && self
+                .last_external_poll
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(250))
+        {
+            return;
+        }
+        self.last_external_poll = Some(now);
+        let marker = crate::project_changes::marker(&self.project_root);
+        let notified = marker != self.external_marker;
+        self.external_marker = marker;
+        let editing = !force
+            && (self.dragging.is_some()
+                || self.resizing.is_some()
+                || self.rotating.is_some()
+                || self.viewport_3d_drag.is_some()
+                || self.pointer_capture.is_some()
+                || self.focus.is_some());
+        let mut active_changed = false;
+        let mut conflicts = 0usize;
+        let mut changed_documents = 0usize;
+        if !editing {
+            let mut active_synced = false;
+            for index in 0..self.documents.len() {
+                let next_stamp = crate::project_changes::stamp(&self.documents[index].path);
+                if next_stamp == self.documents[index].disk_stamp {
+                    continue;
+                }
+                if !active_synced {
+                    self.sync_active_document();
+                    active_synced = true;
+                }
+                let document = &self.documents[index];
+                if next_stamp.is_none() {
+                    self.documents[index].disk_stamp = None;
+                    self.documents[index].dirty = true;
+                    if index == self.active_document {
+                        self.scene_dirty = true;
+                    }
+                    self.status =
+                        "Scene file removed externally; editor changes are kept unsaved".into();
+                    continue;
+                }
+                let loaded = match document.kind {
+                    DocumentKind::Scene => Scene::load(&document.path),
+                    DocumentKind::Prefab => load_prefab_file(&document.path).map(|entities| {
+                        let mut scene = Scene::from_prefab(document.scene.name.clone(), entities);
+                        scene.kind = document.scene.kind;
+                        scene
+                    }),
+                };
+                let remote = match loaded {
+                    Ok(scene) => scene,
+                    Err(error) => {
+                        self.status = format!("External edit is not readable yet: {error}");
+                        continue;
+                    }
+                };
+                let merged = if document.dirty {
+                    crate::project_changes::merge_scenes(
+                        &document.baseline_scene,
+                        &document.scene,
+                        &remote,
+                    )
+                } else {
+                    Ok(crate::project_changes::MergedScene {
+                        scene: remote.clone(),
+                        remapped_ids: HashMap::new(),
+                        conflicts: 0,
+                    })
+                };
+                match merged {
+                    Ok(merged) => {
+                        let changed = document.scene.to_json().ok() != merged.scene.to_json().ok();
+                        let dirty = merged.scene.to_json().ok() != remote.to_json().ok();
+                        let document = &mut self.documents[index];
+                        document.baseline_scene = remote;
+                        document.disk_stamp = next_stamp;
+                        document.scene = merged.scene;
+                        document.dirty = dirty;
+                        conflicts += merged.conflicts;
+                        if changed {
+                            changed_documents += 1;
+                            self.asset_watch_dirty = true;
+                        }
+                        if index == self.active_document {
+                            if !merged.remapped_ids.is_empty() {
+                                self.selected = self
+                                    .selected
+                                    .map(|id| merged.remapped_ids.get(&id).copied().unwrap_or(id));
+                                self.selected_ids = self
+                                    .selected_ids
+                                    .iter()
+                                    .map(|id| merged.remapped_ids.get(id).copied().unwrap_or(*id))
+                                    .collect();
+                            }
+                            self.scene = document.scene.clone();
+                            self.scene_dirty = dirty;
+                            active_changed |= changed;
+                        }
+                    }
+                    Err(error) => {
+                        self.status = format!("External changes retained on disk; {error}")
+                    }
+                }
+            }
+        }
+        if active_changed {
+            self.preview_runtime = None;
+            self.undo_stack.clear();
+            self.redo_stack.clear();
+            self.undo_baseline = self.scene.to_json().unwrap_or_default();
+            self.undo_pending = false;
+            self.prune_selection();
+        }
+        if self.asset_watch_dirty || notified {
+            self.sync_active_document();
+            let mut paths = HashSet::new();
+            for document in &self.documents {
+                paths.extend(crate::project_changes::asset_paths(&document.scene));
+            }
+            paths.insert("neolove.toml".into());
+            let mut pending: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|p| p.len() <= 4096)
+                .flat_map(|p| {
+                    [
+                        self.project_root.join(&p),
+                        self.project_root.join("assets").join(p),
+                    ]
+                })
+                .collect();
+            let mut visited = HashSet::new();
+            while let Some(full) = pending.pop() {
+                if visited.len() >= 4096 || !visited.insert(full.clone()) {
+                    continue;
+                }
+                pending.extend(crate::project_changes::asset_dependencies(&full));
+                self.asset_stamps
+                    .entry(full.clone())
+                    .or_insert_with(|| crate::project_changes::stamp(&full));
+            }
+            self.asset_watch_dirty = false;
+        }
+        // Previewed browser assets and the editor's selected UI font can be
+        // outside the current scene's dependency list.
+        let mut cached_paths: Vec<PathBuf> = self
+            .image_cache
+            .borrow()
+            .keys()
+            .chain(self.mesh_cache.borrow().keys())
+            .chain(self.waveform_cache.borrow().keys())
+            .map(|path| self.project_root.join(path))
+            .collect();
+        cached_paths.extend(self.project_directory_cache.borrow().keys().cloned());
+        cached_paths.push(self.bin_dir.clone());
+        if !self.config.settings.font_path.is_empty() {
+            cached_paths.push(PathBuf::from(&self.config.settings.font_path));
+        }
+        if let Some(
+            Popup::MaterialEditor { path, .. }
+            | Popup::PhysicsMaterialEditor { path, .. }
+            | Popup::AnimationEditor { path, .. },
+        ) = &self.popup
+        {
+            cached_paths.push(path.clone());
+        }
+        for path in cached_paths {
+            self.asset_stamps
+                .entry(path.clone())
+                .or_insert_with(|| crate::project_changes::stamp(&path));
+        }
+        if let Some(Popup::AnimationEditor { path, .. }) = &self.popup {
+            if self
+                .animation_disk_baseline
+                .as_ref()
+                .is_none_or(|(old, _)| old != path)
+            {
+                self.animation_disk_baseline = std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<AnimationClipAsset>(&bytes).ok())
+                    .and_then(|clip| serde_json::to_value(clip).ok())
+                    .map(|value| (path.clone(), value));
+            }
+        } else {
+            self.animation_disk_baseline = None;
+        }
+        let mut changed_assets = Vec::new();
+        for (path, previous) in &mut self.asset_stamps {
+            let current = crate::project_changes::stamp(path);
+            if current != *previous {
+                changed_assets.push(path.clone());
+                *previous = current;
+            }
+        }
+        if notified || !changed_assets.is_empty() {
+            self.asset_watch_dirty = true;
+            self.preview_runtime = None;
+            self.image_cache.borrow_mut().clear();
+            self.mesh_cache.borrow_mut().clear();
+            self.waveform_cache.borrow_mut().clear();
+            self.project_directory_cache.borrow_mut().clear();
+            self.bin_search_index = None;
+            self.bin_search_results = None;
+            self.script_schema_cache.clear();
+            self.project_window = load_project_window_settings(&self.project_root);
+            if changed_assets
+                .iter()
+                .any(|p| p == Path::new(&self.config.settings.font_path))
+            {
+                self.font_reload_request = Some(self.config.settings.font_path.clone());
+            }
+            if let Some(popup) = self.popup.as_mut() {
+                match popup {
+                    Popup::MaterialEditor {
+                        path,
+                        material,
+                        preview,
+                        preview_key,
+                        preview_error,
+                        dirty,
+                    } => {
+                        *preview = None;
+                        preview_key.clear();
+                        *preview_error = None;
+                        if !*dirty && changed_assets.contains(path) {
+                            if let Ok(bytes) = std::fs::read(&*path) {
+                                if let Ok(next) = serde_json::from_slice(&bytes) {
+                                    *material = next;
+                                }
+                            }
+                        }
+                    }
+                    Popup::AnimationEditor {
+                        path,
+                        clip,
+                        selected_track,
+                        selected_key,
+                    } if changed_assets.contains(path) => {
+                        if let Ok(bytes) = std::fs::read(&*path) {
+                            if let Ok(mut next) =
+                                serde_json::from_slice::<AnimationClipAsset>(&bytes)
+                            {
+                                normalize_animation_clip(&mut next);
+                                let clean = self.animation_disk_baseline.as_ref().is_some_and(
+                                    |(_, base)| {
+                                        serde_json::to_value(&*clip).ok().as_ref() == Some(base)
+                                    },
+                                );
+                                self.animation_disk_baseline =
+                                    serde_json::to_value(&next).ok().map(|v| (path.clone(), v));
+                                if clean {
+                                    *clip = next;
+                                    *selected_track =
+                                        (*selected_track).min(clip.tracks.len().saturating_sub(1));
+                                    *selected_key = clip
+                                        .tracks
+                                        .get(*selected_track)
+                                        .map(|t| {
+                                            (*selected_key).min(t.keys.len().saturating_sub(1))
+                                        })
+                                        .unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    Popup::PhysicsMaterialEditor {
+                        path,
+                        material,
+                        error,
+                        dirty,
+                    } if !*dirty && changed_assets.contains(path) => {
+                        if let Ok(bytes) = std::fs::read(&*path) {
+                            if let Ok(next) = serde_json::from_slice(&bytes) {
+                                *material = next;
+                                *error = None;
+                            }
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        if changed_documents > 0 || notified || !changed_assets.is_empty() {
+            self.world_transform_cache.borrow_mut().clear();
+            self.world_model_3d_cache.borrow_mut().clear();
+            self.status = if conflicts > 0 {
+                format!(
+                    "Updated automatically; kept unsaved editor values in {conflicts} conflicting field(s)"
+                )
+            } else {
+                "Updated scene and assets automatically".into()
+            };
+        }
+    }
+
     fn refresh_project_browser(&mut self) {
-        self.viewport_3d_assets = None;
-        self.viewport_lighting_tables.clear();
+        self.preview_runtime = None;
         self.image_cache.borrow_mut().clear();
         self.waveform_cache.borrow_mut().clear();
         self.project_directory_cache.borrow_mut().clear();
+        self.bin_search_index = None;
+        self.bin_search_results = None;
         self.script_schema_cache.clear();
         self.bin_scroll = 0.0;
         self.status = "Refreshed project browser and editor caches".to_string();
     }
 
     fn frame_all(&mut self) {
+        if self.editing_hud_layout() {
+            self.fit_hud_canvas(self.last_viewport);
+            self.status = "Framed UI canvas".into();
+            return;
+        }
         let previous = self.selection_ids_ordered();
         let visible = self
             .scene
@@ -3884,7 +4868,7 @@ impl EditorApp {
         if area.w <= 0.0 {
             return;
         }
-        if self.scene.kind == SceneKind::ThreeD {
+        if self.uses_3d_view_tools() {
             self.config.layout.viewport_orthographic_size_3d = 10.0;
             self.viewport_camera_3d.orthographic_size = 10.0;
             self.dirty = true;
@@ -3902,9 +4886,25 @@ impl EditorApp {
     // ---- Frame -------------------------------------------------------------
 
     pub fn frame(&mut self, ui: &mut Ui) {
+        if ui.input.mouse_pressed {
+            self.drag_window = None;
+        }
+        let aside = self.set_aside_drags(None);
+        if aside.is_none() {
+            self.track_drag(ui);
+        }
+        self.main_frame(ui);
+        self.put_back_drags(aside);
+    }
+
+    fn main_frame(&mut self, ui: &mut Ui) {
+        self.poll_external_changes(false);
+        self.follow_language_download(ui);
         self.sync_game_frame();
         self.world_transform_cache.borrow_mut().clear();
         self.world_model_3d_cache.borrow_mut().clear();
+        self.step_turn_animations(ui);
+        self.follow_mesh_colliders_3d();
         self.prune_selection();
         let w = ui.painter.width();
         let h = ui.painter.height();
@@ -3921,6 +4921,8 @@ impl EditorApp {
         if self.popup.is_some() {
             ui.input.mouse_pressed = false;
             ui.input.right_pressed = false;
+            // Last frame's popup area shields the panels drawn beneath it.
+            ui.input_block = self.popup_block;
         }
 
         // A maximized viewport must always have an immediate keyboard escape,
@@ -3930,6 +4932,14 @@ impl EditorApp {
             self.release_game_input();
             self.status = "Restored editor panels".to_string();
             ui.input.escape = false;
+        }
+
+        // The Runtime tab owns copy and select-all while it is showing.
+        if self.runtime_tab_active && !ui.has_focus() && self.popup.is_none() {
+            self.runtime_panel_keys = crate::editor::logger::PanelKeys {
+                copy: std::mem::take(&mut ui.input.copy),
+                select_all: std::mem::take(&mut ui.input.select_all),
+            };
         }
 
         // Global shortcuts (only when no text field is focused).
@@ -3999,7 +5009,34 @@ impl EditorApp {
                 self.config.layout.show_grid = !self.config.layout.show_grid;
                 self.dirty = true;
             }
-            if ui.input.toggle_snap {
+            if !ui.has_focus() {
+                let tool = match ui.input.tool_shortcut {
+                    1 => Some(ViewTool::Select),
+                    2 => Some(ViewTool::Move),
+                    3 => Some(ViewTool::Scale),
+                    4 => Some(ViewTool::Rotate),
+                    _ => None,
+                };
+                if let Some(tool) = tool {
+                    self.config.layout.view_tool = tool;
+                    self.dirty = true;
+                }
+            }
+            // F5 plays the scene and Shift+F5 stops it, as in Studio.
+            match ui.input.command_key {
+                'p' if !self.run_pending() => self.run_scene(),
+                's' if self.run_pending() => self.perform(Action::StopRun),
+                _ => {}
+            }
+            let flying_backwards = self.uses_3d_view_tools()
+                && ui.input.key_s
+                && (ui.input.right_down
+                    || self.viewport_3d_drag.is_some()
+                    || (self.config.settings.viewport_fly_without_mouse_hold
+                        && self
+                            .last_viewport
+                            .contains(ui.input.mouse_x, ui.input.mouse_y)));
+            if ui.input.toggle_snap && !flying_backwards {
                 self.config.layout.snap = !self.config.layout.snap;
                 self.dirty = true;
             }
@@ -4060,8 +5097,12 @@ impl EditorApp {
 
         self.toolbar(ui, w);
 
-        let body_top = TOOLBAR_H;
-        let body_total = (h - TOOLBAR_H - STATUS_H).max(0.0);
+        if self.ribbon_visible() {
+            self.studio_ribbon(ui, w);
+        }
+        let top_bar = self.top_bar_h();
+        let body_top = top_bar;
+        let body_total = (h - top_bar - STATUS_H).max(0.0);
         let bin_h = if self.maximize_view
             || !self.config.layout.show_project
             || self.config.layout.undock_project
@@ -4073,6 +5114,7 @@ impl EditorApp {
                 .bin_h
                 .clamp(0.0, (body_total - 120.0).max(0.0))
         };
+        let bin_h = bin_h * self.panel_reveal_factor(ui, 2, bin_h > 0.0);
         let bin_gap = if bin_h > 0.0 { SPLIT_HALF * 2.0 } else { 0.0 };
         let body_h = (body_total - bin_h - bin_gap).max(0.0);
         let bin_split_y = body_top + body_h;
@@ -4114,6 +5156,9 @@ impl EditorApp {
             }
         }
 
+        left_w *= self.panel_reveal_factor(ui, 0, left_w > 0.0);
+        right_w *= self.panel_reveal_factor(ui, 1, right_w > 0.0);
+        self.panels_shown = Some(self.panels_shown_next);
         let viewport = Rect::new(left_w, body_top, (w - left_w - right_w).max(0.0), body_h);
         let left_col = Rect::new(0.0, body_top, left_w, body_h);
         let right_col = Rect::new(w - right_w, body_top, right_w, body_h);
@@ -4143,18 +5188,9 @@ impl EditorApp {
         if bin_h > 0.0 {
             self.project_bin(ui, bin_rect);
         }
-        if self.script_drag.is_some() && !ui.input.mouse_down {
-            self.script_drag = None;
-        }
-        if self.mesh_drag.is_some() && !ui.input.mouse_down {
-            self.mesh_drag = None;
-        }
-        // A successful Inspector drop consumes these states while drawing the
-        // target field. Any remaining drag released elsewhere is cancelled.
-        if !ui.input.mouse_down {
-            self.inspector_reference_drag = None;
-            self.reparent_drag = None;
-        }
+        // A successful drop consumes these states while drawing the target.
+        // Any remaining drag released elsewhere is cancelled.
+        self.cancel_released_drags(ui);
 
         self.status_bar(ui, w, h);
         self.document_tabs(ui, w, h - STATUS_H);
@@ -4162,11 +5198,18 @@ impl EditorApp {
         // Restore the real press for popup handling, then render the overlay.
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
+        self.poll_studio_events(ui);
+        ui.input_block = None;
+        ui.reset_input_clip();
+        self.popup_block = None;
         self.handle_popup(ui, w, h, popup_interactive);
 
         self.commit_undo_if_settled(ui);
         self.maybe_write_recovery_snapshots();
-        if self.config.settings.show_tooltips {
+        if self.drag_window.is_none() {
+            self.draw_drag_card(ui);
+        }
+        if self.config.settings.show_tooltips && !self.is_dragging_item() {
             ui.draw_tooltip();
         }
     }
@@ -4247,7 +5290,11 @@ impl EditorApp {
                     },
                     Action::PauseResumeRun,
                 ),
-                (icon::SKIP_NEXT, "Advance one fixed runtime frame", Action::StepRun),
+                (
+                    icon::SKIP_NEXT,
+                    "Advance one fixed runtime frame",
+                    Action::StepRun,
+                ),
                 (icon::REPLAY, "Restart the real runtime", Action::RestartRun),
                 (icon::STOP, "Stop the real runtime", Action::StopRun),
             ] {
@@ -4259,9 +5306,15 @@ impl EditorApp {
                 x += 35.0;
             }
         } else {
-            let run_width = ui.painter.text_width("Run", 14.0) + 31.0;
-            let run = Rect::new(x, y, run_width, bh);
-            if ui.icon_button(run, icon::PLAY, "Run") {
+            // The 3D tool strip has its own Play button.
+            let strip_has_play = self.ribbon_visible();
+            let run_width = if strip_has_play {
+                -5.0
+            } else {
+                ui.painter.text_width("Run", 14.0) + 40.0
+            };
+            let run = Rect::new(x, y, run_width.max(0.0), bh);
+            if !strip_has_play && ui.icon_button(run, icon::PLAY, "Run") {
                 self.run_scene();
             }
             ui.tooltip(
@@ -4296,18 +5349,41 @@ impl EditorApp {
             self.add_entity(None);
         }
         ui.tooltip(add_entity, "Add entity");
-        x += 40.0;
+        x += 32.0;
+        // With the Studio ribbon showing, its labelled tools, Part button,
+        // orientation and snap fields replace the compact top-bar copies.
+        let studio_ribbon = self.ribbon_visible();
+        if self.uses_3d_view_tools() && !studio_ribbon {
+            let part = Rect::new(x, y, 30.0, bh);
+            if ui.icon_toggle(part, icon::VIEW_IN_AR, false, self.config.theme.text) {
+                self.insert_part_3d("cube", None);
+            }
+            ui.tooltip(part, "Insert Part: a solid grid block where you're looking");
+            let shapes = Rect::new(x + 30.0, y, 14.0, bh);
+            if ui.icon_toggle(shapes, icon::EXPAND_MORE, false, self.config.theme.text_dim) {
+                self.open_part_menu(shapes.x, shapes.bottom() + 2.0, None);
+            }
+            ui.tooltip(shapes, "Insert a different part shape");
+            x += 46.0;
+        }
+        x += 8.0;
 
         ui.painter.fill_rect(
             Rect::new(x - 5.0, y + 3.0, 1.0, bh - 6.0),
             self.config.theme.border,
         );
-        for (tool, glyph, tip) in [
-            (ViewTool::Move, icon::OPEN_WITH, "Move tool"),
-            (ViewTool::Scale, icon::ASPECT_RATIO, "Scale tool"),
-            (ViewTool::Rotate, icon::ROTATE_RIGHT, "Rotate tool"),
-            (ViewTool::Transform, icon::TRANSFORM, "Transform tool"),
-        ] {
+        let top_bar_tools: &[(ViewTool, char, &str)] = if studio_ribbon {
+            &[]
+        } else {
+            &[
+                (ViewTool::Select, icon::NEAR_ME, "Select tool"),
+                (ViewTool::Move, icon::OPEN_WITH, "Move tool"),
+                (ViewTool::Scale, icon::ASPECT_RATIO, "Scale tool"),
+                (ViewTool::Rotate, icon::ROTATE_RIGHT, "Rotate tool"),
+                (ViewTool::Transform, icon::TRANSFORM, "Transform tool"),
+            ]
+        };
+        for &(tool, glyph, tip) in top_bar_tools {
             let rect = Rect::new(x, y, 30.0, bh);
             if ui.icon_toggle(
                 rect,
@@ -4318,42 +5394,72 @@ impl EditorApp {
                 self.config.layout.view_tool = tool;
                 self.dirty = true;
             }
-            ui.tooltip(rect, tip);
+            let keys = match (self.uses_3d_view_tools(), tool) {
+                (true, ViewTool::Select) => "1 or Ctrl+1",
+                (false, ViewTool::Select) => "Ctrl+1",
+                (true, ViewTool::Move) => "2 or Ctrl+2",
+                (true, ViewTool::Scale) => "3 or Ctrl+3",
+                (true, ViewTool::Rotate) => "4 or Ctrl+4",
+                (true, ViewTool::Transform) => "5",
+                (false, ViewTool::Move) => "Ctrl+2",
+                (false, ViewTool::Scale) => "Ctrl+3",
+                (false, ViewTool::Rotate) => "Ctrl+4",
+                (false, ViewTool::Transform) => "",
+            };
+            if keys.is_empty() {
+                ui.tooltip(rect, tip);
+            } else {
+                ui.tooltip(rect, &format!("{tip} ({keys})"));
+            }
             x += 32.0;
         }
-        x += 8.0;
+        if !studio_ribbon {
+            x += 8.0;
+        }
 
-        if self.scene.kind == SceneKind::ThreeD {
-            let orientation = self.config.layout.transform_orientation_3d;
-            let label = match orientation {
-                TransformOrientation3D::Local => "Local",
-                TransformOrientation3D::World => "World",
-            };
-            let orientation_rect = Rect::new(x, y, 52.0, bh);
-            if ui.button(orientation_rect, label) {
-                self.config.layout.transform_orientation_3d = match orientation {
-                    TransformOrientation3D::Local => TransformOrientation3D::World,
-                    TransformOrientation3D::World => TransformOrientation3D::Local,
+        if self.uses_3d_view_tools() {
+            if !studio_ribbon {
+                let orientation = self.config.layout.transform_orientation_3d;
+                let label = match orientation {
+                    TransformOrientation3D::Local => "Local",
+                    TransformOrientation3D::World => "World",
                 };
+                let orientation_rect = Rect::new(x, y, 52.0, bh);
+                if ui.button(orientation_rect, label) {
+                    self.config.layout.transform_orientation_3d = match orientation {
+                        TransformOrientation3D::Local => TransformOrientation3D::World,
+                        TransformOrientation3D::World => TransformOrientation3D::Local,
+                    };
+                    self.dirty = true;
+                }
+                ui.tooltip(
+                    orientation_rect,
+                    "Move and rotate orientation: Local follows the selected object; World uses global axes",
+                );
+                x += 57.0;
+            }
+            let pivot_rect = Rect::new(x, y, 56.0, bh);
+            let label = if self.config.layout.center_pivot_3d { "Center" } else { "Pivot" };
+            if ui.button(pivot_rect, label) {
+                self.config.layout.center_pivot_3d = !self.config.layout.center_pivot_3d;
                 self.dirty = true;
             }
-            ui.tooltip(
-                orientation_rect,
-                "3D move orientation: Local follows the selected object; World uses global axes",
-            );
-            x += 57.0;
+            ui.tooltip(pivot_rect, "Use the selection center or individual object pivots");
+            x += 61.0;
         }
 
         // Snap + grid toggles.
         let snap = self.config.layout.snap;
-        let snap_glyph = if snap { icon::GRID_ON } else { icon::GRID_OFF };
-        let sr = Rect::new(x, y, 30.0, bh);
-        if ui.icon_toggle(sr, snap_glyph, snap, self.config.theme.text) {
-            self.config.layout.snap = !snap;
-            self.dirty = true;
+        if !studio_ribbon {
+            let snap_glyph = if snap { icon::GRID_ON } else { icon::GRID_OFF };
+            let sr = Rect::new(x, y, 30.0, bh);
+            if ui.icon_toggle(sr, snap_glyph, snap, self.config.theme.text) {
+                self.config.layout.snap = !snap;
+                self.dirty = true;
+            }
+            ui.tooltip(sr, "Snap to grid");
+            x += 35.0;
         }
-        ui.tooltip(sr, "Snap to grid");
-        x += 35.0;
         let show_grid = self.config.layout.show_grid;
         let gr = Rect::new(x, y, 30.0, bh);
         if ui.icon_toggle(gr, icon::BORDER_ALL, show_grid, self.config.theme.text) {
@@ -4363,9 +5469,9 @@ impl EditorApp {
         ui.tooltip(gr, "Show grid");
         x += 35.0;
 
-        if w >= 900.0 {
+        if w >= 900.0 && !studio_ribbon {
             let grid_field = Rect::new(x, y, 46.0, bh);
-            let grid_value = if self.scene.kind == SceneKind::ThreeD {
+            let grid_value = if self.uses_3d_view_tools() {
                 self.config.layout.grid_3d
             } else {
                 self.config.layout.grid
@@ -4374,7 +5480,7 @@ impl EditorApp {
             let r = ui.text_field("grid_size", grid_field, &grid_str);
             if r.changed {
                 if let Ok(v) = r.text.trim().parse::<f32>() {
-                    if self.scene.kind == SceneKind::ThreeD {
+                    if self.uses_3d_view_tools() {
                         self.config.layout.grid_3d = v.clamp(0.0001, 100_000.0);
                     } else {
                         self.config.layout.grid = v.clamp(1.0, 512.0);
@@ -4384,7 +5490,7 @@ impl EditorApp {
             }
             ui.tooltip(
                 grid_field,
-                if self.scene.kind == SceneKind::ThreeD {
+                if self.uses_3d_view_tools() {
                     "3D snap increment in world units"
                 } else {
                     "2D grid size in pixels"
@@ -4393,14 +5499,9 @@ impl EditorApp {
             x += 50.0;
         }
 
-        if self.scene.kind == SceneKind::ThreeD && w >= 1_050.0 {
-            ui.painter.text(
-                x,
-                y + 5.0,
-                "Rot",
-                11.0,
-                self.config.theme.text_dim,
-            );
+        if self.uses_3d_view_tools() && w >= 1_050.0 && !studio_ribbon {
+            ui.painter
+                .text(x, y + 5.0, "Rot", 11.0, self.config.theme.text_dim);
             x += 23.0;
             let rotation_field = Rect::new(x, y, 43.0, bh);
             let response = ui.text_field(
@@ -4425,6 +5526,17 @@ impl EditorApp {
                 self.status = "Camera reset to (0, 0)".to_string();
             }
             ui.tooltip(cam_rect, "Reset camera to origin (0)");
+            x += 35.0;
+        }
+
+        if self.uses_3d_view_tools() && x + 105.0 < w {
+            let rect = Rect::new(x, y, 30.0, bh);
+            if ui.icon_toggle(rect, icon::PALETTE, self.config.settings.preview_lighting, self.config.theme.text) {
+                self.config.settings.preview_lighting = !self.config.settings.preview_lighting;
+                self.preview_runtime = None;
+                self.dirty = true;
+            }
+            ui.tooltip(rect, "Scene lighting (turn off for studio lighting)");
             x += 35.0;
         }
 
@@ -4457,6 +5569,7 @@ impl EditorApp {
         let mut x = 6.0;
         let mut activate = None;
         let mut close = None;
+        let mut underline = None;
         for (index, document) in self.documents.iter().enumerate() {
             let active = index == self.active_document;
             let dirty = if active {
@@ -4475,49 +5588,42 @@ impl EditorApp {
                 if dirty { " •" } else { "" }
             );
             let width = (ui.painter.text_width(&label, 13.0) + 44.0).clamp(94.0, 220.0);
-            let tab = Rect::new(x, y + 3.0, width, STATUS_H - 6.0);
+            // Tabs glide aside when one opens or closes.
+            let key = ui::motion::key("tab", &document.scene.name, index as f32, 0.0);
+            let left = ui.animate(key, x, x);
+            let tab = Rect::new(left, y + 3.0, width, STATUS_H - 6.0);
             let hovered = tab.contains(ui.input.mouse_x, ui.input.mouse_y);
-            if active || hovered {
-                let fill = if active {
-                    self.config.theme.panel
-                } else {
-                    self.config.theme.panel_alt
-                };
-                ui.painter.fill_round_rect(tab, 4.0, fill);
-                ui.painter
-                    .stroke_round_rect(tab, 4.0, self.config.theme.border);
+            let name = &document.scene.name;
+            let (hover, front) = (self.config.theme.panel_alt, self.config.theme.panel);
+            let lit = ui.highlight("tab_hover", name, tab, 4.0, hover, hovered);
+            let front = ui.highlight("tab_front", name, tab, 4.0, front, active);
+            let shown = lit.max(front);
+            if shown > 0.01 {
+                let border = ui::with_alpha_scaled(self.config.theme.border, shown);
+                ui.painter.stroke_round_rect(tab, 4.0, border);
             }
             if active {
-                ui.painter.fill_round_rect(
-                    Rect::new(tab.x + 5.0, tab.bottom() - 2.0, tab.w - 10.0, 2.0),
-                    1.0,
-                    self.config.theme.accent,
-                );
+                underline = Some(tab);
             }
             ui.painter.text_clipped(
                 tab.x + 12.0,
                 tab.y + (tab.h - 13.0) * 0.5,
                 &label,
                 13.0,
-                if active {
-                    self.config.theme.text
-                } else {
-                    self.config.theme.text_dim
-                },
+                ui::mix_rgba(self.config.theme.text_dim, self.config.theme.text, front),
                 (tab.w - 42.0).max(0.0),
             );
             let close_rect = Rect::new(tab.right() - 25.0, tab.y, 24.0, tab.h);
-            if active || hovered {
+            if shown > 0.01 {
+                let over = close_rect.contains(ui.input.mouse_x, ui.input.mouse_y);
+                let over = ui.animate(key ^ 1, if over { 1.0 } else { 0.0 }, 0.0);
+                let color = ui::mix_rgba(self.config.theme.text_dim, self.config.theme.text, over);
                 ui.icon(
                     close_rect.x + close_rect.w * 0.5,
                     close_rect.y + close_rect.h * 0.5,
                     icon::CLOSE,
-                    15.0,
-                    if close_rect.contains(ui.input.mouse_x, ui.input.mouse_y) {
-                        self.config.theme.text
-                    } else {
-                        self.config.theme.text_dim
-                    },
+                    15.0 + over * 2.0,
+                    ui::with_alpha_scaled(color, shown),
                 );
             }
             if ui.input.mouse_pressed && close_rect.contains(ui.input.mouse_x, ui.input.mouse_y) {
@@ -4531,6 +5637,17 @@ impl EditorApp {
             if x >= w - 20.0 {
                 break;
             }
+        }
+        // One underline slides between the tabs.
+        if let Some(tab) = underline {
+            let key = ui::motion::key("tab_underline", "", 0.0, 0.0);
+            let left = ui.animate(key, tab.x + 5.0, tab.x + 5.0);
+            let width = ui.animate(key ^ 1, tab.w - 10.0, tab.w - 10.0);
+            ui.painter.fill_round_rect(
+                Rect::new(left, tab.bottom() - 2.0, width, 2.0),
+                1.0,
+                self.config.theme.accent,
+            );
         }
         if let Some(index) = close {
             self.request_close_document(index);
@@ -4597,19 +5714,21 @@ impl EditorApp {
             (area.w - 110.0).max(0.0),
         );
         let close = Rect::new(area.right() - 26.0, area.y + 3.0, 20.0, HEADER_H - 6.0);
-        ui.tooltip(close, "Close panel");
+        ui.tooltip(close, if is_undocked { "Dock panel" } else { "Close panel" });
         if ui.icon_toggle(close, icon::DELETE, false, self.config.theme.text_dim) {
-            match panel {
-                Panel::Hierarchy => {
-                    self.config.layout.show_hierarchy = false;
-                    self.config.layout.undock_hierarchy = false;
+            if is_undocked {
+                let widget = match panel {
+                    Panel::Hierarchy => EditorWidget::Hierarchy,
+                    Panel::Inspector => EditorWidget::Inspector,
+                };
+                self.close_detached_widget(widget);
+            } else {
+                match panel {
+                    Panel::Hierarchy => self.config.layout.show_hierarchy = false,
+                    Panel::Inspector => self.config.layout.show_inspector = false,
                 }
-                Panel::Inspector => {
-                    self.config.layout.show_inspector = false;
-                    self.config.layout.undock_inspector = false;
-                }
+                self.dirty = true;
             }
-            self.dirty = true;
         }
         let swap = Rect::new(area.right() - 50.0, area.y + 3.0, 20.0, HEADER_H - 6.0);
         if !is_undocked {
@@ -4680,15 +5799,7 @@ impl EditorApp {
             Panel::Hierarchy => self.hierarchy_content_h = total,
             Panel::Inspector => self.inspector_content_h = total,
         }
-        if total > content.h {
-            let thumb_h = (content.h * (content.h / total)).max(20.0);
-            let thumb_y = content.y + (scroll_value / (total - content.h)) * (content.h - thumb_h);
-            ui.painter.fill_round_rect(
-                Rect::new(content.right() - 6.0, thumb_y, 4.0, thumb_h),
-                2.0,
-                self.config.theme.text_dim,
-            );
-        }
+        ui.scroll_thumb(content, total, scroll_value);
     }
 
     fn hierarchy_content(&mut self, ui: &mut Ui, area: Rect, start_y: f32) -> f32 {
@@ -4737,16 +5848,33 @@ impl EditorApp {
             return y + 40.0;
         }
 
-        if !query.is_empty() {
-            // Filtered: flat list of matching entities, no tree.
-            let ids: Vec<u64> = self
-                .scene
-                .entities
-                .iter()
-                .filter(|e| e.name.to_lowercase().contains(&query))
-                .map(|e| e.id)
-                .collect();
-            if ids.is_empty() {
+        let mut rows = Vec::new();
+        let mut children = HashMap::<Option<u64>, Vec<u64>>::new();
+        for entity in &self.scene.entities {
+            children.entry(entity.parent).or_default().push(entity.id);
+        }
+        if query.is_empty() {
+            let mut stack = Vec::new();
+            if let Some(roots) = children.get(&None) {
+                stack.extend(roots.iter().rev().map(|&id| (id, 0)));
+            }
+            while let Some((id, depth)) = stack.pop() {
+                rows.push((id, depth));
+                if !self.hierarchy_collapsed.contains(&id)
+                    && let Some(nested) = children.get(&Some(id))
+                {
+                    stack.extend(nested.iter().rev().map(|&child| (child, depth + 1)));
+                }
+            }
+        } else {
+            rows.extend(self.scene.entities.iter().filter_map(|entity| {
+                entity
+                    .name
+                    .to_lowercase()
+                    .contains(&query)
+                    .then_some((entity.id, 0))
+            }));
+            if rows.is_empty() {
                 ui.painter.text_clipped(
                     area.x + PAD,
                     y,
@@ -4757,30 +5885,30 @@ impl EditorApp {
                 );
                 return y + 24.0;
             }
-            for id in ids {
-                y = self.hierarchy_node(ui, area, id, 0, y);
-            }
-            return y + PAD;
         }
 
-        // Render the tree depth-first.
-        let roots = self.scene.children_of(None);
-        for id in roots {
-            y = self.hierarchy_node(ui, area, id, 0, y);
-        }
-
-        // Drop onto empty space => unparent.
-        if self.reparent_drag.is_some()
-            && !ui.input.mouse_down
-            && area.contains(ui.input.mouse_x, ui.input.mouse_y)
-        {
-            if let Some(drag) = self.reparent_drag.take() {
-                if ui.input.mouse_y > y {
-                    if let Some(e) = self.scene.entity_mut(drag) {
-                        e.parent = None;
-                    }
-                    self.mark_dirty();
+        self.note_new_entities();
+        let top = y;
+        for index in 0..rows.len() {
+            // Rows glide to their place when others fold, move, come or go.
+            // Those out of sight stay where they are.
+            if y + ROW_H >= area.y - area.h && y <= area.bottom() + area.h {
+                let key = ui::motion::key("hierarchy_row", "", 0.0, 0.0) ^ rows[index].0.rotate_left(17);
+                let shown = top + ui.animate(key, y - top, y - top);
+                if shown + ROW_H >= area.y && shown <= area.bottom() {
+                    let has_children = children.contains_key(&Some(rows[index].0));
+                    self.hierarchy_node(ui, area, shown, &rows, index, has_children);
                 }
+            }
+            y += ROW_H + 1.0;
+        }
+
+        let below = Rect::new(area.x, y, area.w, (area.bottom() - y).max(0.0));
+        if query.is_empty() && self.reparent_drag.is_some() && ui.hovered(below) {
+            if ui.input.mouse_down {
+                self.hint_drop("Move to the top level".to_string());
+            } else if let Some(drag) = self.reparent_drag.take() {
+                self.reparent_drag_selection(drag, None);
             }
         }
 
@@ -4792,29 +5920,64 @@ impl EditorApp {
         y + PAD
     }
 
-    fn hierarchy_node(&mut self, ui: &mut Ui, area: Rect, id: u64, depth: u32, y: f32) -> f32 {
-        let mut y = y;
+    /// Remember which entities were just added to the open document.
+    fn note_new_entities(&mut self) {
+        let count = self.scene.entities.len();
+        let document = self.active_document;
+        match &mut self.known_entities {
+            Some((known_document, known)) if *known_document == document => {
+                if known.len() == count {
+                    return;
+                }
+                let ids: HashSet<u64> = self.scene.entities.iter().map(|entity| entity.id).collect();
+                let added: Vec<u64> = ids.difference(known).copied().collect();
+                // Many at once are another scene, not something to point out.
+                if added.len() <= 32 && !ui::motion::reduced() {
+                    self.new_entities.extend(added.into_iter().map(|id| (id, Instant::now())));
+                }
+                *known = ids;
+            }
+            known => {
+                let ids = self.scene.entities.iter().map(|entity| entity.id).collect();
+                *known = Some((document, ids));
+                self.new_entities.clear();
+            }
+        }
+    }
+
+    fn hierarchy_node(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        y: f32,
+        rows: &[(u64, u32)],
+        index: usize,
+        has_children: bool,
+    ) {
+        let (id, depth) = rows[index];
         let name = self
             .scene
             .entity(id)
             .map(|e| e.name.clone())
             .unwrap_or_default();
-        let has_children = !self.scene.children_of(Some(id)).is_empty();
         let collapsed = self.hierarchy_collapsed.contains(&id);
         let indent = 6.0 + depth as f32 * 14.0;
         let row = Rect::new(area.x + 2.0, y, area.w - 4.0, ROW_H);
         let selected = self.is_selected(id);
 
         // Reparent drop indicator: highlight when dragging over this row.
-        let hovering = row.contains(ui.input.mouse_x, ui.input.mouse_y);
+        let hovering = ui.hovered(row);
         if self.reparent_drag.is_some() && self.reparent_drag != Some(id) && hovering {
             ui.painter.stroke_rect(row, self.config.theme.accent);
+            self.hint_drop(format!("Move into {name}"));
         }
         if self.script_drag.is_some() && hovering {
+            self.hint_script_drop(id);
             ui.painter
                 .stroke_round_rect(row.shrink(1.0), 3.0, self.config.theme.accent);
         }
         if self.mesh_drag.is_some() && hovering {
+            self.hint_drop(format!("Use as the mesh of {name}"));
             ui.painter
                 .stroke_round_rect(row.shrink(1.0), 3.0, [92, 180, 240, 255]);
         }
@@ -4837,10 +6000,10 @@ impl EditorApp {
         let locked = self.locked_ids.contains(&id);
         let eye = Rect::new(row.right() - 22.0, y + 3.0, 18.0, ROW_H - 6.0);
         let lock = Rect::new(row.right() - 42.0, y + 3.0, 18.0, ROW_H - 6.0);
-        let fold = Rect::new(area.x + indent - 10.0, y + 3.0, 18.0, ROW_H - 6.0);
-        let eye_hit = eye.contains(ui.input.mouse_x, ui.input.mouse_y);
-        let lock_hit = lock.contains(ui.input.mouse_x, ui.input.mouse_y);
-        let fold_hit = has_children && fold.contains(ui.input.mouse_x, ui.input.mouse_y);
+        let fold = Rect::new(area.x + indent - 6.0, y + 3.0, 18.0, ROW_H - 6.0);
+        let eye_hit = ui.hovered(eye);
+        let lock_hit = ui.hovered(lock);
+        let fold_hit = has_children && ui.hovered(fold);
         let clicked = ui.list_row(row, &name, selected, indent);
         if !enabled || hidden {
             // Dim disabled rows like Unity greys out inactive objects.
@@ -4848,17 +6011,22 @@ impl EditorApp {
             ui.painter.fill_rect(row, [d[0], d[1], d[2], 130]);
         }
         if has_children {
-            ui.icon(
-                area.x + indent - 2.0,
-                y + ROW_H / 2.0,
-                if collapsed {
-                    icon::CHEVRON_RIGHT
-                } else {
-                    icon::EXPAND_MORE
-                },
-                14.0,
-                self.config.theme.text_dim,
-            );
+            let open = if collapsed { 0.0 } else { 1.0 };
+            let key = ui::motion::key("hierarchy_fold", "", 0.0, 0.0) ^ id.rotate_left(17);
+            let open = ui.animate(key, open, open);
+            let color = self.config.theme.text_dim;
+            ui.fold_triangle(area.x + indent + 3.0, y + ROW_H / 2.0, open, color);
+        }
+        if let Some(added) = self.new_entities.get(&id) {
+            // A new row flashes as it arrives.
+            let left = 1.0 - added.elapsed().as_secs_f32() / NEW_ENTITY_SECONDS;
+            if left > 0.0 {
+                let accent = ui::with_alpha_scaled(self.config.theme.accent, left * left * 0.45);
+                ui.painter.fill_round_rect(row.shrink(1.0), 3.0, accent);
+                ui.wants_redraw = true;
+            } else {
+                self.new_entities.remove(&id);
+            }
         }
         let eye_glyph = if hidden {
             icon::VISIBILITY_OFF
@@ -4920,8 +6088,26 @@ impl EditorApp {
             }
         } else if clicked {
             let inspector_owner = self.selected;
-            self.select_with_modifiers(id, ui);
-            self.reparent_drag = Some(id);
+            if ui.input.shift {
+                let anchor = self.hierarchy_anchor.or(self.selected);
+                let first = rows.iter().position(|(row, _)| Some(*row) == anchor);
+                if let Some(first) = first {
+                    let range = first.min(index)..=first.max(index);
+                    self.select_many(
+                        rows[range].iter().map(|&(id, _)| id).collect(),
+                        ui.input.ctrl,
+                    );
+                    self.selected = Some(id);
+                    self.hierarchy_anchor = anchor;
+                } else {
+                    self.select_only(id);
+                    self.hierarchy_anchor = Some(id);
+                }
+            } else {
+                self.select_with_modifiers(id, ui);
+                self.hierarchy_anchor = Some(id);
+            }
+            self.reparent_drag = (!ui.input.ctrl && !ui.input.shift).then_some(id);
             self.inspector_reference_drag = Some(InspectorReferenceDrag::Entity {
                 id,
                 inspector_owner,
@@ -4943,49 +6129,37 @@ impl EditorApp {
             }
         }
 
-        // Complete a reparent when the drag is released over another row.
-        if let Some(drag) = self.reparent_drag {
-            if !ui.input.mouse_down && drag != id && hovering {
-                if !self.scene.would_cycle(drag, id) {
-                    if let Some(e) = self.scene.entity_mut(drag) {
-                        e.parent = Some(id);
-                    }
-                    self.mark_dirty();
-                    self.status = format!("Reparented to {name}");
-                }
-                self.reparent_drag = None;
-            }
+        if !ui.input.mouse_down
+            && hovering
+            && let Some(drag) = self.reparent_drag.take()
+            && drag != id
+        {
+            self.reparent_drag_selection(drag, Some(id));
         }
-
-        y += ROW_H + 1.0;
-        if !collapsed {
-            for child in self.scene.children_of(Some(id)) {
-                y = self.hierarchy_node(ui, area, child, depth + 1, y);
-            }
-        }
-        y
     }
 
     // ---- Viewport ----------------------------------------------------------
 
     fn sync_game_frame(&mut self) {
+        let serial = self.game_frame_serial;
+        // Take the pixels (the IPC reader thread already loaded them) rather
+        // than cloning a full frame every redraw.
         let latest = self.runtime_state.as_ref().and_then(|state| {
-            state
-                .lock()
-                .ok()
-                .and_then(|state| state.latest_frame.clone())
+            let mut state = state.lock().ok()?;
+            let frame = state.latest_frame.as_mut().filter(|frame| frame.serial != serial)?;
+            let pixels = frame.pixels.take();
+            let mut copy = frame.clone();
+            copy.pixels = pixels;
+            Some(copy)
         });
-        let Some(frame) = latest.filter(|frame| frame.serial != self.game_frame_serial) else {
+        let Some(frame) = latest else {
             return;
         };
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(frame.png_base64.as_bytes())
-            .map_err(|error| format!("decode runtime frame transport: {error}"))
-            .and_then(|bytes| {
-                image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                    .map(|image| image.into_rgba8())
-                    .map_err(|error| format!("decode runtime frame PNG: {error}"))
-            });
+        let decoded = frame.rgba().and_then(|pixels| {
+            let pixels = std::sync::Arc::try_unwrap(pixels).unwrap_or_else(|shared| shared.to_vec());
+            image::RgbaImage::from_raw(frame.width, frame.height, pixels)
+                .ok_or_else(|| "frame has the wrong size".to_string())
+        });
         self.game_frame_serial = frame.serial;
         self.game_frame_backend = frame.backend;
         self.game_frame_fps = frame.fps;
@@ -4994,17 +6168,9 @@ impl EditorApp {
         self.game_frame_draw_calls = frame.draw_calls;
         self.game_frame_triangles = frame.triangles;
         match decoded {
-            Ok(image) if image.dimensions() == (frame.width, frame.height) => {
-                self.game_frame = Some(Rc::new(image));
-            }
             Ok(image) => {
-                self.status = format!(
-                    "Game View frame size mismatch: transport {}x{}, PNG {}x{}",
-                    frame.width,
-                    frame.height,
-                    image.width(),
-                    image.height()
-                );
+                self.game_frame = Some(Rc::new(image));
+                self.game_frame_revision = self.game_frame_revision.wrapping_add(1);
             }
             Err(error) => self.status = format!("Game View frame failed: {error}"),
         }
@@ -5036,8 +6202,7 @@ impl EditorApp {
         if let Some(id) = line.entity_id.and_then(|runtime_id| {
             self.authored_id_for_runtime(runtime_id)
                 .or_else(|| u64::try_from(runtime_id).ok())
-        })
-            && self.scene.entity(id).is_some()
+        }) && self.scene.entity(id).is_some()
         {
             self.select_only(id);
         }
@@ -5103,7 +6268,11 @@ impl EditorApp {
             format!(
                 "Runtime-state parity found {} structured mismatch{}",
                 report.mismatches.len(),
-                if report.mismatches.len() == 1 { "" } else { "es" }
+                if report.mismatches.len() == 1 {
+                    ""
+                } else {
+                    "es"
+                }
             )
         };
         self.popup = Some(Popup::ParityReport {
@@ -5182,8 +6351,7 @@ impl EditorApp {
             return;
         };
         let path = self.visual_baseline_path(frame.width(), frame.height());
-        let metadata_path =
-            self.visual_baseline_metadata_path(frame.width(), frame.height());
+        let metadata_path = self.visual_baseline_metadata_path(frame.width(), frame.height());
         let metadata = VisualBaselineMetadata::new(
             self.game_frame_backend.clone(),
             frame.width(),
@@ -5239,8 +6407,7 @@ impl EditorApp {
                 return;
             }
         };
-        let metadata_path =
-            self.visual_baseline_metadata_path(frame.width(), frame.height());
+        let metadata_path = self.visual_baseline_metadata_path(frame.width(), frame.height());
         let baseline_metadata = std::fs::read_to_string(&metadata_path)
             .ok()
             .and_then(|json| serde_json::from_str::<VisualBaselineMetadata>(&json).ok())
@@ -5333,8 +6500,14 @@ impl EditorApp {
                 image_rect.y += (image_rect.h - height) * 0.5;
                 image_rect.h = height;
             }
-            ui.painter
-                .draw_image(image, image_rect, None, [255, 255, 255, 255]);
+            // One reused texture, re-uploaded only when a new frame arrives.
+            ui.painter.draw_stream_image(
+                GAME_VIEW_IMAGE_STREAM,
+                self.game_frame_revision,
+                image,
+                image_rect,
+                [255, 255, 255, 255],
+            );
         } else {
             ui.painter.text_wrapped(
                 Rect::new(
@@ -5386,7 +6559,7 @@ impl EditorApp {
                     mouse_buttons,
                     keys: ui.input.runtime_keys_down.clone(),
                     wheel_x: 0.0,
-                    wheel_y: if inside_image { ui.input.scroll } else { 0.0 },
+                    wheel_y: if inside_image { ui.input.wheel } else { 0.0 },
                     text: ui.input.typed.clone(),
                 },
             });
@@ -5440,12 +6613,7 @@ impl EditorApp {
                 13.0,
                 self.config.theme.accent,
             );
-            let validate = Rect::new(
-                diagnostics.right() - 74.0,
-                diagnostics.y + 5.0,
-                66.0,
-                20.0,
-            );
+            let validate = Rect::new(diagnostics.right() - 74.0, diagnostics.y + 5.0, 66.0, 20.0);
             if ui.button(validate, "Validate") {
                 self.run_runtime_parity_validation();
             }
@@ -5507,12 +6675,7 @@ impl EditorApp {
             let mut row_y = diagnostics.y + 85.0;
             let entity_rows = ((entities_bottom - row_y) / 20.0).max(0.0) as usize;
             for entity in runtime_entities.iter().take(entity_rows) {
-                let row = Rect::new(
-                    diagnostics.x + 6.0,
-                    row_y,
-                    diagnostics.w - 12.0,
-                    19.0,
-                );
+                let row = Rect::new(diagnostics.x + 6.0, row_y, diagnostics.w - 12.0, 19.0);
                 let authored_id = entity.source_id;
                 let selected = authored_id.is_some_and(|id| self.is_selected(id));
                 if ui.list_row(
@@ -5580,57 +6743,404 @@ impl EditorApp {
         ui.painter.set_clip_raw(previous_clip);
     }
 
+    /// Scene View runs the same authored core components and complete frame
+    /// graph as a game. Behaviour scripts and simulation remain paused in Edit.
+    fn draw_runtime_scene(&mut self, ui: &mut Ui, area: Rect) -> Result<(), String> {
+        if self.preview_hidden != self.hidden_ids {
+            self.preview_hidden = self.hidden_ids.clone();
+            self.preview_runtime = None;
+        }
+        if std::mem::take(&mut self.preview_stale) && !self.sync_preview_after_edit() {
+            self.preview_runtime = None;
+        }
+        if self.preview_runtime.is_none() {
+            let mut scene = self.scene.clone();
+            for entity in &mut scene.entities {
+                if self.hidden_ids.contains(&entity.id) {
+                    entity.enabled = false;
+                }
+            }
+            let mut runtime = crate::window::Runtime::new(self.project_root.clone());
+            runtime
+                .start_editor_scene(&scene)
+                .map_err(|error| format!("Scene preview: {error}"))?;
+            self.preview_runtime = Some(runtime);
+            self.preview_ghosts.clear();
+            self.preview_builds += 1;
+            self.preview_built = (self.scene.kind == SceneKind::ThreeD)
+                .then(|| preview_layout_3d(&self.scene));
+        }
+        let hud_layout = self.editing_hud_layout();
+        let three_d = self.scene.kind == SceneKind::ThreeD && !hud_layout;
+        let root = self.preview_root_size();
+        let zoom = if three_d {
+            1.0
+        } else {
+            self.cam_zoom.max(0.001)
+        };
+        let logical = [
+            (area.w / zoom).round().max(1.0) as u32,
+            (area.h / zoom).round().max(1.0) as u32,
+        ];
+        // Parts being moved, scaled or rotated draw see-through, so what is
+        // behind them stays visible while placing them.
+        let ghosts: HashSet<u64> = self
+            .viewport_3d_drag
+            .as_ref()
+            .filter(|drag| drag.armed && three_d)
+            .map(|drag| drag.start.iter().map(|start| start.id).collect())
+            .unwrap_or_default();
+        // Turning parts show their in-between rotation; finished ones settle
+        // on the scene's.
+        if !self.turn_display.is_empty()
+            || !self.turn_finished.is_empty()
+            || !self.pop_display.is_empty()
+            || !self.pop_finished.is_empty()
+        {
+            let mut updates: HashMap<u64, Vec<(&'static str, f32)>> = HashMap::new();
+            // Popping parts show a scaled-down size; finished ones settle.
+            for (&id, &factor) in &self.pop_display {
+                if let Some(entity) = self.scene.entity(id) {
+                    updates.insert(id, vec![
+                        ("scale_x", entity.scale_x * factor),
+                        ("scale_y", entity.scale_y * factor),
+                        ("scale_z", entity.scale_z * factor),
+                    ]);
+                }
+            }
+            for id in std::mem::take(&mut self.pop_finished) {
+                if let Some(entity) = self.scene.entity(id) {
+                    updates.entry(id).or_default().extend([
+                        ("scale_x", entity.scale_x),
+                        ("scale_y", entity.scale_y),
+                        ("scale_z", entity.scale_z),
+                    ]);
+                }
+            }
+            for (&id, euler) in &self.turn_display {
+                updates.entry(id).or_default().extend([
+                    ("rotation_x", euler.x),
+                    ("rotation_y", euler.y),
+                    ("rotation_z", euler.z),
+                ]);
+            }
+            for id in std::mem::take(&mut self.turn_finished) {
+                if let Some(entity) = self.scene.entity(id) {
+                    updates.entry(id).or_default().extend([
+                        ("rotation_x", entity.rotation_x),
+                        ("rotation_y", entity.rotation_y),
+                        ("rotation_z", entity.rotation_z),
+                    ]);
+                }
+            }
+            self.preview_frame.shows = None;
+            if let Some(runtime) = self.preview_runtime.as_ref()
+                && !runtime.set_editor_entity_fields(&updates)
+            {
+                self.preview_runtime = None;
+                return self.draw_runtime_scene(ui, area);
+            }
+        }
+        let shows = PreviewInputs {
+            build: self.preview_builds,
+            area: [area.w, area.h],
+            root,
+            logical,
+            camera_3d: three_d.then_some(self.viewport_camera_3d),
+            camera_2d: (self.cam_x / zoom, self.cam_y / zoom),
+            hud_layout,
+            lighting: [self.config.settings.preview_lighting, self.scene.lighting.enabled],
+            shadow_maps: self.config.layout.show_shadow_frustums_3d
+                || self.config.layout.show_statistics_3d,
+        };
+        // Nothing moves by itself in Edit mode, so an unchanged scene needs no
+        // new picture. A few frames let effects that blend with the previous
+        // frame settle, and a slow refresh picks up anything loaded meanwhile.
+        if ghosts == self.preview_ghosts
+            && self.preview_frame.shows.as_ref() == Some(&shows)
+            && self.preview_frame.repeats >= PREVIEW_SETTLE_FRAMES
+            && self.preview_frame.updated.elapsed() < PREVIEW_REFRESH
+        {
+            if ui.painter.reuse_game_scene(self.preview_frame.serial, area) {
+                return Ok(());
+            }
+            if !ui.painter.is_recording()
+                && let Some(renderer) = &self.viewport_3d_renderer
+                && let Some(image) = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                    logical[0],
+                    logical[1],
+                    renderer.pixels(),
+                )
+            {
+                ui.painter.draw_image(&image, area, None, [255; 4]);
+                return Ok(());
+            }
+        }
+        if self.preview_frame.shows.as_ref() == Some(&shows) {
+            self.preview_frame.repeats += 1;
+        } else {
+            self.preview_frame.repeats = 0;
+        }
+        // Set again once this frame has succeeded.
+        self.preview_frame.shows = None;
+        self.preview_frame.serial += 1;
+        self.preview_frame.updated = Instant::now();
+        let runtime = self.preview_runtime.as_mut().expect("preview initialized");
+        if ghosts != self.preview_ghosts {
+            runtime.set_editor_entity_ghosts(&ghosts, DRAG_GHOST_ALPHA);
+            self.preview_ghosts = ghosts;
+        }
+        runtime.set_editor_hud_layout(hud_layout);
+        runtime.set_platform_window_state(
+            if three_d { area.w } else { root.0 },
+            if three_d { area.h } else { root.1 },
+        );
+        runtime.set_editor_camera(
+            three_d.then_some(self.viewport_camera_3d),
+            (!three_d).then_some(RenderVec2 {
+                x: self.cam_x / zoom,
+                y: self.cam_y / zoom,
+            }),
+        );
+        runtime
+            .update(0.0)
+            .map_err(|error| format!("Scene preview: {error}"))?;
+        let platform = runtime.platform_state();
+        let state = runtime.render_state();
+        {
+            let mut frame = state
+                .lock()
+                .map_err(|_| "scene lighting state lock poisoned")?;
+            if hud_layout {
+                let mut config = frame.lighting_config();
+                config.enabled = false;
+                frame.set_lighting_config(config);
+                frame.take_lights_3d();
+                frame.take_reflection_probes_3d();
+                frame.clear_environment_3d(None);
+                frame.edit_post_process(|stack| stack.enabled = false);
+            } else if !three_d {
+                let mut config = frame.lighting_config();
+                config.enabled =
+                    self.scene.lighting.enabled && self.config.settings.preview_lighting;
+                frame.set_lighting_config(config);
+            } else if !self.config.settings.preview_lighting {
+                frame.take_lights_3d();
+                frame.take_reflection_probes_3d();
+                frame.clear_environment_3d(None);
+            }
+            self.preview_light_count = frame.queued_lights_3d().len();
+            self.preview_shadow_maps = if three_d
+                && (self.config.layout.show_shadow_frustums_3d
+                    || self.config.layout.show_statistics_3d)
+            {
+                crate::render3d::shadow_maps_3d(
+                    frame.queued_lights_3d(),
+                    self.viewport_camera_3d,
+                    (area.w / area.h.max(1.0)).max(0.001),
+                    crate::render3d::NATIVE_SHADOW_TILE_SIZE,
+                )
+            } else {
+                [None; crate::render3d::MAX_SHADOW_MAPS_3D]
+            };
+        }
+        if !ui
+            .painter
+            .game_scene(self.preview_frame.serial, platform.clone(), state.clone(), area, logical)
+        {
+            let width = area.w.round().max(1.0) as u32;
+            let height = area.h.round().max(1.0) as u32;
+            let renderer = self
+                .viewport_3d_renderer
+                .get_or_insert_with(|| renderer::SoftwareRenderer::new(width, height));
+            // Software fallback uses the game's renderer too. 2D navigation is
+            // applied to commands by the same camera transform as the GPU path.
+            renderer.resize(logical[0], logical[1]);
+            renderer.render(&platform, &state)?;
+            let image = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                logical[0],
+                logical[1],
+                renderer.pixels(),
+            )
+            .ok_or("invalid scene frame")?;
+            ui.painter.draw_image(&image, area, None, [255; 4]);
+        }
+        self.preview_frame.shows = Some(shows);
+        Ok(())
+    }
+
+    pub(super) fn editing_hud_layout(&self) -> bool {
+        self.scene.kind == SceneKind::ThreeD && self.hud_layout_active && !self.game_view_active
+    }
+
+    fn uses_3d_view_tools(&self) -> bool {
+        self.scene.kind == SceneKind::ThreeD && !self.editing_hud_layout()
+    }
+
+    fn hud_layout_contains(&self, id: u64) -> bool {
+        !self.editing_hud_layout() || self.scene.entity_screen_space(id)
+    }
+
+    fn hud_min_zoom(area: Rect) -> f32 {
+        // Bound the logical preview framebuffer when zooming far out.
+        (area.w.max(area.h) / 4096.0).clamp(0.05, 1.0)
+    }
+
+    fn fit_hud_canvas(&mut self, area: Rect) {
+        let (width, height) = self.preview_root_size();
+        let zoom = (((area.w - 48.0).max(1.0) / width)
+            .min((area.h - 48.0).max(1.0) / height)).clamp(Self::hud_min_zoom(area), 5.0);
+        self.cam_zoom = zoom;
+        self.cam_x = (area.w - width * zoom) * 0.5;
+        self.cam_y = (area.h - height * zoom) * 0.5;
+    }
+
+    fn set_hud_layout_active(&mut self, active: bool) {
+        if active == self.hud_layout_active { return; }
+        self.hud_layout_active = active;
+        self.hud_fit_pending = active;
+        self.preview_runtime = None;
+        self.preview_built = None;
+        self.dragging = None;
+        self.resizing = None;
+        self.rotating = None;
+        self.box_select = None;
+        self.pan_anchor = None;
+        if active {
+            let ids = self.selection_ids_ordered().into_iter()
+                .filter(|&id| self.scene.entity_screen_space(id)).collect();
+            self.select_many(ids, false);
+            self.game_view_active = false;
+            self.release_game_input();
+        }
+    }
+
     fn viewport(&mut self, ui: &mut Ui, area: Rect) {
         if area.w <= 0.0 {
             return;
         }
-        // Keep the mature 2D viewport below byte-for-byte in behavior. 3D
-        // scenes have independent navigation, projection, picking, and gizmos.
-        if self.scene.kind == SceneKind::ThreeD {
-            let game_available = self.run_pending() || self.game_frame.is_some();
-            if game_available {
-                let tabs = Rect::new(area.x, area.y, area.w, 28.0);
-                ui.painter.fill_rect(tabs, self.config.theme.header);
-                ui.painter.stroke_rect(tabs, self.config.theme.border);
-                let scene_tab = Rect::new(tabs.x + 7.0, tabs.y + 3.0, 78.0, 22.0);
-                let game_tab = Rect::new(scene_tab.right() + 4.0, tabs.y + 3.0, 86.0, 22.0);
-                if ui.button_colored(
-                    scene_tab,
-                    "Scene View",
-                    if self.game_view_active {
-                        self.config.theme.button
-                    } else {
-                        self.config.theme.panel
-                    },
-                    self.config.theme.text,
-                ) {
-                    self.game_view_active = false;
-                    self.release_game_input();
-                }
-                if ui.button_colored(
-                    game_tab,
-                    "Game View",
-                    if self.game_view_active {
-                        self.config.theme.panel
-                    } else {
-                        self.config.theme.button
-                    },
-                    self.config.theme.text,
-                ) {
-                    self.game_view_active = true;
-                }
-                let content = Rect::new(area.x, tabs.bottom(), area.w, area.h - tabs.h);
-                if self.game_view_active {
-                    self.game_view(ui, content);
-                } else {
-                    self.viewport_3d(ui, content);
-                }
-            } else {
-                self.viewport_3d(ui, area);
-            }
+        let three_d = self.scene.kind == SceneKind::ThreeD;
+        let game_available = self.run_pending() || self.game_frame.is_some();
+        if !game_available {
+            self.game_view_active = false;
+        }
+        if self.runtime_panel.is_none() {
+            self.runtime_tab_active = false;
+        }
+        // 2D scenes only grow a tab strip while there is a game to show.
+        if !three_d && !game_available && self.runtime_panel.is_none() {
+            self.viewport_2d(ui, area);
             self.maximized_view_restore_button(ui, area);
             return;
         }
+        let tabs = Rect::new(area.x, area.y, area.w, 28.0);
+        ui.painter.fill_rect(tabs, self.config.theme.header);
+        ui.painter.stroke_rect(tabs, self.config.theme.border);
+        let tab_color = |active: bool, theme: &Theme| if active { theme.panel } else { theme.button };
+        let mut next_x = tabs.x + 7.0;
+        let mut tab = |width: f32| {
+            let rect = Rect::new(next_x, tabs.y + 3.0, width, 22.0);
+            next_x += width + 4.0;
+            rect
+        };
+
+        let scene_tab = tab(96.0);
+        let scene_active = !self.game_view_active && !self.editing_hud_layout() && !self.runtime_tab_active;
+        if ui.button_colored(scene_tab, "Scene View", tab_color(scene_active, &self.config.theme), self.config.theme.text) {
+            self.game_view_active = false;
+            self.runtime_tab_active = false;
+            self.set_hud_layout_active(false);
+            self.release_game_input();
+        }
+        if three_d {
+            let hud_tab = tab(92.0);
+            let hud_active = self.editing_hud_layout() && !self.game_view_active && !self.runtime_tab_active;
+            if ui.button_colored(hud_tab, "UI Layout", tab_color(hud_active, &self.config.theme), self.config.theme.text) {
+                self.game_view_active = false;
+                self.runtime_tab_active = false;
+                self.set_hud_layout_active(true);
+                self.release_game_input();
+            }
+            ui.tooltip(hud_tab, "Edit screen-space menus, HUDs and other 2D interfaces");
+        }
+        if game_available {
+            let game_tab = tab(96.0);
+            if ui.button_colored(game_tab, "Game View", tab_color(self.game_view_active && !self.runtime_tab_active, &self.config.theme), self.config.theme.text) {
+                self.set_hud_layout_active(false);
+                self.runtime_tab_active = false;
+                self.game_view_active = true;
+            }
+        }
+        if let Some(panel) = self.runtime_panel.as_ref() {
+            let errors = panel.error_count();
+            let label = if errors > 0 { format!("Runtime  {errors}!") } else { "Runtime".to_string() };
+            let runtime_tab = tab(if errors > 0 { 118.0 } else { 86.0 });
+            let color = if errors > 0 && !self.runtime_tab_active {
+                self.config.theme.danger
+            } else {
+                tab_color(self.runtime_tab_active, &self.config.theme)
+            };
+            if ui.button_colored(runtime_tab, &label, color, self.config.theme.text) {
+                self.runtime_tab_active = true;
+                self.release_game_input();
+            }
+            ui.tooltip(runtime_tab, "The running game's live hierarchy, values and console");
+        }
+        if self.editing_hud_layout() && !self.game_view_active && !self.runtime_tab_active {
+            let add = tab(78.0);
+            if add.right() <= tabs.right() && ui.button_colored(add, "Add UI +",
+                self.config.theme.button, self.config.theme.text) {
+                self.open_hud_creation_menu(add.x, add.bottom() + 2.0);
+            }
+        }
+        let content = Rect::new(area.x, tabs.bottom(), area.w, (area.h - tabs.h).max(0.0));
+        if self.runtime_tab_active {
+            self.runtime_tab(ui, content);
+        } else if self.game_view_active {
+            self.game_view(ui, content);
+        } else if self.editing_hud_layout() {
+            if std::mem::take(&mut self.hud_fit_pending) {
+                self.fit_hud_canvas(content);
+            }
+            self.viewport_2d(ui, content);
+        } else if three_d {
+            self.viewport_3d_with_glide(ui, content);
+        } else {
+            self.viewport_2d(ui, content);
+        }
+        self.maximized_view_restore_button(ui, content);
+    }
+
+    /// The Runtime tab: the running game's live hierarchy, inspector and
+    /// console, embedded in the editor rather than in a window of its own.
+    fn runtime_tab(&mut self, ui: &mut Ui, area: Rect) {
+        self.last_viewport = area;
+        let keys = std::mem::take(&mut self.runtime_panel_keys);
+        let Some(panel) = self.runtime_panel.as_mut() else {
+            return;
+        };
+        let previous_clip = ui.painter.push_clip(area);
+        ui.set_input_clip(area);
+        let copied = panel.frame_in(ui, area, keys);
+        ui.reset_input_clip();
+        ui.painter.set_clip_raw(previous_clip);
+        if let Some(text) = copied {
+            let lines = text.lines().count();
+            self.status = if text.is_empty() {
+                "The console is empty".to_string()
+            } else if copy_to_clipboard(&text) {
+                format!("Copied {lines} console line{} to the clipboard", if lines == 1 { "" } else { "s" })
+            } else {
+                "Could not reach the clipboard (install wl-clipboard or xclip)".to_string()
+            };
+        }
+        // Logs stream in while the game runs.
+        if self.run_pending() {
+            ui.wants_redraw = true;
+        }
+    }
+
+    fn viewport_2d(&mut self, ui: &mut Ui, area: Rect) {
         self.last_viewport = area;
         let prev = ui.painter.push_clip(area);
         ui.set_input_clip(area);
@@ -5661,7 +7171,8 @@ impl EditorApp {
         if inside && ui.input.scroll != 0.0 {
             let old = self.cam_zoom;
             let zoom_delta = (ui.input.scroll * 0.12 * camera_sensitivity).clamp(-0.9, 4.0);
-            let new = (old * (1.0 + zoom_delta)).clamp(0.2, 5.0);
+            let minimum = if self.editing_hud_layout() { Self::hud_min_zoom(area) } else { 0.2 };
+            let new = (old * (1.0 + zoom_delta)).clamp(minimum, 5.0);
             let wx = (ui.input.mouse_x - (area.x + self.cam_x)) / old;
             let wy = (ui.input.mouse_y - (area.y + self.cam_y)) / old;
             self.cam_x = ui.input.mouse_x - area.x - wx * new;
@@ -5674,48 +7185,25 @@ impl EditorApp {
         let [br, bg, bb, _] = self.scene.background;
         let bg_frame = area.shrink(1.0);
         ui.painter.fill_rect(bg_frame, [br, bg, bb, 255]);
-        if self.config.layout.show_grid {
-            self.draw_grid(ui, bg_frame);
-        }
-        if self.config.settings.show_window_bounds {
-            self.draw_window_bounds(ui, bg_frame);
-        }
 
         let z = self.cam_zoom;
 
-        // Gather the scene's lighting, then composite it over the finished scene
-        // per pixel — exactly as the runtime multiplies its framebuffer by the
-        // light map. This reveals falloff, colored light pools, and occluder
-        // shadows across the background and every object, instead of laying a
-        // flat tint on each object's primary color.
-        let scene_lighting = self.gather_scene_lighting();
-
-        // Draw entities sorted by z (lower first).
         let mut entity_order = (0..self.scene.entities.len()).collect::<Vec<_>>();
         entity_order.sort_by(|left, right| {
             compare_editor_entity_order(&self.scene.entities[*left], &self.scene.entities[*right])
         });
-        for &index in &entity_order {
-            let entity = &self.scene.entities[index];
-            if self.hidden_ids.contains(&entity.id) {
-                continue;
-            }
-            let Some(rect) = self.entity_screen_rect(entity, area) else {
-                continue;
-            };
-            let active = self.scene.is_active_in_tree(entity.id);
-            self.draw_entity(ui, entity, rect, z);
-            if !active {
-                // Dim inactive entities, like Unity greys out disabled objects.
-                ui.painter.fill_rect(rect, [30, 30, 30, 150]);
-            }
+        // Keep the runtime image and transform handles in the same viewport
+        // coordinate system; clipping retains the one-pixel editor frame.
+        let scene_clip = ui.painter.push_clip(bg_frame);
+        if let Err(error) = self.draw_runtime_scene(ui, area) {
+            self.status = error;
         }
-
-        // Light the scene now that the background and all objects are drawn, so
-        // the composite matches the runtime's deferred pass. Selection gizmos,
-        // handles, and the HUD stay above it — editor chrome the game never sees.
-        if let Some((config, lights, occluders)) = scene_lighting.as_ref() {
-            self.composite_preview_lighting(ui, area, config, lights, occluders);
+        ui.painter.set_clip_raw(scene_clip);
+        if self.config.layout.show_grid {
+            self.draw_grid(ui, bg_frame);
+        }
+        if self.config.settings.show_window_bounds || self.editing_hud_layout() {
+            self.draw_window_bounds(ui, bg_frame);
         }
 
         for &index in &entity_order {
@@ -5727,10 +7215,22 @@ impl EditorApp {
                 continue;
             };
             let angle = self.entity_world_rotation(entity);
+            let color = self.config.theme.selection;
+            if self.selected == Some(entity.id) {
+                // The outline glides from one selected object to the next.
+                let (rect, angle, opacity, moving) =
+                    self.selection_box_motion.step(entity.id, rect, angle, Instant::now());
+                ui.wants_redraw |= moving;
+                let grown = rect.shrink(-1.0 - 5.0 * (1.0 - opacity));
+                let previous = ui.painter.push_rotation(rect.x, rect.y, angle);
+                ui.painter.stroke_rect(grown, ui::with_alpha_scaled(color, opacity));
+                ui.painter.set_rotation_raw(previous);
+            }
             // Outline and collider preview rotate with the entity.
             let prev_rot = ui.painter.push_rotation(rect.x, rect.y, angle);
-            ui.painter
-                .stroke_rect(rect.shrink(-1.0), self.config.theme.selection);
+            if self.selected != Some(entity.id) {
+                ui.painter.stroke_rect(rect.shrink(-1.0), color);
+            }
             let world_scale = self
                 .entity_world_transform(entity.id)
                 .map(|transform| transform.scale)
@@ -5744,6 +7244,7 @@ impl EditorApp {
 
             let (mx, my) = (ui.input.mouse_x, ui.input.mouse_y);
             match self.config.layout.view_tool {
+                ViewTool::Select => {}
                 ViewTool::Move => {
                     self.draw_move_handle(ui, rect, angle, mx, my);
                 }
@@ -5768,6 +7269,15 @@ impl EditorApp {
             }
         }
 
+        if self.editing_hud_layout() && !self.scene.entities.iter().any(|entity| self.scene.entity_screen_space(entity.id)) {
+            let rect = Rect::new(area.x + (area.w - 132.0).max(0.0) * 0.5, area.y + 32.0, 132.0, 30.0);
+            if ui.button_colored(rect, "Add HUD root", self.config.theme.button, self.config.theme.text) {
+                self.add_hud_root();
+                ui.reset_input_clip();
+                ui.painter.set_clip_raw(prev);
+                return;
+            }
+        }
         if self.script_drag.is_some() {
             self.handle_script_drop(ui, area);
         } else if self.handle_tilemap_paint(ui, area) {
@@ -5833,7 +7343,6 @@ impl EditorApp {
 
         ui.reset_input_clip();
         ui.painter.set_clip_raw(prev);
-        self.maximized_view_restore_button(ui, area);
     }
 
     fn maximized_view_restore_button(&mut self, ui: &mut Ui, area: Rect) {
@@ -5851,7 +7360,10 @@ impl EditorApp {
             self.release_game_input();
             self.status = "Restored editor panels".to_string();
         }
-        ui.tooltip(restore, "Exit the maximized view and restore all editor panels");
+        ui.tooltip(
+            restore,
+            "Exit the maximized view and restore all editor panels",
+        );
     }
 
     fn viewport_3d(&mut self, ui: &mut Ui, area: Rect) {
@@ -5888,6 +7400,38 @@ impl EditorApp {
             .settings
             .viewport_camera_sensitivity
             .clamp(0.05, 8.0);
+        let manipulating = self.viewport_3d_drag.is_some() || self.box_select.is_some();
+        // A part, gizmo or mesh-edit drag in progress. The camera stays free
+        // during one: the drag re-casts from the moving camera every frame.
+        let dragging = self.viewport_3d_drag.is_some()
+            || self
+                .studio
+                .mesh_edit
+                .as_ref()
+                .is_some_and(|edit| edit.drag.is_some());
+        if inside && !manipulating && !ui.has_focus() && self.popup.is_none()
+            && !self.mesh_edit_active()
+            && !ui.input.ctrl && !ui.input.alt && !ui.input.right_down && !ui.input.mouse_down
+        {
+            let tool = match ui.input.typed.as_str() {
+                "1" => Some(ViewTool::Select),
+                "2" => Some(ViewTool::Move),
+                "3" => Some(ViewTool::Scale),
+                "4" => Some(ViewTool::Rotate),
+                "5" => Some(ViewTool::Transform),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                self.config.layout.view_tool = tool;
+                self.dirty = true;
+                ui.wants_redraw = true;
+            }
+        }
+        if inside && ui.input.right_down && ui.input.scroll != 0.0 {
+            let speed = &mut self.config.settings.viewport_camera_speed;
+            *speed = (*speed * (ui.input.scroll * 0.2).exp()).clamp(0.1, 1_000.0);
+            self.dirty = true;
+        }
         let move_speed = self
             .config
             .settings
@@ -5898,15 +7442,17 @@ impl EditorApp {
         // uses the last framed target, then a point in front of the camera.
         if inside && ui.input.alt && ui.input.mouse_pressed && self.viewport_3d_orbit.is_none() {
             let target = self.navigation_target_3d();
-            let distance = length_vec3(sub_vec3(self.viewport_camera_3d.position, target))
-                .clamp(0.01, 1_000_000.0);
+            // Preserve the pivot's screen position even for off-centre selections.
+            let camera = self.viewport_camera_3d;
+            let local_offset = Mat4::view(Vec3::ZERO, camera.euler)
+                .transform_direction(sub_vec3(camera.position, target));
             self.viewport_3d_orbit = Some(Viewport3DOrbit {
                 mouse_x: ui.input.mouse_x,
                 mouse_y: ui.input.mouse_y,
                 pitch: self.viewport_camera_3d.euler.x,
                 yaw: self.viewport_camera_3d.euler.y,
                 target,
-                distance,
+                local_offset,
             });
         }
         if ui.input.mouse_down
@@ -5927,11 +7473,10 @@ impl EditorApp {
             };
             self.viewport_camera_3d.euler.x =
                 (anchor.pitch + dy * sensitivity * 0.2 * pitch_direction).clamp(-89.0, 89.0);
-            self.viewport_camera_3d.euler.y =
-                anchor.yaw + dx * sensitivity * 0.2 * yaw_direction;
-            let forward = camera_forward(self.viewport_camera_3d.euler);
+            self.viewport_camera_3d.euler.y = anchor.yaw + dx * sensitivity * 0.2 * yaw_direction;
+            let rotation = Mat4::rotation_euler_degrees(self.viewport_camera_3d.euler);
             self.viewport_camera_3d.position =
-                sub_vec3(anchor.target, scale_vec3(forward, anchor.distance));
+                add_vec3(anchor.target, rotation.transform_direction(anchor.local_offset));
             self.viewport_3d_orbit_target = Some(anchor.target);
             ui.wants_redraw = true;
         } else if !ui.input.mouse_down {
@@ -5946,7 +7491,7 @@ impl EditorApp {
                 mouse_y: ui.input.mouse_y,
                 pitch: self.viewport_camera_3d.euler.x,
                 yaw: self.viewport_camera_3d.euler.y,
-                navigated: ui.input.right_dragged,
+                navigated: ui.input.right_dragged || ui.input.scroll != 0.0,
             });
         }
 
@@ -5958,7 +7503,7 @@ impl EditorApp {
                 mouse_y: ui.input.mouse_y,
                 pitch: self.viewport_camera_3d.euler.x,
                 yaw: self.viewport_camera_3d.euler.y,
-                navigated: ui.input.right_dragged,
+                navigated: ui.input.right_dragged || ui.input.scroll != 0.0,
             });
             let look_dx = (ui.input.mouse_x - anchor.mouse_x) / display_scale;
             let look_dy = (ui.input.mouse_y - anchor.mouse_y) / display_scale;
@@ -5973,9 +7518,9 @@ impl EditorApp {
                 1.0
             };
             self.viewport_camera_3d.euler.x =
-                (anchor.pitch + look_dy * sensitivity * 0.2 * pitch_direction).clamp(-89.0, 89.0);
+                (anchor.pitch - look_dy * sensitivity * 0.2 * pitch_direction).clamp(-89.0, 89.0);
             self.viewport_camera_3d.euler.y =
-                anchor.yaw + look_dx * sensitivity * 0.2 * yaw_direction;
+                anchor.yaw - look_dx * sensitivity * 0.2 * yaw_direction;
 
             let fly_key = ui.input.key_w
                 || ui.input.key_a
@@ -5985,6 +7530,7 @@ impl EditorApp {
                 || ui.input.key_e;
             if let Some(look) = self.viewport_3d_look.as_mut() {
                 look.navigated |= look_dx * look_dx + look_dy * look_dy > 9.0
+                    || ui.input.scroll != 0.0
                     || fly_key
                     || ui.input.right_dragged;
             }
@@ -5998,10 +7544,15 @@ impl EditorApp {
         // RMB remains available for users who prefer the traditional coupled
         // look-and-move gesture. Text fields and other focused controls retain
         // ownership of W/A/S/D/Q/E.
-        let fly_keys_active = !ui.has_focus()
+        // During a drag WASD/QE fly without RMB as well, so a part can be
+        // carried across the map with the left button still held.
+        let fly_keys_active = self.viewport_3d_orbit.is_none()
+            && !ui.input.middle_down
+            && !ui.has_focus()
             && !ui.input.ctrl
             && (ui.input.right_down
-                || (inside && self.config.settings.viewport_fly_without_mouse_hold));
+                || dragging
+                || (inside && !manipulating && self.config.settings.viewport_fly_without_mouse_hold));
         if fly_keys_active {
             let mut movement = Vec3::ZERO;
             let forward = camera_forward(self.viewport_camera_3d.euler);
@@ -6018,14 +7569,21 @@ impl EditorApp {
             if ui.input.key_a {
                 movement = sub_vec3(movement, right);
             }
+            // Up and down follow the view's own up, so looking down at the
+            // ground E moves towards the horizon rather than straight up.
+            let up = camera_up(self.viewport_camera_3d.euler);
             if ui.input.key_e {
-                movement.y += 1.0;
+                movement = add_vec3(movement, up);
             }
             if ui.input.key_q {
-                movement.y -= 1.0;
+                movement = sub_vec3(movement, up);
             }
             if length_vec3(movement) > f32::EPSILON {
-                let boost = if ui.input.shift { 3.0 } else { 1.0 };
+                let boost = match (ui.input.shift, self.config.settings.shift_slows_camera) {
+                    (false, _) => 1.0,
+                    (true, true) => 0.25,
+                    (true, false) => 3.0,
+                };
                 self.viewport_camera_3d.position = add_vec3(
                     self.viewport_camera_3d.position,
                     scale_vec3(
@@ -6056,24 +7614,22 @@ impl EditorApp {
                 ));
             let dx = ui.input.mouse_x - start_x;
             let dy = ui.input.mouse_y - start_y;
-            let right = camera_right(self.viewport_camera_3d.euler);
-            let up = camera_up(self.viewport_camera_3d.euler);
-            let units_per_pixel = move_speed * sensitivity * 0.0015;
-            self.viewport_camera_3d.position = add_vec3(
-                start_position,
-                add_vec3(
-                    scale_vec3(right, -dx * units_per_pixel),
-                    scale_vec3(up, dy * units_per_pixel),
-                ),
-            );
+            let camera = self.viewport_camera_3d;
+            let half_height = match camera.projection {
+                Projection3D::Orthographic => camera.orthographic_size,
+                Projection3D::Perspective => {
+                    let depth = dot_vec3(
+                        sub_vec3(self.navigation_target_3d(), camera.position),
+                        camera_forward(camera.euler),
+                    );
+                    let depth = if depth > camera.near_clip { depth } else { 6.0 };
+                    depth * (camera.fov.to_radians() * 0.5).tan()
+                }
+            };
+            let offset = viewport_plane_offset(camera, area, -dx, -dy, half_height);
+            self.viewport_camera_3d.position = add_vec3(start_position, offset);
             if let Some(target) = start_target {
-                self.viewport_3d_orbit_target = Some(add_vec3(
-                    target,
-                    add_vec3(
-                        scale_vec3(right, -dx * units_per_pixel),
-                        scale_vec3(up, dy * units_per_pixel),
-                    ),
-                ));
+                self.viewport_3d_orbit_target = Some(add_vec3(target, offset));
             }
             ui.wants_redraw = true;
         } else {
@@ -6081,46 +7637,55 @@ impl EditorApp {
         }
 
         // Wheel dolly is useful without entering fly-look mode.
-        if inside && ui.input.scroll != 0.0 && !ui.input.right_down {
+        if inside && self.box_select.is_none() && ui.input.scroll != 0.0 && !ui.input.right_down
+            && self.viewport_3d_pan_anchor.is_none() && self.viewport_3d_orbit.is_none()
+        {
             if self.config.layout.viewport_orthographic_3d {
-                self.config.layout.viewport_orthographic_size_3d = (self
-                    .config
-                    .layout
-                    .viewport_orthographic_size_3d
-                    * (-ui.input.scroll * 0.12).exp())
-                .clamp(0.01, 100_000.0);
+                self.config.layout.viewport_orthographic_size_3d =
+                    (self.config.layout.viewport_orthographic_size_3d
+                        * (-ui.input.scroll * 0.12).exp())
+                    .clamp(0.01, 100_000.0);
+                // Keep the point under the cursor fixed as the visible span changes.
+                let camera = self.viewport_camera_3d;
+                let offset = viewport_plane_offset(
+                    camera, area,
+                    ui.input.mouse_x - area.x - area.w * 0.5,
+                    ui.input.mouse_y - area.y - area.h * 0.5,
+                    camera.orthographic_size - self.config.layout.viewport_orthographic_size_3d,
+                );
+                self.viewport_camera_3d.position = add_vec3(camera.position, offset);
+                if let Some(target) = self.viewport_3d_orbit_target.as_mut() {
+                    *target = add_vec3(*target, offset);
+                }
                 self.viewport_camera_3d.orthographic_size =
                     self.config.layout.viewport_orthographic_size_3d;
                 self.dirty = true;
             } else {
-                let forward = camera_forward(self.viewport_camera_3d.euler);
+                let camera = self.viewport_camera_3d;
+                let forward = camera_forward(camera.euler);
+                let focus = viewport_surface_hit_3d(
+                    &self.viewport_3d_triangle_hits, ui.input.mouse_x, ui.input.mouse_y,
+                    &HashSet::new(), false, display_scale,
+                ).map(|hit| hit.position).unwrap_or_else(|| self.navigation_target_3d());
+                let depth = dot_vec3(sub_vec3(focus, camera.position), forward);
+                let depth = if depth > camera.near_clip { depth } else { 6.0 };
+                let travel = depth * (1.0 - (-ui.input.scroll * 0.12).clamp(-1.0, 1.0).exp());
+                let offset = viewport_plane_offset(
+                    camera, area,
+                    ui.input.mouse_x - area.x - area.w * 0.5,
+                    ui.input.mouse_y - area.y - area.h * 0.5,
+                    travel * (camera.fov.to_radians() * 0.5).tan(),
+                );
                 self.viewport_camera_3d.position = add_vec3(
-                    self.viewport_camera_3d.position,
-                    scale_vec3(forward, ui.input.scroll * move_speed * 0.08),
+                    camera.position, add_vec3(scale_vec3(forward, travel), offset),
                 );
             }
             ui.wants_redraw = true;
         }
 
         ui.painter.fill_rect(area, self.config.theme.viewport_bg);
-        let background = self.scene.background;
-        let viewport_environment = self.viewport_environment_3d();
-        if let Some(environment) = &viewport_environment {
-            let width = area.w.round().max(1.0) as u32;
-            let height = area.h.round().max(1.0) as u32;
-            let renderer = self.viewport_3d_renderer.get_or_insert_with(||
-                renderer::SoftwareRenderer::new(width, height));
-            renderer.resize(width, height);
-            renderer.draw_environment_background(environment, self.viewport_camera_3d,
-                Color::rgba(background[0], background[1], background[2], 255));
-            if let Some(image) = image::RgbaImage::from_raw(width, height, renderer.pixels().to_vec()) {
-                ui.painter.draw_image(&image, area, None, [255; 4]);
-            }
-        } else {
-            ui.painter.fill_rect(
-                area.shrink(1.0),
-                [background[0], background[1], background[2], 255],
-            );
+        if let Err(error) = self.draw_runtime_scene(ui, area) {
+            self.status = error;
         }
 
         let aspect = (area.w / area.h.max(1.0)).max(0.001);
@@ -6129,20 +7694,11 @@ impl EditorApp {
             self.draw_grid_3d(ui, area, view_projection);
         }
 
-        let lights = self.gather_viewport_lights_3d();
-        let reflection_probes = self.gather_viewport_reflection_probes_3d();
-        let viewport_fog = viewport_environment.as_ref().map(|environment| environment.fog)
-            .filter(|fog| fog.enabled);
-        let viewport_ambient_occlusion = viewport_environment.as_ref()
-            .map(|environment| environment.ambient_occlusion).filter(|ao| ao.enabled);
-        let mut viewport_ambient_occluders = Vec::new();
-        let mut viewport_ambient_receivers = HashMap::new();
         let mut triangles = std::mem::take(&mut self.viewport_3d_triangles);
         let mut triangle_hits = std::mem::take(&mut self.viewport_3d_triangle_hits);
         let mut proxy_hits = std::mem::take(&mut self.viewport_3d_proxy_hits);
         let mut mesh_bounds = Vec::new();
         let mut mesh_draws = 0usize;
-        let mut scene_commands = Vec::new();
         triangles.clear();
         triangle_hits.clear();
         proxy_hits.clear();
@@ -6159,11 +7715,8 @@ impl EditorApp {
                 continue;
             };
             let world_origin = model.transform_point(Vec3::ZERO);
-            let render_policy = viewport_render_policy_3d(
-                &self.scene,
-                entity,
-                self.viewport_camera_3d.render_mask,
-            );
+            let render_policy =
+                viewport_render_policy_3d(&self.scene, entity, self.viewport_camera_3d.render_mask);
             if let Some(point) = project_world_point(view_projection, world_origin, area) {
                 if !self.locked_ids.contains(&entity.id) {
                     proxy_hits.push(Viewport3DProxyHit {
@@ -6176,7 +7729,6 @@ impl EditorApp {
                 }
             }
 
-            let active = self.scene.is_active_in_tree(entity.id);
             for component in &entity.components {
                 let Component::Core { name, props } = component else {
                     continue;
@@ -6192,9 +7744,7 @@ impl EditorApp {
                         prop_number(props, &["offset_y", "offsetY"]).unwrap_or(0.0),
                         prop_number(props, &["offset_z", "offsetZ"]).unwrap_or(0.0),
                     );
-                    if shape == "box"
-                        && triangle_hits.len().saturating_add(12) <= triangle_budget
-                    {
+                    if shape == "box" && triangle_hits.len().saturating_add(12) <= triangle_budget {
                         let half = Vec3::new(
                             prop_number(props, &["size_x", "sizeX"])
                                 .unwrap_or(1.0)
@@ -6231,6 +7781,18 @@ impl EditorApp {
                                 .max(0.0001),
                             segments: 24,
                             rings: 12,
+                            cap_scale: 1.0,
+                        };
+                        // A capsule collider's height is its straight middle;
+                        // scaled, its ends stay round as in physics.
+                        let options = if shape == "capsule" {
+                            crate::mesh::PrimitiveOptions {
+                                height: options.height + options.radius * 2.0,
+                                cap_scale: crate::mesh::capsule_cap_scale(model_axis_scale_3d(model)),
+                                ..options
+                            }
+                        } else {
+                            options
                         };
                         let collider_mesh = match shape.as_str() {
                             "sphere" | "capsule" => {
@@ -6251,10 +7813,12 @@ impl EditorApp {
                                 tint: Color::rgba(255, 255, 255, 255),
                                 texture: None,
                                 materials: Vec::new(),
+                                surface_shader: Default::default(),
                                 shader: None,
                                 double_sided: true,
                                 casts_shadows: false,
                                 receives_shadows: false,
+                                filter: None,
                             };
                             if let Ok(projected) = project_mesh(&command, &[]) {
                                 let remaining = triangle_budget.saturating_sub(triangle_hits.len());
@@ -6279,11 +7843,9 @@ impl EditorApp {
                 let base_mesh_path =
                     prop_string_like(props, &["mesh_path", "meshPath"]).unwrap_or_default();
                 let mut resolved_mesh_path = base_mesh_path.clone();
-                if let Some(lod) = viewport_lod_state_3d(
-                    entity,
-                    world_origin,
-                    self.viewport_camera_3d.position,
-                ) {
+                if let Some(lod) =
+                    viewport_lod_state_3d(entity, world_origin, self.viewport_camera_3d.position)
+                {
                     let Some(requested_level) = lod.requested_level else {
                         continue;
                     };
@@ -6311,34 +7873,16 @@ impl EditorApp {
                         ) {
                             return None;
                         }
-                        let minimum_rings = if matches!(
-                            primitive.trim().to_ascii_lowercase().as_str(),
-                            "sphere" | "uvsphere"
-                        ) {
-                            2.0
-                        } else {
-                            1.0
-                        };
-                        let options = crate::mesh::PrimitiveOptions {
-                            size: [
-                                prop_number(props, &["primitive_size_x"]).unwrap_or(1.0),
-                                prop_number(props, &["primitive_size_y"]).unwrap_or(1.0),
-                                prop_number(props, &["primitive_size_z"]).unwrap_or(1.0),
-                            ],
-                            radius: prop_number(props, &["primitive_radius"]).unwrap_or(0.5),
-                            height: prop_number(props, &["primitive_height"]).unwrap_or(1.0),
-                            segments: prop_number(props, &["primitive_segments"])
-                                .unwrap_or(24.0)
-                                .round()
-                                .clamp(3.0, 1024.0) as u32,
-                            rings: prop_number(props, &["primitive_rings"])
-                                .unwrap_or(12.0)
-                                .round()
-                                .clamp(minimum_rings, 512.0)
-                                as u32,
-                        };
+                        // The entity's scale, so a stretched capsule keeps
+                        // round ends as it does in the runtime.
+                        let options =
+                            viewport_primitive_options(props, &primitive, model_axis_scale_3d(model));
+                        if primitive.trim().eq_ignore_ascii_case("terrain") {
+                            return self.viewport_terrain_mesh(props);
+                        }
                         crate::mesh::primitive_mesh(&primitive, options).ok()
-                    });
+                    })
+                    .map(|mesh| self.viewport_displaced_mesh(props, mesh));
                 let Some(mesh) = mesh else {
                     continue;
                 };
@@ -6357,65 +7901,22 @@ impl EditorApp {
                         ),
                     ));
                 }
-                let rgba = prop_color(props, "color").unwrap_or([255, 255, 255, 255]);
-                let casts_shadows = prop_bool(props, &["casts_shadows"]).unwrap_or(true);
-                let receives_shadows = prop_bool(props, &["receives_shadows"]).unwrap_or(true);
-                let assets = self.viewport_3d_assets.get_or_insert_with(||
-                    AssetManager::with_data_root(self.project_root.clone(), self.project_root.clone()));
-                let texture = prop_string_like(props, &["texture"])
-                    .filter(|path| !path.trim().is_empty())
-                    .and_then(|path| match assets.load_image(&path) {
-                        Ok(image) => Some(image),
-                        Err(error) => { self.status = format!("Scene texture: {error}"); None }
-                    });
-                let mut materials = prop_string_like(props, &["material"])
-                    .filter(|path| !path.trim().is_empty())
-                    .and_then(|path| match assets.load_material(&path) {
-                        Ok(material) => Some(material),
-                        Err(error) => { self.status = format!("Scene material: {error}"); None }
-                    }).map(|material| vec![Some(material)]).unwrap_or_default();
-                let normal = prop_string_like(props, &["normal_texture"])
-                    .filter(|path| !path.trim().is_empty())
-                    .and_then(|path| match assets.load_image(&path) {
-                        Ok(image) => Some(image),
-                        Err(error) => { self.status = format!("Scene normal map: {error}"); None }
-                    });
-                if let Err(error) = self.viewport_inline_materials.apply(
-                    &mesh, &mut materials, prop_number(props, &["metallic"]).unwrap_or(0.0),
-                    prop_number(props, &["roughness"]).unwrap_or(1.0), normal, texture.is_some(),
-                ) {
-                    self.status = format!("Scene material: {error}");
-                }
                 let command = Mesh3DCommand {
                     mesh,
                     model,
                     view_projection,
                     camera_position: self.viewport_camera_3d.position,
-                    tint: Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
-                    texture,
-                    materials,
+                    tint: Color::WHITE,
+                    texture: None,
+                    materials: Vec::new(),
+                    surface_shader: Default::default(),
                     shader: None,
                     double_sided: prop_bool(props, &["double_sided"]).unwrap_or(false),
-                    casts_shadows,
-                    receives_shadows,
+                    casts_shadows: false,
+                    receives_shadows: false,
+                    filter: None,
                 };
-                if viewport_ambient_occlusion.is_some()
-                    && let Ok(mut bounds) = crate::render3d::mesh_world_bounds_3d(&command)
-                {
-                    bounds.source_index = entity.id as usize;
-                    viewport_ambient_receivers.insert(entity.id, bounds);
-                    if casts_shadows {
-                        viewport_ambient_occluders.push(bounds);
-                    }
-                }
-                let mut rendered_command = command.clone();
-                if !active {
-                    rendered_command.tint.r /= 3;
-                    rendered_command.tint.g /= 3;
-                    rendered_command.tint.b /= 3;
-                }
-                scene_commands.push(renderer::DrawCommand::Mesh3D(rendered_command));
-                let Ok(projected) = project_mesh(&command, &lights) else {
+                let Ok(projected) = project_mesh(&command, &[]) else {
                     continue;
                 };
                 for triangle in projected {
@@ -6428,16 +7929,6 @@ impl EditorApp {
                             area.y + (0.5 - vertex.ndc[1] * 0.5) * area.h,
                         )
                     });
-                    let mut color = [0u8; 4];
-                    for channel in 0..4 {
-                        let average = triangle
-                            .vertices
-                            .iter()
-                            .map(|vertex| vertex.color[channel])
-                            .sum::<f32>()
-                            / 3.0;
-                        color[channel] = (average.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    }
                     let bounds = triangle_screen_bounds(points);
                     let world_points = triangle.vertices.map(|vertex| {
                         Vec3::new(
@@ -6456,18 +7947,12 @@ impl EditorApp {
                     triangles.push(Viewport3DDrawTriangle {
                         id: entity.id,
                         points,
-                        depths: triangle.vertices.map(|vertex| vertex.ndc[2]),
-                        color,
-                        world_points,
-                        world_normals,
-                        active,
-                        receives_shadows,
                     });
                     triangle_hits.push(Viewport3DHit {
                         id: entity.id,
                         points,
                         bounds,
-                        depth: triangle.depth,
+                        depths: triangle.vertices.map(|vertex| vertex.ndc[2]),
                         world_points,
                         world_normals,
                         world_tangents: triangle.vertices.map(|vertex| {
@@ -6478,173 +7963,40 @@ impl EditorApp {
                             )
                         }),
                         uvs: triangle.vertices.map(|vertex| vertex.uv),
-                        clip_w: triangle
-                            .vertices
-                            .map(|vertex| vertex.clip_position[3]),
+                        clip_w: triangle.vertices.map(|vertex| vertex.clip_position[3]),
                         pickable: !self.locked_ids.contains(&entity.id),
+                        collider: false,
                     });
                 }
             }
         }
 
-        let mut ambient_by_entity = HashMap::new();
-        if viewport_ambient_occlusion.is_some() {
-            for (&id, &receiver) in &viewport_ambient_receivers {
-                ambient_by_entity.insert(
-                    id,
-                    crate::render3d::select_ambient_occluders_3d(
-                        id as usize,
-                        receiver,
-                        &viewport_ambient_occluders,
-                    ),
-                );
-            }
-        }
-        for triangle in &mut triangles {
-            let mut color = triangle.color.map(|channel| channel as f32 / 255.0);
-            if triangle.receives_shadows
-                && let Some(settings) = viewport_ambient_occlusion
-                && let Some(occluders) = ambient_by_entity.get(&triangle.id)
-            {
-                let visibility = (0..3)
-                    .map(|corner| {
-                        crate::render3d::ambient_occlusion_visibility_3d(
-                            settings,
-                            triangle.world_points[corner],
-                            triangle.world_normals[corner],
-                            occluders,
-                        )
-                    })
-                    .sum::<f32>()
-                    / 3.0;
-                color = crate::render3d::apply_ambient_occlusion_srgb(color, visibility);
-            }
-            if let Some(fog) = viewport_fog {
-                let center = scale_vec3(
-                    add_vec3(
-                        add_vec3(triangle.world_points[0], triangle.world_points[1]),
-                        triangle.world_points[2],
-                    ),
-                    1.0 / 3.0,
-                );
-                color = crate::render3d::apply_fog_srgb(
-                    color,
-                    [center.x, center.y, center.z],
-                    self.viewport_camera_3d.position,
-                    fog,
-                );
-            }
-            triangle.color = color.map(|channel| {
-                (channel.clamp(0.0, 1.0) * 255.0).round() as u8
-            });
-            if !triangle.active {
-                triangle.color[0] /= 3;
-                triangle.color[1] /= 3;
-                triangle.color[2] /= 3;
-            }
-        }
-
-        // Render material textures and PBR per pixel through the same software
-        // scene renderer used by games. Projected triangles remain picking and
-        // wireframe data, never a replacement flat-color material preview.
-        let target_width = area.w.round().max(1.0) as u32;
-        let target_height = area.h.round().max(1.0) as u32;
-        let scene_renderer = self.viewport_3d_renderer.get_or_insert_with(||
-            renderer::SoftwareRenderer::new(target_width, target_height));
-        scene_renderer.resize(target_width, target_height);
-        scene_renderer.clear_transparent();
-        let rendered = match scene_renderer.draw_commands_with_3d_scene(
-            &scene_commands, &lights, &reflection_probes, viewport_environment.as_ref(),
-        ) {
-            Ok(()) => {
-                if let Some(image) = image::RgbaImage::from_raw(target_width, target_height, scene_renderer.pixels().to_vec()) {
-                    ui.painter.draw_image(&image, area, None, [255; 4]);
-                }
-                true
-            }
-            Err(error) => { self.status = format!("Scene rendering: {error}"); false }
-        };
-
-        // Resolve geometry exactly like a real 3D renderer: adjacent and
-        // intersecting faces compete per pixel. Average-depth painter sorting
-        // caused large close-up cubes to cut triangular holes into themselves.
-        let framebuffer_pixels =
-            (ui.painter.width() as usize).saturating_mul(ui.painter.height() as usize);
-        self.viewport_3d_depth
-            .resize(framebuffer_pixels, f32::INFINITY);
-        self.viewport_3d_depth.fill(f32::INFINITY);
         for triangle in &triangles {
-            if !rendered {
-                ui.painter.fill_triangle_depth_tested(
-                    triangle.points,
-                    triangle.depths,
-                    triangle.color,
-                    &mut self.viewport_3d_depth,
-                );
-            }
             if self.config.layout.show_wireframe_3d {
                 let wire = [170, 215, 255, 150];
-                ui.painter
-                    .stroke_line(
-                        triangle.points[0].0,
-                        triangle.points[0].1,
-                        triangle.points[1].0,
-                        triangle.points[1].1,
-                        wire,
-                    );
-                ui.painter
-                    .stroke_line(
-                        triangle.points[1].0,
-                        triangle.points[1].1,
-                        triangle.points[2].0,
-                        triangle.points[2].1,
-                        wire,
-                    );
-                ui.painter
-                    .stroke_line(
-                        triangle.points[2].0,
-                        triangle.points[2].1,
-                        triangle.points[0].0,
-                        triangle.points[0].1,
-                        wire,
-                    );
-            }
-            if self.is_selected(triangle.id)
-                && triangles.len() <= (60_000.0 / display_scale).max(8_000.0) as usize
-            {
-                let outline = [
-                    self.config.theme.selection[0],
-                    self.config.theme.selection[1],
-                    self.config.theme.selection[2],
-                    105,
-                ];
-                ui.painter
-                    .stroke_line(
-                        triangle.points[0].0,
-                        triangle.points[0].1,
-                        triangle.points[1].0,
-                        triangle.points[1].1,
-                        outline,
-                    );
-                ui.painter
-                    .stroke_line(
-                        triangle.points[1].0,
-                        triangle.points[1].1,
-                        triangle.points[2].0,
-                        triangle.points[2].1,
-                        outline,
-                    );
-                ui.painter
-                    .stroke_line(
-                        triangle.points[2].0,
-                        triangle.points[2].1,
-                        triangle.points[0].0,
-                        triangle.points[0].1,
-                        outline,
-                    );
+                ui.painter.stroke_line(
+                    triangle.points[0].0,
+                    triangle.points[0].1,
+                    triangle.points[1].0,
+                    triangle.points[1].1,
+                    wire,
+                );
+                ui.painter.stroke_line(
+                    triangle.points[1].0,
+                    triangle.points[1].1,
+                    triangle.points[2].0,
+                    triangle.points[2].1,
+                    wire,
+                );
+                ui.painter.stroke_line(
+                    triangle.points[2].0,
+                    triangle.points[2].1,
+                    triangle.points[0].0,
+                    triangle.points[0].1,
+                    wire,
+                );
             }
         }
-
         if self.config.layout.show_normals_3d {
             let normal_length = self.config.layout.grid_3d.abs().clamp(0.1, 2.0) * 0.5;
             let stride = triangle_hits.len().div_ceil(2_048).max(1);
@@ -6748,6 +8100,7 @@ impl EditorApp {
 
         // Component proxies remain editor chrome above scene geometry: cameras,
         // lights and colliders are useful even when they have no renderer.
+        let hovered = self.hovered_entity_3d(ui, area, &triangle_hits, &proxy_hits);
         for entity in &self.scene.entities {
             if self.hidden_ids.contains(&entity.id) {
                 continue;
@@ -6755,17 +8108,26 @@ impl EditorApp {
             let Some(model) = self.entity_world_model_3d(entity.id) else {
                 continue;
             };
-            self.draw_entity_proxies_3d(ui, area, view_projection, entity, model);
+            self.draw_entity_proxies_3d(ui, area, view_projection, entity, model, hovered);
+        }
+
+        if self.config.layout.show_shadow_frustums_3d {
+            for map in self.preview_shadow_maps.iter().flatten() {
+                draw_world_frustum_3d(
+                    &mut ui.painter, area, view_projection, map.projection.corners, [188, 112, 255, 215],
+                );
+            }
         }
 
         if self.config.layout.show_statistics_3d {
             let elapsed_ms = viewport_cpu_start.elapsed().as_secs_f64() * 1_000.0;
             let stats = format!(
-                "Scene CPU {:.2} ms   mesh draws {}   triangles {}   lights {}   snap surfaces {}",
+                "Scene CPU {:.2} ms   meshes {}   triangles {}   lights {}   shadow maps {}   snap surfaces {}",
                 elapsed_ms,
                 mesh_draws,
                 triangles.len(),
-                lights.len(),
+                self.preview_light_count,
+                self.preview_shadow_maps.iter().flatten().count(),
                 triangle_hits.len()
             );
             let rect = Rect::new(
@@ -6785,18 +8147,37 @@ impl EditorApp {
             );
         }
 
-        self.draw_orientation_widget_3d(ui, area);
+        self.draw_selection_outlines_3d(ui, area, &triangle_hits, &proxy_hits, &triangles);
 
+        self.draw_orientation_widget_3d(ui, area);
+        self.draw_view_options_button_3d(ui, area);
+        self.draw_drag_depth_cues_3d(ui, area, view_projection, &triangle_hits);
+
+        let editing_mesh = self.mesh_edit_active();
+        if !editing_mesh {
+            self.studio.mesh_edit = None;
+        }
         if let Some(id) = self.selected
+            && !editing_mesh
+            && self.displacement_paint.is_none()
             && !self.locked_ids.contains(&id)
             && let Some(model) = self.entity_world_model_3d(id)
         {
             self.draw_transform_gizmo_3d(ui, area, view_projection, id, model);
         }
+        if editing_mesh {
+            self.mesh_edit_toolbar(ui, area);
+        }
+        let mesh_edit_used = editing_mesh && self.mesh_edit_viewport(ui, area, view_projection);
 
-        if !self.handle_mesh_drop_3d(ui, area) {
+        if !mesh_edit_used
+            && !self.handle_mesh_drop_3d(ui, area)
+            && !self.handle_script_drop_3d(ui, area, &triangle_hits, &proxy_hits)
+            && !self.handle_displacement_paint_3d(ui, area, view_projection)
+        {
             self.handle_viewport_input_3d(ui, area, view_projection, &triangle_hits, &proxy_hits);
         }
+
         recycle_viewport_scratch(&mut self.viewport_3d_triangles, triangles);
         recycle_viewport_scratch(&mut self.viewport_3d_triangle_hits, triangle_hits);
         recycle_viewport_scratch(&mut self.viewport_3d_proxy_hits, proxy_hits);
@@ -6825,8 +8206,8 @@ impl EditorApp {
                 format!("FOV {:.0}°", self.viewport_camera_3d.fov)
             };
             let hud = format!(
-                "{selected}camera {:.1}, {:.1}, {:.1}   {projection}   Alt+LMB orbits, RMB look + WASD/QE, Shift boosts, MMB pans",
-                position.x, position.y, position.z
+                "{selected}camera {:.1}, {:.1}, {:.1}   {projection}   F focus, Alt+LMB orbit, MMB pan, RMB + WASD/QE fly, RMB + wheel speed {:.1}, Ctrl pivots & hitboxes",
+                position.x, position.y, position.z, move_speed
             );
             let hud_width = (ui.painter.text_width(&hud, 13.0) + 16.0).min(area.w - 12.0);
             let hud_rect = Rect::new(
@@ -6846,79 +8227,341 @@ impl EditorApp {
             );
         }
 
+        self.draw_drag_hud_3d(ui, area);
+
+        self.handle_studio_command_keys(ui);
+
         ui.reset_input_clip();
         ui.painter.set_clip_raw(previous_clip);
     }
 
-    fn draw_orientation_widget_3d(&mut self, ui: &mut Ui, area: Rect) {
-        if area.w < 110.0 || area.h < 110.0 {
+    /// The part or proxy under an idle pointer, for the hover outline.
+    fn hovered_entity_3d(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        triangle_hits: &[Viewport3DHit],
+        proxy_hits: &[Viewport3DProxyHit],
+    ) -> Option<u64> {
+        let (mx, my) = (ui.input.mouse_x, ui.input.mouse_y);
+        let hovering = area.contains(mx, my)
+            && self.viewport_3d_drag.is_none()
+            && self.box_select.is_none()
+            && self.popup.is_none()
+            && !ui.input.right_down
+            // A script being dragged shows which part it would land on.
+            && (!ui.input.mouse_down || self.script_drag.is_some())
+            && !self.mesh_edit_active();
+        hovering
+            .then(|| viewport_hit_3d(triangle_hits, proxy_hits, mx, my))
+            .flatten()
+            .filter(|id| !self.locked_ids.contains(id))
+    }
+
+    /// Silhouette outlines: a thick two-tone ring around the selection and a
+    /// lighter one around whatever the cursor is over, so you can see what a
+    /// click would pick.
+    fn draw_selection_outlines_3d(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        triangle_hits: &[Viewport3DHit],
+        proxy_hits: &[Viewport3DProxyHit],
+        triangles: &[Viewport3DDrawTriangle],
+    ) {
+        let scale = viewport_display_scale(ui.input.display_scale);
+        let antialias = self.config.settings.outline_antialiasing;
+        let now = Instant::now();
+        let mut selected: HashSet<u64> = HashSet::new();
+        for id in self.selection_ids_ordered() {
+            selected.insert(id);
+            selected.extend(self.descendants_of(id));
+        }
+        let hovered = self
+            .hovered_entity_3d(ui, area, triangle_hits, proxy_hits)
+            .filter(|id| !selected.contains(id));
+        let hovered_edges = hovered.map_or_else(Vec::new, |id| {
+            let mut ids: HashSet<u64> = self.descendants_of(id).into_iter().collect();
+            ids.insert(id);
+            silhouette_edges_3d(triangle_hits, &ids)
+        });
+        let (outlines, moving) = self.hover_motion.borrow_mut().step(hovered, hovered_edges, false, now);
+        ui.wants_redraw |= moving;
+        for outline in outlines {
+            let width = (2.0 * scale).max(1.5);
+            let color = [238, 241, 246, 255];
+            draw_outline_3d(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+        }
+
+        let key = (!selected.is_empty()).then(|| {
+            let mut ordered: Vec<u64> = selected.iter().copied().collect();
+            ordered.sort_unstable();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&ordered, &mut hasher);
+            std::hash::Hasher::finish(&hasher)
+        });
+        let mut edges = silhouette_edges_3d(triangle_hits, &selected);
+        let budget = (60_000.0 / ui.input.display_scale.max(1.0)).max(8_000.0) as usize;
+        if edges.is_empty() && !selected.is_empty() && triangles.len() <= budget {
+            // Surfaces seen only from behind have no silhouette of their own.
+            edges = selected_mesh_outline_3d(triangles, |id| self.is_selected(id))
+                .into_iter()
+                .map(|[a, b]| (a, b))
+                .collect();
+        }
+        // The outline glides to another object. Adding to a selection, or
+        // taking away from it, leaves the rest where it is.
+        let glide = self.outlined_selection.borrow().is_disjoint(&selected);
+        let (outlines, moving) = self.selection_motion.borrow_mut().step(key, edges, glide, now);
+        self.outlined_selection.replace(selected);
+        ui.wants_redraw |= moving;
+        for outline in outlines {
+            let width = (3.0 * scale).max(2.5);
+            let color = self.config.theme.selection;
+            draw_outline_3d(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+        }
+    }
+
+    /// A small eye button in the Scene view's top-right corner listing the
+    /// overlays people most often want to switch off. The full list stays in
+    /// the View menu.
+    fn draw_view_options_button_3d(&mut self, ui: &mut Ui, area: Rect) {
+        if area.w < 120.0 || area.h < 60.0 {
             return;
         }
-        let center = (area.right() - 46.0, area.y + 46.0);
-        ui.painter
-            .fill_circle(center.0, center.1, 34.0, [12, 16, 22, 185]);
+        let right = match self.view_gizmo_rect_3d(area) {
+            Some((center, radius)) => center.0 - radius - 14.0,
+            None => area.right() - 8.0,
+        };
+        let button = Rect::new(right - 26.0, area.y + 10.0 + self.view_overlay_offset_3d(), 26.0, 22.0);
+        // Menus are at least 200 wide; line its right edge up with the button.
+        let menu_at = (button.right() - 200.0, button.bottom() + 4.0);
+        let open = matches!(self.popup, Some(Popup::Menu { x, y, .. }) if (x, y) == menu_at);
+        let hot = open || (self.popup.is_none() && ui.hovered(button));
+        let key = ui::motion::key("view_options", "", 0.0, 0.0);
+        let lit = ui.animate(key, if hot { 1.0 } else { 0.0 }, 0.0);
+        ui.painter.fill_round_rect(
+            button,
+            6.0,
+            ui::mix_rgba([20, 23, 29, 170], [52, 58, 70, 235], lit),
+        );
+        ui.painter.icon_centered(
+            button.x + button.w * 0.5,
+            button.y + button.h * 0.5,
+            icon::VISIBILITY,
+            15.0 + lit,
+            ui::mix_rgba([186, 190, 198, 235], [240, 242, 246, 255], lit),
+        );
+        if hot && !open && ui.input.mouse_pressed {
+            ui.input.mouse_pressed = false;
+            self.open_view_options_menu_3d(menu_at.0, menu_at.1);
+        }
+        ui.tooltip(button, "Show or hide the grid, view gizmo, hint bar and other overlays");
+    }
+
+    fn open_view_options_menu_3d(&mut self, x: f32, y: f32) {
+        let items = [
+            ViewportDiagnostic3D::Grid,
+            ViewportDiagnostic3D::ViewGizmo,
+            ViewportDiagnostic3D::HintBar,
+            ViewportDiagnostic3D::Pivots,
+            ViewportDiagnostic3D::Colliders,
+            ViewportDiagnostic3D::Wireframe,
+            ViewportDiagnostic3D::Statistics,
+        ]
+        .map(|diagnostic| MenuItem {
+            action: Action::ToggleViewportDiagnostic3D(diagnostic),
+            glyph: if self.viewport_diagnostic_enabled_3d(diagnostic) {
+                icon::CHECK
+            } else {
+                ' '
+            },
+            label: diagnostic.label().into(),
+            danger: false,
+        })
+        .to_vec();
+        self.popup = Some(Popup::Menu { x, y, items });
+    }
+
+    /// Screen centre and radius of the corner view gizmo, when it is shown.
+    fn view_gizmo_rect_3d(&self, area: Rect) -> Option<((f32, f32), f32)> {
+        (self.config.layout.show_view_gizmo_3d && area.w >= 160.0 && area.h >= 140.0)
+            .then(|| ((area.right() - 44.0, area.y + 46.0 + self.view_overlay_offset_3d()), 34.0))
+    }
+
+    /// Room left at the top of the Scene view for the maximized view's
+    /// "Restore editor" button, which shares the top-right corner.
+    fn view_overlay_offset_3d(&self) -> f32 {
+        if self.maximize_view { 30.0 } else { 0.0 }
+    }
+
+    /// The corner axis gizmo. It stays faint until the pointer comes near and
+    /// all but disappears while something is being dragged, so it never sits
+    /// on top of the work. Every axis end, negative ones included, can be
+    /// clicked to look along it; the pill underneath swaps projection.
+    fn draw_orientation_widget_3d(&mut self, ui: &mut Ui, area: Rect) {
+        let Some((center, radius)) = self.view_gizmo_rect_3d(area) else {
+            return;
+        };
+        let busy = self.viewport_3d_drag.is_some()
+            || self.viewport_3d_orbit.is_some()
+            || self.viewport_3d_pan_anchor.is_some()
+            || self.box_select.is_some()
+            || ui.input.right_down
+            || ui.input.middle_down;
+        let interactive = !busy && self.popup.is_none();
+        let (mx, my) = (ui.input.mouse_x, ui.input.mouse_y);
+        let near = interactive
+            && ((mx - center.0).powi(2) + (my - center.1).powi(2)).sqrt() <= radius + 18.0;
+        let target = if busy {
+            0.18
+        } else if near {
+            1.0
+        } else {
+            0.62
+        };
+        // Ease towards the target so it fades rather than pops.
+        let opacity = self.view_gizmo_opacity + (target - self.view_gizmo_opacity) * 0.35;
+        self.view_gizmo_opacity = opacity;
+        if (target - opacity).abs() > 0.01 {
+            ui.wants_redraw = true;
+        }
+        let alpha = |value: f32| (value * opacity).clamp(0.0, 255.0) as u8;
+
+        if opacity > 0.65 {
+            ui.painter.fill_circle(
+                center.0,
+                center.1,
+                radius + 4.0,
+                [18, 21, 27, alpha(110.0 * ((opacity - 0.62) / 0.38).clamp(0.0, 1.0))],
+            );
+        }
+
         let view_rotation = Mat4::view(Vec3::ZERO, self.viewport_camera_3d.euler);
-        let axes = [
-            (Viewport3DAxis::X, OrthographicView3D::Right, "X"),
-            (Viewport3DAxis::Y, OrthographicView3D::Top, "Y"),
-            (Viewport3DAxis::Z, OrthographicView3D::Front, "Z"),
+        let ends = [
+            (Viewport3DAxis::X, 1.0, OrthographicView3D::Right, "X"),
+            (Viewport3DAxis::Y, 1.0, OrthographicView3D::Top, "Y"),
+            (Viewport3DAxis::Z, 1.0, OrthographicView3D::Front, "Z"),
+            (Viewport3DAxis::X, -1.0, OrthographicView3D::Left, "-X"),
+            (Viewport3DAxis::Y, -1.0, OrthographicView3D::Bottom, "-Y"),
+            (Viewport3DAxis::Z, -1.0, OrthographicView3D::Back, "-Z"),
         ];
-        let mut projected = axes.map(|(axis, view, label)| {
-            let direction = view_rotation.transform_direction(axis.vector());
-            (
-                direction.z,
-                axis,
-                view,
-                label,
-                (
-                    center.0 + direction.x * 23.0,
-                    center.1 - direction.y * 23.0,
-                ),
-            )
+        let reach = radius - 9.0;
+        let mut projected = ends.map(|(axis, sign, view, label)| {
+            let direction = view_rotation.transform_direction(scale_vec3(axis.vector(), sign));
+            let point = (center.0 + direction.x * reach, center.1 - direction.y * reach);
+            (direction.z, axis, sign, view, label, point)
         });
+        // Far ends first, so nearer ones paint over them.
         projected.sort_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(Ordering::Equal));
-        for (_, axis, view, label, end) in projected {
+
+        let hit = |point: (f32, f32), size: f32| {
+            near && (mx - point.0).powi(2) + (my - point.1).powi(2) <= (size + 3.0).powi(2)
+        };
+        // The nearest end under the pointer wins.
+        let hovered = projected
+            .iter()
+            .rev()
+            .find(|(_, _, sign, _, _, point)| hit(*point, if *sign > 0.0 { 8.5 } else { 6.0 }))
+            .map(|(_, axis, sign, ..)| (*axis, *sign));
+
+        for &(depth, axis, sign, view, label, point) in &projected {
             let color = axis.color();
-            stroke_line_hidpi(
-                &mut ui.painter,
-                center,
-                end,
-                [color[0], color[1], color[2], 220],
-                1.0,
-            );
-            ui.painter.fill_circle(end.0, end.1, 7.0, color);
-            ui.painter.text_clipped(
-                end.0 - 4.0,
-                end.1 - 6.0,
-                label,
-                11.0,
-                [255, 255, 255, 255],
-                9.0,
-            );
-            let dx = ui.input.mouse_x - end.0;
-            let dy = ui.input.mouse_y - end.1;
-            if ui.input.mouse_pressed && dx * dx + dy * dy <= 10.0_f32.powi(2) {
-                self.set_orthographic_view_3d(view);
-                ui.input.mouse_pressed = false;
-                ui.wants_redraw = true;
+            // Ends pointing away from the viewer read a little darker.
+            let shade = 0.78 + 0.22 * (-depth).clamp(-1.0, 1.0).mul_add(0.5, 0.5);
+            let tone = |channel: u8| (channel as f32 * shade) as u8;
+            let is_hot = hovered == Some((axis, sign));
+            let key = ui::motion::key("view_gizmo", label, sign, 0.0);
+            let lit = ui.animate(key, if is_hot { 1.0 } else { 0.0 }, 0.0);
+            if sign > 0.0 {
+                stroke_line_hidpi(
+                    &mut ui.painter,
+                    center,
+                    point,
+                    [tone(color[0]), tone(color[1]), tone(color[2]), alpha(230.0)],
+                    2.0,
+                );
+                let size = 8.5 + 1.5 * lit;
+                ui.painter.fill_circle(
+                    point.0,
+                    point.1,
+                    size,
+                    [tone(color[0]), tone(color[1]), tone(color[2]), alpha(255.0)],
+                );
+                let text_w = ui.painter.text_width(label, 11.0);
+                ui.painter.text(
+                    point.0 - text_w * 0.5,
+                    point.1 - 7.0,
+                    label,
+                    11.0,
+                    [16, 18, 22, alpha(255.0)],
+                );
+            } else {
+                let size = 6.0 + 1.5 * lit;
+                ui.painter.fill_circle(
+                    point.0,
+                    point.1,
+                    size,
+                    [tone(color[0]), tone(color[1]), tone(color[2]), alpha(120.0 + 110.0 * lit)],
+                );
+                ui.painter.fill_circle(
+                    point.0,
+                    point.1,
+                    size - 2.0,
+                    [24, 27, 33, alpha(200.0 - 80.0 * lit)],
+                );
+            }
+            if is_hot {
+                ui.painter.fill_circle(point.0, point.1, 2.0, [255, 255, 255, alpha(140.0)]);
+                let from = match view {
+                    OrthographicView3D::Top => "top",
+                    OrthographicView3D::Bottom => "bottom",
+                    OrthographicView3D::Front => "front",
+                    OrthographicView3D::Back => "back",
+                    OrthographicView3D::Right => "right",
+                    OrthographicView3D::Left => "left",
+                };
+                ui.tooltip(
+                    Rect::new(point.0 - 8.0, point.1 - 8.0, 16.0, 16.0),
+                    &format!("View from the {from} ({label})"),
+                );
+                if ui.input.mouse_pressed {
+                    self.set_orthographic_view_3d(view);
+                    ui.input.mouse_pressed = false;
+                    ui.wants_redraw = true;
+                }
             }
         }
+
         let projection_label = if self.config.layout.viewport_orthographic_3d {
-            "ORTHO"
+            "Ortho"
         } else {
-            "PERSP"
+            "Persp"
         };
-        let badge = Rect::new(center.0 - 22.0, center.1 + 25.0, 44.0, 15.0);
-        ui.painter.fill_round_rect(badge, 3.0, [6, 8, 12, 210]);
-        ui.painter.text_clipped(
-            badge.x + 4.0,
-            badge.y + 2.0,
-            projection_label,
-            9.0,
-            self.config.theme.text_dim,
-            badge.w - 8.0,
+        let label_w = ui.painter.text_width(projection_label, 11.0);
+        let pill = Rect::new(
+            center.0 - label_w * 0.5 - 8.0,
+            center.1 + radius + 8.0,
+            label_w + 16.0,
+            18.0,
         );
-        if ui.input.mouse_pressed && badge.contains(ui.input.mouse_x, ui.input.mouse_y) {
+        let pill_hot = interactive && pill.contains(mx, my);
+        let key = ui::motion::key("projection_pill", "", 0.0, 0.0);
+        let lit = ui.animate(key, if pill_hot { 1.0 } else { 0.0 }, 0.0);
+        ui.painter.fill_round_rect(
+            pill,
+            9.0,
+            ui::mix_rgba([20, 23, 29, alpha(170.0)], [52, 58, 70, alpha(235.0)], lit),
+        );
+        ui.painter.text(
+            pill.x + 8.0,
+            pill.y + 2.0,
+            projection_label,
+            11.0,
+            ui::mix_rgba([186, 190, 198, alpha(255.0)], [240, 242, 246, alpha(255.0)], lit),
+        );
+        ui.tooltip(pill, "Switch between perspective and orthographic");
+        if pill_hot && ui.input.mouse_pressed {
             self.toggle_projection_3d();
             ui.input.mouse_pressed = false;
             ui.wants_redraw = true;
@@ -6937,9 +8580,30 @@ impl EditorApp {
         // visibly swim as the camera moves.
         let mut draw_level =
             |step: f32, half_lines: i32, minor_alpha: u8, major_alpha: u8, skip: Option<f32>| {
-                let center_x = (self.viewport_camera_3d.position.x / step).round() * step;
-                let center_z = (self.viewport_camera_3d.position.z / step).round() * step;
+                let camera = self.viewport_camera_3d;
+                let forward = camera_forward(camera.euler);
+                let mut center = camera.position;
+                if skip.is_some() && forward.y.abs() > 0.001 {
+                    let depth = -center.y / forward.y;
+                    if depth > 0.0 && depth < camera.far_clip {
+                        center = add_vec3(center, scale_vec3(forward, depth));
+                    }
+                }
+                let center_x = (center.x / step).round() * step;
+                let center_z = (center.z / step).round() * step;
+                // Keep fine lines near the visible ground to avoid dense horizon spokes.
+                let extent = step * half_lines as f32;
+                let (min_x, max_x, min_z, max_z) = if skip.is_some() {
+                    (center_x - extent, center_x + extent, center_z - extent, center_z + extent)
+                } else {
+                    (layout.min_x, layout.max_x, layout.min_z, layout.max_z)
+                };
                 for line in -half_lines..=half_lines {
+                    let fade = if skip.is_some() {
+                        ((1.0 - line.abs() as f32 / half_lines as f32) * 3.0).min(1.0)
+                    } else {
+                        1.0
+                    };
                     let z = center_z + line as f32 * step;
                     if skip.is_none_or(|skip_step| !grid_line_aligned(z, skip_step, step)) {
                         let global_line = (z / step).round() as i64;
@@ -6951,12 +8615,12 @@ impl EditorApp {
                         let color = if z.abs() <= step * 0.01 {
                             [220, 75, 75, 205]
                         } else {
-                            [grid[0], grid[1], grid[2], alpha]
+                            [grid[0], grid[1], grid[2], (alpha as f32 * fade) as u8]
                         };
                         if let Some((start, end)) = project_world_segment_clipped(
                             view_projection,
-                            Vec3::new(layout.min_x, 0.0, z),
-                            Vec3::new(layout.max_x, 0.0, z),
+                            Vec3::new(min_x, 0.0, z),
+                            Vec3::new(max_x, 0.0, z),
                             area,
                         ) {
                             ui.painter
@@ -6975,12 +8639,12 @@ impl EditorApp {
                         let color = if x.abs() <= step * 0.01 {
                             [76, 150, 230, 205]
                         } else {
-                            [grid[0], grid[1], grid[2], alpha]
+                            [grid[0], grid[1], grid[2], (alpha as f32 * fade) as u8]
                         };
                         if let Some((start, end)) = project_world_segment_clipped(
                             view_projection,
-                            Vec3::new(x, 0.0, layout.min_z),
-                            Vec3::new(x, 0.0, layout.max_z),
+                            Vec3::new(x, 0.0, min_z),
+                            Vec3::new(x, 0.0, max_z),
                             area,
                         ) {
                             ui.painter
@@ -7002,195 +8666,13 @@ impl EditorApp {
         }
     }
 
-    fn gather_viewport_lights_3d(&self) -> Vec<RenderLight3D> {
-        let mut lights = Vec::new();
-        for entity in &self.scene.entities {
-            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
-                continue;
-            }
-            let policy = viewport_render_policy_3d(
-                &self.scene,
-                entity,
-                self.viewport_camera_3d.render_mask,
-            );
-            if !policy.visibility.effective_visible || !policy.layer_match {
-                continue;
-            }
-            let Some(model) = self.entity_world_model_3d(entity.id) else {
-                continue;
-            };
-            for component in &entity.components {
-                let Component::Core { name, props } = component else {
-                    continue;
-                };
-                if name != "Light3D"
-                    || prop_bool(props, &["visible"]).is_some_and(|visible| !visible)
-                {
-                    continue;
-                }
-                let kind = match prop_string_like(props, &["kind"])
-                    .unwrap_or_else(|| "point".to_string())
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "directional" => LightKind3D::Directional,
-                    "spot" => LightKind3D::Spot,
-                    _ => LightKind3D::Point,
-                };
-                let rgba = prop_color(props, "color").unwrap_or([255, 255, 255, 255]);
-                lights.push(RenderLight3D {
-                    kind,
-                    position: model.transform_point(Vec3::ZERO),
-                    direction: normalized_vec3(
-                        model.transform_direction(Vec3::new(0.0, 0.0, -1.0)),
-                    ),
-                    color: Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
-                    intensity: prop_number(props, &["intensity"]).unwrap_or(1.0).max(0.0),
-                    range: prop_number(props, &["range"]).unwrap_or(10.0).max(0.001),
-                    spot_angle_radians: prop_number(props, &["spot_angle", "spotAngle"])
-                        .unwrap_or(45.0)
-                        .to_radians(),
-                    spot_softness: prop_number(props, &["spot_softness", "spotSoftness"])
-                        .unwrap_or(0.15)
-                        .clamp(0.0, 1.0),
-                    casts_shadows: prop_bool(props, &["casts_shadows", "castsShadows"])
-                        .unwrap_or(true),
-                    shadow_bias: prop_number(props, &["shadow_bias", "shadowBias"])
-                        .unwrap_or(0.005)
-                        .clamp(0.0, 0.1),
-                });
-            }
-        }
-        lights
-    }
-
     /// Draw the first enabled scene environment behind the 3D preview. The
     /// runtime performs perspective-correct environment sampling; the editor
     /// uses a lightweight yaw-scrolled panorama or camera-facing cube face so
     /// inspector edits remain immediate without another full-frame CPU ray pass.
-    fn gather_viewport_reflection_probes_3d(&mut self) -> Vec<crate::render3d::ReflectionProbe3D> {
-        let authored: Vec<_> = self.scene.entities.iter().filter_map(|entity| {
-            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
-                return None;
-            }
-            let policy = viewport_render_policy_3d(
-                &self.scene, entity, self.viewport_camera_3d.render_mask,
-            );
-            if !policy.visibility.effective_visible || !policy.layer_match {
-                return None;
-            }
-            let model = self.entity_world_model_3d(entity.id)?;
-            Some(entity.components.iter().enumerate().filter_map(|(index, component)| {
-                match component {
-                    Component::Core { name, props } if name == "ReflectionProbe3D"
-                        && prop_bool(props, &["enabled"]).unwrap_or(true) =>
-                        Some((entity.id, index, model, props.clone())),
-                    _ => None,
-                }
-            }).collect::<Vec<_>>())
-        }).flatten().collect();
-        let mut probes = Vec::new();
-        for (id, index, model, props) in authored {
-            let result = self.preview_lighting_component_table(&props).and_then(|table| {
-                let Some(cubemap) = crate::core::reflection_probe_cubemap_from_component(&table)? else {
-                    return Ok(None);
-                };
-                let (bounds_min, bounds_max) = crate::core::reflection_probe_bounds_3d(model, &table);
-                Ok(Some(crate::render3d::ReflectionProbe3D {
-                    source_id: (id as usize).wrapping_mul(31).wrapping_add(index),
-                    cubemap, bounds_min, bounds_max,
-                    priority: table.get::<i32>("priority").unwrap_or(0),
-                    intensity: table.get::<f32>("intensity").unwrap_or(1.0),
-                    rotation_degrees: table.get::<f32>("rotation").unwrap_or(0.0),
-                    blend_distance: table.get::<f32>("blend_distance").unwrap_or(1.0),
-                }))
-            });
-            match result {
-                Ok(Some(probe)) => probes.push(probe),
-                Ok(None) => {}
-                Err(error) => self.status = format!("Scene reflection probe: {error}"),
-            }
-        }
-        probes
-    }
-
-    fn viewport_environment_3d(&mut self) -> Option<crate::environment3d::Environment3D> {
-        let props = self.scene.entities.iter().find_map(|entity| {
-            if self.hidden_ids.contains(&entity.id) || !self.scene.is_active_in_tree(entity.id) {
-                return None;
-            }
-            let policy = viewport_render_policy_3d(
-                &self.scene, entity, self.viewport_camera_3d.render_mask,
-            );
-            if !policy.visibility.effective_visible || !policy.layer_match {
-                return None;
-            }
-            entity.components.iter().find_map(|component| match component {
-                Component::Core { name, props }
-                    if matches!(name.as_str(), "Environment3D" | "Skybox3D")
-                        && prop_bool(props, &["enabled"]).unwrap_or(true) => Some(props.clone()),
-                _ => None,
-            })
-        })?;
-        let result = self.preview_lighting_component_table(&props)
-            .and_then(|table| crate::core::environment_3d_from_component(&self.viewport_3d_lua, &table));
-        match result {
-            Ok(environment) => Some(environment),
-            Err(error) => { self.status = format!("Scene environment: {error}"); None }
-        }
-    }
 
     // Convert authored properties without executing scene scripts. The runtime
     // parser then supplies the same defaults, aliases and sanitization as games.
-    fn preview_lighting_component_table(&mut self, props: &[Prop]) -> mlua::Result<mlua::Table> {
-        if let Some((_, table)) = self.viewport_lighting_tables.iter().find(|(cached, _)| cached == props) {
-            return Ok(table.clone());
-        }
-        let lua = &self.viewport_3d_lua;
-        let table = lua.create_table()?;
-        let assets = self.viewport_3d_assets.get_or_insert_with(||
-            AssetManager::with_data_root(self.project_root.clone(), self.project_root.clone()));
-        for prop in props {
-            let key = prop.name.as_str();
-            match &prop.value {
-                PropValue::Number(value) => table.set(key, *value)?,
-                PropValue::Int(value) => table.set(key, *value)?,
-                PropValue::Bool(value) => table.set(key, *value)?,
-                PropValue::Text(value) | PropValue::Enum { value, .. } => table.set(key, value.as_str())?,
-                PropValue::Color(value) => {
-                    let color = lua.create_table()?;
-                    for (key, channel) in ["r", "g", "b", "a"].into_iter().zip(value.iter()) {
-                        color.set(key, *channel)?;
-                    }
-                    table.set(key, color)?;
-                }
-                PropValue::Image(path) if !path.trim().is_empty() => {
-                    table.set(key, assets.load_image(path).map_err(mlua::Error::external)?)?;
-                }
-                _ => {}
-            }
-        }
-        // Legacy scenes may store a panorama path rather than an image field.
-        if table.get::<mlua::Value>("texture")?.is_nil() {
-            let path = table.get::<String>("texture_path").unwrap_or_default();
-            if !path.trim().is_empty() {
-                table.set("texture", assets.load_image(&path).map_err(mlua::Error::external)?)?;
-            }
-        }
-        // Keep cubemap identity stable so background and IBL caches survive redraws.
-        if ["positive_x", "negative_x", "positive_y", "negative_y", "positive_z", "negative_z"]
-            .iter().all(|key| table.get::<mlua::AnyUserData>(*key).is_ok())
-        {
-            if let Some(cubemap) = crate::core::reflection_probe_cubemap_from_component(&table)? {
-                table.set("cubemap", cubemap)?;
-            }
-        }
-        if self.viewport_lighting_tables.len() >= 128 {
-            self.viewport_lighting_tables.clear();
-        }
-        self.viewport_lighting_tables.push((props.to_vec(), table.clone()));
-        Ok(table)
-    }
 
     fn draw_entity_proxies_3d(
         &self,
@@ -7199,6 +8681,7 @@ impl EditorApp {
         view_projection: Mat4,
         entity: &Entity,
         model: Mat4,
+        hovered: Option<u64>,
     ) {
         let origin = model.transform_point(Vec3::ZERO);
         let Some(screen) = project_world_point(view_projection, origin, area) else {
@@ -7211,15 +8694,52 @@ impl EditorApp {
             [175, 180, 188, 210]
         };
         let chrome_scale = viewport_display_scale(ui.input.display_scale);
-        if self.config.layout.show_pivots_3d {
+        if self.config.layout.show_pivots_3d && ui.input.ctrl {
             ui.painter
-                .fill_circle(screen.0, screen.1, 2.5 * chrome_scale, base);
+                .fill_circle(screen.0, screen.1, 4.0 * chrome_scale, [14, 15, 18, 200]);
+            ui.painter
+                .fill_circle(screen.0, screen.1, 2.8 * chrome_scale, base);
         }
-        let render_policy = viewport_render_policy_3d(
-            &self.scene,
-            entity,
-            self.viewport_camera_3d.render_mask,
-        );
+        if self.config.layout.show_entity_icons_3d
+            && let Some(icon) = entity_icon_3d(entity)
+        {
+            let radius = ENTITY_ICON_RADIUS_3D * chrome_scale;
+            let (ring, width) = if selected {
+                (self.config.theme.selection, 2.0)
+            } else if hovered == Some(entity.id) {
+                ([245, 247, 250, 240], 1.5)
+            } else {
+                ([128, 136, 150, 190], 1.0)
+            };
+            ui.painter.fill_circle(screen.0, screen.1, radius + width * chrome_scale, ring);
+            ui.painter.fill_circle(screen.0, screen.1, radius, [26, 29, 35, 230]);
+            let glyph_color = if entity.enabled { [228, 232, 240, 255] } else { [140, 146, 156, 200] };
+            match icon {
+                EntityIcon3D::Glyph(glyph) => {
+                    ui.painter.icon_centered(screen.0, screen.1, glyph, 15.0 * chrome_scale, glyph_color)
+                }
+                EntityIcon3D::Image(path) => match self.load_image(&path) {
+                    Some(image) => {
+                        let side = radius * 1.35;
+                        ui.painter.draw_image(
+                            &*image,
+                            Rect::new(screen.0 - side * 0.5, screen.1 - side * 0.5, side, side),
+                            None,
+                            [255, 255, 255, if entity.enabled { 255 } else { 150 }],
+                        );
+                    }
+                    None => ui.painter.icon_centered(
+                        screen.0,
+                        screen.1,
+                        icon::IMAGE,
+                        15.0 * chrome_scale,
+                        glyph_color,
+                    ),
+                },
+            }
+        }
+        let render_policy =
+            viewport_render_policy_3d(&self.scene, entity, self.viewport_camera_3d.render_mask);
         if self.config.layout.show_entity_visibility_3d {
             let (label, color) = if render_policy.visibility.effective_visible {
                 ("VIS VISIBLE".to_string(), [92, 224, 150, 240])
@@ -7279,14 +8799,28 @@ impl EditorApp {
                     let fov = prop_number(props, &["fov"])
                         .unwrap_or(60.0)
                         .clamp(15.0, 150.0);
+                    let highlight = if selected {
+                        ProxyHighlight3D::Selected(self.config.theme.selection)
+                    } else if hovered == Some(entity.id) {
+                        ProxyHighlight3D::Hovered
+                    } else {
+                        ProxyHighlight3D::None
+                    };
+                    // The frustum has the game's shape (what this camera
+                    // renders), and the model is unscaled: a camera inherits
+                    // its parents' position and turn, never their stretch.
+                    let (game_w, game_h) = self.preview_root_size();
                     draw_camera_proxy_3d(
                         &mut ui.painter,
                         area,
                         view_projection,
-                        model,
+                        unscaled_model_3d(model),
                         fov,
+                        (game_w / game_h.max(1.0)).clamp(0.1, 10.0),
                         camera_color,
+                        highlight,
                         chrome_scale,
+                        self.config.settings.outline_antialiasing,
                     );
                 }
                 "Light3D" => {
@@ -7316,22 +8850,15 @@ impl EditorApp {
                         .unwrap_or(45.0)
                         .clamp(0.1, 179.0);
                     let rotation = self.entity_world_rotation_3d(entity.id).unwrap_or(model);
-                    let direction = normalized_vec3(
-                        rotation.transform_direction(Vec3::new(0.0, 0.0, -1.0)),
-                    );
-                    let right = normalized_vec3(
-                        rotation.transform_direction(Vec3::new(1.0, 0.0, 0.0)),
-                    );
-                    let up = normalized_vec3(
-                        rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0)),
-                    );
+                    let direction =
+                        normalized_vec3(rotation.transform_direction(Vec3::new(0.0, 0.0, -1.0)));
+                    let right =
+                        normalized_vec3(rotation.transform_direction(Vec3::new(1.0, 0.0, 0.0)));
+                    let up =
+                        normalized_vec3(rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0)));
                     if self.config.layout.show_light_ranges_3d {
-                        ui.painter.fill_circle(
-                            screen.0,
-                            screen.1,
-                            5.0 * chrome_scale,
-                            light_color,
-                        );
+                        ui.painter
+                            .fill_circle(screen.0, screen.1, 5.0 * chrome_scale, light_color);
                         for index in 0..8 {
                             let angle = index as f32 * std::f32::consts::TAU / 8.0;
                             ui.painter.stroke_line(
@@ -7366,46 +8893,6 @@ impl EditorApp {
                             spot_angle,
                             [255, 188, 72, 220],
                         );
-                    }
-                    if self.config.layout.show_shadow_frustums_3d
-                        && prop_bool(props, &["casts_shadows", "castsShadows"]).unwrap_or(true)
-                    {
-                        let light = RenderLight3D {
-                            kind,
-                            position: origin,
-                            direction,
-                            color: Color::rgba(
-                                light_color[0],
-                                light_color[1],
-                                light_color[2],
-                                light_color[3],
-                            ),
-                            intensity: prop_number(props, &["intensity"])
-                                .unwrap_or(1.0)
-                                .max(0.0),
-                            range,
-                            spot_angle_radians: spot_angle.to_radians(),
-                            spot_softness: prop_number(props, &["spot_softness", "spotSoftness"])
-                                .unwrap_or(0.15)
-                                .clamp(0.0, 1.0),
-                            casts_shadows: true,
-                            shadow_bias: prop_number(props, &["shadow_bias", "shadowBias"])
-                                .unwrap_or(0.005)
-                                .clamp(0.0, 0.1),
-                        };
-                        if let Some(shadow) = crate::render3d::shadow_projection_3d(
-                            light,
-                            self.viewport_camera_3d,
-                            (area.w / area.h.max(1.0)).max(0.001),
-                        ) {
-                            draw_world_frustum_3d(
-                                &mut ui.painter,
-                                area,
-                                view_projection,
-                                shadow.corners,
-                                [188, 112, 255, 215],
-                            );
-                        }
                     }
                 }
                 "ReflectionProbe3D" => {
@@ -7470,20 +8957,10 @@ impl EditorApp {
                         ((screen.0, screen.1 + radius), (screen.0 - radius, screen.1)),
                         ((screen.0 - radius, screen.1), (screen.0, screen.1 - radius)),
                     ] {
-                        stroke_line_hidpi(
-                            &mut ui.painter,
-                            from,
-                            to,
-                            body_color,
-                            chrome_scale,
-                        );
+                        stroke_line_hidpi(&mut ui.painter, from, to, body_color, chrome_scale);
                     }
-                    ui.painter.fill_circle(
-                        screen.0,
-                        screen.1,
-                        2.25 * chrome_scale,
-                        body_color,
-                    );
+                    ui.painter
+                        .fill_circle(screen.0, screen.1, 2.25 * chrome_scale, body_color);
                     if selected {
                         let continuous =
                             prop_bool(props, &["continuous_collision", "continuousCollision"])
@@ -7532,34 +9009,14 @@ impl EditorApp {
                     if let Some((from, to)) =
                         project_world_segment_clipped(view_projection, start, end, area)
                     {
-                        stroke_line_hidpi(
-                            &mut ui.painter,
-                            from,
-                            to,
-                            ray_color,
-                            chrome_scale,
-                        );
-                        ui.painter.fill_circle(
-                            from.0,
-                            from.1,
-                            2.5 * chrome_scale,
-                            ray_color,
-                        );
+                        stroke_line_hidpi(&mut ui.painter, from, to, ray_color, chrome_scale);
+                        ui.painter
+                            .fill_circle(from.0, from.1, 2.5 * chrome_scale, ray_color);
                         let tick = 4.0 * chrome_scale;
-                        ui.painter.stroke_line(
-                            to.0 - tick,
-                            to.1,
-                            to.0 + tick,
-                            to.1,
-                            ray_color,
-                        );
-                        ui.painter.stroke_line(
-                            to.0,
-                            to.1 - tick,
-                            to.0,
-                            to.1 + tick,
-                            ray_color,
-                        );
+                        ui.painter
+                            .stroke_line(to.0 - tick, to.1, to.0 + tick, to.1, ray_color);
+                        ui.painter
+                            .stroke_line(to.0, to.1 - tick, to.0, to.1 + tick, ray_color);
                         if selected {
                             ui.painter.text(
                                 from.0 + 7.0 * chrome_scale,
@@ -7616,7 +9073,18 @@ impl EditorApp {
                     let is_trigger = name == "Trigger3D"
                         || prop_bool(props, &["is_trigger", "isTrigger"]).unwrap_or(false);
                     let show_trigger = is_trigger && self.config.layout.show_triggers_3d;
-                    if enabled && (self.config.layout.show_colliders_3d || show_trigger) {
+                    // A collider that matches a visible mesh is drawn only while
+                    // its entity is selected, so parts and the baseplate don't
+                    // all carry wireframes. Invisible colliders always show.
+                    let has_mesh = entity
+                        .components
+                        .iter()
+                        .any(|component| component.label() == "MeshRenderer3D");
+                    // Holding Ctrl reveals the technical layer: pivots and
+                    // the hitboxes of parts that have a visible mesh.
+                    let show_collider = self.config.layout.show_colliders_3d
+                        && (is_trigger || !has_mesh || (selected && ui.input.ctrl));
+                    if enabled && (show_collider || show_trigger) {
                         let offset = Vec3::new(
                             prop_number(props, &["offset_x", "offsetX"]).unwrap_or(0.0),
                             prop_number(props, &["offset_y", "offsetY"]).unwrap_or(0.0),
@@ -7657,22 +9125,29 @@ impl EditorApp {
                                     .max(0.0001),
                                 color,
                             ),
-                            "capsule" => draw_wire_capsule_3d(
-                                &mut ui.painter,
-                                area,
-                                view_projection,
-                                model,
-                                offset,
-                                prop_number(props, &["radius"])
-                                    .unwrap_or(0.5)
-                                    .abs()
-                                    .max(0.0001),
-                                prop_number(props, &["height"])
-                                    .unwrap_or(1.0)
-                                    .abs()
-                                    * 0.5,
-                                color,
-                            ),
+                            "capsule" => {
+                                // Drawn as physics builds it: round ends,
+                                // the overall height following the scale.
+                                let (frame, radius, half_height) = world_capsule_3d(
+                                    model,
+                                    offset,
+                                    prop_number(props, &["radius"])
+                                        .unwrap_or(0.5)
+                                        .abs()
+                                        .max(0.0001),
+                                    prop_number(props, &["height"]).unwrap_or(1.0).abs() * 0.5,
+                                );
+                                draw_wire_capsule_3d(
+                                    &mut ui.painter,
+                                    area,
+                                    view_projection,
+                                    frame,
+                                    Vec3::ZERO,
+                                    radius,
+                                    half_height,
+                                    color,
+                                )
+                            }
                             _ => draw_wire_box_3d(
                                 &mut ui.painter,
                                 area,
@@ -7683,15 +9158,6 @@ impl EditorApp {
                                 color,
                             ),
                         }
-                        if show_trigger && selected {
-                            ui.painter.text(
-                                screen.0 + 10.0 * chrome_scale,
-                                screen.1 + 7.0 * chrome_scale,
-                                "TRIGGER",
-                                10.0 * chrome_scale,
-                                color,
-                            );
-                        }
                     }
                 }
                 "LODGroup3D" => {
@@ -7700,11 +9166,9 @@ impl EditorApp {
                     {
                         continue;
                     }
-                    let Some(lod) = viewport_lod_state_3d(
-                        entity,
-                        origin,
-                        self.viewport_camera_3d.position,
-                    ) else {
+                    let Some(lod) =
+                        viewport_lod_state_3d(entity, origin, self.viewport_camera_3d.position)
+                    else {
                         continue;
                     };
                     for (radius, color) in [
@@ -7728,9 +9192,7 @@ impl EditorApp {
                             .components
                             .iter()
                             .find_map(|component| match component {
-                                Component::Core { name, props }
-                                    if name == "MeshRenderer3D" =>
-                                {
+                                Component::Core { name, props } if name == "MeshRenderer3D" => {
                                     Some(
                                         prop_string_like(props, &["mesh_path", "meshPath"])
                                             .unwrap_or_default(),
@@ -7739,12 +9201,9 @@ impl EditorApp {
                                 _ => None,
                             })
                             .unwrap_or_default();
-                        let lod0 =
-                            prop_string_like(lod.props, &["lod0_mesh"]).unwrap_or_default();
-                        let lod1 =
-                            prop_string_like(lod.props, &["lod1_mesh"]).unwrap_or_default();
-                        let lod2 =
-                            prop_string_like(lod.props, &["lod2_mesh"]).unwrap_or_default();
+                        let lod0 = prop_string_like(lod.props, &["lod0_mesh"]).unwrap_or_default();
+                        let lod1 = prop_string_like(lod.props, &["lod1_mesh"]).unwrap_or_default();
+                        let lod2 = prop_string_like(lod.props, &["lod2_mesh"]).unwrap_or_default();
                         let selection = crate::render3d::resolve_lod_mesh_path_3d(
                             &base_mesh_path,
                             [&lod0, &lod1, &lod2],
@@ -7852,28 +9311,69 @@ impl EditorApp {
         })
     }
 
+    fn viewport_transform_roots_3d(&self) -> Vec<u64> {
+        self.selection_roots(
+            self.selection_ids_ordered()
+                .into_iter()
+                .filter(|id| !self.locked_ids.contains(id))
+                .collect(),
+        )
+    }
+
+    fn viewport_group_center_3d(&self) -> Option<Vec3> {
+        if !self.config.layout.center_pivot_3d {
+            return None;
+        }
+        let roots = self.viewport_transform_roots_3d();
+        if roots.len() < 2 {
+            return None;
+        }
+        let mut center = Vec3::ZERO;
+        for &id in &roots {
+            center = add_vec3(
+                center,
+                self.entity_world_model_3d(id)?.transform_point(Vec3::ZERO),
+            );
+        }
+        Some(scale_vec3(center, (roots.len() as f32).recip()))
+    }
+
+    fn gizmo_axes_3d(&self, id: u64) -> [Vec3; 3] {
+        if self.config.layout.view_tool == ViewTool::Scale {
+            let basis = self
+                .entity_world_rotation_3d(id)
+                .unwrap_or_else(Mat4::identity);
+            Viewport3DAxis::ALL.map(|axis| basis.transform_direction(axis.vector()))
+        } else {
+            self.move_gizmo_world_axes_3d(id)
+        }
+    }
+
     fn viewport_transform_starts_3d(&self, world_axes: [Vec3; 3]) -> Vec<Viewport3DTransformStart> {
-        self.selection_ids_ordered()
+        self.viewport_transform_roots_3d()
             .into_iter()
-            .filter(|id| !self.locked_ids.contains(id))
             .filter_map(|id| {
                 let entity = self.scene.entity(id)?;
                 let parent_model = entity
                     .parent
                     .and_then(|parent| self.entity_world_model_3d(parent))
                     .unwrap_or_else(Mat4::identity);
+                let parent_rotation = entity
+                    .parent
+                    .and_then(|parent| self.entity_world_rotation_3d(parent))
+                    .unwrap_or_else(Mat4::identity);
+                let position = Vec3::new(entity.x, entity.y, entity.position_z);
                 let move_basis = world_axes.map(|axis| {
                     inverse_transform_direction_3d(parent_model, axis).unwrap_or(Vec3::ZERO)
                 });
                 Some(Viewport3DTransformStart {
                     id,
-                    position: Vec3::new(entity.x, entity.y, entity.position_z),
-                    rotation: Vec3::new(
-                        entity.rotation_x,
-                        entity.rotation_y,
-                        entity.rotation_z,
-                    ),
+                    position,
+                    rotation: Vec3::new(entity.rotation_x, entity.rotation_y, entity.rotation_z),
                     scale: Vec3::new(entity.scale_x, entity.scale_y, entity.scale_z),
+                    parent_model,
+                    parent_rotation,
+                    world_position: parent_model.transform_point(position),
                     move_basis,
                 })
             })
@@ -7888,28 +9388,16 @@ impl EditorApp {
         model: Mat4,
     ) -> Option<Viewport3DGizmo> {
         self.scene.entity(id)?;
-        let origin_world = model.transform_point(Vec3::ZERO);
+        let origin_world = self
+            .viewport_group_center_3d()
+            .unwrap_or_else(|| model.transform_point(Vec3::ZERO));
         let origin = project_world_point(view_projection, origin_world, area)?;
-
-        // Move handles can use the selected entity's local basis or the fixed
-        // world basis. Scale handles always follow the entity's rotated local
-        // basis. Normalization deliberately removes entity/parent scale: a
-        // scale of 100 must not make the gizmo itself 100 times larger.
-        let basis = if self.config.layout.view_tool == ViewTool::Move {
-            let axes = self.move_gizmo_world_axes_3d(id);
-            Mat4 {
-                values: [
-                    [axes[0].x, axes[1].x, axes[2].x, 0.0],
-                    [axes[0].y, axes[1].y, axes[2].y, 0.0],
-                    [axes[0].z, axes[1].z, axes[2].z, 0.0],
-                    [0.0, 0.0, 0.0, 1.0],
-                ],
-            }
-        } else {
-            model
-        };
-        let distance = length_vec3(sub_vec3(origin_world, self.viewport_camera_3d.position))
-            .max(self.viewport_camera_3d.near_clip * 2.0);
+        let world_axes = self.gizmo_axes_3d(id);
+        let distance = dot_vec3(
+            sub_vec3(origin_world, self.viewport_camera_3d.position),
+            camera_forward(self.viewport_camera_3d.euler),
+        )
+        .max(self.viewport_camera_3d.near_clip * 2.0);
         let world_per_pixel = match self.viewport_camera_3d.projection {
             Projection3D::Perspective => {
                 2.0 * distance * (self.viewport_camera_3d.fov.to_radians() * 0.5).tan()
@@ -7921,13 +9409,19 @@ impl EditorApp {
         };
         let handle_length = (world_per_pixel * 72.0).clamp(0.02, 10_000.0);
         let axes = Viewport3DAxis::ALL.map(|axis| {
-            let transformed = normalized_vec3(basis.transform_direction(axis.vector()));
-            let direction = if length_vec3(transformed) > 0.5 {
-                transformed
-            } else {
-                axis.vector()
-            };
+            let direction = world_axes[axis as usize];
             let end_world = add_vec3(origin_world, scale_vec3(direction, handle_length));
+            project_world_point(view_projection, end_world, area).map(|end| Viewport3DGizmoAxis {
+                axis,
+                end: (end.0, end.1),
+            })
+        });
+        let negative_axes = Viewport3DAxis::ALL.map(|axis| {
+            if self.config.layout.view_tool != ViewTool::Scale {
+                return None;
+            }
+            let direction = world_axes[axis as usize];
+            let end_world = add_vec3(origin_world, scale_vec3(direction, -handle_length));
             project_world_point(view_projection, end_world, area).map(|end| Viewport3DGizmoAxis {
                 axis,
                 end: (end.0, end.1),
@@ -7937,14 +9431,6 @@ impl EditorApp {
         // Compact plane squares sit between the axis origin and endpoints.
         // Keeping them away from the center preserves the established free-
         // move target and makes XY/XZ/YZ unambiguous at normal DPI.
-        let world_axes = Viewport3DAxis::ALL.map(|axis| {
-            let transformed = normalized_vec3(basis.transform_direction(axis.vector()));
-            if length_vec3(transformed) > 0.5 {
-                transformed
-            } else {
-                axis.vector()
-            }
-        });
         let planes = Viewport3DPlane::ALL.map(|plane| {
             if self.config.layout.view_tool != ViewTool::Move {
                 return None;
@@ -7962,29 +9448,16 @@ impl EditorApp {
             ];
             let mut points = [(0.0, 0.0); 4];
             for (index, offset) in offsets.into_iter().enumerate() {
-                let point = project_world_point(
-                    view_projection,
-                    add_vec3(origin_world, offset),
-                    area,
-                )?;
+                let point =
+                    project_world_point(view_projection, add_vec3(origin_world, offset), area)?;
                 points[index] = (point.0, point.1);
             }
             Some(Viewport3DGizmoPlane { plane, points })
         });
 
-        // Rotation rings use normalized model columns so authored/parent scale
-        // cannot inflate the editor chrome. Sampling in world space preserves
-        // the useful ellipse/edge-on appearance of a real 3D rotation gizmo,
-        // while the ring's projected perimeter supplies a stable px-to-degree
-        // conversion for dragging below.
-        let model_axes = Viewport3DAxis::ALL.map(|axis| {
-            let transformed = normalized_vec3(model.transform_direction(axis.vector()));
-            if length_vec3(transformed) > 0.5 {
-                transformed
-            } else {
-                axis.vector()
-            }
-        });
+        // Rotation rings and movement handles share the same orthogonal
+        // basis, independent of negative or non-uniform scale.
+        let model_axes = world_axes;
         let ring_radius = handle_length * 0.78;
         let rotation_rings = Viewport3DAxis::ALL.map(|axis| {
             let (first, second) = match axis {
@@ -8001,14 +9474,242 @@ impl EditorApp {
                 project_world_point(view_projection, add_vec3(origin_world, offset), area)
                     .map(|point| (point.0, point.1))
             });
-            Viewport3DRotationRing { axis, points }
+            let toward_camera = match self.viewport_camera_3d.projection {
+                Projection3D::Perspective => {
+                    sub_vec3(self.viewport_camera_3d.position, origin_world)
+                }
+                Projection3D::Orthographic => {
+                    scale_vec3(camera_forward(self.viewport_camera_3d.euler), -1.0)
+                }
+            };
+            let front = std::array::from_fn(|index| {
+                let angle = (index as f32 + 0.5) / ROTATION_RING_SAMPLES as f32
+                    * std::f32::consts::TAU;
+                let offset = add_vec3(
+                    scale_vec3(first, angle.cos()),
+                    scale_vec3(second, angle.sin()),
+                );
+                dot_vec3(offset, toward_camera) >= -1.0e-4
+            });
+            Viewport3DRotationRing { axis, points, front }
         });
         Some(Viewport3DGizmo {
             origin: (origin.0, origin.1),
             axes,
+            negative_axes,
             planes,
             rotation_rings,
         })
+    }
+
+    /// Depth cues for an active move gesture: a soft footprint on the surface
+    /// below the object, a dashed drop line with a height readout, a ghost of
+    /// the starting point, and an infinite guide line for single-axis moves.
+    /// Together they make it obvious where an object sits in depth, which a
+    /// flat projected gizmo alone cannot convey.
+    fn draw_drag_depth_cues_3d(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        view_projection: Mat4,
+        triangle_hits: &[Viewport3DHit],
+    ) {
+        let Some(drag) = self.viewport_3d_drag.as_ref() else {
+            return;
+        };
+        if !matches!(
+            drag.mode,
+            Viewport3DDragMode::MovePlane { .. } | Viewport3DDragMode::MoveAxis { .. }
+        ) || drag.start.is_empty()
+        {
+            return;
+        }
+        let scale = viewport_display_scale(ui.input.display_scale);
+        let dragged: HashSet<u64> = drag
+            .start
+            .iter()
+            .flat_map(|start| std::iter::once(start.id).chain(self.descendants_of(start.id)))
+            .collect();
+        let project =
+            |point: Vec3| project_world_point(view_projection, point, area).map(|(x, y, _)| (x, y));
+
+        // World-space bounds of everything being moved.
+        let mut min = Vec3::new(f32::MAX, f32::MAX, f32::MAX);
+        let mut max = Vec3::new(f32::MIN, f32::MIN, f32::MIN);
+        for hit in triangle_hits.iter().filter(|hit| dragged.contains(&hit.id)) {
+            for point in hit.world_points {
+                min = Vec3::new(min.x.min(point.x), min.y.min(point.y), min.z.min(point.z));
+                max = Vec3::new(max.x.max(point.x), max.y.max(point.y), max.z.max(point.z));
+            }
+        }
+        if min.x > max.x {
+            let mut any = false;
+            for start in &drag.start {
+                if let Some(model) = self.entity_world_model_3d(start.id) {
+                    let point = model.transform_point(Vec3::ZERO);
+                    min = Vec3::new(min.x.min(point.x), min.y.min(point.y), min.z.min(point.z));
+                    max = Vec3::new(max.x.max(point.x), max.y.max(point.y), max.z.max(point.z));
+                    any = true;
+                }
+            }
+            if !any {
+                return;
+            }
+            min = sub_vec3(min, Vec3::new(0.35, 0.0, 0.35));
+            max = add_vec3(max, Vec3::new(0.35, 0.0, 0.35));
+        }
+        let centre = Vec3::new((min.x + max.x) * 0.5, min.y, (min.z + max.z) * 0.5);
+        let ground_y = viewport_ground_below_3d(triangle_hits, &dragged, centre)
+            .or_else(|| (centre.y > 0.0).then_some(0.0));
+
+        let accent = self.config.theme.selection;
+        let with_alpha = |color: Rgba, alpha: u8| [color[0], color[1], color[2], alpha];
+
+        // Infinite guide for single-axis moves, fading with distance.
+        if let Viewport3DDragMode::MoveAxis { axis, .. } = drag.mode {
+            let direction = normalized_vec3(drag.world_axes[axis as usize]);
+            let origin = drag.pivot_world.unwrap_or(drag.start[0].world_position);
+            let reach =
+                (length_vec3(sub_vec3(self.viewport_camera_3d.position, origin)) * 6.0).max(20.0);
+            let steps = 96;
+            let mut previous: Option<(f32, f32)> = None;
+            for step in 0..=steps {
+                let t = step as f32 / steps as f32 * 2.0 - 1.0;
+                let point = project(add_vec3(origin, scale_vec3(direction, t * reach)));
+                if let (Some(a), Some(b)) = (previous, point) {
+                    let fade = (1.0 - t.abs()).powf(1.5);
+                    // A dark edge keeps the guide legible over bright floors.
+                    ui.painter.stroke_line(
+                        a.0,
+                        a.1 + 1.0,
+                        b.0,
+                        b.1 + 1.0,
+                        [0, 0, 0, (90.0 * fade) as u8],
+                    );
+                    stroke_line_hidpi(
+                        &mut ui.painter,
+                        a,
+                        b,
+                        with_alpha(axis.color(), (230.0 * fade) as u8),
+                        scale.max(1.5),
+                    );
+                }
+                previous = point;
+            }
+        }
+
+        if let Some(ground_y) = ground_y {
+            let ground = Vec3::new(centre.x, ground_y + 0.002, centre.z);
+            // Contact shadow in the shape of the part's footprint. Many faint
+            // nested layers build a smooth falloff without visible rings; it
+            // spreads and fades as the part rises, which reads as height.
+            let half = Vec3::new(
+                ((max.x - min.x) * 0.5).max(0.1),
+                0.0,
+                ((max.z - min.z) * 0.5).max(0.1),
+            );
+            let height = (centre.y - ground_y).max(0.0);
+            let blur = (0.25 + height * 0.18).min(half.x.max(half.z) * 1.5 + 2.0);
+            let strength = 1.0 / (1.0 + height * 0.35);
+            const LAYERS: usize = 14;
+            for layer in 0..LAYERS {
+                // Outermost layer first; each one is a little smaller.
+                let t = layer as f32 / (LAYERS - 1) as f32;
+                let grow = blur * (1.0 - t) - blur * 0.35;
+                let alpha = (11.0 * strength).round().clamp(2.0, 11.0) as u8;
+                fill_world_footprint_3d(
+                    &mut ui.painter,
+                    &project,
+                    ground,
+                    Vec3::new((half.x + grow).max(0.02), 0.0, (half.z + grow).max(0.02)),
+                    [8, 10, 14, alpha],
+                );
+            }
+
+            // Dashed drop line from the object's base to the surface.
+            let height = centre.y - ground_y;
+            if height.abs() > 1.0e-3
+                && let (Some(top), Some(bottom)) = (project(centre), project(ground))
+            {
+                let length = vector2_length((bottom.0 - top.0, bottom.1 - top.1));
+                let dashes = (length / (6.0 * scale)).clamp(1.0, 400.0) as usize;
+                for dash in (0..dashes).step_by(2) {
+                    let a = dash as f32 / dashes as f32;
+                    let b = ((dash + 1) as f32 / dashes as f32).min(1.0);
+                    let lerp = |t: f32| {
+                        (
+                            top.0 + (bottom.0 - top.0) * t,
+                            top.1 + (bottom.1 - top.1) * t,
+                        )
+                    };
+                    let (start, end) = (lerp(a), lerp(b));
+                    ui.painter.stroke_line(
+                        start.0 + 1.0,
+                        start.1 + 1.0,
+                        end.0 + 1.0,
+                        end.1 + 1.0,
+                        [0, 0, 0, 120],
+                    );
+                    stroke_line_hidpi(&mut ui.painter, start, end, [255, 255, 255, 215], scale);
+                }
+                ui.painter
+                    .fill_circle(bottom.0, bottom.1, 2.5 * scale, with_alpha(accent, 230));
+                let label = format!("{height:.2} m");
+                let size = 11.0 * scale;
+                let width = ui.painter.text_width(&label, size) + 10.0 * scale;
+                let middle = ((top.0 + bottom.0) * 0.5, (top.1 + bottom.1) * 0.5);
+                let rect = Rect::new(
+                    middle.0 + 8.0 * scale,
+                    middle.1 - 9.0 * scale,
+                    width,
+                    18.0 * scale,
+                );
+                ui.painter
+                    .fill_round_rect(rect, 4.0 * scale, [12, 14, 18, 200]);
+                ui.painter.text(
+                    rect.x + 5.0 * scale,
+                    rect.y + 2.5 * scale,
+                    &label,
+                    size,
+                    [235, 238, 244, 255],
+                );
+            }
+
+            // Ghost of where the gesture started, with a dotted travel path.
+            {
+                let start_world = drag.pivot_world.unwrap_or(drag.start[0].world_position);
+                let current_origin = drag
+                    .pivot_world
+                    .map(|_| self.viewport_group_center_3d().unwrap_or(start_world))
+                    .or_else(|| {
+                        self.entity_world_model_3d(drag.start[0].id)
+                            .map(|model| model.transform_point(Vec3::ZERO))
+                    })
+                    .unwrap_or(start_world);
+                let offset = sub_vec3(current_origin, start_world);
+                let start_ground = Vec3::new(ground.x - offset.x, ground.y, ground.z - offset.z);
+                if length_vec3(Vec3::new(offset.x, 0.0, offset.z)) > 1.0e-3 {
+                    if let Some(a) = project(start_ground) {
+                        ui.painter.fill_circle(a.0, a.1, 3.5 * scale, [12, 14, 18, 150]);
+                        ui.painter.fill_circle(a.0, a.1, 2.2 * scale, [255, 255, 255, 200]);
+                    }
+                    if let (Some(a), Some(b)) = (project(start_ground), project(ground)) {
+                        let length = vector2_length((b.0 - a.0, b.1 - a.1));
+                        let dots = (length / (5.0 * scale)).clamp(1.0, 400.0) as usize;
+                        for dot in 0..=dots {
+                            let t = dot as f32 / dots as f32;
+                            ui.painter.fill_circle(
+                                a.0 + (b.0 - a.0) * t,
+                                a.1 + (b.1 - a.1) * t,
+                                1.1 * scale,
+                                [255, 255, 255, 130],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        ui.wants_redraw = true;
     }
 
     fn draw_transform_gizmo_3d(
@@ -8025,23 +9726,77 @@ impl EditorApp {
         let chrome_scale = viewport_display_scale(ui.input.display_scale);
         let tool = self.config.layout.view_tool;
 
+        let hovered = viewport_gizmo_hit_3d(
+            gizmo, tool, ui.input.mouse_x, ui.input.mouse_y, chrome_scale,
+        );
+        // While a handle is dragged, it stays bright and the rest fade back.
+        let dragged = self.viewport_3d_drag.as_ref().and_then(|drag| match drag.mode {
+            Viewport3DDragMode::ScaleAxis { axis, negative: true, .. } => {
+                Some(GizmoPart::NegativeAxis(axis))
+            }
+            Viewport3DDragMode::MoveAxis { axis, .. }
+            | Viewport3DDragMode::ScaleAxis { axis, .. }
+            | Viewport3DDragMode::RotateAxis { axis, .. } => Some(GizmoPart::Axis(axis)),
+            Viewport3DDragMode::MovePlane { first_axis, second_axis, .. } => {
+                Viewport3DPlane::ALL
+                    .into_iter()
+                    .find(|plane| {
+                        let (a, b) = plane.axes();
+                        (a as usize, b as usize) == (first_axis, second_axis)
+                            || (b as usize, a as usize) == (first_axis, second_axis)
+                    })
+                    .map(GizmoPart::Plane)
+            }
+            _ => Some(GizmoPart::Centre),
+        });
+        let s = chrome_scale;
+        let highlight = self.config.theme.selection;
+        let outline: Rgba = [14, 15, 18, 200];
+        // Hovered or dragged parts turn the highlight colour; while dragging,
+        // everything else drops to a faint ghost so the active handle reads.
+        let style = |part: GizmoPart, hovered_now: bool, base: Rgba| -> (Rgba, f32) {
+            match dragged {
+                Some(active) if active == part => (highlight, 1.0),
+                Some(_) => ([base[0], base[1], base[2], 70], 0.0),
+                None if hovered_now => (highlight, 1.0),
+                None => (base, 0.0),
+            }
+        };
+        // Handles light up and swell smoothly as the pointer reaches them.
+        let eased = |ui: &mut Ui, part: GizmoPart, hovered_now: bool, base: Rgba| -> (Rgba, f32) {
+            let (target_color, target_lift) = style(part, hovered_now, base);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&format!("gizmo{part:?}"), &mut hasher);
+            let lift = ui.animate(std::hash::Hasher::finish(&hasher), target_lift, 0.0);
+            if dragged.is_some() {
+                (target_color, lift)
+            } else {
+                (ui::mix_rgba(base, highlight, lift), lift)
+            }
+        };
+
         if matches!(tool, ViewTool::Rotate | ViewTool::Transform) {
             for ring in gizmo.rotation_rings {
-                let active = self.viewport_3d_drag.as_ref().is_some_and(|drag| {
-                    matches!(
-                        drag.mode,
-                        Viewport3DDragMode::RotateAxis { axis, .. } if axis == ring.axis
-                    )
-                });
-                let color = if active {
-                    self.config.theme.selection
-                } else {
-                    ring.axis.color()
-                };
-                for index in 0..ROTATION_RING_SAMPLES {
-                    let next = (index + 1) % ROTATION_RING_SAMPLES;
-                    if let (Some(start), Some(end)) = (ring.points[index], ring.points[next]) {
-                        stroke_line_hidpi(&mut ui.painter, start, end, color, chrome_scale);
+                let hot = hovered == Some(Viewport3DGizmoHit::RotateAxis(ring.axis));
+                let (color, lift) = eased(ui, GizmoPart::Axis(ring.axis), hot, ring.axis.color());
+                let width = (2.5 + lift * 1.5) * s;
+                for back_pass in [true, false] {
+                    for index in 0..ROTATION_RING_SAMPLES {
+                        if ring.front[index] == back_pass {
+                            continue;
+                        }
+                        let next = (index + 1) % ROTATION_RING_SAMPLES;
+                        if let (Some(start), Some(end)) = (ring.points[index], ring.points[next]) {
+                            let color = if back_pass {
+                                [color[0], color[1], color[2], (color[3] as f32 * 0.35) as u8]
+                            } else {
+                                color
+                            };
+                            if !back_pass {
+                                gizmo_line(&mut ui.painter, start, end, width + 2.0 * s, outline);
+                            }
+                            gizmo_line(&mut ui.painter, start, end, width, color);
+                        }
                     }
                 }
             }
@@ -8050,101 +9805,331 @@ impl EditorApp {
         if matches!(tool, ViewTool::Move | ViewTool::Scale | ViewTool::Transform) {
             if tool == ViewTool::Move {
                 for plane in gizmo.planes.into_iter().flatten() {
-                    let color = plane.plane.color();
-                    ui.painter.fill_triangle(
-                        plane.points[0],
-                        plane.points[1],
-                        plane.points[2],
-                        color,
-                    );
-                    ui.painter.fill_triangle(
-                        plane.points[0],
-                        plane.points[2],
-                        plane.points[3],
-                        color,
-                    );
+                    let hot = hovered == Some(Viewport3DGizmoHit::MovePlane(plane.plane));
+                    let base = plane.plane.color();
+                    let (color, lift) = eased(ui, GizmoPart::Plane(plane.plane), hot, base);
+                    let fill = [color[0], color[1], color[2], (90.0 + lift * 80.0).min(color[3] as f32) as u8];
+                    ui.painter
+                        .fill_triangle(plane.points[0], plane.points[1], plane.points[2], fill);
+                    ui.painter
+                        .fill_triangle(plane.points[0], plane.points[2], plane.points[3], fill);
+                    let edge = [color[0], color[1], color[2], color[3].max(150).min(if dragged.is_some() && lift == 0.0 { 70 } else { 255 })];
                     for index in 0..4 {
-                        stroke_line_hidpi(
+                        gizmo_line(
                             &mut ui.painter,
                             plane.points[index],
                             plane.points[(index + 1) % 4],
-                            [color[0], color[1], color[2], 220],
-                            chrome_scale,
+                            1.5 * s,
+                            edge,
                         );
                     }
                 }
             }
-            for projected in gizmo.axes.into_iter().flatten() {
-                let color = projected.axis.color();
-                ui.painter.stroke_line(
-                    gizmo.origin.0,
-                    gizmo.origin.1,
-                    projected.end.0,
-                    projected.end.1,
-                    color,
-                );
-                if matches!(tool, ViewTool::Scale | ViewTool::Transform) {
-                    let radius = 5.0 * chrome_scale;
-                    ui.painter.fill_rect(
-                        Rect::new(
-                            projected.end.0 - radius,
-                            projected.end.1 - radius,
-                            radius * 2.0,
-                            radius * 2.0,
-                        ),
-                        color,
-                    );
+            let handles = gizmo
+                .axes
+                .into_iter()
+                .flatten()
+                .map(|projected| (projected, false))
+                .chain(gizmo.negative_axes.into_iter().flatten().map(|projected| (projected, true)));
+            for (projected, negative) in handles {
+                let hot = if negative {
+                    hovered == Some(Viewport3DGizmoHit::ScaleAxisNegative(projected.axis))
                 } else {
-                    ui.painter.fill_circle(
-                        projected.end.0,
-                        projected.end.1,
-                        4.0 * chrome_scale,
-                        color,
+                    matches!(hovered,
+                        Some(Viewport3DGizmoHit::MoveAxis(axis) | Viewport3DGizmoHit::ScaleAxis(axis))
+                            if axis == projected.axis
+                    )
+                };
+                let part = if negative {
+                    GizmoPart::NegativeAxis(projected.axis)
+                } else {
+                    GizmoPart::Axis(projected.axis)
+                };
+                let (color, lift) = eased(ui, part, hot, projected.axis.color());
+                let start = gizmo.origin;
+                let end = projected.end;
+                let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+                let length = (dx * dx + dy * dy).sqrt();
+                if length < 1.0 {
+                    continue;
+                }
+                let (ux, uy) = (dx / length, dy / length);
+                // The shaft starts clear of the centre handle.
+                let from = (start.0 + ux * 9.0 * s, start.1 + uy * 9.0 * s);
+                let width = (3.0 + lift * 1.0) * s;
+                let is_scale = matches!(tool, ViewTool::Scale | ViewTool::Transform);
+                // Stop the shaft where the tip begins.
+                let tip_back = if is_scale { 6.0 } else { 9.0 } * s;
+                let shaft_end = if length > 9.0 * s + tip_back {
+                    (end.0 - ux * tip_back, end.1 - uy * tip_back)
+                } else {
+                    end
+                };
+                if length > 9.0 * s + tip_back {
+                    gizmo_line(&mut ui.painter, from, shaft_end, width + 2.0 * s, outline);
+                    gizmo_line(&mut ui.painter, from, shaft_end, width, color);
+                }
+                if is_scale {
+                    // A cube tip, drawn as a square turned to the axis.
+                    let half = (6.0 + lift * 1.5) * s;
+                    let (ax, ay) = (ux * half, uy * half);
+                    let (bx, by) = (-uy * half, ux * half);
+                    let corners = [
+                        (end.0 - ax - bx, end.1 - ay - by),
+                        (end.0 + ax - bx, end.1 + ay - by),
+                        (end.0 + ax + bx, end.1 + ay + by),
+                        (end.0 - ax + bx, end.1 - ay + by),
+                    ];
+                    let grow = 1.0 * s;
+                    let outer = corners.map(|(x, y)| {
+                        (x + (x - end.0).signum() * grow, y + (y - end.1).signum() * grow)
+                    });
+                    ui.painter.fill_triangle(outer[0], outer[1], outer[2], outline);
+                    ui.painter.fill_triangle(outer[0], outer[2], outer[3], outline);
+                    ui.painter.fill_triangle(corners[0], corners[1], corners[2], color);
+                    ui.painter.fill_triangle(corners[0], corners[2], corners[3], color);
+                } else {
+                    // An arrowhead pointing along the axis.
+                    let head = (14.0 + lift * 2.0) * s;
+                    let half = (6.5 + lift * 1.0) * s;
+                    let tip = (end.0 + ux * (head - tip_back), end.1 + uy * (head - tip_back));
+                    let base = shaft_end;
+                    let left = (base.0 - uy * half, base.1 + ux * half);
+                    let right = (base.0 + uy * half, base.1 - ux * half);
+                    let pad = 1.4 * s;
+                    ui.painter.fill_triangle(
+                        (tip.0 + ux * pad, tip.1 + uy * pad),
+                        (left.0 - uy * pad - ux * pad, left.1 + ux * pad - uy * pad),
+                        (right.0 + uy * pad - ux * pad, right.1 - ux * pad - uy * pad),
+                        outline,
                     );
+                    ui.painter.fill_triangle(tip, left, right, color);
                 }
             }
         }
 
+        let centre_hot = matches!(
+            hovered,
+            Some(Viewport3DGizmoHit::MoveFree | Viewport3DGizmoHit::ScaleUniform)
+        );
+        let (centre, lift) = eased(ui, GizmoPart::Centre, centre_hot, [236, 236, 240, 255]);
         if tool == ViewTool::Scale {
-            let radius = 5.5 * chrome_scale;
-            let rect = Rect::new(
-                gizmo.origin.0 - radius,
-                gizmo.origin.1 - radius,
-                radius * 2.0,
-                radius * 2.0,
+            let radius = (6.0 + lift * 1.5) * s;
+            let rect = Rect::new(gizmo.origin.0 - radius, gizmo.origin.1 - radius, radius * 2.0, radius * 2.0);
+            ui.painter.fill_round_rect(
+                Rect::new(rect.x - s, rect.y - s, rect.w + 2.0 * s, rect.h + 2.0 * s),
+                2.0 * s,
+                outline,
             );
-            ui.painter.fill_rect(rect, self.config.theme.selection);
-            ui.painter.stroke_rect(rect, [16, 16, 16, 230]);
+            ui.painter.fill_round_rect(rect, 1.5 * s, centre);
         } else if tool == ViewTool::Transform {
             // The inner dot remains free-move. The surrounding square is a
-            // distinct uniform-scale annulus, avoiding an ambiguous shared hit
-            // target while keeping all transform modes in one compact gizmo.
-            let radius = 9.0 * chrome_scale;
-            ui.painter.stroke_rect(
-                Rect::new(
-                    gizmo.origin.0 - radius,
-                    gizmo.origin.1 - radius,
-                    radius * 2.0,
-                    radius * 2.0,
-                ),
-                self.config.theme.selection,
-            );
+            // distinct uniform-scale annulus.
+            let radius = 10.0 * s;
+            let rect = Rect::new(gizmo.origin.0 - radius, gizmo.origin.1 - radius, radius * 2.0, radius * 2.0);
+            ui.painter.stroke_round_rect(rect, 2.0 * s, centre);
         }
         if matches!(tool, ViewTool::Move | ViewTool::Transform) {
-            ui.painter.fill_circle(
-                gizmo.origin.0,
-                gizmo.origin.1,
-                4.5 * chrome_scale,
-                self.config.theme.selection,
-            );
+            ui.painter
+                .fill_circle(gizmo.origin.0, gizmo.origin.1, (6.0 + lift) * s, outline);
+            ui.painter
+                .fill_circle(gizmo.origin.0, gizmo.origin.1, (4.5 + lift) * s, centre);
         }
     }
 
-    fn apply_surface_snap_3d(
-        &mut self,
-        drag: &Viewport3DDrag,
-        hit: Viewport3DSurfaceHit,
-    ) -> bool {
+    /// Ease each dragged entity's shown position and scale towards the
+    /// exact values this frame's drag computed. The drag maths always works
+    /// from the start transform, so writing the eased values back is safe:
+    /// next frame recomputes the exact target again.
+    /// Advance quarter-turn animations: work out each part's on-screen
+    /// rotation for this frame. Called once per frame, before drawing.
+    fn step_turn_animations(&mut self, ui: &mut Ui) {
+        self.turn_display.clear();
+        self.pop_display.clear();
+        if !self.pop_animations.is_empty() {
+            let now = Instant::now();
+            let mut done = Vec::new();
+            for (&id, started) in &self.pop_animations {
+                let t = now.saturating_duration_since(*started).as_secs_f32()
+                    / POP_ANIMATION_SECONDS;
+                if t >= 1.0 || self.scene.entity(id).is_none() {
+                    done.push(id);
+                } else {
+                    self.pop_display.insert(id, pop_scale(t));
+                }
+            }
+            for id in done {
+                self.pop_animations.remove(&id);
+                self.pop_finished.push(id);
+            }
+            self.world_model_3d_cache.borrow_mut().clear();
+            ui.wants_redraw = true;
+        }
+        if self.turn_animations.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut finished = Vec::new();
+        for (&id, animation) in &self.turn_animations {
+            let t = now.saturating_duration_since(animation.started).as_secs_f32()
+                / TURN_ANIMATION_SECONDS;
+            if t >= 1.0 || self.scene.entity(id).is_none() {
+                finished.push(id);
+                continue;
+            }
+            let rotation = axis_angle_3d(animation.axis, 90.0 * turn_ease(t))
+                .mul(Mat4::rotation_euler_degrees(animation.start));
+            if let Some(euler) = rotation_matrix_to_euler_xyz_degrees_3d(rotation) {
+                self.turn_display.insert(id, euler);
+            }
+        }
+        for id in finished {
+            self.turn_animations.remove(&id);
+            self.turn_finished.push(id);
+        }
+        self.world_model_3d_cache.borrow_mut().clear();
+        ui.wants_redraw = true;
+    }
+
+    fn smooth_drag_3d(&mut self, drag: &Viewport3DDrag, ui: &mut Ui) {
+        // Time constant: about 95% of the way in 36 ms, i.e. two frames at
+        // 60 Hz. Enough to soften snap steps without trailing the cursor.
+        const TIME_CONSTANT: f32 = 0.012;
+        let now = Instant::now();
+        let state = self.drag_smoothing.get_or_insert_with(|| DragSmoothing {
+            last: now,
+            parts: drag
+                .start
+                .iter()
+                .map(|start| {
+                    (start.id, SmoothedPart {
+                        shown_position: start.position,
+                        shown_scale: start.scale,
+                        target_position: start.position,
+                        target_scale: start.scale,
+                    })
+                })
+                .collect(),
+        });
+        let dt = now.saturating_duration_since(state.last).as_secs_f32().min(0.05);
+        state.last = now;
+        let alpha = 1.0 - (-dt / TIME_CONSTANT).exp();
+        let mut moving = false;
+        for start in &drag.start {
+            let Some(entity) = self.scene.entity_mut(start.id) else {
+                continue;
+            };
+            let Some(part) = state.parts.get_mut(&start.id) else {
+                continue;
+            };
+            let current_position = Vec3::new(entity.x, entity.y, entity.position_z);
+            let current_scale = Vec3::new(entity.scale_x, entity.scale_y, entity.scale_z);
+            // The drag wrote a new target if the entity no longer shows what
+            // the easing left there last frame.
+            if length_vec3(sub_vec3(current_position, part.shown_position)) > 1.0e-6
+                || length_vec3(sub_vec3(current_scale, part.shown_scale)) > 1.0e-6
+            {
+                part.target_position = current_position;
+                part.target_scale = current_scale;
+            }
+            let ease = |shown: Vec3, target: Vec3| {
+                let next = add_vec3(shown, scale_vec3(sub_vec3(target, shown), alpha));
+                if length_vec3(sub_vec3(target, next)) < 1.0e-4 {
+                    target
+                } else {
+                    next
+                }
+            };
+            part.shown_position = ease(part.shown_position, part.target_position);
+            part.shown_scale = ease(part.shown_scale, part.target_scale);
+            moving |= part.shown_position != part.target_position
+                || part.shown_scale != part.target_scale;
+            entity.x = part.shown_position.x;
+            entity.y = part.shown_position.y;
+            entity.position_z = part.shown_position.z;
+            entity.scale_x = part.shown_scale.x;
+            entity.scale_y = part.shown_scale.y;
+            entity.scale_z = part.shown_scale.z;
+        }
+        self.world_model_3d_cache.borrow_mut().clear();
+        if moving {
+            ui.wants_redraw = true;
+        }
+    }
+
+    /// Copy the transforms of `ids` into the edit-mode preview world. Falls
+    /// back to a full preview rebuild if any of them isn't live there.
+    fn sync_preview_transforms_3d(&mut self, ids: impl Iterator<Item = u64>) {
+        let Some(runtime) = self.preview_runtime.as_ref() else {
+            return;
+        };
+        let updates: HashMap<u64, Vec<(&'static str, f32)>> = ids
+            .filter_map(|id| self.scene.entity(id))
+            .map(|entity| {
+                let fields = PREVIEW_TRANSFORM_FIELDS
+                    .iter()
+                    .copied()
+                    .zip(entity_transform_values(entity))
+                    .collect();
+                (entity.id, fields)
+            })
+            .collect();
+        self.preview_frame.shows = None;
+        if !runtime.set_editor_entity_fields(&updates) {
+            self.preview_runtime = None;
+        }
+    }
+
+    /// After an edit: if the scene differs from what the preview was built
+    /// from only in entity transforms, write those into the live preview and
+    /// return true. Otherwise (or if nothing changed at all, e.g. an edited
+    /// asset file) return false so the caller rebuilds.
+    fn sync_preview_after_edit(&mut self) -> bool {
+        if self.preview_runtime.is_none() {
+            return false;
+        }
+        let Some((built_layout, built_transforms)) = self.preview_built.as_ref() else {
+            return false;
+        };
+        let (layout, transforms) = preview_layout_3d(&self.scene);
+        if &layout != built_layout {
+            return false;
+        }
+        let changed: Vec<u64> = transforms
+            .iter()
+            .filter(|(id, values)| built_transforms.get(id) != Some(values))
+            .map(|(id, _)| *id)
+            .collect();
+        if changed.is_empty() {
+            return false;
+        }
+        self.sync_preview_transforms_3d(changed.into_iter());
+        if self.preview_runtime.is_none() {
+            return false;
+        }
+        self.preview_built = Some((layout, transforms));
+        true
+    }
+
+    /// Put every dragged entity exactly on its drag target.
+    fn finish_drag_smoothing_3d(&mut self) {
+        let Some(state) = self.drag_smoothing.take() else {
+            return;
+        };
+        for (id, part) in state.parts {
+            if let Some(entity) = self.scene.entity_mut(id) {
+                entity.x = part.target_position.x;
+                entity.y = part.target_position.y;
+                entity.position_z = part.target_position.z;
+                entity.scale_x = part.target_scale.x;
+                entity.scale_y = part.target_scale.y;
+                entity.scale_z = part.target_scale.z;
+            }
+        }
+        self.world_model_3d_cache.borrow_mut().clear();
+    }
+
+    fn apply_surface_snap_3d(&mut self, drag: &Viewport3DDrag, hit: Viewport3DSurfaceHit) -> bool {
         let pivot_start = self
             .selected
             .and_then(|selected| drag.start.iter().find(|start| start.id == selected))
@@ -8158,12 +10143,9 @@ impl EditorApp {
             .and_then(|entity| entity.parent)
             .and_then(|parent| self.entity_world_model_3d(parent))
             .unwrap_or_else(Mat4::identity);
-        let pivot_world = pivot_parent.transform_point(pivot_start.position);
+        let pivot_world = drag.pivot_world.unwrap_or_else(|| pivot_parent.transform_point(pivot_start.position));
         let world_delta = sub_vec3(hit.position, pivot_world);
-        if !world_delta.x.is_finite()
-            || !world_delta.y.is_finite()
-            || !world_delta.z.is_finite()
-        {
+        if !world_delta.x.is_finite() || !world_delta.y.is_finite() || !world_delta.z.is_finite() {
             return false;
         }
 
@@ -8240,11 +10222,18 @@ impl EditorApp {
         triangle_hits: &[Viewport3DHit],
         proxy_hits: &[Viewport3DProxyHit],
     ) {
-        if ui.input.right_down || self.viewport_3d_orbit.is_some() {
+        if self.viewport_3d_drag.is_none() {
+            self.studio.body_drag = false;
+            self.drag_smoothing = None;
+        }
+        // RMB looks around. An active drag keeps following the cursor while
+        // the camera moves; anything else waits for the button to come up.
+        let dragging = self.viewport_3d_drag.is_some();
+        if (ui.input.right_down && !dragging) || self.viewport_3d_orbit.is_some() {
             return;
         }
 
-        if ui.input.right_released {
+        if ui.input.right_released && !dragging {
             let context_click = self
                 .viewport_3d_look
                 .take()
@@ -8272,12 +10261,17 @@ impl EditorApp {
                         ui.input.mouse_y,
                         Action::AddEntityAt3D(position),
                     );
+                    if let Some(Popup::Menu { items, .. }) = self.popup.as_mut() {
+                        items.splice(1..1, part_menu_items(Some(position)));
+                    }
                 }
             }
             return;
         }
         // A focus loss may omit a release event on some window systems.
-        self.viewport_3d_look = None;
+        if !ui.input.right_down && !ui.input.right_released {
+            self.viewport_3d_look = None;
+        }
 
         if let Some(select) = self.box_select {
             let marquee = rect_from_points(
@@ -8289,8 +10283,7 @@ impl EditorApp {
             if ui.input.mouse_down {
                 if marquee.w > 2.0 || marquee.h > 2.0 {
                     ui.painter.fill_rect(marquee, [255, 199, 89, 36]);
-                    ui.painter
-                        .stroke_rect(marquee, self.config.theme.selection);
+                    ui.painter.stroke_rect(marquee, self.config.theme.selection);
                 }
                 ui.wants_redraw = true;
                 return;
@@ -8316,7 +10309,20 @@ impl EditorApp {
                     ui.input.mouse_x - drag.start_mouse.0,
                     ui.input.mouse_y - drag.start_mouse.1,
                 );
-                let snap = self.config.layout.snap;
+                // A click is not a drag: nothing moves until the pointer
+                // travels a few pixels (or R/T turns the grabbed part).
+                if !drag.armed {
+                    let threshold = 4.0 * viewport_display_scale(ui.input.display_scale);
+                    let turning = self.studio.body_drag
+                        && ui.input.typed.chars().any(|key| matches!(key, 'r' | 'R' | 't' | 'T'));
+                    if vector2_length(screen_delta) < threshold && !turning {
+                        return;
+                    }
+                    if let Some(active) = self.viewport_3d_drag.as_mut() {
+                        active.armed = true;
+                    }
+                }
+                let snap = self.config.layout.snap && !ui.input.shift;
                 // Unlike the legacy 2D pixel grid, this is an explicit,
                 // persisted world-unit interval chosen by the creator.
                 let snap_step = self.config.layout.grid_3d.clamp(0.0001, 100_000.0);
@@ -8324,11 +10330,15 @@ impl EditorApp {
                 let surface_hit = if self.config.layout.surface_snap_3d
                     && matches!(
                         drag.mode,
-                        Viewport3DDragMode::MovePlane { .. }
-                            | Viewport3DDragMode::MoveAxis { .. }
-                    )
-                {
-                    let excluded = drag.start.iter().map(|start| start.id).collect();
+                        Viewport3DDragMode::MovePlane { .. } | Viewport3DDragMode::MoveAxis { .. }
+                    ) {
+                    let excluded = drag
+                        .start
+                        .iter()
+                        .flat_map(|start| {
+                            std::iter::once(start.id).chain(self.descendants_of(start.id))
+                        })
+                        .collect();
                     viewport_surface_hit_3d(
                         triangle_hits,
                         ui.input.mouse_x,
@@ -8340,78 +10350,89 @@ impl EditorApp {
                 } else {
                     None
                 };
-                if let Some(hit) = surface_hit {
-                    changed = self.apply_surface_snap_3d(&drag, hit);
+                // Exact pointer tracking for moves. Scale drags carry an axis
+                // ray too, but measure it themselves below.
+                let is_move = matches!(
+                    drag.mode,
+                    Viewport3DDragMode::MovePlane { .. } | Viewport3DDragMode::MoveAxis { .. }
+                );
+                let ray_delta = drag.ray.filter(|_| is_move).and_then(|ray| {
+                    viewport_ray_drag_delta_3d(
+                        ray,
+                        viewport_mouse_ray_3d(
+                            self.viewport_camera_3d,
+                            area,
+                            ui.input.mouse_x,
+                            ui.input.mouse_y,
+                        ),
+                        snap.then_some(snap_step),
+                    )
+                });
+                let studio_drag = if self.studio.body_drag
+                    && self.config.layout.view_tool == ViewTool::Select
+                {
+                    self.studio_surface_drag(ui, area, &drag, triangle_hits)
                 } else {
-                    match drag.mode {
-                    Viewport3DDragMode::MovePlane {
-                        first_axis,
-                        second_axis,
-                        screen_first_axis,
-                        screen_second_axis,
-                    } => {
-                        let determinant = screen_first_axis.0 * screen_second_axis.1
-                            - screen_first_axis.1 * screen_second_axis.0;
-                        let (mut first_delta, mut second_delta) = if determinant.abs() > 1.0e-5 {
-                            (
-                                (screen_delta.0 * screen_second_axis.1
-                                    - screen_delta.1 * screen_second_axis.0)
-                                    / determinant,
-                                (screen_first_axis.0 * screen_delta.1
-                                    - screen_first_axis.1 * screen_delta.0)
-                                    / determinant,
-                            )
-                        } else {
-                            // Looking edge-on makes a projected plane singular.
-                            // Fall back to a bounded camera-distance conversion
-                            // instead of exploding or freezing the transform.
-                            let units = length_vec3(sub_vec3(
-                                self.viewport_camera_3d.position,
-                                Vec3::ZERO,
-                            ))
-                            .clamp(1.0, 1_000.0)
-                                * 0.002;
-                            (screen_delta.0 * units, -screen_delta.1 * units)
-                        };
-                        if snap {
-                            first_delta = (first_delta / snap_step).round() * snap_step;
-                            second_delta = (second_delta / snap_step).round() * snap_step;
-                        }
-                        if first_delta.is_finite() && second_delta.is_finite() {
-                            for start in &drag.start {
-                                if let Some(entity) = self.scene.entity_mut(start.id) {
-                                    let local_delta = add_vec3(
-                                        scale_vec3(start.move_basis[first_axis], first_delta),
-                                        scale_vec3(start.move_basis[second_axis], second_delta),
-                                    );
-                                    let position = add_vec3(start.position, local_delta);
-                                    changed |= (entity.x - position.x).abs() > 1.0e-6
-                                        || (entity.y - position.y).abs() > 1.0e-6
-                                        || (entity.position_z - position.z).abs() > 1.0e-6;
-                                    entity.x = position.x;
-                                    entity.y = position.y;
-                                    entity.position_z = position.z;
-                                }
-                            }
+                    None
+                };
+                if let Some(moved) = studio_drag {
+                    changed = moved;
+                } else if let Some(hit) = surface_hit {
+                    changed = self.apply_surface_snap_3d(&drag, hit);
+                } else if let Some(delta) = ray_delta {
+                    for start in &drag.start {
+                        if let Some(entity) = self.scene.entity_mut(start.id) {
+                            changed |= apply_drag_position_3d(
+                                entity,
+                                start,
+                                add_vec3(start.world_position, delta),
+                            );
                         }
                     }
-                    Viewport3DDragMode::MoveAxis { axis, screen_axis } => {
-                        let denominator =
-                            screen_axis.0 * screen_axis.0 + screen_axis.1 * screen_axis.1;
-                        if denominator > 1.0e-4 && denominator.is_finite() {
-                            let mut local_delta = (screen_delta.0 * screen_axis.0
-                                + screen_delta.1 * screen_axis.1)
-                                / denominator;
-                            local_delta = local_delta.clamp(-100_000.0, 100_000.0);
+                } else {
+                    match drag.mode {
+                        Viewport3DDragMode::MovePlane {
+                            first_axis,
+                            second_axis,
+                            screen_first_axis,
+                            screen_second_axis,
+                        } => {
+                            let determinant = screen_first_axis.0 * screen_second_axis.1
+                                - screen_first_axis.1 * screen_second_axis.0;
+                            let (mut first_delta, mut second_delta) = if determinant.abs() > 1.0e-5
+                            {
+                                (
+                                    (screen_delta.0 * screen_second_axis.1
+                                        - screen_delta.1 * screen_second_axis.0)
+                                        / determinant,
+                                    (screen_first_axis.0 * screen_delta.1
+                                        - screen_first_axis.1 * screen_delta.0)
+                                        / determinant,
+                                )
+                            } else {
+                                // Looking edge-on makes a projected plane singular.
+                                // Fall back to a bounded camera-distance conversion
+                                // instead of exploding or freezing the transform.
+                                let units = length_vec3(sub_vec3(
+                                    self.viewport_camera_3d.position,
+                                    Vec3::ZERO,
+                                ))
+                                .clamp(1.0, 1_000.0)
+                                    * 0.002;
+                                (screen_delta.0 * units, -screen_delta.1 * units)
+                            };
                             if snap {
-                                local_delta = (local_delta / snap_step).round() * snap_step;
+                                first_delta = (first_delta / snap_step).round() * snap_step;
+                                second_delta = (second_delta / snap_step).round() * snap_step;
                             }
-                            if local_delta.is_finite() {
+                            if first_delta.is_finite() && second_delta.is_finite() {
                                 for start in &drag.start {
                                     if let Some(entity) = self.scene.entity_mut(start.id) {
-                                        let authored_delta =
-                                            scale_vec3(start.move_basis[axis as usize], local_delta);
-                                        let position = add_vec3(start.position, authored_delta);
+                                        let local_delta = add_vec3(
+                                            scale_vec3(start.move_basis[first_axis], first_delta),
+                                            scale_vec3(start.move_basis[second_axis], second_delta),
+                                        );
+                                        let position = add_vec3(start.position, local_delta);
                                         changed |= (entity.x - position.x).abs() > 1.0e-6
                                             || (entity.y - position.y).abs() > 1.0e-6
                                             || (entity.position_z - position.z).abs() > 1.0e-6;
@@ -8422,94 +10443,240 @@ impl EditorApp {
                                 }
                             }
                         }
-                    }
-                    Viewport3DDragMode::ScaleAxis {
-                        axis,
-                        screen_direction,
-                        screen_length,
-                    } => {
-                        let along = screen_delta.0 * screen_direction.0
-                            + screen_delta.1 * screen_direction.1;
-                        // A linear handle ratio feels direct and, unlike
-                        // dividing by projected world derivatives, stays
-                        // bounded for tiny or parent-scaled objects.
-                        let factor =
-                            ((screen_length + along) / screen_length.max(24.0)).clamp(0.01, 32.0);
-                        if factor.is_finite() {
-                            for start in &drag.start {
-                                if let Some(entity) = self.scene.entity_mut(start.id) {
-                                    let before = entity_scale_axis_3d(entity, axis);
-                                    let start_value = vec3_axis(start.scale, axis);
-                                    let value = stable_drag_scale_3d(start_value, factor, snap);
-                                    set_entity_scale_axis_3d(entity, axis, value);
-                                    changed |= (before - value).abs() > 1.0e-6;
+                        Viewport3DDragMode::MoveAxis { axis, screen_axis } => {
+                            let denominator =
+                                screen_axis.0 * screen_axis.0 + screen_axis.1 * screen_axis.1;
+                            if denominator > 1.0e-4 && denominator.is_finite() {
+                                let mut local_delta = (screen_delta.0 * screen_axis.0
+                                    + screen_delta.1 * screen_axis.1)
+                                    / denominator;
+                                local_delta = local_delta.clamp(-100_000.0, 100_000.0);
+                                if snap {
+                                    local_delta = (local_delta / snap_step).round() * snap_step;
+                                }
+                                if local_delta.is_finite() {
+                                    for start in &drag.start {
+                                        if let Some(entity) = self.scene.entity_mut(start.id) {
+                                            let authored_delta = scale_vec3(
+                                                start.move_basis[axis as usize],
+                                                local_delta,
+                                            );
+                                            let position = add_vec3(start.position, authored_delta);
+                                            changed |= (entity.x - position.x).abs() > 1.0e-6
+                                                || (entity.y - position.y).abs() > 1.0e-6
+                                                || (entity.position_z - position.z).abs() > 1.0e-6;
+                                            entity.x = position.x;
+                                            entity.y = position.y;
+                                            entity.position_z = position.z;
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                    Viewport3DDragMode::ScaleUniform {
-                        screen_direction,
-                        screen_length,
-                    } => {
-                        let along = screen_delta.0 * screen_direction.0
-                            + screen_delta.1 * screen_direction.1;
-                        let factor =
-                            ((screen_length + along) / screen_length.max(24.0)).clamp(0.01, 32.0);
-                        if factor.is_finite() {
-                            for start in &drag.start {
-                                if let Some(entity) = self.scene.entity_mut(start.id) {
-                                    let values = Viewport3DAxis::ALL.map(|axis| {
-                                        stable_drag_scale_3d(
-                                            vec3_axis(start.scale, axis),
+                        Viewport3DDragMode::ScaleAxis {
+                            axis,
+                            negative,
+                            screen_direction,
+                            screen_length,
+                            world_extent,
+                        } => {
+                            let face_sign = if negative { -1.0 } else { 1.0 };
+                            let one_face_scale = self.config.settings.studio_ribbon
+                                && self.config.layout.view_tool == ViewTool::Scale
+                                && drag.pivot_world.is_none();
+                            // Exact: how far the cursor's ray has moved along
+                            // the axis in world units. The dragged face moves
+                            // that far, so it stays under the cursor.
+                            let world_factor = match (drag.ray, world_extent) {
+                                (
+                                    Some(Viewport3DRayDrag::Axis { origin, axis: line, start_param, max_distance }),
+                                    Some(extent),
+                                ) => viewport_ray_axis_param_3d(
+                                    viewport_mouse_ray_3d(
+                                        self.viewport_camera_3d,
+                                        area,
+                                        ui.input.mouse_x,
+                                        ui.input.mouse_y,
+                                    ),
+                                    origin,
+                                    line,
+                                )
+                                .map(|param| {
+                                    let mut moved = (param - start_param)
+                                        .clamp(-max_distance, max_distance);
+                                    // Only one face moves in Studio-style
+                                    // scaling; otherwise both faces move.
+                                    let faces = if one_face_scale && !ui.input.ctrl { 1.0 } else { 2.0 };
+                                    if snap {
+                                        // Sizes change in whole grid steps.
+                                        moved = (moved * faces / snap_step).round() * snap_step / faces;
+                                    }
+                                    ((extent + moved * faces) / extent).clamp(0.01, 32.0)
+                                }),
+                                _ => None,
+                            };
+                            let (factor, snap) = match world_factor {
+                                Some(factor) => (factor, false),
+                                None => {
+                                    let along = screen_delta.0 * screen_direction.0
+                                        + screen_delta.1 * screen_direction.1;
+                                    // Fallback with no measurable size: a
+                                    // linear handle ratio stays bounded.
+                                    let factor =
+                                        (1.0 + along / screen_length.max(24.0)).clamp(0.01, 32.0);
+                                    let group_snap = drag.pivot_world.is_some() && snap;
+                                    let factor = if group_snap {
+                                        (factor * 10.0).round().max(0.1) / 10.0
+                                    } else {
+                                        factor
+                                    };
+                                    (factor, snap && !group_snap)
+                                }
+                            };
+                            if factor.is_finite() {
+                                for start in &drag.start {
+                                    if let Some(entity) = self.scene.entity_mut(start.id) {
+                                        let scale = if ui.input.ctrl {
+                                            proportional_drag_scale_3d(
+                                                start.scale,
+                                                axis,
+                                                factor,
+                                                snap,
+                                            )
+                                        } else {
+                                            let axis_scale = stable_drag_scale_3d(
+                                                vec3_axis(start.scale, axis),
+                                                factor,
+                                                snap,
+                                            );
+                                            let mut scale = start.scale;
+                                            match axis {
+                                                Viewport3DAxis::X => scale.x = axis_scale,
+                                                Viewport3DAxis::Y => scale.y = axis_scale,
+                                                Viewport3DAxis::Z => scale.z = axis_scale,
+                                            }
+                                            scale
+                                        };
+                                        changed |= apply_drag_scale_3d(entity, scale);
+                                        if let Some(pivot) = drag.pivot_world {
+                                            changed |= apply_group_scale_position_3d(
+                                                entity,
+                                                start,
+                                                pivot,
+                                                (!ui.input.ctrl)
+                                                    .then_some(drag.world_axes[axis as usize]),
+                                                factor,
+                                            );
+                                        } else if one_face_scale && !ui.input.ctrl {
+                                            // Studio-style: only the dragged face moves,
+                                            // the opposite face stays put.
+                                            changed |= match world_extent {
+                                                Some(extent) => {
+                                                    let shift = (factor - 1.0) * extent * 0.5;
+                                                    let direction = scale_vec3(
+                                                        normalized_vec3(
+                                                            drag.world_axes[axis as usize],
+                                                        ),
+                                                        face_sign,
+                                                    );
+                                                    apply_drag_position_3d(
+                                                        entity,
+                                                        start,
+                                                        add_vec3(
+                                                            start.world_position,
+                                                            scale_vec3(direction, shift),
+                                                        ),
+                                                    )
+                                                }
+                                                None => apply_one_face_scale_position_3d(
+                                                    entity, start, axis, scale, face_sign,
+                                                ),
+                                            };
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Viewport3DDragMode::ScaleUniform {
+                            screen_direction,
+                            screen_length,
+                        } => {
+                            let along = screen_delta.0 * screen_direction.0
+                                + screen_delta.1 * screen_direction.1;
+                            let factor = (1.0 + along / screen_length.max(24.0)).clamp(0.01, 32.0);
+                            let group_snap = drag.pivot_world.is_some() && snap;
+                            let factor = if group_snap {
+                                (factor * 10.0).round().max(0.1) / 10.0
+                            } else {
+                                factor
+                            };
+                            let snap = snap && !group_snap;
+                            if factor.is_finite() {
+                                for start in &drag.start {
+                                    if let Some(entity) = self.scene.entity_mut(start.id) {
+                                        let scale = proportional_drag_scale_3d(
+                                            start.scale,
+                                            Viewport3DAxis::X,
                                             factor,
                                             snap,
-                                        )
-                                    });
-                                    let before = (entity.scale_x, entity.scale_y, entity.scale_z);
-                                    entity.scale_x = values[0];
-                                    entity.scale_y = values[1];
-                                    entity.scale_z = values[2];
-                                    changed |= (before.0 - values[0]).abs() > 1.0e-6
-                                        || (before.1 - values[1]).abs() > 1.0e-6
-                                        || (before.2 - values[2]).abs() > 1.0e-6;
+                                        );
+                                        changed |= apply_drag_scale_3d(entity, scale);
+                                        if let Some(pivot) = drag.pivot_world {
+                                            changed |= apply_group_scale_position_3d(
+                                                entity, start, pivot, None, factor,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                    Viewport3DDragMode::RotateAxis {
-                        axis,
-                        screen_tangent,
-                        degrees_per_pixel,
-                    } => {
-                        let along =
-                            screen_delta.0 * screen_tangent.0 + screen_delta.1 * screen_tangent.1;
-                        let delta_degrees = (along * degrees_per_pixel).clamp(-36_000.0, 36_000.0);
-                        if delta_degrees.is_finite() {
-                            for start in &drag.start {
-                                if let Some(entity) = self.scene.entity_mut(start.id) {
-                                    let before = entity_rotation_axis_3d(entity, axis);
-                                    let start_value = vec3_axis(start.rotation, axis);
-                                    let value = stable_drag_rotation_3d(
-                                        start_value,
-                                        delta_degrees,
-                                        snap,
-                                        self.config.layout.rotation_snap_3d,
-                                    );
-                                    set_entity_rotation_axis_3d(entity, axis, value);
-                                    changed |= (before - value).abs() > 1.0e-6;
+                        Viewport3DDragMode::RotateAxis {
+                            axis,
+                            screen_tangent,
+                            degrees_per_pixel,
+                        } => {
+                            let along = screen_delta.0 * screen_tangent.0
+                                + screen_delta.1 * screen_tangent.1;
+                            let delta = stable_drag_rotation_3d(
+                                0.0,
+                                along * degrees_per_pixel,
+                                snap,
+                                self.config.layout.rotation_snap_3d,
+                            );
+                            if delta.is_finite() {
+                                for start in &drag.start {
+                                    if let Some(entity) = self.scene.entity_mut(start.id) {
+                                        changed |= apply_rotation_drag_3d(
+                                            entity,
+                                            start,
+                                            drag.world_axes[axis as usize],
+                                            delta,
+                                            drag.pivot_world,
+                                        );
+                                    }
                                 }
                             }
                         }
-                    }
                     }
                 }
                 if changed {
                     self.world_model_3d_cache.borrow_mut().clear();
                     self.scene_dirty = true;
+                    self.undo_pending = true;
                     ui.wants_redraw = true;
                 }
+                if !matches!(drag.mode, Viewport3DDragMode::RotateAxis { .. })
+                    && self.config.settings.smooth_transform_drags
+                {
+                    self.smooth_drag_3d(&drag, ui);
+                }
+                // Push the moved parts into the live preview instead of
+                // rebuilding it: a rebuild re-runs the whole scene each frame.
+                self.sync_preview_transforms_3d(drag.start.iter().map(|start| start.id));
                 return;
             }
+            // Land exactly on the target, whatever the easing had reached.
+            self.finish_drag_smoothing_3d();
             self.viewport_3d_drag = None;
             self.mark_dirty();
             return;
@@ -8537,7 +10704,14 @@ impl EditorApp {
             let mut selected = selected;
             let mut model = model;
             let mut gizmo = gizmo;
-            if ui.input.ctrl {
+            if ui.input.ctrl
+                && !matches!(
+                    hit,
+                    Viewport3DGizmoHit::ScaleAxis(_)
+                        | Viewport3DGizmoHit::ScaleAxisNegative(_)
+                        | Viewport3DGizmoHit::ScaleUniform
+                )
+            {
                 self.duplicate_selection_with_offset(Vec3::ZERO);
                 let Some(duplicate) = self.selected else {
                     return;
@@ -8554,11 +10728,12 @@ impl EditorApp {
                 };
                 gizmo = duplicate_gizmo;
             }
-            let origin = model.transform_point(Vec3::ZERO);
+            let pivot_world = self.viewport_group_center_3d();
+            let origin = pivot_world.unwrap_or_else(|| model.transform_point(Vec3::ZERO));
             let Some(screen) = project_world_point(view_projection, origin, area) else {
                 return;
             };
-            let gizmo_world_axes = self.move_gizmo_world_axes_3d(selected);
+            let gizmo_world_axes = self.gizmo_axes_3d(selected);
             let camera_world_axes = [
                 normalized_vec3(camera_right(self.viewport_camera_3d.euler)),
                 normalized_vec3(camera_up(self.viewport_camera_3d.euler)),
@@ -8585,10 +10760,7 @@ impl EditorApp {
                     Viewport3DDragMode::MovePlane {
                         first_axis: 0,
                         second_axis: 1,
-                        screen_first_axis: (
-                            screen_first.0 - screen.0,
-                            screen_first.1 - screen.1,
-                        ),
+                        screen_first_axis: (screen_first.0 - screen.0, screen_first.1 - screen.1),
                         screen_second_axis: (
                             screen_second.0 - screen.0,
                             screen_second.1 - screen.1,
@@ -8640,18 +10812,21 @@ impl EditorApp {
                     Viewport3DDragMode::MovePlane {
                         first_axis: first_index,
                         second_axis: second_index,
-                        screen_first_axis: (
-                            screen_first.0 - screen.0,
-                            screen_first.1 - screen.1,
-                        ),
+                        screen_first_axis: (screen_first.0 - screen.0, screen_first.1 - screen.1),
                         screen_second_axis: (
                             screen_second.0 - screen.0,
                             screen_second.1 - screen.1,
                         ),
                     }
                 }
-                Viewport3DGizmoHit::ScaleAxis(axis) => {
-                    let Some(projected_axis) = gizmo_axis(gizmo, axis) else {
+                Viewport3DGizmoHit::ScaleAxis(axis) | Viewport3DGizmoHit::ScaleAxisNegative(axis) => {
+                    let negative = matches!(hit, Viewport3DGizmoHit::ScaleAxisNegative(_));
+                    let projected_axis = if negative {
+                        gizmo.negative_axes[axis as usize]
+                    } else {
+                        gizmo_axis(gizmo, axis)
+                    };
+                    let Some(projected_axis) = projected_axis else {
                         return;
                     };
                     let offset = (
@@ -8660,10 +10835,24 @@ impl EditorApp {
                     );
                     let screen_length = vector2_length(offset).max(24.0);
                     let screen_direction = normalized_vec2(offset);
+                    let world_axis = normalized_vec3(gizmo_world_axes[axis as usize]);
+                    let ids: HashSet<u64> = self.selection_ids_ordered().into_iter().collect();
+                    let (low, high) = triangle_hits
+                        .iter()
+                        .filter(|hit| ids.contains(&hit.id))
+                        .flat_map(|hit| hit.world_points)
+                        .map(|point| dot_vec3(point, world_axis))
+                        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), value| {
+                            (low.min(value), high.max(value))
+                        });
+                    let world_extent = (high - low).is_finite().then_some(high - low)
+                        .filter(|extent| *extent > 1.0e-4);
                     Viewport3DDragMode::ScaleAxis {
                         axis,
+                        negative,
                         screen_direction,
                         screen_length,
+                        world_extent,
                     }
                 }
                 Viewport3DGizmoHit::ScaleUniform => Viewport3DDragMode::ScaleUniform {
@@ -8693,10 +10882,54 @@ impl EditorApp {
             if start.is_empty() {
                 return;
             }
+            let mouse_ray = viewport_mouse_ray_3d(
+                self.viewport_camera_3d,
+                area,
+                ui.input.mouse_x,
+                ui.input.mouse_y,
+            );
+            let ray = match hit {
+                Viewport3DGizmoHit::MoveFree => viewport_ray_plane_drag_3d(
+                    mouse_ray,
+                    origin,
+                    camera_world_axes[2],
+                    [camera_world_axes[0], camera_world_axes[1]],
+                ),
+                Viewport3DGizmoHit::MovePlane(plane) => {
+                    let (first, second) = plane.axes();
+                    let first = normalized_vec3(gizmo_world_axes[first as usize]);
+                    let second = normalized_vec3(gizmo_world_axes[second as usize]);
+                    viewport_ray_plane_drag_3d(
+                        mouse_ray,
+                        origin,
+                        normalized_vec3(cross_vec3(first, second)),
+                        [first, second],
+                    )
+                }
+                Viewport3DGizmoHit::MoveAxis(axis) | Viewport3DGizmoHit::ScaleAxis(axis) => {
+                    viewport_ray_axis_drag_3d(
+                        mouse_ray,
+                        origin,
+                        normalized_vec3(gizmo_world_axes[axis as usize]),
+                    )
+                }
+                // The negative handle grows the part as it moves outwards,
+                // i.e. along the reversed axis.
+                Viewport3DGizmoHit::ScaleAxisNegative(axis) => viewport_ray_axis_drag_3d(
+                    mouse_ray,
+                    origin,
+                    scale_vec3(normalized_vec3(gizmo_world_axes[axis as usize]), -1.0),
+                ),
+                _ => None,
+            };
             self.viewport_3d_drag = Some(Viewport3DDrag {
                 start_mouse: (ui.input.mouse_x, ui.input.mouse_y),
                 start,
+                pivot_world,
+                world_axes: captured_world_axes,
                 mode,
+                ray,
+                armed: false,
             });
             return;
         }
@@ -8719,7 +10952,7 @@ impl EditorApp {
             && self.is_selected(id)
             && matches!(
                 self.config.layout.view_tool,
-                ViewTool::Move | ViewTool::Transform
+                ViewTool::Select | ViewTool::Move | ViewTool::Transform
             );
         if duplicate_drag {
             self.duplicate_selection_with_offset(Vec3::ZERO);
@@ -8739,7 +10972,7 @@ impl EditorApp {
         if self.locked_ids.contains(&id)
             || !matches!(
                 self.config.layout.view_tool,
-                ViewTool::Move | ViewTool::Transform
+                ViewTool::Select | ViewTool::Move | ViewTool::Transform
             )
         {
             return;
@@ -8748,7 +10981,8 @@ impl EditorApp {
         let Some(model) = self.entity_world_model_3d(id) else {
             return;
         };
-        let origin = model.transform_point(Vec3::ZERO);
+        let pivot_world = self.viewport_group_center_3d();
+        let origin = pivot_world.unwrap_or_else(|| model.transform_point(Vec3::ZERO));
         let camera_world_axes = [
             normalized_vec3(camera_right(self.viewport_camera_3d.euler)),
             normalized_vec3(camera_up(self.viewport_camera_3d.euler)),
@@ -8770,22 +11004,46 @@ impl EditorApp {
             return;
         };
         let start = self.viewport_transform_starts_3d(camera_world_axes);
+        // Dragging an object's body slides it across the horizontal plane
+        // through its pivot, like a level editor: moving the pointer up the
+        // screen pushes the object away into the scene instead of lifting it.
+        // Grazing camera angles use the camera-facing plane instead.
+        let mouse_ray = viewport_mouse_ray_3d(
+            self.viewport_camera_3d,
+            area,
+            ui.input.mouse_x,
+            ui.input.mouse_y,
+        );
+        let ray = if camera_world_axes[2].y.abs() > 0.2 {
+            viewport_ray_plane_drag_3d(
+                mouse_ray,
+                origin,
+                Vec3::new(0.0, 1.0, 0.0),
+                [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)],
+            )
+        } else {
+            viewport_ray_plane_drag_3d(
+                mouse_ray,
+                origin,
+                camera_world_axes[2],
+                [camera_world_axes[0], camera_world_axes[1]],
+            )
+        };
         self.viewport_3d_drag = Some(Viewport3DDrag {
+            ray,
+            armed: false,
             start_mouse: (ui.input.mouse_x, ui.input.mouse_y),
             start,
+            pivot_world,
+            world_axes: camera_world_axes,
             mode: Viewport3DDragMode::MovePlane {
                 first_axis: 0,
                 second_axis: 1,
-                screen_first_axis: (
-                    screen_first.0 - screen.0,
-                    screen_first.1 - screen.1,
-                ),
-                screen_second_axis: (
-                    screen_second.0 - screen.0,
-                    screen_second.1 - screen.1,
-                ),
+                screen_first_axis: (screen_first.0 - screen.0, screen_first.1 - screen.1),
+                screen_second_axis: (screen_second.0 - screen.0, screen_second.1 - screen.1),
             },
         });
+        self.studio.body_drag = true;
     }
 
     fn draw_grid(&self, ui: &mut Ui, area: Rect) {
@@ -8847,7 +11105,7 @@ impl EditorApp {
         let w = ui.painter.text_width(&label, 12.0) + 10.0;
         let tag = Rect::new(
             rect.x + 6.0,
-            rect.y + 6.0,
+            if self.editing_hud_layout() { rect.y - 22.0 } else { rect.y + 6.0 },
             w.min((area.w - 12.0).max(20.0)),
             18.0,
         );
@@ -8944,13 +11202,469 @@ impl EditorApp {
         }
         let mut cache = self.world_model_3d_cache.borrow_mut();
         let mut visiting = HashSet::new();
-        scene_world_model_3d_cached(&self.scene, id, &mut visiting, &mut cache)
+        scene_world_model_3d_cached(
+            &self.scene,
+            id,
+            &mut visiting,
+            &mut cache,
+            &self.turn_display,
+            &self.pop_display,
+        )
     }
 
     /// Resolve a project-relative mesh for the Scene view. Missing or malformed
     /// files stay nonfatal and are cached until their modification stamp/length
     /// changes. The small LRU bound prevents browsing a large asset tree from
     /// retaining every imported model for the lifetime of the editor.
+/// Absolute path plus a cache token. An active paint canvas for the same
+    /// file overrides the file on disk, so strokes preview immediately.
+    fn viewport_heightmap(&self, path: &str) -> Option<(PathBuf, String)> {
+        let path = path.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let full = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            self.project_root.join(path)
+        };
+        if let Some(canvas) = self.active_displacement_canvas(&full) {
+            return Some((full, format!("paint:{}", canvas.revision)));
+        }
+        let metadata = std::fs::metadata(&full).ok()?;
+        let token = format!(
+            "{}:{:?}:{}",
+            full.display(),
+            metadata.modified().ok(),
+            metadata.len()
+        );
+        Some((full, token))
+    }
+
+    fn active_displacement_canvas(&self, full: &Path) -> Option<&DisplacementCanvas> {
+        self.displacement_paint
+            .as_ref()
+            .and_then(|paint| paint.canvas.as_ref())
+            .filter(|canvas| canvas.full_path == full)
+    }
+
+    fn load_viewport_heightfield(full: &Path) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
+        let image = image::open(full)
+            .map_err(|error| {
+                crate::mesh::MeshError::InvalidData(format!(
+                    "heightmap '{}' failed to load: {error}",
+                    full.display()
+                ))
+            })?
+            .to_rgba8();
+        crate::mesh::HeightField::from_rgba(&image)
+    }
+
+    fn viewport_heightfield(&self, full: &Path) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
+        match self.active_displacement_canvas(full) {
+            Some(canvas) => canvas.height_field(),
+            None => Self::load_viewport_heightfield(full),
+        }
+    }
+
+    /// Scene View preview of `primitive = "terrain"`, shared with the runtime
+    /// generator through the bounded generated-mesh cache.
+    fn viewport_terrain_mesh(&self, props: &[Prop]) -> Option<crate::mesh::MeshHandle> {
+        let defaults = crate::mesh::TerrainNoise::default();
+        let heightmap = prop_string_like(props, &["terrain_heightmap"]).unwrap_or_default();
+        let (full, token) = match self.viewport_heightmap(&heightmap) {
+            Some((full, token)) => (Some(full), token),
+            None if heightmap.trim().is_empty() => (None, String::new()),
+            None => return None,
+        };
+        let terrain = crate::mesh::ComponentTerrain {
+            size: [
+                prop_number(props, &["terrain_size_x"]).unwrap_or(64.0),
+                prop_number(props, &["terrain_size_z"]).unwrap_or(64.0),
+            ],
+            resolution: prop_integer(props, &["terrain_resolution"])
+                .unwrap_or(128)
+                .clamp(1, i64::from(crate::mesh::MAX_TERRAIN_RESOLUTION)) as u32,
+            height: prop_number(props, &["terrain_height"]).unwrap_or(8.0),
+            midlevel: prop_number(props, &["displacement_midlevel"]).unwrap_or(0.0),
+            noise: crate::mesh::TerrainNoise {
+                seed: prop_integer(props, &["terrain_seed"]).unwrap_or(1).max(0) as u32,
+                frequency: prop_number(props, &["terrain_frequency"])
+                    .unwrap_or(defaults.frequency),
+                octaves: prop_integer(props, &["terrain_octaves"])
+                    .unwrap_or(i64::from(defaults.octaves))
+                    .clamp(1, 12) as u32,
+                ..defaults
+            },
+            heightmap,
+        };
+        crate::mesh::component_terrain_mesh(&terrain, &format!("editor:{token}"), |_| match &full {
+            Some(full) => self.viewport_heightfield(full),
+            None => Err(crate::mesh::MeshError::InvalidData("missing heightmap".into())),
+        })
+        .ok()
+    }
+
+    /// Apply authored `displacement_*` fields to a non-terrain preview mesh.
+    /// Invalid or missing maps fall back to the undisplaced mesh.
+    fn viewport_displaced_mesh(
+        &self,
+        props: &[Prop],
+        mesh: crate::mesh::MeshHandle,
+    ) -> crate::mesh::MeshHandle {
+        let is_terrain = prop_string_like(props, &["primitive"])
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("terrain"));
+        let mesh = if !is_terrain {
+            let operation = prop_string_like(props, &["csg_operation"]).unwrap_or_default();
+            if let Ok(operation) = crate::mesh::csg::Operation::parse(&operation) {
+                let vector = |fields: [&str; 3], default| Vec3::new(
+                    prop_number(props, &[fields[0]]).unwrap_or(default),
+                    prop_number(props, &[fields[1]]).unwrap_or(default),
+                    prop_number(props, &[fields[2]]).unwrap_or(default));
+                crate::mesh::csg::Brush {
+                    operation,
+                    primitive: prop_string_like(props, &["csg_primitive"]).unwrap_or_else(|| "cube".into()),
+                    position: vector(["csg_position_x", "csg_position_y", "csg_position_z"], 0.0),
+                    rotation: vector(["csg_rotation_x", "csg_rotation_y", "csg_rotation_z"], 0.0),
+                    scale: vector(["csg_scale_x", "csg_scale_y", "csg_scale_z"], 1.0),
+                }.apply(&mesh).unwrap_or(mesh)
+            } else { mesh }
+        } else { mesh };
+        let displacement = crate::mesh::ComponentDisplacement {
+            map: prop_string_like(props, &["displacement_map"]).unwrap_or_default(),
+            strength: prop_number(props, &["displacement_strength"]).unwrap_or(0.0),
+            midlevel: prop_number(props, &["displacement_midlevel"]).unwrap_or(0.0),
+        };
+        if is_terrain || !displacement.active() {
+            return mesh;
+        }
+        let Some((full, token)) = self.viewport_heightmap(&displacement.map) else {
+            return mesh;
+        };
+        crate::mesh::component_displaced_mesh(&mesh, &displacement, &format!("editor:{token}"), |_| {
+            self.viewport_heightfield(&full)
+        })
+        .unwrap_or(mesh)
+    }
+
+    /// The mesh the Scene View draws for a MeshRenderer3D, with terrain and
+    /// displacement applied (LOD selection is ignored while painting).
+    fn viewport_renderer_mesh(&self, props: &[Prop]) -> Option<crate::mesh::MeshHandle> {
+        let path = prop_string_like(props, &["mesh_path"]).unwrap_or_default();
+        let base = if !path.trim().is_empty() {
+            self.load_viewport_mesh(&path)?
+        } else {
+            let primitive = prop_string_like(props, &["primitive"]).unwrap_or_else(|| "cube".into());
+            if primitive.trim().eq_ignore_ascii_case("terrain") {
+                return self.viewport_terrain_mesh(props);
+            }
+            if matches!(primitive.trim().to_ascii_lowercase().as_str(), "" | "none" | "off") {
+                return None;
+            }
+            crate::mesh::primitive_mesh(&primitive, viewport_primitive_options(props, &primitive, [1.0; 3])).ok()?
+        };
+        Some(self.viewport_displaced_mesh(props, base))
+    }
+
+    fn displacement_paint_props(&self, entity: u64, component: usize) -> Option<Vec<Prop>> {
+        match self.scene.entity(entity)?.components.get(component)? {
+            Component::Core { name, props } if name == "MeshRenderer3D" => Some(props.clone()),
+            _ => None,
+        }
+    }
+
+    fn start_displacement_paint(&mut self, entity: u64, component: usize) {
+        self.finish_displacement_paint();
+        let Some(props) = self.displacement_paint_props(entity, component) else {
+            return;
+        };
+        let terrain = prop_string_like(&props, &["primitive"])
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("terrain"));
+        self.tile_paint = None;
+        self.displacement_paint = Some(DisplacementPaint {
+            entity,
+            component,
+            field: if terrain { "terrain_heightmap" } else { "displacement_map" },
+            canvas: None,
+            stroking: false,
+            flatten_level: 0.5,
+            last_apply: None,
+            undo: Vec::new(),
+        });
+        self.status = "Height painting: LMB paints, Shift inverts Raise/Lower, Ctrl+Z undoes a stroke".into();
+    }
+
+    /// Save any pending strokes and leave paint mode.
+    fn finish_displacement_paint(&mut self) {
+        if let Some(paint) = self.displacement_paint.take()
+            && let Some(canvas) = paint.canvas.as_ref()
+            && let Err(error) = canvas.save()
+        {
+            self.status = error;
+        }
+    }
+
+    /// Load the component's heightmap for editing, or create one. A noise
+    /// terrain is baked into the new image so painting starts from what is
+    /// already on screen.
+    fn ensure_displacement_canvas(&mut self) -> Result<(), String> {
+        let Some(paint) = self.displacement_paint.as_ref() else {
+            return Err("height painting is not active".into());
+        };
+        if paint.canvas.is_some() {
+            return Ok(());
+        }
+        let (entity_id, component, field) = (paint.entity, paint.component, paint.field);
+        let props = self
+            .displacement_paint_props(entity_id, component)
+            .ok_or("the painted MeshRenderer3D no longer exists")?;
+        let existing = prop_string_like(&props, &[field]).unwrap_or_default();
+        let canvas = if !existing.trim().is_empty() {
+            let full = if Path::new(existing.trim()).is_absolute() {
+                PathBuf::from(existing.trim())
+            } else {
+                self.project_root.join(existing.trim())
+            };
+            let image = image::open(&full)
+                .map_err(|error| format!("could not open heightmap {}: {error}", full.display()))?
+                .to_rgba8();
+            let values = image
+                .pixels()
+                .map(|pixel| {
+                    let [r, g, b, _] = pixel.0;
+                    (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
+                })
+                .collect();
+            DisplacementCanvas {
+                full_path: full,
+                width: image.width() as usize,
+                height: image.height() as usize,
+                values,
+                revision: 0,
+            }
+        } else {
+            let name = self
+                .scene
+                .entity(entity_id)
+                .map(|entity| entity.name.clone())
+                .unwrap_or_default();
+            let stem = format!("{}_{entity_id}", sanitize_heightmap_file_stem(&name));
+            let mut relative = format!("assets/heightmaps/{stem}.png");
+            let mut counter = 2;
+            while self.project_root.join(&relative).exists() {
+                relative = format!("assets/heightmaps/{stem}_{counter}.png");
+                counter += 1;
+            }
+            let (size, values) = if field == "terrain_heightmap" {
+                let resolution = prop_integer(&props, &["terrain_resolution"]).unwrap_or(128);
+                let size = (resolution * 2).clamp(128, 1024) as usize;
+                let defaults = crate::mesh::TerrainNoise::default();
+                let noise = crate::mesh::TerrainNoise {
+                    seed: prop_integer(&props, &["terrain_seed"]).unwrap_or(1).max(0) as u32,
+                    frequency: prop_number(&props, &["terrain_frequency"]).unwrap_or(defaults.frequency),
+                    octaves: prop_integer(&props, &["terrain_octaves"])
+                        .unwrap_or(i64::from(defaults.octaves))
+                        .clamp(1, 12) as u32,
+                    ..defaults
+                };
+                let width = prop_number(&props, &["terrain_size_x"]).unwrap_or(64.0);
+                let depth = prop_number(&props, &["terrain_size_z"]).unwrap_or(64.0);
+                // Same mapping as the terrain grid: uv.x -> x, uv.y = 0 at +z/2.
+                let mut values = Vec::with_capacity(size * size);
+                for py in 0..size {
+                    let v = py as f32 / (size - 1) as f32;
+                    for px in 0..size {
+                        let u = px as f32 / (size - 1) as f32;
+                        values.push(noise.sample((u - 0.5) * width, (0.5 - v) * depth));
+                    }
+                }
+                (size, values)
+            } else {
+                let midlevel = prop_number(&props, &["displacement_midlevel"]).unwrap_or(0.0);
+                (256, vec![midlevel.clamp(0.0, 1.0); 256 * 256])
+            };
+            let canvas = DisplacementCanvas {
+                full_path: self.project_root.join(&relative),
+                width: size,
+                height: size,
+                values,
+                revision: 0,
+            };
+            canvas.save()?;
+            let mut assigned = false;
+            if let Some(entity) = self.scene.entity_mut(entity_id)
+                && let Some(Component::Core { props, .. }) = entity.components.get_mut(component)
+            {
+                for prop in props.iter_mut() {
+                    if prop.name == field {
+                        prop.value = PropValue::Image(relative.clone());
+                        assigned = true;
+                    } else if field == "displacement_map"
+                        && prop.name == "displacement_strength"
+                        && matches!(prop.value, PropValue::Number(value) if value == 0.0)
+                    {
+                        // Painting on a zero-strength map would show nothing.
+                        prop.value = PropValue::Number(1.0);
+                    }
+                }
+            }
+            if !assigned {
+                return Err(format!("MeshRenderer3D has no {field} field to paint into"));
+            }
+            self.mark_dirty();
+            self.status = format!("Created heightmap {relative}");
+            canvas
+        };
+        if let Some(paint) = self.displacement_paint.as_mut() {
+            paint.canvas = Some(canvas);
+        }
+        Ok(())
+    }
+
+    fn undo_displacement_stroke(&mut self) -> bool {
+        let Some(paint) = self.displacement_paint.as_mut() else {
+            return false;
+        };
+        let (Some(previous), Some(canvas)) = (paint.undo.pop(), paint.canvas.as_mut()) else {
+            return false;
+        };
+        canvas.values = previous;
+        canvas.revision = canvas.revision.wrapping_add(1);
+        let saved = canvas.save();
+        self.status = match saved {
+            Ok(()) => "Undid height stroke".into(),
+            Err(error) => error,
+        };
+        true
+    }
+
+    /// Scene View input while height painting. Returns true when the event
+    /// was consumed (so selection and gizmos stay inactive).
+    fn handle_displacement_paint_3d(&mut self, ui: &mut Ui, area: Rect, view_projection: Mat4) -> bool {
+        let Some(paint) = self.displacement_paint.as_ref() else {
+            return false;
+        };
+        let (entity_id, component) = (paint.entity, paint.component);
+        let Some(props) = self.displacement_paint_props(entity_id, component) else {
+            self.displacement_paint = None;
+            return false;
+        };
+        // Navigation (RMB look, Alt orbit) passes through untouched.
+        if ui.input.right_down || ui.input.alt || self.viewport_3d_orbit.is_some() {
+            return false;
+        }
+        let inside = area.contains(ui.input.mouse_x, ui.input.mouse_y);
+        let hit = if inside {
+            let (origin, direction) =
+                viewport_mouse_ray_3d(self.viewport_camera_3d, area, ui.input.mouse_x, ui.input.mouse_y);
+            self.entity_world_model_3d(entity_id).and_then(|model| {
+                let mesh = self.viewport_renderer_mesh(&props)?;
+                let snapshot = mesh.snapshot().ok()?;
+                raycast_displacement_mesh(&snapshot.mesh, model, origin, direction)
+            })
+        } else {
+            None
+        };
+
+        let brush = self.displacement_brush;
+        if let Some(hit) = hit {
+            // Brush ring on the surface plane.
+            let reference = if hit.normal.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let tangent = normalized_vec3(cross_vec3(hit.normal, reference));
+            let bitangent = cross_vec3(hit.normal, tangent);
+            let lift = scale_vec3(hit.normal, 0.02);
+            let point = |angle: f32| {
+                add_vec3(
+                    add_vec3(hit.position, lift),
+                    add_vec3(
+                        scale_vec3(tangent, angle.cos() * brush.radius),
+                        scale_vec3(bitangent, angle.sin() * brush.radius),
+                    ),
+                )
+            };
+            let color = match brush.mode {
+                DisplacementBrushMode::Lower => [255, 140, 90, 230],
+                DisplacementBrushMode::Smooth => [130, 210, 255, 230],
+                DisplacementBrushMode::Flatten => [240, 220, 110, 230],
+                DisplacementBrushMode::Raise => [120, 240, 150, 230],
+            };
+            const SEGMENTS: usize = 48;
+            for index in 0..SEGMENTS {
+                let a = index as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                let b = (index + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                if let Some((start, end)) =
+                    project_world_segment_clipped(view_projection, point(a), point(b), area)
+                {
+                    ui.painter.stroke_line(start.0, start.1, end.0, end.1, color);
+                }
+            }
+            ui.wants_redraw = true;
+        }
+
+        if ui.input.mouse_pressed && inside && hit.is_some() {
+            if let Err(error) = self.ensure_displacement_canvas() {
+                self.status = error;
+                self.displacement_paint = None;
+                return true;
+            }
+            if let Some(paint) = self.displacement_paint.as_mut()
+                && let Some(canvas) = paint.canvas.as_ref()
+            {
+                paint.undo.push(canvas.values.clone());
+                if paint.undo.len() > 24 {
+                    paint.undo.remove(0);
+                }
+                let uv = hit.as_ref().map(|hit| hit.uv).unwrap_or([0.5, 0.5]);
+                paint.flatten_level = canvas.sample(uv[0], uv[1]);
+                paint.stroking = true;
+                paint.last_apply = None;
+            }
+        }
+
+        let stroking = self.displacement_paint.as_ref().is_some_and(|paint| paint.stroking);
+        if stroking && ui.input.mouse_down {
+            if let (Some(hit), Some(paint)) = (hit, self.displacement_paint.as_mut()) {
+                let now = Instant::now();
+                // First dab uses one 60 Hz frame; later dabs follow real time.
+                let dt = paint
+                    .last_apply
+                    .map(|last| now.duration_since(last).as_secs_f32())
+                    .unwrap_or(1.0 / 60.0)
+                    .min(0.1);
+                paint.last_apply = Some(now);
+                let mode = match (brush.mode, ui.input.shift) {
+                    (DisplacementBrushMode::Raise, true) => DisplacementBrushMode::Lower,
+                    (DisplacementBrushMode::Lower, true) => DisplacementBrushMode::Raise,
+                    (mode, _) => mode,
+                };
+                let flatten_level = paint.flatten_level;
+                if let Some(canvas) = paint.canvas.as_mut() {
+                    apply_displacement_brush(
+                        canvas,
+                        &hit,
+                        mode,
+                        brush.radius,
+                        brush.strength * 0.5 * dt,
+                        flatten_level,
+                    );
+                }
+            }
+            ui.wants_redraw = true;
+        } else if stroking {
+            if let Some(paint) = self.displacement_paint.as_mut() {
+                paint.stroking = false;
+                if let Some(canvas) = paint.canvas.as_ref()
+                    && let Err(error) = canvas.save()
+                {
+                    self.status = error;
+                }
+            }
+            // The saved file is now the source of truth for runs/exports.
+            self.preview_runtime = None;
+        }
+        inside
+    }
+
     fn load_viewport_mesh(&self, path: &str) -> Option<crate::mesh::MeshHandle> {
         let path = path.trim();
         if path.is_empty() {
@@ -9006,141 +11720,6 @@ impl EditorApp {
     /// expensive light grid it feeds is cached in
     /// [`Self::composite_preview_lighting`].
     #[allow(clippy::type_complexity)]
-    fn gather_scene_lighting(
-        &self,
-    ) -> Option<(
-        crate::lighting::LightConfig,
-        Vec<crate::lighting::Light>,
-        Vec<crate::lighting::Occluder>,
-    )> {
-        if self.scene.kind != SceneKind::TwoD || !self.config.settings.preview_lighting {
-            return None;
-        }
-        let s = &self.scene.lighting;
-        if !s.enabled {
-            return None;
-        }
-        let to_color = |c: [u8; 4]| crate::platform::Color::rgba(c[0], c[1], c[2], c[3]);
-        let config = crate::lighting::LightConfig {
-            enabled: true,
-            ambient: to_color(s.ambient),
-            ambient_intensity: s.ambient_intensity,
-            ao_enabled: s.ambient_occlusion,
-            ao_radius: s.ao_radius,
-            ao_intensity: s.ao_intensity,
-            ao_samples: 10,
-            shadows_enabled: s.shadows,
-            soft_shadows: s.soft_shadows,
-            bloom: s.bloom,
-            exposure: s.exposure,
-            quality: crate::lighting::LightQuality::parse(&s.quality),
-        };
-
-        let num = |props: &[Prop], name: &str, default: f32| {
-            props
-                .iter()
-                .find(|p| p.name == name)
-                .and_then(|p| match p.value {
-                    PropValue::Number(v) => Some(v),
-                    _ => None,
-                })
-                .unwrap_or(default)
-        };
-        let flag = |props: &[Prop], name: &str, default: bool| {
-            props
-                .iter()
-                .find(|p| p.name == name)
-                .and_then(|p| match p.value {
-                    PropValue::Bool(v) => Some(v),
-                    _ => None,
-                })
-                .unwrap_or(default)
-        };
-        let text = |props: &[Prop], name: &str| {
-            props
-                .iter()
-                .find(|p| p.name == name)
-                .and_then(|p| match &p.value {
-                    PropValue::Enum { value, .. } => Some(value.clone()),
-                    PropValue::Text(s) => Some(s.clone()),
-                    _ => None,
-                })
-        };
-
-        let mut lights = Vec::new();
-        let mut occluders = Vec::new();
-        for entity in &self.scene.entities {
-            // Ordinary render/UI/physics entities dominate real scenes. Reject
-            // them before hierarchy activation, transform, and size work.
-            if !entity.components.iter().any(|component| {
-                matches!(
-                    component,
-                    Component::Core { name, .. }
-                        if matches!(name.as_str(), "Light2D" | "LightOccluder2D")
-                )
-            }) {
-                continue;
-            }
-            if !self.scene.is_active_in_tree(entity.id) {
-                continue;
-            }
-            let Some(transform) = self.entity_world_transform(entity.id) else {
-                continue;
-            };
-            let mut entity_size = None;
-            for component in &entity.components {
-                let Component::Core { name, props } = component else {
-                    continue;
-                };
-                match name.as_str() {
-                    "Light2D" => {
-                        let kind = crate::lighting::LightKind::parse(
-                            &text(props, "kind").unwrap_or_else(|| "point".into()),
-                        );
-                        let color = prop_color(props, "color").unwrap_or([255, 255, 255, 255]);
-                        lights.push(crate::lighting::Light {
-                            kind,
-                            x: transform.x,
-                            y: transform.y,
-                            radius: num(props, "radius", 256.0),
-                            color: to_color(color),
-                            intensity: num(props, "intensity", 1.0),
-                            falloff: num(props, "falloff", 2.0),
-                            angle: transform.rotation + num(props, "angleOffset", 0.0).to_radians(),
-                            cone: (num(props, "coneAngle", 60.0) * 0.5).to_radians(),
-                            cone_softness: num(props, "coneSoftness", 0.35),
-                            casts_shadows: flag(props, "castsShadows", true),
-                            shadow_softness: num(props, "shadowSoftness", -1.0),
-                        });
-                    }
-                    "LightOccluder2D" => {
-                        let (size_x, size_y) = *entity_size.get_or_insert_with(|| {
-                            editor_entity_size(&self.scene, entity, self.preview_root_size())
-                        });
-                        let half_w = size_x * transform.scale * 0.5;
-                        let half_h = size_y * transform.scale * 0.5;
-                        // Center on the (possibly rotated) visual bounds.
-                        let (cos_r, sin_r) = (transform.rotation.cos(), transform.rotation.sin());
-                        let offset_x = half_w * cos_r - half_h * sin_r;
-                        let offset_y = half_w * sin_r + half_h * cos_r;
-                        occluders.push(crate::lighting::Occluder {
-                            cx: transform.x + offset_x,
-                            cy: transform.y + offset_y,
-                            half_w,
-                            half_h,
-                            rotation: transform.rotation,
-                            shape: crate::lighting::OccluderShape::parse(
-                                &text(props, "shape").unwrap_or_else(|| "box".into()),
-                            ),
-                        });
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        Some((config, lights, occluders))
-    }
 
     /// Composite the scene lighting over the viewport, mirroring the runtime's
     /// per-pixel `scene × light` multiply (plus bloom, clamped). The light is
@@ -9151,120 +11730,6 @@ impl EditorApp {
     /// per light) is cached and only rebuilt when the camera, viewport, or
     /// lighting inputs change. The per-pixel composite still runs every frame —
     /// the scene beneath it is freshly rasterized — but it is threaded and cheap.
-    fn composite_preview_lighting(
-        &self,
-        ui: &mut Ui,
-        area: Rect,
-        config: &crate::lighting::LightConfig,
-        lights: &[crate::lighting::Light],
-        occluders: &[crate::lighting::Occluder],
-    ) {
-        // Sample the light on a grid a few screen-pixels apart; lighting is
-        // low-frequency, so bilinear upsampling is visually indistinguishable
-        // from a per-pixel evaluation while doing a fraction of the work.
-        const STEP: f32 = 4.0;
-        let gx0 = area.x;
-        let gy0 = area.y;
-        let gw = (area.w / STEP).ceil() as usize + 2;
-        let gh = (area.h / STEP).ceil() as usize + 2;
-
-        // Rebuild the cached grid only when an input changed; otherwise every
-        // continuous redraw would re-trace the same shadow rays.
-        {
-            let mut cache = self.preview_light_cache.borrow_mut();
-            let fresh = cache.as_ref().is_some_and(|c| {
-                c.cam_x == self.cam_x
-                    && c.cam_y == self.cam_y
-                    && c.cam_zoom == self.cam_zoom
-                    && c.gx0 == gx0
-                    && c.gy0 == gy0
-                    && c.gw == gw
-                    && c.gh == gh
-                    && c.config == *config
-                    && c.lights.as_slice() == lights
-                    && c.occluders.as_slice() == occluders
-            });
-            if !fresh {
-                // Screen-to-world: a world point sits at `area.xy + cam + world * zoom`.
-                let z = self.cam_zoom.max(1e-3);
-                let ox = area.x + self.cam_x;
-                let oy = area.y + self.cam_y;
-                let sampler = crate::lighting::LightSampler::new(config, lights, occluders);
-                let mut grid = vec![(0.0f32, 0.0f32, 0.0f32); gw * gh];
-                // Sampling casts shadow rays per light, so spread the grid across
-                // worker threads (each row band is independent).
-                let fill_rows = |chunk: &mut [(f32, f32, f32)], row_start: usize| {
-                    let rows = chunk.len() / gw;
-                    for local in 0..rows {
-                        let wy = (gy0 + (row_start + local) as f32 * STEP - oy) / z;
-                        for gx in 0..gw {
-                            let wx = (gx0 + gx as f32 * STEP - ox) / z;
-                            chunk[local * gw + gx] = sampler.sample(wx, wy);
-                        }
-                    }
-                };
-                let workers = std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(1)
-                    .clamp(1, 16)
-                    .min(gh.max(1));
-                if workers <= 1 || gw * gh < 4096 {
-                    fill_rows(&mut grid, 0);
-                } else {
-                    let rows_per = gh.div_ceil(workers).max(1);
-                    let band = rows_per * gw;
-                    let fill_rows = &fill_rows;
-                    std::thread::scope(|scope| {
-                        for (index, chunk) in grid.chunks_mut(band).enumerate() {
-                            scope.spawn(move || fill_rows(chunk, index * rows_per));
-                        }
-                    });
-                }
-                *cache = Some(PreviewLightGrid {
-                    cam_x: self.cam_x,
-                    cam_y: self.cam_y,
-                    cam_zoom: self.cam_zoom,
-                    gx0,
-                    gy0,
-                    gw,
-                    gh,
-                    config: *config,
-                    lights: lights.to_vec(),
-                    occluders: occluders.to_vec(),
-                    grid,
-                });
-            }
-        }
-
-        // Composite the cached grid over the scene background region (inside the
-        // 1px viewport frame); exposure is already folded into the sampled values.
-        let cache = self.preview_light_cache.borrow();
-        let cached = cache.as_ref().expect("grid was built above");
-        let grid = &cached.grid;
-        let sample = |px: f32, py: f32| {
-            let fx = ((px - gx0) / STEP).clamp(0.0, (gw - 1) as f32);
-            let fy = ((py - gy0) / STEP).clamp(0.0, (gh - 1) as f32);
-            let x0 = fx.floor() as usize;
-            let y0 = fy.floor() as usize;
-            let x1 = (x0 + 1).min(gw - 1);
-            let y1 = (y0 + 1).min(gh - 1);
-            let tx = fx - x0 as f32;
-            let ty = fy - y0 as f32;
-            let at = |x: usize, y: usize| grid[y * gw + x];
-            let lerp = |a: (f32, f32, f32), b: (f32, f32, f32), t: f32| {
-                (
-                    a.0 + (b.0 - a.0) * t,
-                    a.1 + (b.1 - a.1) * t,
-                    a.2 + (b.2 - a.2) * t,
-                )
-            };
-            let top = lerp(at(x0, y0), at(x1, y0), tx);
-            let bottom = lerp(at(x0, y1), at(x1, y1), tx);
-            lerp(top, bottom, ty)
-        };
-        ui.painter
-            .composite_light(area.shrink(1.0), config.bloom, sample);
-    }
 
     /// Accumulated world rotation (radians) for an entity, matching what the
     /// runtime applies. Falls back to the entity's own rotation if the world
@@ -9276,6 +11741,7 @@ impl EditorApp {
     }
 
     fn entity_screen_rect(&self, entity: &Entity, area: Rect) -> Option<Rect> {
+        if !self.hud_layout_contains(entity.id) { return None; }
         let transform = self.entity_world_transform(entity.id)?;
         let (size_x, size_y) = editor_entity_size(&self.scene, entity, self.preview_root_size());
         let z = self.cam_zoom;
@@ -9339,568 +11805,7 @@ impl EditorApp {
         }
     }
 
-    fn draw_entity(&self, ui: &mut Ui, entity: &Entity, rect: Rect, zoom: f32) {
-        // Rotate the whole entity about its origin (its top-left, which is the
-        // runtime's default rotation pivot). All the component draw paths below
-        // go through the painter, so they inherit the rotation for free. Entities
-        // are drawn at their true colors; scene lighting is composited over the
-        // whole viewport afterward (see [`Self::composite_preview_lighting`]).
-        let angle = self.entity_world_rotation(entity);
-        let prev_rot = ui.painter.push_rotation(rect.x, rect.y, angle);
-        let world_scale = self
-            .entity_world_transform(entity.id)
-            .map(|transform| transform.scale)
-            .unwrap_or_else(|| editor_entity_scale(entity));
-        let mut drew = false;
-        for component in &entity.components {
-            if let Component::Core { name, props } = component {
-                let color = prop_color(props, "color").unwrap_or([200, 200, 200, 255]);
-                let prop_num = |n: &str, d: f32| {
-                    props
-                        .iter()
-                        .find(|p| p.name == n)
-                        .and_then(|p| match p.value {
-                            PropValue::Number(v) => Some(v),
-                            _ => None,
-                        })
-                        .unwrap_or(d)
-                };
-                let prop_img = |n: &str| {
-                    props
-                        .iter()
-                        .find(|p| p.name == n)
-                        .and_then(|p| match &p.value {
-                            PropValue::Image(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                };
-                let prop_enum = |n: &str| {
-                    props
-                        .iter()
-                        .find(|p| p.name == n)
-                        .and_then(|p| match &p.value {
-                            PropValue::Enum { value, .. } => Some(value.clone()),
-                            PropValue::Text(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                };
-                let prop_int = |n: &str, d: i32| {
-                    props
-                        .iter()
-                        .find(|p| p.name == n)
-                        .and_then(|p| match p.value {
-                            PropValue::Int(v) => Some(v),
-                            _ => None,
-                        })
-                        .unwrap_or(d)
-                };
-                match name.as_str() {
-                    "Rect2D" | "ScrollList" => {
-                        let radius = prop_num("corner_radius", 0.0) * zoom;
-                        ui.painter.fill_round_rect(rect, radius, color);
-                        drew = true;
-                    }
-                    "Shape2D" => {
-                        // Mirror the runtime Shape2D primitives so the preview
-                        // matches: offset/size, box, inscribed circle, or a
-                        // corner triangle.
-                        let shape = prop_enum("shape")
-                            .unwrap_or_else(|| "box".into())
-                            .to_ascii_lowercase();
-                        let sx = prop_num("offset_x", 0.0) * zoom;
-                        let sy = prop_num("offset_y", 0.0) * zoom;
-                        let sw = match prop_num("size_x", 0.0) {
-                            v if v > 0.0 => v * world_scale * zoom,
-                            _ => rect.w,
-                        };
-                        let sh = match prop_num("size_y", 0.0) {
-                            v if v > 0.0 => v * world_scale * zoom,
-                            _ => rect.h,
-                        };
-                        let shape_rect = Rect::new(rect.x + sx, rect.y + sy, sw, sh);
-                        match shape.as_str() {
-                            "circle" => {
-                                let r = (shape_rect.w.min(shape_rect.h) * 0.5).max(0.0);
-                                ui.painter.fill_circle(
-                                    shape_rect.x + shape_rect.w * 0.5,
-                                    shape_rect.y + shape_rect.h * 0.5,
-                                    r,
-                                    color,
-                                );
-                            }
-                            "triangle"
-                            | "right_triangle"
-                            | "righttriangle"
-                            | "rightangledtriangle" => {
-                                let corner = prop_enum("triangle_corner")
-                                    .unwrap_or_else(|| "bl".into())
-                                    .to_ascii_lowercase();
-                                let (x0, y0, x1, y1) = (
-                                    shape_rect.x,
-                                    shape_rect.y,
-                                    shape_rect.right(),
-                                    shape_rect.bottom(),
-                                );
-                                let (a, b, c) = match corner.as_str() {
-                                    "br" | "bottomright" | "rightbottom" => {
-                                        ((x1, y1), (x1, y0), (x0, y1))
-                                    }
-                                    "tl" | "topleft" | "lefttop" => ((x0, y0), (x1, y0), (x0, y1)),
-                                    "tr" | "topright" | "righttop" => {
-                                        ((x1, y0), (x0, y0), (x1, y1))
-                                    }
-                                    _ => ((x0, y1), (x0, y0), (x1, y1)),
-                                };
-                                ui.painter.fill_triangle(a, b, c, color);
-                            }
-                            _ => ui.painter.fill_rect(shape_rect, color),
-                        }
-                        drew = true;
-                    }
-                    "ParticleSystem2D" => {
-                        // Deterministic representative particles make the
-                        // authored motion readable without advancing editor time.
-                        let lifetime = prop_num("lifetime", 1.5).max(0.001);
-                        let rate = prop_num("emission_rate", 12.0).max(0.0);
-                        let speed = prop_num("speed", 80.0);
-                        let direction = prop_num("direction", -90.0).to_radians();
-                        let spread = prop_num("spread", 30.0).abs().to_radians();
-                        let start_size = prop_num("start_size", 8.0).max(0.0);
-                        let end_size = prop_num("end_size", 2.0).max(0.0);
-                        let start_color =
-                            prop_color(props, "start_color").unwrap_or([255, 184, 76, 255]);
-                        let end_color = prop_color(props, "end_color").unwrap_or([255, 92, 40, 0]);
-                        let color_sequence = props
-                            .iter()
-                            .find(|prop| prop.name == "color_sequence")
-                            .and_then(|prop| match &prop.value {
-                                PropValue::ColorSequence(keypoints) => Some(keypoints.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| {
-                                vec![
-                                    ColorKeypoint {
-                                        time: 0.0,
-                                        color: start_color,
-                                    },
-                                    ColorKeypoint {
-                                        time: 1.0,
-                                        color: end_color,
-                                    },
-                                ]
-                            });
-                        let transparency_sequence = props
-                            .iter()
-                            .find(|prop| prop.name == "transparency_sequence")
-                            .and_then(|prop| match &prop.value {
-                                PropValue::NumberSequence(keypoints) => Some(keypoints.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_else(|| {
-                                vec![
-                                    NumberKeypoint {
-                                        time: 0.0,
-                                        value: 1.0 - start_color[3] as f32 / 255.0,
-                                    },
-                                    NumberKeypoint {
-                                        time: 1.0,
-                                        value: 1.0 - end_color[3] as f32 / 255.0,
-                                    },
-                                ]
-                            });
-                        let emitter = prop_enum("shape").unwrap_or_else(|| "point".into());
-                        let emitter_radius = prop_num("radius", 32.0).max(0.0) * world_scale * zoom;
-                        let gravity_x = prop_num("gravity_x", 0.0);
-                        let gravity_y = prop_num("gravity_y", 60.0);
-                        let particle_image =
-                            prop_img("image").and_then(|path| self.load_image(&path));
-                        let max_particles = props
-                            .iter()
-                            .find(|prop| prop.name == "max_particles")
-                            .and_then(|prop| match prop.value {
-                                PropValue::Int(value) => Some(value),
-                                _ => None,
-                            })
-                            .unwrap_or(256)
-                            .clamp(1, 10_000) as usize;
-                        let count = ((rate * lifetime).round() as usize)
-                            .clamp(1, 32)
-                            .min(max_particles);
-                        let mut seed = (entity.id as u32)
-                            .wrapping_mul(747_796_405)
-                            .wrapping_add(2_891_336_453);
-                        let mut random = || {
-                            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                            seed as f32 / u32::MAX as f32
-                        };
-                        for index in 0..count {
-                            let phase = (index as f32 + 0.5) / count as f32;
-                            let age = phase * lifetime;
-                            let particle_angle = direction + (random() - 0.5) * spread;
-                            let (emit_x, emit_y) = match emitter.as_str() {
-                                "box" => (random() * rect.w, random() * rect.h),
-                                "circle" => {
-                                    let a = random() * std::f32::consts::TAU;
-                                    let r = random().sqrt() * emitter_radius;
-                                    (a.cos() * r, a.sin() * r)
-                                }
-                                _ => (0.0, 0.0),
-                            };
-                            let px = rect.x
-                                + emit_x
-                                + particle_angle.cos() * speed * age * world_scale * zoom
-                                + gravity_x * age * age * 0.5 * zoom;
-                            let py = rect.y
-                                + emit_y
-                                + particle_angle.sin() * speed * age * world_scale * zoom
-                                + gravity_y * age * age * 0.5 * zoom;
-                            let size =
-                                (start_size + (end_size - start_size) * phase) * world_scale * zoom;
-                            let mut particle_color = sample_color_sequence(&color_sequence, phase);
-                            particle_color[3] = ((1.0
-                                - sample_number_sequence(&transparency_sequence, phase)
-                                    .clamp(0.0, 1.0))
-                                * 255.0)
-                                .round() as u8;
-                            if let Some(image) = &particle_image {
-                                ui.painter.draw_image(
-                                    image,
-                                    Rect::new(px - size * 0.5, py - size * 0.5, size, size),
-                                    None,
-                                    particle_color,
-                                );
-                            } else {
-                                ui.painter.fill_circle(px, py, size * 0.5, particle_color);
-                            }
-                        }
-                        drew = true;
-                    }
-                    "Button" | "Dropdown" | "TextInput" => {
-                        let radius = prop_num("corner_radius", 6.0) * zoom;
-                        let fill_default = match name.as_str() {
-                            "Button" => [14, 99, 156, 255],
-                            _ => [60, 60, 60, 255],
-                        };
-                        let fill = prop_color(props, "background_color").unwrap_or(fill_default);
-                        ui.painter.fill_round_rect(rect, radius, fill);
-                        let defaults = match name.as_str() {
-                            "Button" => TextPreviewDefaults {
-                                default_scale: 18.0,
-                                default_align_x: TextAlignX::Center,
-                                default_align_y: TextAlignY::Center,
-                                default_text_scale: TextScaleMode::Fit,
-                                default_wrap: TextWrapMode::None,
-                                default_size_mode_uses_entity: true,
-                                color_names: &["text_color", "textColor"],
-                                fallback_color: [20, 20, 20, 255],
-                            },
-                            "TextInput" => TextPreviewDefaults {
-                                default_scale: 18.0,
-                                default_align_x: TextAlignX::Left,
-                                default_align_y: TextAlignY::Center,
-                                default_text_scale: TextScaleMode::None,
-                                default_wrap: TextWrapMode::None,
-                                default_size_mode_uses_entity: true,
-                                color_names: &["text_color", "textColor"],
-                                fallback_color: [20, 20, 20, 255],
-                            },
-                            _ => TextPreviewDefaults {
-                                default_scale: 18.0,
-                                default_align_x: TextAlignX::Left,
-                                default_align_y: TextAlignY::Center,
-                                default_text_scale: TextScaleMode::FitWidth,
-                                default_wrap: TextWrapMode::None,
-                                default_size_mode_uses_entity: true,
-                                color_names: &["text_color", "textColor"],
-                                fallback_color: [20, 20, 20, 255],
-                            },
-                        };
-                        if prop_string_like(props, &["text"]).is_some() {
-                            self.draw_text_preview(ui, props, rect, zoom, defaults);
-                        }
-                        drew = true;
-                    }
-                    "TextBox" | "TextLabel" | "RudimentaryTextLabel" => {
-                        let defaults = TextPreviewDefaults {
-                            default_scale: 32.0,
-                            default_align_x: TextAlignX::Left,
-                            default_align_y: TextAlignY::Top,
-                            default_text_scale: TextScaleMode::Fit,
-                            default_wrap: TextWrapMode::None,
-                            default_size_mode_uses_entity: true,
-                            color_names: &["color"],
-                            fallback_color: color,
-                        };
-                        drew |= self.draw_text_preview(ui, props, rect, zoom, defaults);
-                    }
-                    "Sprite2D" | "Image2D" => {
-                        if let Some(img) = prop_img("image").and_then(|p| self.load_image(&p)) {
-                            ui.painter.draw_image(&img, rect, None, color);
-                        } else {
-                            self.draw_missing_image(ui, rect, color);
-                        }
-                        drew = true;
-                    }
-                    "SpriteSheet2D" => {
-                        if let Some(img) = prop_img("image").and_then(|p| self.load_image(&p)) {
-                            let frame_w = prop_num("frame_width", 32.0)
-                                .max(1.0)
-                                .min(img.width() as f32);
-                            let frame_h = prop_num("frame_height", 32.0)
-                                .max(1.0)
-                                .min(img.height() as f32);
-                            let spacing = prop_num("spacing", 0.0).max(0.0);
-                            let margin = prop_num("margin", 0.0)
-                                .max(0.0)
-                                .min(((img.width() as f32 - frame_w) * 0.5).max(0.0))
-                                .min(((img.height() as f32 - frame_h) * 0.5).max(0.0));
-                            let usable_w = (img.width() as f32 - margin * 2.0).max(frame_w);
-                            let usable_h = (img.height() as f32 - margin * 2.0).max(frame_h);
-                            let available_columns =
-                                (((usable_w + spacing) / (frame_w + spacing)).floor() as i32)
-                                    .max(1);
-                            let configured_columns = prop_int("columns", 0).max(0);
-                            let columns = if configured_columns == 0 {
-                                available_columns
-                            } else {
-                                configured_columns.min(available_columns).max(1)
-                            };
-                            let rows = (((usable_h + spacing) / (frame_h + spacing)).floor()
-                                as i32)
-                                .max(1);
-                            let available_frames = columns.saturating_mul(rows).max(1);
-                            let configured_count = prop_int("frame_count", 0);
-                            let frame_count = if configured_count <= 0 {
-                                available_frames
-                            } else {
-                                configured_count.min(available_frames).max(1)
-                            };
-                            let frame = prop_int("frame", 0).clamp(0, frame_count - 1);
-                            let source = Rect::new(
-                                margin + (frame % columns) as f32 * (frame_w + spacing),
-                                margin + (frame / columns) as f32 * (frame_h + spacing),
-                                frame_w,
-                                frame_h,
-                            );
-                            ui.painter.draw_image(&img, rect, Some(source), color);
-                        } else {
-                            self.draw_missing_image(ui, rect, color);
-                        }
-                        drew = true;
-                    }
-                    "NineSliceSprite2D" => {
-                        if let Some(img) = prop_img("image").and_then(|p| self.load_image(&p)) {
-                            draw_nine_slice(
-                                &mut ui.painter,
-                                &img,
-                                rect,
-                                prop_num("slice_left", 0.0),
-                                prop_num("slice_right", 0.0),
-                                prop_num("slice_top", 0.0),
-                                prop_num("slice_bottom", 0.0),
-                                color,
-                                zoom,
-                            );
-                        } else {
-                            self.draw_missing_image(ui, rect, color);
-                        }
-                        drew = true;
-                    }
-                    "TileTexture2D" => {
-                        if let Some(img) = prop_img("image").and_then(|p| self.load_image(&p)) {
-                            draw_tiled(
-                                &mut ui.painter,
-                                &img,
-                                rect,
-                                prop_num("tile_width", 32.0),
-                                prop_num("tile_height", 32.0),
-                                color,
-                                zoom,
-                            );
-                        } else {
-                            self.draw_missing_image(ui, rect, color);
-                        }
-                        drew = true;
-                    }
-                    "Tilemap2D" => {
-                        if let Some(img) = prop_img("image").and_then(|p| self.load_image(&p)) {
-                            let tiles = prop_enum("tiles").unwrap_or_default();
-                            draw_tilemap(
-                                &mut ui.painter,
-                                &img,
-                                rect,
-                                prop_int("map_width", 1).max(1) as usize,
-                                prop_int("map_height", 1).max(1) as usize,
-                                prop_num("tile_width", 32.0),
-                                prop_num("tile_height", 32.0),
-                                prop_num("spacing", 0.0),
-                                prop_num("margin", 0.0),
-                                &tiles,
-                                color,
-                            );
-                        } else {
-                            self.draw_missing_image(ui, rect, color);
-                        }
-                        drew = true;
-                    }
-                    "Panel" | "Frame" => {
-                        let bg = prop_color(props, "background_color").unwrap_or([37, 37, 38, 255]);
-                        let border = prop_color(props, "border_color").unwrap_or([69, 69, 69, 255]);
-                        let radius = prop_num("corner_radius", 4.0) * zoom;
-                        ui.painter.fill_round_rect(rect, radius, bg);
-                        ui.painter.stroke_round_rect(rect, radius, border);
-                        drew = true;
-                    }
-                    "Slider" => {
-                        let track =
-                            prop_color(props, "background_color").unwrap_or([60, 60, 60, 255]);
-                        let fill = prop_color(props, "fill_color").unwrap_or([0, 122, 204, 255]);
-                        let thumb =
-                            prop_color(props, "thumb_color").unwrap_or([204, 204, 204, 255]);
-                        let vertical = prop_enum("orientation")
-                            .map(|value| value.eq_ignore_ascii_case("vertical"))
-                            .unwrap_or(false);
-                        let min = prop_num("min", 0.0);
-                        let max = prop_num("max", 100.0);
-                        let range = max - min;
-                        let fraction = if range.abs() > f32::EPSILON {
-                            ((prop_num("value", 0.0) - min) / range).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let thumb_size = prop_num("thumb_size", 16.0).max(0.0) * zoom;
-                        let half = thumb_size * 0.5;
-                        let thickness = prop_num("track_thickness", 6.0).max(0.0) * zoom;
-                        let radius = prop_num("corner_radius", 3.0) * zoom;
-                        if vertical {
-                            let tw = if thickness > 0.0 {
-                                thickness.min(rect.w)
-                            } else {
-                                rect.w
-                            };
-                            let track_rect =
-                                Rect::new(rect.x + (rect.w - tw) * 0.5, rect.y, tw, rect.h);
-                            ui.painter.fill_round_rect(track_rect, radius, track);
-                            let travel = (rect.h - thumb_size).max(0.0);
-                            let cy = rect.y + rect.h - half - fraction * travel;
-                            let fill_rect = Rect::new(
-                                track_rect.x,
-                                cy,
-                                tw,
-                                (track_rect.y + track_rect.h - cy).max(0.0),
-                            );
-                            ui.painter.fill_round_rect(fill_rect, radius, fill);
-                            ui.painter.fill_round_rect(
-                                Rect::new(
-                                    track_rect.x + tw * 0.5 - half,
-                                    cy - half,
-                                    thumb_size,
-                                    thumb_size,
-                                ),
-                                half,
-                                thumb,
-                            );
-                        } else {
-                            let th = if thickness > 0.0 {
-                                thickness.min(rect.h)
-                            } else {
-                                rect.h
-                            };
-                            let track_rect =
-                                Rect::new(rect.x, rect.y + (rect.h - th) * 0.5, rect.w, th);
-                            ui.painter.fill_round_rect(track_rect, radius, track);
-                            let travel = (rect.w - thumb_size).max(0.0);
-                            let cx = rect.x + half + fraction * travel;
-                            let fill_rect = Rect::new(
-                                track_rect.x,
-                                track_rect.y,
-                                (cx - track_rect.x).max(0.0),
-                                th,
-                            );
-                            ui.painter.fill_round_rect(fill_rect, radius, fill);
-                            ui.painter.fill_round_rect(
-                                Rect::new(
-                                    cx - half,
-                                    track_rect.y + th * 0.5 - half,
-                                    thumb_size,
-                                    thumb_size,
-                                ),
-                                half,
-                                thumb,
-                            );
-                        }
-                        drew = true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !drew {
-            ui.painter.stroke_rect(rect, self.config.theme.text_dim);
-            ui.painter.text_clipped(
-                rect.x + 4.0,
-                rect.y + 4.0,
-                &entity.name,
-                12.0,
-                self.config.theme.text_dim,
-                (rect.w - 8.0).max(0.0),
-            );
-        }
-        ui.painter.set_rotation_raw(prev_rot);
-    }
-
-    fn draw_text_preview(
-        &self,
-        ui: &mut Ui,
-        props: &[Prop],
-        rect: Rect,
-        zoom: f32,
-        defaults: TextPreviewDefaults,
-    ) -> bool {
-        let Some(mut request) =
-            text_preview_request(&self.project_root, props, rect, zoom, defaults)
-        else {
-            return false;
-        };
-        if prop_string_like(props, &["antialiasing"])
-            .is_none_or(|mode| mode.eq_ignore_ascii_case("inherit"))
-        {
-            request.antialiasing = match self.scene.antialiasing.as_str() {
-                "off" => TextAntialiasing::Off,
-                "standard" => TextAntialiasing::Standard,
-                _ => TextAntialiasing::High,
-            };
-        }
-        let Some(sprite) = renderer::rasterize_text_sprite(&request) else {
-            return false;
-        };
-        // Clip to the rotated extent so a rotated label isn't cropped to its
-        // axis-aligned bounds (a no-op when the painter isn't rotating).
-        let clip_rect = ui.painter.rotated_bounds(rect);
-        let clip = ui.painter.push_clip(clip_rect);
-        ui.painter.draw_image(
-            sprite.image.as_ref(),
-            Rect::new(sprite.dest.x, sprite.dest.y, sprite.dest.w, sprite.dest.h),
-            None,
-            [255, 255, 255, 255],
-        );
-        ui.painter.set_clip_raw(clip);
-        true
-    }
-
     /// Placeholder for an image component whose asset is missing/unset.
-    fn draw_missing_image(&self, ui: &mut Ui, rect: Rect, tint: [u8; 4]) {
-        ui.painter
-            .fill_rect(rect, [tint[0] / 3, tint[1] / 3, tint[2] / 3, 255]);
-        ui.painter.stroke_rect(rect, self.config.theme.accent);
-        ui.painter.icon_centered(
-            rect.x + rect.w / 2.0,
-            rect.y + rect.h / 2.0,
-            icon::IMAGE,
-            (rect.w.min(rect.h) * 0.4).clamp(10.0, 40.0),
-            [255, 255, 255, 150],
-        );
-    }
 
     /// Draw a green outline for a selected entity's Collider2D, since the
     /// collider's shape/size/offset often differ from the entity bounds.
@@ -9934,8 +11839,8 @@ impl EditorApp {
                         _ => None,
                     })
                     .unwrap_or_else(|| "box".to_string());
-                let ox = num("offset_x").unwrap_or(0.0) * z;
-                let oy = num("offset_y").unwrap_or(0.0) * z;
+                let ox = num("offset_x").unwrap_or(0.0) * world_scale * z;
+                let oy = num("offset_y").unwrap_or(0.0) * world_scale * z;
                 // Size 0 means "use the entity bounds".
                 let cw = match num("size_x") {
                     Some(v) if v > 0.0 => v * world_scale * z,
@@ -9949,7 +11854,12 @@ impl EditorApp {
                 let green = [80, 220, 90, 255];
                 match shape.to_ascii_lowercase().as_str() {
                     "circle" => {
-                        ui.painter.stroke_round_rect(cr, cw.min(ch) / 2.0, green);
+                        let diameter = cw.min(ch);
+                        ui.painter.stroke_round_rect(Rect::new(cr.x + (cw - diameter) * 0.5,
+                            cr.y + (ch - diameter) * 0.5, diameter, diameter), diameter * 0.5, green);
+                    }
+                    "capsule" => {
+                        ui.painter.stroke_round_rect(cr, cw.min(ch) * 0.5, green);
                     }
                     "triangle" | "right_triangle" | "righttriangle" | "rightangledtriangle" => {
                         let corner = props
@@ -10033,18 +11943,16 @@ impl EditorApp {
         ] {
             let (hx, hy) = rotate_point_about(cx, cy, rect.x, rect.y, angle);
             let hot = (mx - hx).abs() <= 7.0 && (my - hy).abs() <= 7.0;
-            let s = if hot { 5.0 } else { 4.0 };
+            let key = ui::motion::key("scale_handle", "", f32::from(cx > rect.x), f32::from(cy > rect.y));
+            let lit = ui.animate(key, if hot { 1.0 } else { 0.0 }, 0.0);
+            let s = 4.0 + 1.5 * lit;
             ui.painter.fill_rect(
                 Rect::new(hx - s, hy - s, s * 2.0, s * 2.0),
                 SCALE_HANDLE_COLOR,
             );
             ui.painter.fill_rect(
                 Rect::new(hx - s + 1.5, hy - s + 1.5, s * 2.0 - 3.0, s * 2.0 - 3.0),
-                if hot {
-                    [255, 255, 255, 255]
-                } else {
-                    [40, 40, 40, 255]
-                },
+                ui::mix_rgba([40, 40, 40, 255], [255, 255, 255, 255], lit),
             );
         }
     }
@@ -10058,16 +11966,12 @@ impl EditorApp {
         let (sin, cos) = (angle.sin(), angle.cos());
         let x_hot = axis == Some((cos, sin));
         let y_hot = axis == Some((-sin, cos));
-        let x_color = if x_hot {
-            [255, 255, 255, 255]
-        } else {
-            MOVE_X_COLOR
+        let mut lit = |part: &str, hot: bool| {
+            ui.animate(ui::motion::key("move_handle", part, 0.0, 0.0), if hot { 1.0 } else { 0.0 }, 0.0)
         };
-        let y_color = if y_hot {
-            [255, 255, 255, 255]
-        } else {
-            MOVE_Y_COLOR
-        };
+        let x_color = ui::mix_rgba(MOVE_X_COLOR, [255, 255, 255, 255], lit("x", x_hot));
+        let y_color = ui::mix_rgba(MOVE_Y_COLOR, [255, 255, 255, 255], lit("y", y_hot));
+        let center_lit = lit("center", center_hot);
         let prev = ui.painter.push_rotation(center_x, center_y, angle);
         // Y axis (vertical) green, X axis (horizontal) red.
         ui.painter.fill_rect(
@@ -10097,11 +12001,7 @@ impl EditorApp {
         ui.painter.fill_round_rect(
             handle.shrink(3.0),
             2.0,
-            if center_hot {
-                [255, 255, 255, 255]
-            } else {
-                self.config.theme.selection
-            },
+            ui::mix_rgba(self.config.theme.selection, [255, 255, 255, 255], center_lit),
         );
     }
 
@@ -10115,7 +12015,9 @@ impl EditorApp {
             Rect::new(cx - 0.75, knob_y, 1.5, ROT_HANDLE_DIST),
             self.config.theme.selection,
         );
-        let r = if hot { 6.0 } else { 5.0 };
+        let key = ui::motion::key("rotate_handle", "", 0.0, 0.0);
+        let lit = ui.animate(key, if hot { 1.0 } else { 0.0 }, 0.0);
+        let r = 5.0 + 1.5 * lit;
         ui.painter.fill_round_rect(
             Rect::new(cx - r, knob_y - r, r * 2.0, r * 2.0),
             r,
@@ -10124,11 +12026,7 @@ impl EditorApp {
         ui.painter.fill_round_rect(
             Rect::new(cx - r + 1.5, knob_y - r + 1.5, r * 2.0 - 3.0, r * 2.0 - 3.0),
             r - 1.5,
-            if hot {
-                [255, 255, 255, 255]
-            } else {
-                [40, 40, 40, 255]
-            },
+            ui::mix_rgba([40, 40, 40, 255], [255, 255, 255, 255], lit),
         );
         ui.painter.set_rotation_raw(prev);
     }
@@ -10152,38 +12050,9 @@ impl EditorApp {
             }
         }
         if ui.input.mouse_down {
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy())
-                .unwrap_or_default();
-            let label = format!(
-                "{} → {}",
-                name,
-                target
-                    .and_then(|id| self.scene.entity(id))
-                    .map(|entity| entity.name.as_str())
-                    .unwrap_or("entity")
-            );
-            let width = (ui.painter.text_width(&label, 13.0) + 34.0).min((area.w - 8.0).max(0.0));
-            let bubble_x = (mx + 8.0).min(area.right() - width - 4.0).max(area.x + 4.0);
-            let bubble_y = (my + 8.0).min(area.bottom() - 26.0).max(area.y + 4.0);
-            let bubble = Rect::new(bubble_x, bubble_y, width, 22.0);
-            ui.painter.fill_round_rect(bubble, 4.0, [0, 0, 0, 210]);
-            ui.painter.icon_centered(
-                bubble.x + 12.0,
-                bubble.y + 11.0,
-                icon::CODE,
-                13.0,
-                self.config.theme.accent,
-            );
-            ui.painter.text_clipped(
-                bubble.x + 22.0,
-                bubble.y + 4.0,
-                &label,
-                13.0,
-                self.config.theme.text,
-                (bubble.w - 28.0).max(0.0),
-            );
+            if let Some(id) = target {
+                self.hint_script_drop(id);
+            }
             ui.wants_redraw = true;
         } else {
             if let Some(id) = target {
@@ -10192,6 +12061,55 @@ impl EditorApp {
             }
             self.script_drag = None;
         }
+    }
+
+    /// Return true while a script dragged from the Project browser owns the
+    /// 3D viewport pointer. Dropped on a part, it is attached to it.
+    fn handle_script_drop_3d(
+        &mut self,
+        ui: &Ui,
+        area: Rect,
+        triangle_hits: &[Viewport3DHit],
+        proxy_hits: &[Viewport3DProxyHit],
+    ) -> bool {
+        let Some(path) = self.script_drag.clone() else {
+            return false;
+        };
+        let target = self.hovered_entity_3d(ui, area, triangle_hits, proxy_hits);
+        if ui.input.mouse_down {
+            if let Some(id) = target {
+                self.hint_script_drop(id);
+            }
+        } else {
+            if let Some(id) = target {
+                self.add_script_component_from_path(id, &path);
+                self.select_only(id);
+            }
+            self.script_drag = None;
+        }
+        true
+    }
+
+    /// How often the script at `path` is on an entity.
+    fn script_count(entity: &Entity, path: &str) -> usize {
+        entity
+            .components
+            .iter()
+            .filter(|component| matches!(component, Component::Script { path: other, .. } if other == path))
+            .count()
+    }
+
+    fn hint_script_drop(&mut self, id: u64) {
+        let Some((path, entity)) = self.script_drag.as_ref().zip(self.scene.entity(id)) else {
+            return;
+        };
+        let already = Self::script_count(entity, &self.project_relative_path(path)) > 0;
+        let name = &entity.name;
+        self.hint_drop(if already {
+            format!("{name} already has this script")
+        } else {
+            format!("Attach to {name}")
+        });
     }
 
     fn project_relative_path(&self, path: &Path) -> String {
@@ -10263,33 +12181,7 @@ impl EditorApp {
         let inside = area.contains(ui.input.mouse_x, ui.input.mouse_y);
         if ui.input.mouse_down {
             if inside {
-                let label = path
-                    .file_name()
-                    .map(|value| value.to_string_lossy())
-                    .unwrap_or_default();
-                let width = (ui.painter.text_width(&label, 13.0) + 34.0).max(100.0);
-                let bubble = Rect::new(
-                    (ui.input.mouse_x + 8.0).min(area.right() - width - 4.0),
-                    (ui.input.mouse_y + 8.0).min(area.bottom() - 26.0),
-                    width,
-                    22.0,
-                );
-                ui.painter.fill_round_rect(bubble, 4.0, [0, 0, 0, 210]);
-                ui.painter.icon_centered(
-                    bubble.x + 12.0,
-                    bubble.y + 11.0,
-                    icon::VIEW_IN_AR,
-                    13.0,
-                    self.config.theme.accent,
-                );
-                ui.painter.text_clipped(
-                    bubble.x + 22.0,
-                    bubble.y + 4.0,
-                    &label,
-                    13.0,
-                    self.config.theme.text,
-                    bubble.w - 26.0,
-                );
+                self.hint_drop("Add to the scene".to_string());
             }
             ui.wants_redraw = true;
             return true;
@@ -10412,30 +12304,7 @@ impl EditorApp {
         let (mx, my) = (ui.input.mouse_x, ui.input.mouse_y);
         if ui.input.mouse_down {
             if area.contains(mx, my) {
-                let name = path
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                ui.painter.fill_round_rect(
-                    Rect::new(mx + 8.0, my + 8.0, 120.0, 20.0),
-                    4.0,
-                    [0, 0, 0, 200],
-                );
-                ui.painter.icon_centered(
-                    mx + 20.0,
-                    my + 18.0,
-                    icon::VIEW_IN_AR,
-                    13.0,
-                    self.config.theme.accent,
-                );
-                ui.painter.text_clipped(
-                    mx + 30.0,
-                    my + 11.0,
-                    &name,
-                    13.0,
-                    self.config.theme.text,
-                    86.0,
-                );
+                self.hint_drop("Add to the scene".to_string());
                 ui.painter.stroke_rect(
                     Rect::new(mx - 6.0, my - 6.0, 12.0, 12.0),
                     self.config.theme.accent,
@@ -10460,7 +12329,8 @@ impl EditorApp {
         my: f32,
         axis: Option<(f32, f32)>,
     ) {
-        let selected = self.selection_ids_ordered();
+        let selected: Vec<_> = self.selection_ids_ordered().into_iter()
+            .filter(|&id| self.hud_layout_contains(id)).collect();
         let selected_set: HashSet<u64> = selected.iter().copied().collect();
         let mut start_world = Vec::new();
         for selected_id in selected {
@@ -10532,6 +12402,13 @@ impl EditorApp {
             if e.parent.is_none() {
                 e.x += dx;
                 e.y += dy;
+            }
+        }
+        if self.editing_hud_layout() {
+            for entity in proto.iter_mut().filter(|entity| entity.parent.is_none()) {
+                if !entity.is_screen_space_root() {
+                    entity.components.push(Component::core("ScreenSpace"));
+                }
             }
         }
         let source = self.prefab_source_key(path);
@@ -10648,6 +12525,8 @@ impl EditorApp {
                                 em.x = local_x;
                                 em.y = local_y;
                                 self.scene_dirty = true;
+                                self.preview_stale = true;
+                                self.undo_pending = true;
                             }
                         }
                         ui.wants_redraw = true;
@@ -10764,99 +12643,77 @@ impl EditorApp {
                             );
                             let anchor_x = (asx - (area.x + self.cam_x)) / z;
                             let anchor_y = (asy - (area.y + self.cam_y)) / z;
-                            self.resizing = Some((id, anchor_x, anchor_y, gfx, gfy));
-                            break;
+                            let scale = self
+                                .entity_world_transform(id)
+                                .map_or(0.0, |world| world.scale);
+                            if scale > f32::EPSILON {
+                                self.resizing = Some(ResizeDrag {
+                                    id,
+                                    anchor: (anchor_x, anchor_y),
+                                    mouse_start: (
+                                        (mx - (area.x + self.cam_x)) / z,
+                                        (my - (area.y + self.cam_y)) / z,
+                                    ),
+                                    size: editor_entity_size(
+                                        &self.scene,
+                                        e,
+                                        self.preview_root_size(),
+                                    ),
+                                    corner: (gfx, gfy),
+                                    world_scale: scale,
+                                    angle,
+                                });
+                            }
+                            // Avoid snapping or rewriting layout until the pointer moves.
+                            return;
                         }
                     }
                 }
             }
         }
 
-        if let Some((id, ax, ay, gfx, gfy)) = self.resizing {
+        if let Some(drag) = self.resizing {
             if ui.input.mouse_down {
-                let snap = self.config.layout.snap;
-                let grid = self.config.layout.grid.max(1.0);
-                let mut wx = (mx - (area.x + self.cam_x)) / z;
-                let mut wy = (my - (area.y + self.cam_y)) / z;
-                if snap {
-                    wx = (wx / grid).round() * grid;
-                    wy = (wy / grid).round() * grid;
-                } else {
-                    wx = wx.round();
-                    wy = wy.round();
+                let id = drag.id;
+                let mut mouse = (
+                    (mx - (area.x + self.cam_x)) / z,
+                    (my - (area.y + self.cam_y)) / z,
+                );
+                if self.config.layout.snap {
+                    let grid = self.config.layout.grid.max(1.0);
+                    mouse.0 =
+                        drag.mouse_start.0 + ((mouse.0 - drag.mouse_start.0) / grid).round() * grid;
+                    mouse.1 =
+                        drag.mouse_start.1 + ((mouse.1 - drag.mouse_start.1) / grid).round() * grid;
                 }
-                let fallback_scale = self
-                    .scene
-                    .entity(id)
-                    .map(editor_entity_scale)
-                    .unwrap_or(1.0);
-                let world_scale = self
-                    .entity_world_transform(id)
-                    .map(|transform| transform.scale)
-                    .unwrap_or(fallback_scale);
-                let scale = if world_scale.abs() < f32::EPSILON {
-                    1.0
-                } else {
-                    world_scale
-                };
-                let angle = self
-                    .entity_world_transform(id)
-                    .map(|transform| transform.rotation)
-                    .unwrap_or(0.0);
-                // Measure along the entity's local axes. This works for both
-                // axis-aligned and rotated entities and lets aspect locking use
-                // the same path in either case.
-                let (sin, cos) = (angle.sin(), angle.cos());
-                let (ux, uy) = (cos, sin); // local +x
-                let (vx, vy) = (-sin, cos); // local +y
-                let dx = wx - ax;
-                let dy = wy - ay;
-                let sgn_u = 2.0 * gfx - 1.0;
-                let sgn_v = 2.0 * gfy - 1.0;
-                let mut nw = (((dx * ux + dy * uy) * sgn_u) / scale).max(1.0);
-                let mut nh = (((dx * vx + dy * vy) * sgn_v) / scale).max(1.0);
-
-                if ui.input.ctrl {
-                    let (current_w, current_h) = self
-                        .scene
-                        .entity(id)
-                        .map(|entity| {
-                            editor_entity_size(&self.scene, entity, self.preview_root_size())
-                        })
-                        .unwrap_or((nw, nh));
-                    if current_w > f32::EPSILON && current_h > f32::EPSILON {
-                        let aspect = current_w / current_h;
-                        let width_change = (nw / current_w - 1.0).abs();
-                        let height_change = (nh / current_h - 1.0).abs();
-                        if width_change >= height_change {
-                            nh = (nw / aspect).max(1.0);
-                        } else {
-                            nw = (nh * aspect).max(1.0);
-                        }
-                    }
-                }
-
-                // Rebuild the origin from the fixed opposite corner after any
-                // aspect correction so that corner never drifts.
-                let w_world = nw * scale;
-                let h_world = nh * scale;
-                let afx = 1.0 - gfx;
-                let afy = 1.0 - gfy;
-                let nx = ax - (afx * w_world * ux + afy * h_world * vx);
-                let ny = ay - (afx * w_world * uy + afy * h_world * vy);
+                let (nw, nh) = drag.size_at(mouse, ui.input.ctrl);
+                let (offset_x, offset_y) = rotate_vector(
+                    (1.0 - drag.corner.0) * nw * drag.world_scale,
+                    (1.0 - drag.corner.1) * nh * drag.world_scale,
+                    drag.angle,
+                );
+                let nx = drag.anchor.0 - offset_x;
+                let ny = drag.anchor.1 - offset_y;
                 let (local_x, local_y) = self
                     .world_origin_to_local_position(id, nx, ny)
                     .unwrap_or((nx, ny));
+                let (local_x, local_y) =
+                    self.scene.entity(id).map_or((local_x, local_y), |entity| {
+                        let local = editor_entity_local_transform(entity);
+                        let (current_w, current_h) =
+                            editor_entity_size(&self.scene, entity, self.preview_root_size());
+                        let (comp_x, comp_y) = editor_pivot_origin_compensation(
+                            current_w - nw,
+                            current_h - nh,
+                            local,
+                            entity.rotation,
+                        );
+                        (local_x + comp_x, local_y + comp_y)
+                    });
                 let scaler_update = self.scene.entity(id).and_then(|entity| {
                     let scaler = entity_scaler_editor_state(entity)?;
-                    let (current_w, current_h) =
-                        editor_entity_size(&self.scene, entity, self.preview_root_size());
-                    let local = editor_entity_local_transform(entity);
-                    // world_origin_to_local_position uses the current size for
-                    // pivot compensation. Adjust it for the size being applied
-                    // so the opposite resize corner remains fixed.
-                    let target_offset_x = local_x + (nw - current_w) * local.scale * local.pivot_x;
-                    let target_offset_y = local_y + (nh - current_h) * local.scale * local.pivot_y;
+                    let target_offset_x = local_x;
+                    let target_offset_y = local_y;
                     let (parent_w, parent_h) =
                         editor_parent_size(&self.scene, entity, self.preview_root_size());
                     if scaler.edit_with_percent {
@@ -10930,6 +12787,8 @@ impl EditorApp {
                     };
                     if changed {
                         self.scene_dirty = true;
+                        self.preview_stale = true;
+                        self.undo_pending = true;
                     }
                 }
                 ui.wants_redraw = true;
@@ -10948,7 +12807,7 @@ impl EditorApp {
                             if let Some(rect) = self.entity_screen_rect(e, area) {
                                 if matches!(
                                     self.config.layout.view_tool,
-                                    ViewTool::Move | ViewTool::Transform
+                                    ViewTool::Select | ViewTool::Move | ViewTool::Transform
                                 ) {
                                     self.start_viewport_drag(id, rect, mx, my, None);
                                 }
@@ -11053,6 +12912,8 @@ impl EditorApp {
                         };
                         if changed {
                             self.scene_dirty = true;
+                            self.preview_stale = true;
+                            self.undo_pending = true;
                         }
                     }
                 }
@@ -11071,6 +12932,8 @@ impl EditorApp {
                                 e.x = x;
                                 e.y = y;
                                 self.scene_dirty = true;
+                                self.preview_stale = true;
+                                self.undo_pending = true;
                             }
                         }
                     }
@@ -11103,6 +12966,32 @@ impl EditorApp {
         None
     }
 
+    /// How far open panel `slot` (0 left, 1 right, 2 project bin) is: 1
+    /// normally, easing from 0 for a moment after it appears. Window resizes
+    /// and splitter drags stay immediate; only appearing animates.
+    fn panel_reveal_factor(&mut self, ui: &mut Ui, slot: usize, shown: bool) -> f32 {
+        // The first frame's layout (no record yet) is never animated.
+        let was_shown = self.panels_shown.map(|shown| shown[slot]);
+        self.panels_shown_next[slot] = shown;
+        if !shown {
+            self.panel_reveal[slot] = None;
+            return 0.0;
+        }
+        if was_shown == Some(false) && !ui::motion::reduced() {
+            self.panel_reveal[slot] = Some(Instant::now());
+        }
+        let Some(started) = self.panel_reveal[slot] else {
+            return 1.0;
+        };
+        let t = started.elapsed().as_secs_f32() / PANEL_REVEAL_SECONDS;
+        if t >= 1.0 {
+            self.panel_reveal[slot] = None;
+            return 1.0;
+        }
+        ui.wants_redraw = true;
+        ui::motion::ease_out_cubic(t.max(0.0))
+    }
+
     // ---- Splitters ---------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
@@ -11128,7 +13017,7 @@ impl EditorApp {
         if self.config.layout.show_project
             && !self.maximize_view
             && near(my, bin_split_y)
-            && my >= TOOLBAR_H
+            && my >= self.top_bar_h()
         {
             hot = Some(Splitter::BinHeight);
         } else if !left_panels.is_empty()
@@ -11183,7 +13072,7 @@ impl EditorApp {
                         ((my - right_col.y) / right_col.h.max(1.0)).clamp(0.15, 0.85)
                 }
                 Splitter::BinHeight => {
-                    let from_bottom = (TOOLBAR_H + body_total) - my;
+                    let from_bottom = (self.top_bar_h() + body_total) - my;
                     self.config.layout.bin_h =
                         from_bottom.clamp(0.0, (body_total - 120.0).max(0.0));
                 }
@@ -11191,36 +13080,27 @@ impl EditorApp {
         }
 
         // Visuals.
+        // Splitters glow in as the cursor reaches them and widen while held.
         let active = self.active_splitter;
-        let col_of = |which: Splitter| active == Some(which) || hot == Some(which);
-        let line = |ui: &mut Ui, r: Rect, lit: bool| {
-            ui.painter.fill_rect(
-                r,
-                if lit {
-                    theme.splitter_hover
-                } else {
-                    theme.splitter
-                },
-            );
+        let line = |ui: &mut Ui, r: Rect, which: Splitter, vertical: bool| {
+            let key = ui::motion::key("splitter", &format!("{which:?}"), 0.0, 0.0);
+            let lit = ui.animate(key, (active == Some(which) || hot == Some(which)) as u8 as f32, 0.0);
+            let held = ui.animate(key ^ 1, (active == Some(which)) as u8 as f32, 0.0);
+            let color = ui::mix_rgba(theme.splitter, theme.splitter_hover, lit);
+            let grow = held * 1.0;
+            let r = if vertical {
+                Rect::new(r.x - grow, r.y, r.w + grow * 2.0, r.h)
+            } else {
+                Rect::new(r.x, r.y - grow, r.w, r.h + grow * 2.0)
+            };
+            ui.painter.fill_rect(r, color);
         };
-        line(
-            ui,
-            Rect::new(0.0, bin_split_y - 1.0, w, 2.0),
-            col_of(Splitter::BinHeight),
-        );
+        line(ui, Rect::new(0.0, bin_split_y - 1.0, w, 2.0), Splitter::BinHeight, false);
         if !left_panels.is_empty() {
-            line(
-                ui,
-                Rect::new(left_edge - 1.0, left_col.y, 2.0, left_col.h),
-                col_of(Splitter::LeftWidth),
-            );
+            line(ui, Rect::new(left_edge - 1.0, left_col.y, 2.0, left_col.h), Splitter::LeftWidth, true);
         }
         if !right_panels.is_empty() {
-            line(
-                ui,
-                Rect::new(right_edge - 1.0, right_col.y, 2.0, right_col.h),
-                col_of(Splitter::RightWidth),
-            );
+            line(ui, Rect::new(right_edge - 1.0, right_col.y, 2.0, right_col.h), Splitter::RightWidth, true);
         }
 
         self.active_splitter.is_some() || (hot.is_some() && ui.input.mouse_pressed)
@@ -11267,14 +13147,18 @@ impl EditorApp {
                 self.scene.background = bg;
                 self.mark_dirty();
             }
-            // Upscaling filter: checked = bilinear (smooth), unchecked =
-            // nearest-neighbour (crisp pixel-art, the default).
-            self.inspector_label(ui, x, y + 4.0, "Bilinear upscaling", LABEL_W - 6.0);
-            let bilinear = !self.scene.nearest_neighbor_scaling;
-            if let Some(nv) = ui.checkbox(Rect::new(x + LABEL_W, y, FIELD_H, FIELD_H), bilinear) {
-                self.scene.nearest_neighbor_scaling = !nv;
-                self.mark_dirty();
+            // Sprite scaling filter: nearest (crisp pixel-art, the default),
+            // linear (bilinear), or smooth (mipmapped, halo-free).
+            self.inspector_label(ui, x, y + 4.0, "Sprite scaling", LABEL_W - 6.0);
+            let filter_button = Rect::new(x + LABEL_W, y, (width - LABEL_W).max(40.0), FIELD_H);
+            let texture_filter = self.scene.effective_texture_filter().to_string();
+            if ui.dropdown_button(filter_button, &texture_filter) {
+                self.open_scene_texture_filter_menu(filter_button.x, filter_button.bottom() + 2.0);
             }
+            ui.tooltip(
+                filter_button,
+                "nearest: crisp pixel art · linear: bilinear · smooth: mipmapped, best for sprites drawn smaller or larger than their source",
+            );
             y += FIELD_H + 6.0;
             self.inspector_label(ui, x, y + 4.0, "Anti-aliasing", LABEL_W - 6.0);
             let aa_button = Rect::new(x + LABEL_W, y, (width - LABEL_W).max(40.0), FIELD_H);
@@ -11284,7 +13168,7 @@ impl EditorApp {
             }
             ui.tooltip(
                 aa_button,
-                "Choose off, standard (2x), or high (4x / supersampled text)",
+                "Choose off, standard (2x), high (4x / supersampled text), or ultra (8x)",
             );
             y += FIELD_H + 6.0;
 
@@ -11443,14 +13327,29 @@ impl EditorApp {
         };
         let mut dirty = false;
 
-        // Active checkbox + name (like Unity's header row).
+        // Active checkbox + name (like Unity's header row), and in 3D the
+        // entity's Scene View icon.
         if let Some(nv) = ui.checkbox(Rect::new(x, y, FIELD_H, FIELD_H), entity.enabled) {
             entity.enabled = nv;
             dirty = true;
         }
+        let mut name_x = x + FIELD_H + 6.0;
+        if self.scene.kind == SceneKind::ThreeD && !self.scene.entity_screen_space(id) {
+            let button = Rect::new(name_x, y, FIELD_H, FIELD_H);
+            let (glyph, color) = match entity_icon_3d(&entity) {
+                Some(EntityIcon3D::Glyph(glyph)) => (glyph, self.config.theme.text),
+                Some(EntityIcon3D::Image(_)) => (icon::IMAGE, self.config.theme.text),
+                None => (icon::VISIBILITY_OFF, self.config.theme.text_dim),
+            };
+            if ui.icon_toggle(button, glyph, false, color) {
+                self.open_entity_icon_menu(id, button.x, button.bottom() + 2.0);
+            }
+            ui.tooltip(button, "Scene View icon");
+            name_x += FIELD_H + 4.0;
+        }
         let r = ui.text_field(
             "ent_name",
-            Rect::new(x + FIELD_H + 6.0, y, width - FIELD_H - 6.0, FIELD_H),
+            Rect::new(name_x, y, (x + width - name_x).max(24.0), FIELD_H),
             &entity.name,
         );
         if r.changed {
@@ -11460,84 +13359,33 @@ impl EditorApp {
         y += FIELD_H + 8.0;
 
         y = self.section_header(ui, x, width, y, icon::VIEW_IN_AR, "Transform");
-        if self.scene.kind == SceneKind::ThreeD {
-            dirty |= self.num_row(
+        if self.scene.kind == SceneKind::ThreeD && !self.scene.entity_screen_space(id) {
+            dirty |= self.vec3_row(
                 ui,
-                "ent_position_x",
-                "Position X",
-                &mut entity.x,
+                "ent_position",
+                "Position",
+                [&mut entity.x, &mut entity.y, &mut entity.position_z],
+                0.05,
                 x,
                 width,
                 &mut y,
             );
-            dirty |= self.num_row(
+            dirty |= self.vec3_row(
                 ui,
-                "ent_position_y",
-                "Position Y",
-                &mut entity.y,
+                "ent_rotation",
+                "Rotation",
+                [&mut entity.rotation_x, &mut entity.rotation_y, &mut entity.rotation_z],
+                1.0,
                 x,
                 width,
                 &mut y,
             );
-            dirty |= self.num_row(
+            dirty |= self.vec3_row(
                 ui,
-                "ent_position_z",
-                "Position Z",
-                &mut entity.position_z,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_rotation_x",
-                "Euler X",
-                &mut entity.rotation_x,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_rotation_y",
-                "Euler Y",
-                &mut entity.rotation_y,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_rotation_z",
-                "Euler Z",
-                &mut entity.rotation_z,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_scale_x",
-                "Scale X",
-                &mut entity.scale_x,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_scale_y",
-                "Scale Y",
-                &mut entity.scale_y,
-                x,
-                width,
-                &mut y,
-            );
-            dirty |= self.num_row(
-                ui,
-                "ent_scale_z",
-                "Scale Z",
-                &mut entity.scale_z,
+                "ent_scale",
+                "Scale",
+                [&mut entity.scale_x, &mut entity.scale_y, &mut entity.scale_z],
+                0.05,
                 x,
                 width,
                 &mut y,
@@ -11574,7 +13422,7 @@ impl EditorApp {
             let now = ui.collapsing_header(hdr, "Advanced", expanded);
             self.set_collapsed(&adv_key, !now);
             y += ROW_H + 2.0;
-            if now {
+            if let Some(section) = ui.begin_section(&adv_key, now, y) {
                 dirty |= self.num_row(
                     ui,
                     "ent_ax",
@@ -11657,6 +13505,7 @@ impl EditorApp {
                     width - 8.0,
                     &mut y,
                 );
+                y = ui.end_section(section, y);
             }
         }
         y += 6.0;
@@ -11671,17 +13520,18 @@ impl EditorApp {
             let key = format!("comp_{id}_{index}");
             let comp_expanded = !self.collapsed.contains(&key);
             // Header row with collapse + copy + remove.
-            let tri = if comp_expanded {
-                icon::EXPAND_MORE
-            } else {
-                icon::CHEVRON_RIGHT
-            };
+            let open = if comp_expanded { 1.0 } else { 0.0 };
+            let open = ui.animate(ui::motion::key("component_fold", &key, 0.0, 0.0), open, open);
             ui.painter.fill_round_rect(
                 Rect::new(x, y, width, ROW_H),
                 3.0,
                 self.config.theme.panel_alt,
             );
-            ui.icon(x + 12.0, y + ROW_H / 2.0, tri, 15.0, self.config.theme.text);
+            let header = Rect::new(x, y, width, ROW_H);
+            let over = ui.hovered(header);
+            let hover = self.config.theme.button;
+            ui.highlight("component", &comp_label, header, 3.0, hover, over);
+            ui.fold_triangle(x + 12.0, y + ROW_H / 2.0, open, self.config.theme.text);
             ui.icon(
                 x + 28.0,
                 y + ROW_H / 2.0,
@@ -11689,14 +13539,26 @@ impl EditorApp {
                 15.0,
                 self.config.theme.accent,
             );
+            let copies = match &entity.components[index] {
+                Component::Script { path, .. } if !path.is_empty() => Self::script_count(&entity, path),
+                _ => 1,
+            };
+            let mark_w = if copies > 1 { 24.0 } else { 0.0 };
             ui.painter.text_clipped(
                 x + 42.0,
                 y + (ROW_H - 14.0) / 2.0,
                 &comp_label,
                 14.0,
                 self.config.theme.text,
-                (width - 90.0).max(1.0),
+                (width - 90.0 - mark_w).max(1.0),
             );
+            if copies > 1 {
+                // Easy to do by accident, and then one copy's fields are empty.
+                let mark = Rect::new(x + width - 70.0, y + 3.0, 24.0, ROW_H - 6.0);
+                ui.painter.fill_round_rect(mark, 8.0, [214, 158, 46, 255]);
+                ui.painter.text(mark.x + 5.0, mark.y + 1.0, &format!("×{copies}"), 12.0, [30, 22, 6, 255]);
+                ui.tooltip(mark, "This script is on the entity more than once. Every copy runs, with its own fields.");
+            }
             let collapse_hit = Rect::new(x, y, 22.0, ROW_H);
             if collapse_hit.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.mouse_pressed {
                 self.set_collapsed(&key, comp_expanded);
@@ -11722,7 +13584,7 @@ impl EditorApp {
                 remove_component = Some(index);
             }
             y += ROW_H + 4.0;
-            if comp_expanded {
+            if let Some(section) = ui.begin_section(&key, comp_expanded, y) {
                 dirty |= self.component_body(
                     ui,
                     id,
@@ -11732,6 +13594,7 @@ impl EditorApp {
                     width,
                     &mut y,
                 );
+                y = ui.end_section(section, y);
             }
             y += 6.0;
         }
@@ -11772,22 +13635,18 @@ impl EditorApp {
     /// Scene-level 3D lighting is component-driven. Keep this compact guide in
     /// the otherwise-empty Scene inspector so creators do not mistake the
     /// legacy 2D light-map toggle for a master PBR switch.
-    fn scene_lighting_inspector_3d(
-        &mut self,
-        ui: &mut Ui,
-        x: f32,
-        width: f32,
-        mut y: f32,
-    ) -> f32 {
+    fn scene_lighting_inspector_3d(&mut self, ui: &mut Ui, x: f32, width: f32, mut y: f32) -> f32 {
         y = self.section_header(ui, x, width, y, icon::PALETTE, "3D Lighting");
-        ui.painter.text_wrapped(
-            Rect::new(x + 4.0, y, (width - 8.0).max(1.0), 48.0),
-            "3D lights are active automatically. Select a Light3D to edit its kind, intensity, range, and shadows.",
-            12.0,
-            16.0,
-            self.config.theme.text_dim,
-        );
-        y += 52.0;
+        self.inspector_label(ui, x, y + 4.0, "Scene Preview", LABEL_W - 6.0);
+        if let Some(enabled) = ui.checkbox(
+            Rect::new(x + LABEL_W, y, FIELD_H, FIELD_H),
+            self.config.settings.preview_lighting,
+        ) {
+            self.config.settings.preview_lighting = enabled;
+            self.preview_runtime = None;
+            self.dirty = true;
+        }
+        y += FIELD_H + 6.0;
 
         let light_ids = self
             .scene
@@ -11819,7 +13678,11 @@ impl EditorApp {
         ui.painter.text_clipped(
             x + 4.0,
             y + 3.0,
-            &format!("Lights: {} active / {} total", active_lights, light_ids.len()),
+            &format!(
+                "Lights: {} active / {} total",
+                active_lights,
+                light_ids.len()
+            ),
             12.0,
             self.config.theme.text,
             (width - 8.0).max(1.0),
@@ -11917,6 +13780,9 @@ impl EditorApp {
                 // Basic props.
                 let mut advanced_present = false;
                 for pi in 0..props.len() {
+                    if !component_prop_visible(name, props, &props[pi].name) {
+                        continue;
+                    }
                     if props[pi].advanced {
                         advanced_present = true;
                         continue;
@@ -11930,9 +13796,9 @@ impl EditorApp {
                     let now = ui.collapsing_header(hdr, "Advanced", expanded);
                     self.set_collapsed(&key, !now);
                     *y += ROW_H + 2.0;
-                    if now {
+                    if let Some(section) = ui.begin_section(&key, now, *y) {
                         for pi in 0..props.len() {
-                            if props[pi].advanced {
+                            if props[pi].advanced && component_prop_visible(name, props, &props[pi].name) {
                                 dirty |= self.prop_row(
                                     ui,
                                     entity,
@@ -11945,6 +13811,7 @@ impl EditorApp {
                                 );
                             }
                         }
+                        *y = ui.end_section(section, *y);
                     }
                 }
                 if name == "Tilemap2D" {
@@ -11981,6 +13848,9 @@ impl EditorApp {
                     );
                     *y += FIELD_H + 6.0;
                 }
+                if name == "MeshRenderer3D" {
+                    *y = self.displacement_paint_panel(ui, entity, comp, props, x, width, *y);
+                }
             }
             Component::Script { path, variables } => {
                 dirty |= self.text_row(ui, &format!("spath_{comp}"), "Script", path, x, width, y);
@@ -11989,6 +13859,127 @@ impl EditorApp {
             }
         }
         dirty
+    }
+
+    /// Inspector controls for painting a MeshRenderer3D's terrain heightmap
+    /// or displacement map in the Scene View.
+    fn displacement_paint_panel(
+        &mut self,
+        ui: &mut Ui,
+        entity: u64,
+        comp: usize,
+        props: &[Prop],
+        x: f32,
+        width: f32,
+        mut y: f32,
+    ) -> f32 {
+        y += 4.0;
+        ui.painter
+            .fill_rect(Rect::new(x, y, width, 1.0), self.config.theme.border);
+        y += 6.0;
+        let active = self
+            .displacement_paint
+            .as_ref()
+            .is_some_and(|paint| paint.entity == entity && paint.component == comp);
+        let terrain = prop_string_like(props, &["primitive"])
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("terrain"));
+        let toggle = Rect::new(x, y, width, FIELD_H + 2.0);
+        let label = if active { "Done Painting" } else { "Paint Heights" };
+        let clicked = if active {
+            ui.button_colored(toggle, label, self.config.theme.accent, self.config.theme.text)
+        } else {
+            ui.button(toggle, label)
+        };
+        ui.tooltip(
+            toggle,
+            if terrain {
+                "Sculpt the terrain in the Scene view (saves to Terrain Heightmap)"
+            } else {
+                "Paint this mesh's Displacement Map in the Scene view"
+            },
+        );
+        if clicked {
+            if active {
+                self.finish_displacement_paint();
+                self.status = "Height painting finished".into();
+            } else {
+                self.start_displacement_paint(entity, comp);
+            }
+        }
+        y += FIELD_H + 8.0;
+        if !active {
+            return y;
+        }
+
+        // Brush mode buttons.
+        let modes = DisplacementBrushMode::ALL;
+        let gap = 4.0;
+        let button_w = ((width - gap * (modes.len() as f32 - 1.0)) / modes.len() as f32).max(20.0);
+        for (index, mode) in modes.into_iter().enumerate() {
+            let rect = Rect::new(x + index as f32 * (button_w + gap), y, button_w, FIELD_H);
+            let selected = self.displacement_brush.mode == mode;
+            let pressed = if selected {
+                ui.button_colored(rect, mode.label(), self.config.theme.accent, self.config.theme.text)
+            } else {
+                ui.button(rect, mode.label())
+            };
+            if pressed {
+                self.displacement_brush.mode = mode;
+            }
+        }
+        y += FIELD_H + 6.0;
+
+        let max_radius = if terrain {
+            (prop_number(props, &["terrain_size_x"]).unwrap_or(64.0))
+                .max(prop_number(props, &["terrain_size_z"]).unwrap_or(64.0))
+                * 0.5
+        } else {
+            10.0
+        }
+        .max(1.0);
+        let value_w = 46.0;
+        let slider_w = (width - LABEL_W - value_w - 4.0).max(30.0);
+        let slider_row = |this: &Self, ui: &mut Ui, label: &str, value: f32, min: f32, max: f32, y: f32| {
+            this.inspector_label(ui, x, y + 4.0, label, LABEL_W - 6.0);
+            let next = ui.slider(Rect::new(x + LABEL_W, y, slider_w, FIELD_H), value, min, max);
+            ui.painter.text_clipped(
+                x + LABEL_W + slider_w + 6.0,
+                y + 4.0,
+                &format!("{value:.2}"),
+                12.0,
+                this.config.theme.text_dim,
+                value_w,
+            );
+            next
+        };
+        let radius = self.displacement_brush.radius.clamp(0.1, max_radius);
+        if let Some(value) = slider_row(self, ui, "Brush Radius", radius, 0.1, max_radius, y) {
+            self.displacement_brush.radius = value;
+        }
+        y += FIELD_H + 4.0;
+        let strength = self.displacement_brush.strength;
+        if let Some(value) = slider_row(self, ui, "Brush Strength", strength, 0.01, 1.0, y) {
+            self.displacement_brush.strength = value;
+        }
+        y += FIELD_H + 6.0;
+
+        let undo_rect = Rect::new(x, y, width, FIELD_H);
+        let strokes = self
+            .displacement_paint
+            .as_ref()
+            .map_or(0, |paint| paint.undo.len());
+        if ui.button(undo_rect, &format!("Undo Stroke ({strokes})")) {
+            self.undo_displacement_stroke();
+        }
+        y += FIELD_H + 4.0;
+        ui.painter.text_wrapped(
+            Rect::new(x + 2.0, y, (width - 4.0).max(1.0), 32.0),
+            "LMB paints · Shift swaps Raise/Lower · RMB / Alt still navigate",
+            11.0,
+            14.0,
+            self.config.theme.text_dim,
+        );
+        y + 34.0
     }
 
     fn prop_row(
@@ -12002,15 +13993,16 @@ impl EditorApp {
         width: f32,
         y: &mut f32,
     ) -> bool {
+        let label_width = Self::inspector_label_column(width);
         let id = format!("p_{entity}_{comp}_{pi}");
         let mut dirty = false;
-        let fx = x + LABEL_W;
-        let fw = (width - LABEL_W).max(30.0);
+        let fx = x + label_width;
+        let fw = (width - label_width).max(30.0);
         // Collection properties own the whole row and provide their own
         // disclosure header. Scalar properties retain the compact label/field
         // layout used throughout the inspector.
         if !matches!(&prop.value, PropValue::StringList(_)) {
-            self.inspector_label(ui, x, *y + 4.0, &prop.label, LABEL_W - 6.0);
+            self.inspector_label(ui, x, *y + 4.0, &prop.label, label_width - 6.0);
         }
         match &mut prop.value {
             PropValue::Number(n) => {
@@ -12086,7 +14078,7 @@ impl EditorApp {
                 self.set_collapsed(&collapse_key, !next);
                 *y += ROW_H + 3.0;
 
-                if next {
+                if let Some(section) = ui.begin_section(&collapse_key, next, *y) {
                     if options.is_empty() {
                         ui.painter.text_clipped(
                             x + 12.0,
@@ -12203,6 +14195,7 @@ impl EditorApp {
                     }
                     ui.tooltip(add, "Append a new dropdown option");
                     *y += FIELD_H + 6.0;
+                    *y = ui.end_section(section, *y);
                 }
             }
             PropValue::Color(c) => {
@@ -12409,14 +14402,12 @@ impl EditorApp {
         let rect = Rect::new(x, y, width, FIELD_H);
         draw_sequence_strip(&mut ui.painter, rect, &value, self.config.theme.field);
         let hovered = rect.contains(ui.input.mouse_x, ui.input.mouse_y);
+        let key = ui::motion::key("sequence_strip", "", rect.x, rect.y);
+        let lit = ui.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
         ui.painter.stroke_round_rect(
             rect,
             3.0,
-            if hovered {
-                self.config.theme.accent
-            } else {
-                self.config.theme.border
-            },
+            ui::mix_rgba(self.config.theme.border, self.config.theme.accent, lit),
         );
         if hovered && ui.input.mouse_pressed {
             self.focus = Some("sequence_time".to_string());
@@ -12693,6 +14684,7 @@ impl EditorApp {
         y: &mut f32,
         dirty: &mut bool,
     ) {
+        let label_width = Self::inspector_label_column(width);
         match value {
             VarValue::Number(number) => {
                 if let VarControl::Slider {
@@ -12701,10 +14693,10 @@ impl EditorApp {
                     fractional,
                 } = control
                 {
-                    self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-                    let fx = x + LABEL_W;
-                    let value_w = 54.0_f32.min((width - LABEL_W) * 0.35).max(36.0);
-                    let slider_w = (width - LABEL_W - value_w - 6.0).max(24.0);
+                    self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+                    let fx = x + label_width;
+                    let value_w = 54.0_f32.min((width - label_width) * 0.35).max(36.0);
+                    let slider_w = (width - label_width - value_w - 6.0).max(24.0);
                     if let Some(next) = ui.slider(
                         Rect::new(fx, *y + 2.0, slider_w, FIELD_H - 4.0),
                         *number,
@@ -12735,9 +14727,9 @@ impl EditorApp {
                 }
             }
             VarValue::Bool(boolean) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
                 if let Some(next) =
-                    ui.checkbox(Rect::new(x + LABEL_W, *y, FIELD_H, FIELD_H), *boolean)
+                    ui.checkbox(Rect::new(x + label_width, *y, FIELD_H, FIELD_H), *boolean)
                 {
                     *boolean = next;
                     *dirty = true;
@@ -12750,15 +14742,15 @@ impl EditorApp {
                 }
             }
             VarValue::Image(asset_path) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
                 if self.asset_path_row(
                     ui,
                     base,
                     asset_path,
                     AssetKind::Image,
                     owner.asset_target(path),
-                    x + LABEL_W,
-                    (width - LABEL_W).max(30.0),
+                    x + label_width,
+                    (width - label_width).max(30.0),
                     *y,
                 ) {
                     *dirty = true;
@@ -12766,15 +14758,15 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Audio(asset_path) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
                 if self.asset_path_row(
                     ui,
                     base,
                     asset_path,
                     AssetKind::Sound,
                     owner.asset_target(path),
-                    x + LABEL_W,
-                    (width - LABEL_W).max(30.0),
+                    x + label_width,
+                    (width - label_width).max(30.0),
                     *y,
                 ) {
                     *dirty = true;
@@ -12782,15 +14774,15 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Shader(asset_path) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
                 if self.asset_path_row(
                     ui,
                     base,
                     asset_path,
                     AssetKind::Shader,
                     owner.asset_target(path),
-                    x + LABEL_W,
-                    (width - LABEL_W).max(30.0),
+                    x + label_width,
+                    (width - label_width).max(30.0),
                     *y,
                 ) {
                     *dirty = true;
@@ -12798,15 +14790,15 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Animation(asset_path) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
                 if self.asset_path_row(
                     ui,
                     base,
                     asset_path,
                     AssetKind::Animation,
                     owner.asset_target(path),
-                    x + LABEL_W,
-                    (width - LABEL_W).max(30.0),
+                    x + label_width,
+                    (width - label_width).max(30.0),
                     *y,
                 ) {
                     *dirty = true;
@@ -12814,8 +14806,8 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Color(color) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-                let fx = x + LABEL_W;
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+                let fx = x + label_width;
                 let mut next = *color;
                 if self.color_row_inline(
                     ui,
@@ -12832,11 +14824,14 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Entity(reference) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-                let field = Rect::new(x + LABEL_W, *y, (width - LABEL_W - 26.0).max(30.0), FIELD_H);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+                let field = Rect::new(x + label_width, *y, (width - label_width - 26.0).max(30.0), FIELD_H);
                 let hovering = field.contains(ui.input.mouse_x, ui.input.mouse_y);
-                ui.painter
-                    .fill_round_rect(field, 3.0, self.config.theme.field);
+                ui.painter.fill_round_rect(
+                    field,
+                    self.config.theme.corner_radius,
+                    self.config.theme.field,
+                );
                 ui.painter.stroke_round_rect(
                     field,
                     3.0,
@@ -12851,6 +14846,9 @@ impl EditorApp {
                         self.config.theme.border
                     },
                 );
+                if hovering && matches!(self.inspector_reference_drag, Some(InspectorReferenceDrag::Entity { .. })) {
+                    self.hint_drop(format!("Assign to {label}"));
+                }
                 let text = self.entity_reference_label(*reference);
                 ui.painter.text_clipped(
                     field.x + 6.0,
@@ -12885,11 +14883,14 @@ impl EditorApp {
                 *y += FIELD_H + 6.0;
             }
             VarValue::Component(reference) => {
-                self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-                let field = Rect::new(x + LABEL_W, *y, (width - LABEL_W - 26.0).max(30.0), FIELD_H);
+                self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+                let field = Rect::new(x + label_width, *y, (width - label_width - 26.0).max(30.0), FIELD_H);
                 let hovering = field.contains(ui.input.mouse_x, ui.input.mouse_y);
-                ui.painter
-                    .fill_round_rect(field, 3.0, self.config.theme.field);
+                ui.painter.fill_round_rect(
+                    field,
+                    self.config.theme.corner_radius,
+                    self.config.theme.field,
+                );
                 ui.painter.stroke_round_rect(
                     field,
                     3.0,
@@ -12904,6 +14905,9 @@ impl EditorApp {
                         self.config.theme.border
                     },
                 );
+                if hovering && matches!(self.inspector_reference_drag, Some(InspectorReferenceDrag::Component(_))) {
+                    self.hint_drop(format!("Assign to {label}"));
+                }
                 let text = self.component_reference_label(reference.as_ref());
                 ui.painter.text_clipped(
                     field.x + 6.0,
@@ -12939,7 +14943,7 @@ impl EditorApp {
                     ui.collapsing_header(header, &format!("{label}  [{}]", values.len()), expanded);
                 self.set_collapsed(&collapse_key, !next);
                 *y += ROW_H + 3.0;
-                if next {
+                if let Some(section) = ui.begin_section(&collapse_key, next, *y) {
                     let mut remove = None;
                     for index in 0..values.len() {
                         let item_y = *y;
@@ -13001,6 +15005,7 @@ impl EditorApp {
                         *dirty = true;
                     }
                     *y += FIELD_H + 5.0;
+                    *y = ui.end_section(section, *y);
                 }
             }
             VarValue::Dictionary(entries) => {
@@ -13014,7 +15019,7 @@ impl EditorApp {
                 );
                 self.set_collapsed(&collapse_key, !next);
                 *y += ROW_H + 3.0;
-                if next {
+                if let Some(section) = ui.begin_section(&collapse_key, next, *y) {
                     let mut remove = None;
                     for index in 0..entries.len() {
                         let entry = &mut entries[index];
@@ -13033,12 +15038,12 @@ impl EditorApp {
                             *dirty = true;
                         }
                         ui.tooltip(key_type, "Cycle table key type: text, number, boolean");
-                        let key_x = x + LABEL_W;
+                        let key_x = x + label_width;
                         match &mut entry.key {
                             VarKey::Number(key) => {
                                 let result = ui.text_field(
                                     &format!("{base}_{index}_key"),
-                                    Rect::new(key_x, *y, width - LABEL_W - 28.0, FIELD_H),
+                                    Rect::new(key_x, *y, width - label_width - 28.0, FIELD_H),
                                     &format_num(*key),
                                 );
                                 if result.changed {
@@ -13059,7 +15064,7 @@ impl EditorApp {
                             VarKey::Text(key) => {
                                 let result = ui.text_field(
                                     &format!("{base}_{index}_key"),
-                                    Rect::new(key_x, *y, width - LABEL_W - 28.0, FIELD_H),
+                                    Rect::new(key_x, *y, width - label_width - 28.0, FIELD_H),
                                     key,
                                 );
                                 if result.changed {
@@ -13141,6 +15146,7 @@ impl EditorApp {
                         *dirty = true;
                     }
                     *y += FIELD_H + 5.0;
+                    *y = ui.end_section(section, *y);
                 }
             }
         }
@@ -13170,9 +15176,117 @@ impl EditorApp {
         y + 22.0
     }
 
+    fn inspector_label_column(width: f32) -> f32 {
+        // Keep enough field space for inline RGBA values and asset buttons,
+        // while allowing longer labels to use wide Inspector panels.
+        (width * 0.42).clamp(LABEL_W, 160.0)
+            .min((width - 118.0).max(LABEL_W))
+            .min((width - 42.0).max(24.0))
+    }
+
     fn inspector_label(&self, ui: &mut Ui, x: f32, y: f32, label: &str, width: f32) {
         ui.painter
             .text_clipped(x, y, label, 14.0, self.config.theme.text, width.max(1.0));
+        // The full property name remains discoverable at any panel width.
+        let hit = Rect::new(x, y - 2.0, width.max(1.0), FIELD_H);
+        if hit.contains(ui.input.mouse_x, ui.input.mouse_y)
+            && ui.painter.text_width(label, 14.0) > width {
+            ui.tooltip(hit, label);
+        }
+    }
+
+    /// One Inspector row holding an X, Y and Z field. Each field's coloured
+    /// axis letter can be dragged sideways to scrub the value (Shift for
+    /// fine steps, Ctrl for coarse ones); a scrub is a single undo step.
+    #[allow(clippy::too_many_arguments)]
+    fn vec3_row(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        label: &str,
+        values: [&mut f32; 3],
+        step: f32,
+        x: f32,
+        width: f32,
+        y: &mut f32,
+    ) -> bool {
+        const AXES: [(&str, Rgba); 3] = [
+            ("X", MOVE_X_COLOR),
+            ("Y", MOVE_Y_COLOR),
+            ("Z", SCALE_HANDLE_COLOR),
+        ];
+        const TAG_W: f32 = 16.0;
+        const GAP: f32 = 4.0;
+        self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
+        let fx = x + LABEL_W;
+        let fw = (width - LABEL_W).max(3.0 * (TAG_W + 24.0) + 2.0 * GAP);
+        let cell_w = (fw - 2.0 * GAP) / 3.0;
+        let mut dirty = false;
+        for (axis, value) in values.into_iter().enumerate() {
+            let (letter, color) = AXES[axis];
+            let cell_x = fx + axis as f32 * (cell_w + GAP);
+            let tag = Rect::new(cell_x, *y, TAG_W, FIELD_H);
+            let field_id = format!("{id}_{}", letter.to_ascii_lowercase());
+            let scrub_id = format!("scrub:{field_id}");
+            let scrubbing = ui.pointer_drag(&scrub_id, tag);
+            if scrubbing {
+                let mouse_x = ui.input.mouse_x;
+                let state = match &self.inspector_scrub {
+                    Some((active, start_x, start)) if *active == field_id => (*start_x, *start),
+                    _ => {
+                        self.inspector_scrub = Some((field_id.clone(), mouse_x, *value));
+                        (mouse_x, *value)
+                    }
+                };
+                let rate = if ui.input.shift {
+                    0.1
+                } else if ui.input.ctrl {
+                    10.0
+                } else {
+                    1.0
+                };
+                // Whole steps from where the drag began (one per 4px), so the
+                // value stays tidy rather than picking up pointer noise.
+                let next = state.1 + ((mouse_x - state.0) / 4.0).round() * step * rate;
+                if (next - *value).abs() > f32::EPSILON {
+                    *value = next;
+                    dirty = true;
+                }
+            } else if self
+                .inspector_scrub
+                .as_ref()
+                .is_some_and(|(active, _, _)| *active == field_id)
+            {
+                self.inspector_scrub = None;
+            }
+            let hot = scrubbing || ui.hovered(tag);
+            let key = ui::motion::key("vector_tag", letter, tag.x, tag.y);
+            let lit = ui.animate(key, if hot { 1.0 } else { 0.0 }, 0.0);
+            let fill = [color[0], color[1], color[2], (170.0 + 85.0 * lit) as u8];
+            ui.painter.fill_round_rect(tag.shrink(-lit), 3.0, fill);
+            let text_w = ui.painter.text_width(letter, 12.0);
+            ui.painter.text(
+                tag.x + (TAG_W - text_w) * 0.5,
+                *y + 4.0,
+                letter,
+                12.0,
+                [255, 255, 255, 255],
+            );
+            ui.tooltip(tag, &format!("Drag to change {label} {letter} (Shift: fine, Ctrl: coarse)"));
+            let field = Rect::new(cell_x + TAG_W + 2.0, *y, cell_w - TAG_W - 2.0, FIELD_H);
+            let r = ui.text_field(&field_id, field, &format_num(*value));
+            if r.changed {
+                if let Ok(parsed) = r.text.trim().parse::<f32>() {
+                    *value = parsed;
+                    dirty = true;
+                } else if r.text.trim().is_empty() {
+                    *value = 0.0;
+                    dirty = true;
+                }
+            }
+        }
+        *y += FIELD_H + 6.0;
+        dirty
     }
 
     fn num_row(
@@ -13185,9 +15299,10 @@ impl EditorApp {
         width: f32,
         y: &mut f32,
     ) -> bool {
-        self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-        let fx = x + LABEL_W;
-        let fw = (width - LABEL_W).max(30.0);
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+        let fx = x + label_width;
+        let fw = (width - label_width).max(30.0);
         let r = ui.text_field(id, Rect::new(fx, *y, fw, FIELD_H), &format_num(*value));
         let mut dirty = false;
         if r.changed {
@@ -13214,9 +15329,10 @@ impl EditorApp {
         width: f32,
         y: &mut f32,
     ) -> bool {
-        self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-        let fx = x + LABEL_W;
-        let fw = (width - LABEL_W).max(30.0);
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+        let fx = x + label_width;
+        let fw = (width - label_width).max(30.0);
         let clear_w = FIELD_H;
         let field_w = (fw - clear_w - 4.0).max(24.0);
         let current = value.unwrap_or(default_value);
@@ -13324,9 +15440,10 @@ impl EditorApp {
         width: f32,
         y: &mut f32,
     ) -> bool {
-        self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-        let fx = x + LABEL_W;
-        let fw = (width - LABEL_W).max(30.0);
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+        let fx = x + label_width;
+        let fw = (width - label_width).max(30.0);
         let gap = 4.0;
         let count = options.len().max(1) as f32;
         let button_w = ((fw - gap * (count - 1.0)) / count).max(24.0);
@@ -13363,9 +15480,10 @@ impl EditorApp {
         width: f32,
         y: &mut f32,
     ) -> bool {
-        self.inspector_label(ui, x, *y + 4.0, label, LABEL_W - 6.0);
-        let fx = x + LABEL_W;
-        let fw = (width - LABEL_W).max(30.0);
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
+        let fx = x + label_width;
+        let fw = (width - label_width).max(30.0);
         let r = ui.text_field(id, Rect::new(fx, *y, fw, FIELD_H), value);
         let mut dirty = false;
         if r.changed {
@@ -13389,8 +15507,9 @@ impl EditorApp {
         width: f32,
         y: f32,
     ) -> f32 {
-        self.inspector_label(ui, x, y + 4.0, label, LABEL_W - 6.0);
-        let fx = x + LABEL_W;
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, y + 4.0, label, label_width - 6.0);
+        let fx = x + label_width;
         self.color_row_inline(ui, id, fx, (x + width) - fx, y, color, target);
         y + FIELD_H + 6.0
     }
@@ -13408,8 +15527,9 @@ impl EditorApp {
         y: f32,
         value: f32,
     ) -> (f32, Option<f32>) {
-        self.inspector_label(ui, x, y + 4.0, label, LABEL_W - 6.0);
-        let field = Rect::new(x + LABEL_W, y, (width - LABEL_W).max(40.0), FIELD_H);
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, y + 4.0, label, label_width - 6.0);
+        let field = Rect::new(x + label_width, y, (width - label_width).max(40.0), FIELD_H);
         let r = ui.text_field(id, field, &format_num(value));
         let parsed = if r.changed {
             r.text.trim().parse::<f32>().ok()
@@ -13490,7 +15610,7 @@ impl EditorApp {
             let mut pass = original;
             let row = Rect::new(x, y, width, FIELD_H);
             ui.painter
-                .fill_round_rect(row, 3.0, self.config.theme.panel_alt);
+                .fill_round_rect(row, INSET_RADIUS, self.config.theme.panel_alt);
 
             let enabled_rect = Rect::new(x + 2.0, y, FIELD_H, FIELD_H);
             if let Some(enabled) = ui.checkbox(enabled_rect, pass.enabled) {
@@ -13571,6 +15691,13 @@ impl EditorApp {
             let prefix = format!("post_process_{index}");
             match &mut pass.effect {
                 PostProcessEffect::Bloom(config) => {
+                    self.inspector_label(ui, x, y + 4.0, "Soft bloom", LABEL_W - 6.0);
+                    let toggle = Rect::new(x + LABEL_W, y, FIELD_H, FIELD_H);
+                    if let Some(soft) = ui.checkbox(toggle, config.soft) {
+                        config.soft = soft;
+                    }
+                    ui.tooltip(toggle, "Blend highlights gradually into a softer glow");
+                    y += FIELD_H + 6.0;
                     let (next, changed) = self.post_process_f32_row(
                         ui,
                         &format!("{prefix}_threshold"),
@@ -13962,13 +16089,22 @@ impl EditorApp {
             ui.tooltip(r, tip);
             c
         };
-        if btn(ui, bx, icon::DELETE, "Close Project panel") {
-            self.config.layout.show_project = false;
-            self.config.layout.undock_project = false;
-            self.dirty = true;
+        let is_undocked = self.config.layout.undock_project;
+        let close_tip = if is_undocked {
+            "Dock Project panel"
+        } else {
+            "Close Project panel"
+        };
+        if btn(ui, bx, icon::DELETE, close_tip) {
+            if is_undocked {
+                self.close_detached_widget(EditorWidget::Project);
+            } else {
+                self.config.layout.show_project = false;
+                self.dirty = true;
+            }
         }
         bx -= 28.0;
-        if self.config.layout.undock_project {
+        if is_undocked {
             if btn(ui, bx, icon::OPEN_IN_NEW, "Dock Project panel") {
                 self.dock_widget(EditorWidget::Project);
             }
@@ -13997,7 +16133,50 @@ impl EditorApp {
         }
         bx -= 28.0;
         if btn(ui, bx, icon::NOTE_ADD, "New script") {
-            self.open_prompt("New script name", Pending::CreateScript, "script.luau");
+            self.open_prompt(
+                "New script name",
+                Pending::CreateScript,
+                crate::ProjectLanguage::read(&self.project_root)
+                    .unwrap_or_default()
+                    .script(),
+            );
+        }
+        bx -= 28.0;
+        if btn(
+            ui,
+            bx,
+            icon::BORDER_ALL,
+            if self.config.layout.project_grid {
+                "Switch to list view"
+            } else {
+                "Switch to grid view"
+            },
+        ) {
+            self.config.layout.project_grid = !self.config.layout.project_grid;
+            self.bin_scroll = 0.0;
+            self.dirty = true;
+            ui.wants_redraw = true;
+        }
+        let mut focus_search = false;
+        if bx - 28.0 > area.x + 90.0 {
+            let search = Rect::new(bx - 28.0, area.y + 3.0, 24.0, HEADER_H - 6.0);
+            if ui.icon_toggle(
+                search,
+                icon::SEARCH,
+                self.bin_search_open,
+                self.config.theme.text,
+            ) {
+                self.bin_search_open = !self.bin_search_open;
+                self.bin_scroll = 0.0;
+                if self.bin_search_open {
+                    focus_search = true;
+                } else {
+                    self.bin_search.clear();
+                    ui.clear_focus();
+                }
+                ui.wants_redraw = true;
+            }
+            ui.tooltip(search, "Search files and folders in the project");
         }
         ui.painter.stroke_rect(area, self.config.theme.border);
 
@@ -14026,13 +16205,43 @@ impl EditorApp {
             }
         }
 
+        let mut content_top = area.y + HEADER_H;
+        if self.bin_search_open {
+            let y = content_top + 4.0;
+            ui.icon(
+                area.x + 12.0,
+                y + FIELD_H / 2.0,
+                icon::SEARCH,
+                14.0,
+                self.config.theme.text_dim,
+            );
+            let field = Rect::new(area.x + 22.0, y, (area.w - 30.0).max(20.0), FIELD_H);
+            let response = ui.text_field("project_search", field, &self.bin_search);
+            if focus_search {
+                ui.focus_text("project_search", &self.bin_search);
+            }
+            if response.changed {
+                self.bin_search = response.text;
+                self.bin_scroll = 0.0;
+            }
+            ui.tooltip(
+                field,
+                "Search relative paths and file names across the project",
+            );
+            content_top += FIELD_H + 8.0;
+        }
         let content = Rect::new(
             area.x,
-            area.y + HEADER_H,
+            content_top,
             area.w,
-            (area.h - HEADER_H).max(0.0),
+            (area.bottom() - content_top).max(0.0),
         );
-        let listing = self.project_directory_listing();
+        let searching = self.bin_search_open && !self.bin_search.trim().is_empty();
+        let listing = if searching {
+            self.project_search_listing()
+        } else {
+            self.project_directory_listing()
+        };
         let dirs = &listing.dirs;
         let files = &listing.files;
 
@@ -14044,53 +16253,92 @@ impl EditorApp {
             .bin_scroll
             .clamp(0.0, (self.bin_content_h - content.h).max(0.0));
 
+        // Another folder, search or view fades in.
+        let shown = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (&self.bin_dir, searching, self.config.layout.project_grid).hash(&mut hasher);
+            ui.since_change(ui::motion::key("bin_listing", "", 0.0, 0.0), hasher.finish(), 0.2)
+        };
+        let fade = ui.painter.set_fade(shown);
         let prev = ui.painter.push_clip(content);
         ui.set_input_clip(content);
-        let row_h = 22.0;
-        let mut yy = content.y + 6.0 - self.bin_scroll;
+        let grid = self.config.layout.project_grid;
+        let columns = if grid {
+            ((content.w - 8.0) / 100.0).floor().max(1.0) as usize
+        } else {
+            1
+        };
+        let row_h = if grid { 80.0 } else { 22.0 };
+        let tile_w = (content.w - 8.0).max(0.0) / columns as f32;
+        let scroll = self.bin_scroll;
+        let mut index = 0usize;
         let mut navigate = None;
         let mut open = None;
         let mut context: Option<(PathBuf, f32, f32)> = None;
         let theme = self.config.theme.clone();
-        let draw =
-            |ui: &mut Ui, yy: f32, glyph: char, name: &str, accent: bool| -> (bool, bool, bool) {
-                let row = Rect::new(content.x + 4.0, yy, content.w - 8.0, row_h);
-                let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y)
-                    && content.contains(ui.input.mouse_x, ui.input.mouse_y);
-                if hovered {
-                    ui.painter.fill_rect(row, theme.panel_alt);
-                }
-                let c = if accent { theme.accent } else { theme.text_dim };
-                ui.icon(row.x + 12.0, yy + row_h / 2.0, glyph, 15.0, c);
-                ui.painter.text_clipped(
-                    row.x + 26.0,
-                    yy + (row_h - 14.0) / 2.0,
-                    name,
-                    14.0,
-                    theme.text,
-                    row.w - 30.0,
-                );
-                (
-                    hovered && ui.input.mouse_pressed,
-                    hovered && ui.input.double_click,
-                    hovered && ui.input.right_pressed,
-                )
-            };
+        let draw = |ui: &mut Ui,
+                    index: usize,
+                    glyph: char,
+                    name: &str,
+                    accent: bool|
+         -> (bool, bool, bool) {
+            let yy = content.y + 6.0 + (index / columns) as f32 * (row_h + 1.0) - scroll
+                + (1.0 - shown) * 8.0;
+            let row = Rect::new(
+                content.x + 4.0 + (index % columns) as f32 * tile_w,
+                yy,
+                tile_w,
+                row_h,
+            );
+            if row.bottom() < content.y || row.y > content.bottom() {
+                return (false, false, false);
+            }
+            let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y)
+                && content.contains(ui.input.mouse_x, ui.input.mouse_y);
+            let lit = ui.highlight("bin", name, row, 3.0, theme.panel_alt, hovered);
+            let c = if accent { theme.accent } else { ui::mix_rgba(theme.text_dim, theme.text, lit) };
+            ui.icon(
+                if grid {
+                    row.x + row.w / 2.0
+                } else {
+                    row.x + 12.0
+                },
+                if grid { yy + 28.0 } else { yy + row_h / 2.0 },
+                glyph,
+                if grid { 30.0 + lit * 4.0 } else { 15.0 + lit },
+                c,
+            );
+            ui.tooltip(row, name);
+            ui.painter.text_clipped(
+                row.x + if grid { 6.0 } else { 26.0 + lit * 2.0 },
+                yy + if grid { 55.0 } else { (row_h - 14.0) / 2.0 },
+                name,
+                14.0,
+                theme.text,
+                row.w - if grid { 12.0 } else { 30.0 },
+            );
+            (
+                hovered && ui.input.mouse_pressed,
+                hovered && ui.input.double_click,
+                hovered && ui.input.right_pressed,
+            )
+        };
         for (path, name) in dirs {
-            let (click, dbl, rc) = draw(ui, yy, icon::FOLDER, name, true);
+            let (click, dbl, rc) = draw(ui, index, icon::FOLDER, name, true);
             if click || dbl {
                 navigate = Some(path.clone());
             }
             if rc {
                 context = Some((path.clone(), ui.input.mouse_x, ui.input.mouse_y));
             }
-            yy += row_h + 1.0;
+            index += 1;
         }
         let mut start_prefab_drag: Option<PathBuf> = None;
         let mut start_script_drag: Option<PathBuf> = None;
         let mut start_mesh_drag: Option<PathBuf> = None;
         for (path, name, glyph) in files {
-            let (click, dbl, rc) = draw(ui, yy, *glyph, name, false);
+            let (click, dbl, rc) = draw(ui, index, *glyph, name, false);
             if dbl {
                 if path.extension().is_some_and(|e| e == "neoscene") {
                     self.open_scene_path(path.clone());
@@ -14107,9 +16355,17 @@ impl EditorApp {
                 start_prefab_drag = Some(path.clone());
             }
             if click
-                && path
-                    .extension()
-                    .is_some_and(|extension| extension == "luau" || extension == "lua")
+                && path.extension().is_some_and(|extension| {
+                    extension == "luau"
+                        || extension == "lua"
+                        || extension == "py"
+                        || extension == "cs"
+                        || extension == "js"
+                        || extension == "ts"
+                        || extension == "rs"
+                        || extension == "c"
+                        || extension == "cpp"
+                })
             {
                 start_script_drag = Some(path.clone());
             }
@@ -14119,7 +16375,7 @@ impl EditorApp {
             if rc {
                 context = Some((path.clone(), ui.input.mouse_x, ui.input.mouse_y));
             }
-            yy += row_h + 1.0;
+            index += 1;
         }
         if let Some(p) = start_prefab_drag {
             self.prefab_drag = Some(p);
@@ -14134,16 +16390,20 @@ impl EditorApp {
             ui.painter.text_clipped(
                 content.x + 10.0,
                 content.y + 8.0,
-                "Empty folder.",
+                if searching {
+                    "No matching files or folders."
+                } else {
+                    "Empty folder."
+                },
                 14.0,
                 self.config.theme.text_dim,
                 (content.w - 20.0).max(0.0),
             );
-            yy += row_h;
         }
         ui.reset_input_clip();
         ui.painter.set_clip_raw(prev);
-        self.bin_content_h = yy - (content.y - self.bin_scroll) + 6.0;
+        ui.painter.set_fade(fade);
+        self.bin_content_h = index.div_ceil(columns) as f32 * (row_h + 1.0) + 12.0;
 
         // Right-click empty area of the bin.
         if content.contains(ui.input.mouse_x, ui.input.mouse_y)
@@ -14156,22 +16416,17 @@ impl EditorApp {
             self.open_path_menu(path, mx, my);
         }
         if let Some(p) = navigate {
+            self.bin_search.clear();
+            self.bin_search_open = false;
+            self.bin_scroll = 0.0;
+            ui.clear_focus();
             self.navigate_bin(p);
         }
         if let Some(p) = open {
             self.open_path(&p);
         }
 
-        if self.bin_content_h > content.h {
-            let thumb_h = (content.h * (content.h / self.bin_content_h)).max(20.0);
-            let thumb_y = content.y
-                + (self.bin_scroll / (self.bin_content_h - content.h)) * (content.h - thumb_h);
-            ui.painter.fill_round_rect(
-                Rect::new(content.right() - 6.0, thumb_y, 4.0, thumb_h),
-                2.0,
-                self.config.theme.text_dim,
-            );
-        }
+        ui.scroll_thumb(content, self.bin_content_h, self.bin_scroll);
     }
 
     fn bin_rel(&self) -> String {
@@ -14184,17 +16439,21 @@ impl EditorApp {
     }
 
     fn project_directory_listing(&self) -> Rc<ProjectDirectoryListing> {
-        let modified = std::fs::metadata(&self.bin_dir)
+        self.project_directory_listing_at(&self.bin_dir)
+    }
+
+    fn project_directory_listing_at(&self, dir: &Path) -> Rc<ProjectDirectoryListing> {
+        let modified = std::fs::metadata(dir)
             .ok()
             .and_then(|metadata| metadata.modified().ok());
-        if let Some(entry) = self.project_directory_cache.borrow().get(&self.bin_dir) {
+        if let Some(entry) = self.project_directory_cache.borrow().get(dir) {
             if entry.modified == modified {
                 return entry.listing.clone();
             }
         }
 
         let (mut dirs, mut files) = (Vec::new(), Vec::new());
-        if let Ok(read) = std::fs::read_dir(&self.bin_dir) {
+        if let Ok(read) = std::fs::read_dir(dir) {
             for entry in read.flatten() {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().to_string();
@@ -14213,12 +16472,71 @@ impl EditorApp {
         files.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
         let listing = Rc::new(ProjectDirectoryListing { dirs, files });
         self.project_directory_cache.borrow_mut().insert(
-            self.bin_dir.clone(),
+            dir.to_path_buf(),
             ProjectDirectoryCacheEntry {
                 modified,
                 listing: listing.clone(),
             },
         );
+        listing
+    }
+
+    fn project_search_listing(&mut self) -> Rc<ProjectDirectoryListing> {
+        let query = self.bin_search.trim().to_lowercase();
+        if let Some((previous, listing)) = &self.bin_search_results
+            && previous == &query
+        {
+            return listing.clone();
+        }
+        if self.bin_search_index.is_none() {
+            let mut dirs = Vec::new();
+            let mut files = Vec::new();
+            let mut pending = vec![self.project_root.clone()];
+            while let Some(dir) = pending.pop() {
+                let listing = self.project_directory_listing_at(&dir);
+                for (path, name) in &listing.dirs {
+                    let relative = self.project_relative_path(path);
+                    dirs.push((path.clone(), relative));
+                    // Search project assets without following linked folders or
+                    // recursively indexing generated dependency/build trees.
+                    if !matches!(name.as_str(), "node_modules" | "target" | "__pycache__")
+                        && std::fs::symlink_metadata(path)
+                            .is_ok_and(|metadata| !metadata.is_symlink())
+                    {
+                        pending.push(path.clone());
+                    }
+                }
+                files.extend(listing.files.iter().map(|(path, _, glyph)| {
+                    (path.clone(), self.project_relative_path(path), *glyph)
+                }));
+            }
+            dirs.sort_by_key(|(_, name)| name.to_lowercase());
+            files.sort_by_key(|(_, name, _)| name.to_lowercase());
+            self.bin_search_index = Some(Rc::new(ProjectDirectoryListing { dirs, files }));
+        }
+        let matches = |name: &str| {
+            let name = name.to_lowercase();
+            query.split_whitespace().all(|term| name.contains(term))
+        };
+        let index = self
+            .bin_search_index
+            .as_ref()
+            .expect("search index initialized");
+        let listing = Rc::new(ProjectDirectoryListing {
+            dirs: index
+                .dirs
+                .iter()
+                .filter(|(_, name)| matches(name))
+                .cloned()
+                .collect(),
+            files: index
+                .files
+                .iter()
+                .filter(|(_, name, _)| matches(name))
+                .cloned()
+                .collect(),
+        });
+        self.bin_search_results = Some((query, listing.clone()));
         listing
     }
 
@@ -14252,6 +16570,36 @@ impl EditorApp {
 
     // ---- Status ------------------------------------------------------------
 
+    /// The download of the project's language at the right end of the status
+    /// bar. Returns the width it takes.
+    fn draw_language_download(&mut self, ui: &mut Ui, bar: Rect) -> f32 {
+        let state = self.language_tools.state(self.language);
+        let Some(text) = state.progress_text(self.language) else {
+            return 0.0;
+        };
+        // As wide as it gets, so that it holds still while it counts.
+        let area = Rect::new(bar.right() - 330.0_f32.min(bar.w * 0.5), bar.y, 330.0_f32.min(bar.w * 0.5), bar.h);
+        let done = ui.animate(ui::motion::key("language_download", "", 0.0, 0.0), state.fraction(), 0.0);
+        let track = Rect::new(area.x + 8.0, bar.y + bar.h * 0.5 - 2.0, 76.0, 4.0);
+        ui.painter.fill_round_rect(track, 2.0, self.config.theme.border);
+        let filled = Rect::new(track.x, track.y, track.w * done, track.h);
+        ui.painter.fill_round_rect(filled, 2.0, self.config.theme.accent);
+        ui.painter.text_clipped(
+            track.right() + 8.0,
+            bar.y + 5.0,
+            &text,
+            13.0,
+            self.config.theme.text,
+            area.right() - 28.0 - track.right() - 8.0,
+        );
+        let stop = Rect::new(area.right() - 24.0, bar.y + 1.0, 22.0, bar.h - 2.0);
+        ui.tooltip(stop, "Cancel the download");
+        if ui.icon_toggle(stop, icon::CLOSE, false, self.config.theme.text_dim) {
+            self.language_tools.cancel(self.language);
+        }
+        area.w
+    }
+
     fn status_bar(&mut self, ui: &mut Ui, w: f32, h: f32) {
         let bar = Rect::new(0.0, h - STATUS_H, w, STATUS_H);
         ui.painter.fill_rect(bar, self.config.theme.toolbar);
@@ -14261,9 +16609,52 @@ impl EditorApp {
         } else {
             "free"
         };
+        // A new status message rises into place lit up, then settles into
+        // the bar's dim text.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&self.status, &mut hasher);
+        let key = std::hash::Hasher::finish(&hasher);
+        let started = match self.status_since {
+            Some((current, started)) if current == key => started,
+            _ => {
+                let now = Instant::now();
+                // The first message of a session isn't news.
+                let started = if self.status_since.is_none() { now - Duration::from_secs(5) } else { now };
+                self.status_since = Some((key, started));
+                started
+            }
+        };
+        let (rise, glow) = if ui::motion::reduced() {
+            (0.0, 0.0)
+        } else {
+            let age = started.elapsed().as_secs_f32();
+            let rise = 1.0 - ui::motion::ease_out_cubic((age / 0.16).min(1.0));
+            let glow = 1.0 - ((age - 0.3) / 0.9).clamp(0.0, 1.0);
+            if glow > 0.0 {
+                ui.wants_redraw = true;
+            }
+            (rise, glow)
+        };
+        let text_color = ui::mix_rgba(self.config.theme.text_dim, self.config.theme.text, glow);
+        let text_y = h - STATUS_H + 5.0 + rise * 6.0;
+        let clip = ui.painter.push_clip(bar);
+        let w = w - self.draw_language_download(ui, bar);
+        if self.uses_3d_view_tools() {
+            let text = self.studio_status_text();
+            ui.painter.text_clipped(
+                8.0,
+                text_y,
+                &text,
+                13.0,
+                text_color,
+                (w - 16.0).max(0.0),
+            );
+            ui.painter.set_clip_raw(clip);
+            return;
+        }
         ui.painter.text_clipped(
             8.0,
-            h - STATUS_H + 5.0,
+            text_y,
             &format!(
                 "{}   |   {} entities   |   grid {}px ({})   |   {}",
                 self.status,
@@ -14276,9 +16667,10 @@ impl EditorApp {
                     .unwrap_or_default(),
             ),
             13.0,
-            self.config.theme.text_dim,
+            text_color,
             (w - 16.0).max(0.0),
         );
+        ui.painter.set_clip_raw(clip);
     }
 
     // ---- Popups ------------------------------------------------------------
@@ -14301,6 +16693,7 @@ impl EditorApp {
                             **name,
                             "Raycast3D"
                                 | "CharacterController3D"
+                                | "MouseLook3D"
                                 | "LODGroup3D"
                                 | "Visibility3D"
                                 | "RenderLayer3D"
@@ -14347,6 +16740,10 @@ impl EditorApp {
         let mut files = Vec::new();
         collect_files_with_extension(&self.project_root, "luau", &mut files);
         collect_files_with_extension(&self.project_root, "lua", &mut files);
+        collect_files_with_extension(&self.project_root, "py", &mut files);
+        collect_files_with_extension(&self.project_root, "cs", &mut files);
+        collect_files_with_extension(&self.project_root, "js", &mut files);
+        collect_files_with_extension(&self.project_root, "ts", &mut files);
         let mut out = Vec::new();
         for path in files {
             // Skip `.d.luau` type-definition files (they only *declare*
@@ -14361,7 +16758,7 @@ impl EditorApp {
             let Ok(source) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !source.contains("IComponentPicker") {
+            if !source.contains("IComponentPicker") && !source.contains("ComponentPicker") {
                 continue;
             }
             let rel = path
@@ -14380,6 +16777,37 @@ impl EditorApp {
         }
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
         out
+    }
+
+    /// Icon choices for an entity's Scene View marker.
+    fn open_entity_icon_menu(&mut self, id: u64, x: f32, y: f32) {
+        let mut items = vec![
+            MenuItem {
+                action: Action::SetEntityIcon(id, String::new()),
+                glyph: icon::CENTER_FOCUS,
+                label: "Automatic".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::SetEntityIcon(id, "none".into()),
+                glyph: icon::VISIBILITY_OFF,
+                label: "None".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::PickEntityIcon(id),
+                glyph: icon::IMAGE,
+                label: "Image…".into(),
+                danger: false,
+            },
+        ];
+        items.extend(ENTITY_ICON_PRESETS.iter().map(|(name, glyph, label)| MenuItem {
+            action: Action::SetEntityIcon(id, format!("preset:{name}")),
+            glyph: *glyph,
+            label: (*label).into(),
+            danger: false,
+        }));
+        self.popup = Some(Popup::Menu { x, y, items });
     }
 
     fn open_entity_menu(&mut self, id: u64, x: f32, y: f32) {
@@ -14435,6 +16863,17 @@ impl EditorApp {
                 label: "Reset Transform".into(),
                 danger: false,
             },
+        ];
+        let mut items = items;
+        if self.scene.entity(id).is_some_and(|entity| collider_fit_key_3d(entity).is_some()) {
+            items.push(MenuItem {
+                action: Action::FitCollider3D(id),
+                glyph: icon::CENTER_FOCUS,
+                label: "Fit Collider to Mesh".into(),
+                danger: false,
+            });
+        }
+        items.extend(vec![
             MenuItem {
                 action: Action::OpenSelectionTools(x, y),
                 glyph: icon::SELECT_ALL,
@@ -14465,7 +16904,7 @@ impl EditorApp {
                 label: "Delete".into(),
                 danger: true,
             },
-        ];
+        ]);
         self.popup = Some(Popup::Menu { x, y, items });
     }
 
@@ -14492,7 +16931,7 @@ impl EditorApp {
             MenuItem {
                 action: Action::ExportScene,
                 glyph: icon::CODE,
-                label: "Export Luau".into(),
+                label: "Export Entry Point".into(),
                 danger: false,
             },
             MenuItem {
@@ -14536,7 +16975,11 @@ impl EditorApp {
                 [
                     MenuItem {
                         action: Action::PauseResumeRun,
-                        glyph: if self.run_paused { icon::PLAY } else { icon::PAUSE },
+                        glyph: if self.run_paused {
+                            icon::PLAY
+                        } else {
+                            icon::PAUSE
+                        },
                         label: if self.run_paused {
                             "Resume Runtime".into()
                         } else {
@@ -15085,7 +17528,11 @@ impl EditorApp {
                     9 + slot * 2,
                     MenuItem {
                         action: Action::RecallCameraBookmark3D(slot),
-                        glyph: if has_bookmark { icon::MY_LOCATION } else { '\0' },
+                        glyph: if has_bookmark {
+                            icon::MY_LOCATION
+                        } else {
+                            '\0'
+                        },
                         label: if has_bookmark {
                             format!("Recall Camera Bookmark {}", slot + 1)
                         } else {
@@ -15108,7 +17555,11 @@ impl EditorApp {
                 let enabled = self.viewport_diagnostic_enabled_3d(diagnostic);
                 MenuItem {
                     action: Action::ToggleViewportDiagnostic3D(diagnostic),
-                    glyph: if enabled { icon::CHECK } else { icon::VISIBILITY },
+                    glyph: if enabled {
+                        icon::CHECK
+                    } else {
+                        icon::VISIBILITY
+                    },
                     label: format!(
                         "{}     {}",
                         diagnostic.label(),
@@ -15123,6 +17574,12 @@ impl EditorApp {
 
     fn open_window_menu(&mut self, x: f32, y: f32) {
         let items = vec![
+            MenuItem {
+                action: Action::ToggleDocs,
+                glyph: icon::ARTICLE,
+                label: if self.show_docs { "Close Docs" } else { "Docs" }.into(),
+                danger: false,
+            },
             MenuItem {
                 action: Action::OpenProjectWindowSettings,
                 glyph: icon::TUNE,
@@ -15193,9 +17650,23 @@ impl EditorApp {
         self.popup = Some(Popup::Menu { x, y, items });
     }
 
+    fn open_scene_texture_filter_menu(&mut self, x: f32, y: f32) {
+        let current = self.scene.effective_texture_filter().to_string();
+        let items = ["nearest", "linear", "smooth"]
+            .into_iter()
+            .map(|value| MenuItem {
+                action: Action::SetSceneTextureFilter(value.to_string()),
+                glyph: if current == value { icon::CHECK } else { '\0' },
+                label: value.to_string(),
+                danger: false,
+            })
+            .collect();
+        self.popup = Some(Popup::Menu { x, y, items });
+    }
+
     fn open_scene_antialiasing_menu(&mut self, x: f32, y: f32) {
         let current = self.scene.antialiasing.clone();
-        let items = ["off", "standard", "high"]
+        let items = ["off", "standard", "high", "ultra"]
             .into_iter()
             .map(|value| MenuItem {
                 action: Action::SetSceneAntialiasing(value.to_string()),
@@ -15398,10 +17869,7 @@ impl EditorApp {
                 label: "Edit 3D Material".into(),
                 danger: false,
             });
-        } else if path
-            .extension()
-            .is_some_and(|e| e == "neophysicsmaterial")
-        {
+        } else if path.extension().is_some_and(|e| e == "neophysicsmaterial") {
             items.push(MenuItem {
                 action: Action::OpenPhysicsMaterial(path.clone()),
                 glyph: icon::PALETTE,
@@ -15443,35 +17911,6 @@ impl EditorApp {
         });
     }
 
-    fn open_editor_settings(&mut self) {
-        let font_path = self.config.settings.font_path.clone();
-        self.focus = Some("editor_font_path".to_string());
-        self.edit_cursor = font_path.chars().count();
-        self.edit_selection_anchor = None;
-        self.edit_buffer = font_path.clone();
-        self.popup = Some(Popup::EditorSettings {
-            theme_name: self.config.settings.theme_name.clone(),
-            custom_theme: self.config.custom_theme.clone(),
-            original_theme: self.config.theme.clone(),
-            font_path,
-            show_tooltips: self.config.settings.show_tooltips,
-            show_window_bounds: self.config.settings.show_window_bounds,
-            show_transform_hud: self.config.settings.show_transform_hud,
-            preview_lighting: self.config.settings.preview_lighting,
-            autosave_before_run: self.config.settings.autosave_before_run,
-            autosave_before_build: self.config.settings.autosave_before_build,
-            viewport_camera_sensitivity: self.config.settings.viewport_camera_sensitivity,
-            viewport_camera_speed: self.config.settings.viewport_camera_speed,
-            viewport_camera_fov: self.config.settings.viewport_camera_fov,
-            viewport_invert_mouse_x: self.config.settings.viewport_invert_mouse_x,
-            viewport_invert_mouse_look: self.config.settings.viewport_invert_mouse_look,
-            viewport_fly_without_mouse_hold: self
-                .config
-                .settings
-                .viewport_fly_without_mouse_hold,
-        });
-    }
-
     fn open_build_target(&mut self) {
         self.popup = Some(Popup::BuildTarget);
     }
@@ -15489,14 +17928,146 @@ impl EditorApp {
     fn handle_popup(&mut self, ui: &mut Ui, w: f32, h: f32, interactive: bool) {
         let popup = match self.popup.take() {
             Some(p) => p,
-            None => return,
+            None => {
+                self.popup_unroll = None;
+                self.popup_appear = None;
+                self.draw_closing_popup(ui, w, h);
+                return;
+            }
         };
-        // Escape closes any popup (but not on the frame it just opened).
-        if interactive && ui.input.escape && !matches!(&popup, Popup::EditorSettings { .. }) {
+        self.closing_popup = None;
+        // Only input closes a popup, so it needs keeping only then.
+        let closing = (interactive
+            && !ui::motion::reduced()
+            && (ui.input.mouse_pressed || ui.input.escape || ui.input.enter))
+        .then(|| popup.clone());
+        if interactive
+            && ui.input.escape
+            && !matches!(&popup, Popup::EditorSettings { .. } | Popup::BuildProgress { .. })
+        {
             ui.clear_focus();
+            self.popup_unroll = None;
+            self.closing_popup = closing.map(|popup| (popup, Instant::now()));
             return;
         }
+        // Menus and the colour picker unroll downwards as they open.
+        let unroll_key = match &popup {
+            Popup::Menu { x, y, .. } | Popup::Color { x, y, .. } => {
+                Some(((x.to_bits() as u64) << 32) | y.to_bits() as u64)
+            }
+            _ => None,
+        };
+        let restore_clip = match unroll_key {
+            Some(key) if !ui::motion::reduced() => {
+                let state = match self.popup_unroll {
+                    Some(state) if state.key == key => state,
+                    _ => PopupUnroll { key, started: Instant::now(), rect: None },
+                };
+                self.popup_unroll = Some(state);
+                let t = state.started.elapsed().as_secs_f32() / POPUP_UNROLL_SECONDS;
+                (t < 1.0).then(|| {
+                    ui.wants_redraw = true;
+                    let reveal = match state.rect {
+                        // The first frame only measures the popup.
+                        None => Rect::new(0.0, 0.0, 0.0, 0.0),
+                        Some(rect) => {
+                            let e = ui::motion::ease_out_cubic(t);
+                            Rect::new(rect.x - 4.0, rect.y - 4.0, rect.w + 8.0, (rect.h + 8.0) * e)
+                        }
+                    };
+                    ui.painter.push_clip(reveal)
+                })
+            }
+            _ => {
+                self.popup_unroll = None;
+                None
+            }
+        };
+        // Everything else fades in and grows into place: dialogs from the
+        // screen centre, anchored pickers from where they were opened.
+        let appear = match &popup {
+            Popup::Menu { .. } | Popup::Color { .. } => None,
+            Popup::ComponentPicker { x, y, .. } | Popup::PartColor { x, y, .. } => Some((*x, *y)),
+            _ => Some((w * 0.5, h * 0.5)),
+        };
+        let restore_appear = match appear {
+            Some((px, py)) if !ui::motion::reduced() => {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                std::mem::discriminant(&popup).hash(&mut hasher);
+                px.to_bits().hash(&mut hasher);
+                py.to_bits().hash(&mut hasher);
+                let key = hasher.finish();
+                let started = match self.popup_appear {
+                    Some((current, started)) if current == key => started,
+                    _ => Instant::now(),
+                };
+                self.popup_appear = Some((key, started));
+                let t = started.elapsed().as_secs_f32() / POPUP_APPEAR_SECONDS;
+                (t < 1.0).then(|| {
+                    ui.wants_redraw = true;
+                    let e = ui::motion::ease_out_cubic(t.max(0.0));
+                    let scale = POPUP_APPEAR_SCALE + (1.0 - POPUP_APPEAR_SCALE) * e;
+                    (ui.painter.push_scale(px, py, scale), ui.painter.set_fade(e))
+                })
+            }
+            _ => {
+                self.popup_appear = None;
+                None
+            }
+        };
+        self.draw_popup(ui, popup, w, h, interactive);
+        if let Some((rot, fade)) = restore_appear {
+            ui.painter.set_rotation_raw(rot);
+            ui.painter.set_fade(fade);
+        }
+        if let Some(clip) = restore_clip {
+            ui.painter.set_clip_raw(clip);
+        }
+        if let Some(state) = self.popup_unroll.as_mut() {
+            state.rect = self.popup_block;
+        }
+        if self.popup.is_none()
+            && let Some(popup) = closing
+        {
+            self.closing_popup = Some((popup, Instant::now()));
+            ui.wants_redraw = true;
+        }
+    }
+
+    /// Fade away the popup that just closed. It no longer reacts to anything.
+    fn draw_closing_popup(&mut self, ui: &mut Ui, w: f32, h: f32) {
+        let Some((popup, closed)) = self.closing_popup.take() else {
+            return;
+        };
+        let left = 1.0 - closed.elapsed().as_secs_f32() / POPUP_CLOSE_SECONDS;
+        if left <= 0.0 {
+            return;
+        }
+        let input = std::mem::replace(
+            &mut ui.input,
+            ui::FrameInput { mouse_x: -1.0e6, mouse_y: -1.0e6, ..ui::FrameInput::default() },
+        );
+        let fade = ui.painter.set_fade(left);
+        let theme = self.config.theme.clone();
+        self.draw_popup(ui, popup.clone(), w, h, false);
+        self.config.theme = theme;
+        ui.painter.set_fade(fade);
+        ui.input = input;
+        self.popup = None;
+        self.popup_block = None;
+        self.closing_popup = Some((popup, closed));
+        ui.wants_redraw = true;
+    }
+
+    fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
+            Popup::MaterialBrowser {
+                online,
+                query,
+                scroll,
+            } => self.draw_material_browser(ui, online, query, scroll, w, h, interactive),
+            Popup::PartColor { x, y, hue } => self.draw_part_color(ui, x, y, hue, w, h, interactive),
             Popup::Menu { x, y, items } => self.draw_menu(ui, x, y, items, w, h, interactive),
             Popup::ComponentPicker {
                 x,
@@ -15554,10 +18125,11 @@ impl EditorApp {
                 report,
                 baseline,
                 diff,
-            } => self.draw_visual_regression_report(
-                ui, report, baseline, diff, w, h, interactive,
-            ),
+            } => self.draw_visual_regression_report(ui, report, baseline, diff, w, h, interactive),
             Popup::BuildTarget => self.draw_build_target_picker(ui, w, h, interactive),
+            Popup::BuildProgress { target, fraction, message } => {
+                self.draw_build_progress(ui, w, h, target, fraction, message);
+            }
             Popup::ProjectWindow {
                 start_scene,
                 width,
@@ -15598,45 +18170,9 @@ impl EditorApp {
                 h,
                 interactive,
             ),
-            Popup::EditorSettings {
-                theme_name,
-                custom_theme,
-                original_theme,
-                font_path,
-                show_tooltips,
-                show_window_bounds,
-                show_transform_hud,
-                preview_lighting,
-                autosave_before_run,
-                autosave_before_build,
-                viewport_camera_sensitivity,
-                viewport_camera_speed,
-                viewport_camera_fov,
-                viewport_invert_mouse_x,
-                viewport_invert_mouse_look,
-                viewport_fly_without_mouse_hold,
-            } => self.draw_editor_settings(
-                ui,
-                theme_name,
-                custom_theme,
-                original_theme,
-                font_path,
-                show_tooltips,
-                show_window_bounds,
-                show_transform_hud,
-                preview_lighting,
-                autosave_before_run,
-                autosave_before_build,
-                viewport_camera_sensitivity,
-                viewport_camera_speed,
-                viewport_camera_fov,
-                viewport_invert_mouse_x,
-                viewport_invert_mouse_look,
-                viewport_fly_without_mouse_hold,
-                w,
-                h,
-                interactive,
-            ),
+            Popup::EditorSettings { draft } => {
+                self.draw_editor_settings(ui, draft, w, h, interactive)
+            }
             Popup::AnimationEditor {
                 path,
                 clip,
@@ -15677,7 +18213,14 @@ impl EditorApp {
                 error,
                 dirty,
             } => self.draw_physics_material_editor(
-                ui, path, material, error, dirty, w, h, interactive,
+                ui,
+                path,
+                material,
+                error,
+                dirty,
+                w,
+                h,
+                interactive,
             ),
         }
         if self.popup.is_none() {
@@ -15704,12 +18247,11 @@ impl EditorApp {
         let x = (w - width) * 0.5;
         let y = (h - height) * 0.5;
         let panel = Rect::new(x, y, width, height);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         let picker_was_open = color_picker.is_some();
         let raw_mouse_pressed = ui.input.mouse_pressed;
         let raw_mouse_down = ui.input.mouse_down;
@@ -16163,12 +18705,11 @@ impl EditorApp {
         } else {
             width - 24.0
         };
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         ui.icon(
             x + 20.0,
             y + 20.0,
@@ -16226,18 +18767,17 @@ impl EditorApp {
         let draw_asset = |ui: &mut Ui, row_y: f32, glyph: char, label: &str| -> (bool, bool) {
             let row = Rect::new(list.x, row_y, list.w, row_h - 1.0);
             let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y);
-            if hovered {
-                ui.painter.fill_round_rect(row, 3.0, ui.theme.panel_alt);
-            }
+            let hover = ui.theme.panel_alt;
+            let lit = ui.highlight("asset", label, row, INSET_RADIUS, hover, hovered);
             ui.icon(
-                row.x + 13.0,
+                row.x + 13.0 + lit * 2.0,
                 row.y + row.h * 0.5,
                 glyph,
                 15.0,
                 ui.theme.text_dim,
             );
             ui.painter.text_clipped(
-                row.x + 28.0,
+                row.x + 28.0 + lit * 2.0,
                 row.y + 5.0,
                 label,
                 14.0,
@@ -16276,15 +18816,7 @@ impl EditorApp {
                 (list.w - 40.0).max(0.0),
             );
         }
-        if max_scroll > 0.0 {
-            let thumb_h = (list.h * list.h / content_h).max(20.0);
-            let thumb_y = list.y + (scroll / max_scroll) * (list.h - thumb_h);
-            ui.painter.fill_round_rect(
-                Rect::new(list.right() - 4.0, thumb_y, 3.0, thumb_h),
-                1.5,
-                self.config.theme.text_dim,
-            );
-        }
+        ui.scroll_thumb(list, content_h, scroll);
         if preview_w > 0.0 {
             let preview = Rect::new(list.right() + 12.0, y + 40.0, preview_w, height - 84.0);
             self.draw_asset_preview(ui, preview, kind, preview_asset.as_deref());
@@ -16319,10 +18851,16 @@ impl EditorApp {
     }
 
     fn draw_asset_preview(&self, ui: &mut Ui, rect: Rect, kind: AssetKind, path: Option<&str>) {
-        ui.painter
-            .fill_round_rect(rect, 4.0, self.config.theme.field);
-        ui.painter
-            .stroke_round_rect(rect, 4.0, self.config.theme.border);
+        ui.painter.fill_round_rect(
+            rect,
+            self.config.theme.corner_radius,
+            self.config.theme.field,
+        );
+        ui.painter.stroke_round_rect(
+            rect,
+            self.config.theme.corner_radius,
+            self.config.theme.border,
+        );
         ui.icon(
             rect.x + 18.0,
             rect.y + 18.0,
@@ -16340,7 +18878,7 @@ impl EditorApp {
 
         let body = Rect::new(rect.x + 10.0, rect.y + 36.0, rect.w - 20.0, rect.h - 62.0);
         ui.painter
-            .fill_round_rect(body, 3.0, self.config.theme.panel_alt);
+            .fill_round_rect(body, INSET_RADIUS, self.config.theme.panel_alt);
 
         match (kind, path) {
             (AssetKind::Image, Some(path)) => {
@@ -16402,6 +18940,8 @@ impl EditorApp {
     fn asset_paths(&self, kind: AssetKind) -> Vec<String> {
         let mut files = Vec::new();
         collect_asset_files(&self.project_root, kind, &mut files);
+        let builtin = matches!(kind, AssetKind::Material)
+            .then(|| crate::mesh::MeshMaterial::BUILTIN_GRID_PATH.to_string());
         let mut paths: Vec<String> = files
             .into_iter()
             .filter_map(|path| {
@@ -16414,11 +18954,23 @@ impl EditorApp {
             })
             .collect();
         paths.sort_by_key(|path| path.to_lowercase());
+        // Built-in materials are listed first; they need no project file.
+        paths.splice(0..0, builtin);
         paths
     }
 
     fn assign_asset(&mut self, target: AssetTarget, kind: AssetKind, path: String) {
         let label = match target {
+            AssetTarget::EntityIcon { entity } => {
+                if !matches!(kind, AssetKind::Image) {
+                    return;
+                }
+                let Some(entity) = self.scene.entity_mut(entity) else {
+                    return;
+                };
+                entity.editor_icon = path.clone();
+                "the Scene View icon".to_string()
+            }
             AssetTarget::Prop {
                 entity,
                 component,
@@ -16553,17 +19105,16 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 140]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = (w * 0.7).clamp(420.0, 760.0);
         let height = (h * 0.6).clamp(220.0, 460.0);
         let px = (w - width) / 2.0;
         let py = (h - height) / 2.0;
         let rect = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(rect, 6.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 6.0, self.config.theme.danger);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.danger);
         ui.icon(
             px + 18.0,
             py + 18.0,
@@ -16574,7 +19125,7 @@ impl EditorApp {
         ui.painter.text(
             px + 32.0,
             py + 11.0,
-            "Runtime Error",
+            if self.status.starts_with("Build failed") { "Build Error" } else { "Error" },
             16.0,
             self.config.theme.danger,
         );
@@ -16627,8 +19178,7 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 150]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = (w - 36.0).clamp(520.0, 980.0);
         let height = (h - 36.0).clamp(360.0, 680.0);
         let px = (w - width) * 0.5;
@@ -16641,12 +19191,17 @@ impl EditorApp {
             [238, 171, 78, 255]
         };
         ui.painter
-            .fill_round_rect(panel, 5.0, self.config.theme.panel);
-        ui.painter.stroke_round_rect(panel, 5.0, result_color);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
+        ui.painter
+            .stroke_round_rect(panel, PANEL_RADIUS, result_color);
         ui.icon(
             px + 18.0,
             py + 20.0,
-            if passed { icon::CHECK } else { icon::DATA_OBJECT },
+            if passed {
+                icon::CHECK
+            } else {
+                icon::DATA_OBJECT
+            },
             17.0,
             result_color,
         );
@@ -16738,11 +19293,10 @@ impl EditorApp {
                     continue;
                 }
                 let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y);
-                if hovered {
-                    ui.painter.fill_rect(row, self.config.theme.panel_alt);
-                    if interactive && ui.input.mouse_pressed {
-                        clicked = Some(mismatch.clone());
-                    }
+                let hover = self.config.theme.panel_alt;
+                ui.highlight("mismatch", &mismatch.context(), row, 0.0, hover, hovered);
+                if hovered && interactive && ui.input.mouse_pressed {
+                    clicked = Some(mismatch.clone());
                 }
                 ui.painter.text(
                     row.x + 8.0,
@@ -16822,8 +19376,7 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 150]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = (w - 36.0).clamp(500.0, 760.0);
         let height = (h - 36.0).clamp(320.0, 430.0);
         let px = (w - width) * 0.5;
@@ -16835,8 +19388,9 @@ impl EditorApp {
             [238, 112, 106, 255]
         };
         ui.painter
-            .fill_round_rect(panel, 5.0, self.config.theme.panel);
-        ui.painter.stroke_round_rect(panel, 5.0, result_color);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
+        ui.painter
+            .stroke_round_rect(panel, PANEL_RADIUS, result_color);
         ui.icon(
             px + 18.0,
             py + 20.0,
@@ -16879,7 +19433,10 @@ impl EditorApp {
             ),
             (
                 "MEAN RGB ERROR",
-                format!("{:.3} / {:.3}", report.mean_absolute_error, report.tolerance.mean_absolute_error),
+                format!(
+                    "{:.3} / {:.3}",
+                    report.mean_absolute_error, report.tolerance.mean_absolute_error
+                ),
             ),
             (
                 "MAX CHANNEL",
@@ -16959,13 +19516,8 @@ impl EditorApp {
                     }),
             ),
         ] {
-            ui.painter.text(
-                px + 18.0,
-                y,
-                label,
-                10.0,
-                self.config.theme.text_dim,
-            );
+            ui.painter
+                .text(px + 18.0, y, label, 10.0, self.config.theme.text_dim);
             ui.painter.text_clipped(
                 px + 142.0,
                 y - 1.0,
@@ -17005,7 +19557,10 @@ impl EditorApp {
                 report.max_channel_error,
                 report
                     .mismatch_bounds
-                    .map(|bounds| format!("{},{} {}x{}", bounds.x, bounds.y, bounds.width, bounds.height))
+                    .map(|bounds| format!(
+                        "{},{} {}x{}",
+                        bounds.x, bounds.y, bounds.width, bounds.height
+                    ))
                     .unwrap_or_else(|| "none".to_string()),
                 baseline.display(),
                 diff.as_ref()
@@ -17028,9 +19583,51 @@ impl EditorApp {
         }
     }
 
+    fn draw_build_progress(
+        &mut self,
+        ui: &mut Ui,
+        w: f32,
+        h: f32,
+        target: BuildTarget,
+        fraction: f32,
+        message: String,
+    ) {
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
+        let width = (w - 32.0).clamp(48.0, 440.0);
+        let panel = Rect::new((w - width) * 0.5, (h - 112.0) * 0.5, width, 112.0);
+        let theme = &self.config.theme;
+        ui.painter.fill_round_rect(panel, PANEL_RADIUS, theme.panel);
+        ui.painter.stroke_round_rect(panel, PANEL_RADIUS, theme.border);
+        let label = format!("Building {}…", target.label());
+        ui.painter.text_clipped(panel.x + 18.0, panel.y + 16.0, &label, 16.0, theme.text, width - 36.0);
+        ui.painter.text_clipped(panel.x + 18.0, panel.y + 45.0, &message, 13.0, theme.text_dim, width - 36.0);
+        let track = Rect::new(panel.x + 18.0, panel.y + 79.0, width - 36.0, 10.0);
+        ui.painter.fill_round_rect(track, 5.0, theme.field);
+        // The bar glides between steps, and a sheen runs along it so that a long
+        // step doesn't look stuck.
+        let key = ui::motion::key("build_progress", target.label(), 0.0, 0.0);
+        let shown = ui.animate(key, fraction, 0.0);
+        let done = Rect { w: track.w * shown, ..track };
+        ui.painter.fill_round_rect(done, 5.0, theme.accent);
+        if !ui::motion::reduced() && done.w > 1.0 {
+            let clip = ui.painter.push_clip(done);
+            let phase = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |now| (now.as_millis() % 1_400) as f32 / 1_400.0);
+            let sheen = 60.0;
+            ui.painter.fill_round_rect(
+                Rect::new(track.x + phase * (track.w + sheen) - sheen, track.y, sheen, track.h),
+                5.0,
+                [255, 255, 255, 46],
+            );
+            ui.painter.set_clip_raw(clip);
+            ui.wants_redraw = true;
+        }
+        self.popup = Some(Popup::BuildProgress { target, fraction, message });
+    }
+
     fn draw_build_target_picker(&mut self, ui: &mut Ui, w: f32, h: f32, interactive: bool) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let mut targets = vec![
             (BuildTarget::Desktop, icon::VIEW_IN_AR),
             (BuildTarget::Webasm, icon::CODE),
@@ -17053,9 +19650,9 @@ impl EditorApp {
         let py = (h - height) * 0.5;
         let panel = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         ui.icon(
             px + 18.0,
             py + 19.0,
@@ -17103,17 +19700,16 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = (w - 32.0).min(460.0).max(360.0);
         let height = 282.0_f32.min(h - 24.0).max(250.0);
         let px = (w - width) * 0.5;
         let py = (h - height) * 0.5;
         let panel = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         ui.icon(
             px + 18.0,
             py + 19.0,
@@ -17268,10 +19864,11 @@ impl EditorApp {
         let px = x.min(w - width - 4.0).max(2.0);
         let py = y.min(h - height - 4.0).max(2.0);
         let rect = Rect::new(px, py, width, height);
+        self.popup_block = Some(rect);
         ui.painter
-            .fill_round_rect(rect, 5.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 5.0, self.config.theme.border);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
 
         let mut chosen: Option<Action> = None;
         let mut iy = py + 4.0;
@@ -17332,9 +19929,9 @@ impl EditorApp {
         let py = y.min(h - height - 4.0).max(2.0);
         let rect = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(rect, 5.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 5.0, self.config.theme.border);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
 
         // Enter is captured before drawing the field, which clears focus on Enter.
         let submit = interactive && ui.input.enter && ui.has_focus();
@@ -17463,10 +20060,11 @@ impl EditorApp {
         let px = x.min(w - width - 4.0).max(2.0);
         let py = y.min(h - height - 4.0).max(2.0);
         let rect = Rect::new(px, py, width, height);
+        self.popup_block = Some(rect);
         ui.painter
-            .fill_round_rect(rect, 5.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 5.0, self.config.theme.border);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
 
         // Mode toggle (HSV square vs RGBA sliders), persisted.
         let toggle = Rect::new(px + width - 56.0, py + 8.0, 48.0, 18.0);
@@ -17486,15 +20084,11 @@ impl EditorApp {
         if hsv {
             // Saturation/Value square for the current hue.
             let sq = Rect::new(px + 10.0, py + 32.0, 150.0, 120.0);
-            for yy in 0..(sq.h as i32) {
-                for xx in 0..(sq.w as i32) {
-                    let s = xx as f32 / sq.w;
-                    let v = 1.0 - yy as f32 / sq.h;
-                    let c = hsv_to_rgb(hue, s, v);
-                    ui.painter
-                        .pixel(sq.x + xx as f32, sq.y + yy as f32, [c[0], c[1], c[2], 255]);
-                }
-            }
+            let image = image::RgbaImage::from_fn(sq.w as u32, sq.h as u32, |x, y| {
+                let c = hsv_to_rgb(hue, x as f32 / sq.w, 1.0 - y as f32 / sq.h);
+                image::Rgba([c[0], c[1], c[2], 255])
+            });
+            ui.painter.draw_image(&image, sq, None, [255; 4]);
             ui.painter.stroke_rect(sq, self.config.theme.border);
             // Hue strip.
             let strip = Rect::new(px + 170.0, py + 32.0, 18.0, 120.0);
@@ -17646,17 +20240,16 @@ impl EditorApp {
         interactive: bool,
     ) {
         // Dim background.
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = 360.0;
         let height = 120.0;
         let px = (w - width) / 2.0;
         let py = (h - height) / 2.0;
         let rect = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(rect, 6.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 6.0, self.config.theme.accent);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.accent);
         ui.painter.text_wrapped(
             Rect::new(px + 16.0, py + 14.0, width - 32.0, 52.0),
             &message,
@@ -17676,12 +20269,7 @@ impl EditorApp {
             self.config.theme.danger
         };
         let confirm = interactive
-            && ui.button_colored(
-                yes,
-                confirm_label,
-                confirm_color,
-                [255, 255, 255, 255],
-            );
+            && ui.button_colored(yes, confirm_label, confirm_color, [255, 255, 255, 255]);
         let cancel = interactive && ui.button(no, cancel_label);
         if confirm {
             self.perform_pending(action);
@@ -17702,22 +20290,21 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let width = 340.0;
         let height = 120.0;
         let px = (w - width) / 2.0;
         let py = (h - height) / 2.0;
         let rect = Rect::new(px, py, width, height);
         ui.painter
-            .fill_round_rect(rect, 6.0, self.config.theme.panel);
+            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(rect, 6.0, self.config.theme.accent);
+            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.accent);
         ui.painter.text_clipped(
             px + 16.0,
             py + 16.0,
             &title,
-            15.0,
+            16.0,
             self.config.theme.text,
             width - 32.0,
         );
@@ -17745,433 +20332,6 @@ impl EditorApp {
             self.edit_selection_anchor = None;
         } else {
             self.popup = Some(Popup::Prompt { title, action });
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_editor_settings(
-        &mut self,
-        ui: &mut Ui,
-        mut theme_name: String,
-        mut custom_theme: Theme,
-        original_theme: Theme,
-        mut font_path: String,
-        mut show_tooltips: bool,
-        mut show_window_bounds: bool,
-        mut show_transform_hud: bool,
-        mut preview_lighting: bool,
-        mut autosave_before_run: bool,
-        mut autosave_before_build: bool,
-        mut viewport_camera_sensitivity: f32,
-        mut viewport_camera_speed: f32,
-        mut viewport_camera_fov: f32,
-        mut viewport_invert_mouse_x: bool,
-        mut viewport_invert_mouse_look: bool,
-        mut viewport_fly_without_mouse_hold: bool,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
-        let width = (w - 24.0).min(640.0).max(400.0);
-        let height = 550.0_f32.min(h - 24.0).max(420.0);
-        let px = (w - width) * 0.5;
-        let py = (h - height) * 0.5;
-        let panel = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
-        ui.icon(
-            px + 18.0,
-            py + 20.0,
-            icon::TUNE,
-            17.0,
-            self.config.theme.accent,
-        );
-        ui.painter.text(
-            px + 34.0,
-            py + 12.0,
-            "Editor Settings",
-            16.0,
-            self.config.theme.text,
-        );
-
-        let mut y = py + 42.0;
-        ui.painter
-            .text(px + 16.0, y, "Appearance", 12.0, self.config.theme.text_dim);
-        y += 17.0;
-        let preset_width = (width - 32.0) / theme_presets().len() as f32;
-        let previous_theme_name = theme_name.clone();
-        for (name, label) in theme_presets() {
-            let index = theme_presets()
-                .iter()
-                .position(|(candidate, _)| candidate == name)
-                .unwrap_or(0);
-            let row = Rect::new(
-                px + 16.0 + index as f32 * preset_width,
-                y,
-                preset_width - 3.0,
-                24.0,
-            );
-            if interactive && ui.list_row(row, label, theme_name == *name, 0.0) {
-                if *name == "custom" && previous_theme_name != "custom" {
-                    custom_theme = self.config.theme.clone();
-                }
-                theme_name = (*name).to_string();
-                self.config.theme = if *name == "custom" {
-                    custom_theme.clone()
-                } else {
-                    theme_preset(name).unwrap_or_default()
-                };
-            }
-        }
-        y += 36.0;
-
-        self.inspector_label(ui, px + 16.0, y + 4.0, "Editor Font", 90.0);
-        let browse_w = 76.0;
-        let reset_w = FIELD_H;
-        let font_result = ui.text_field(
-            "editor_font_path",
-            Rect::new(
-                px + 106.0,
-                y,
-                width - 122.0 - browse_w - reset_w - 8.0,
-                FIELD_H,
-            ),
-            &font_path,
-        );
-        if font_result.changed {
-            font_path = font_result.text;
-        }
-        let browse = Rect::new(
-            panel.right() - 16.0 - browse_w - reset_w - 4.0,
-            y,
-            browse_w,
-            FIELD_H,
-        );
-        if interactive && ui.button(browse, "Browse…") {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Font files", &["ttf", "otf"])
-                .pick_file()
-            {
-                font_path = path.to_string_lossy().into_owned();
-                ui.clear_focus();
-            }
-        }
-        ui.tooltip(browse, "Choose a TrueType or OpenType editor font");
-        let reset_font = Rect::new(panel.right() - 16.0 - reset_w, y, reset_w, FIELD_H);
-        if interactive
-            && ui.icon_toggle(
-                reset_font,
-                icon::RESTART_ALT,
-                false,
-                self.config.theme.text_dim,
-            )
-        {
-            font_path.clear();
-            ui.clear_focus();
-        }
-        ui.tooltip(reset_font, "Use the bundled editor font");
-        y += FIELD_H + 12.0;
-
-        if theme_name == "custom" {
-            ui.painter.text(
-                px + 16.0,
-                y,
-                "Custom palette",
-                12.0,
-                self.config.theme.text_dim,
-            );
-            y += 17.0;
-            let gap = 12.0;
-            let column_width = (width - 32.0 - gap) * 0.5;
-            let left = px + 16.0;
-            let right = left + column_width + gap;
-            let mut changed = false;
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_panel",
-                "Surface",
-                &mut custom_theme.panel,
-                Rect::new(left, y, column_width, FIELD_H),
-            );
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_raised",
-                "Raised",
-                &mut custom_theme.panel_alt,
-                Rect::new(right, y, column_width, FIELD_H),
-            );
-            y += FIELD_H + 3.0;
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_toolbar",
-                "Toolbar",
-                &mut custom_theme.toolbar,
-                Rect::new(left, y, column_width, FIELD_H),
-            );
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_viewport",
-                "Viewport",
-                &mut custom_theme.viewport_bg,
-                Rect::new(right, y, column_width, FIELD_H),
-            );
-            y += FIELD_H + 3.0;
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_text",
-                "Text",
-                &mut custom_theme.text,
-                Rect::new(left, y, column_width, FIELD_H),
-            );
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_muted",
-                "Muted",
-                &mut custom_theme.text_dim,
-                Rect::new(right, y, column_width, FIELD_H),
-            );
-            y += FIELD_H + 3.0;
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_accent",
-                "Accent",
-                &mut custom_theme.accent,
-                Rect::new(left, y, column_width, FIELD_H),
-            );
-            changed |= Self::theme_color_field(
-                ui,
-                "theme_danger",
-                "Danger",
-                &mut custom_theme.danger,
-                Rect::new(right, y, column_width, FIELD_H),
-            );
-            y += FIELD_H + 10.0;
-            if changed {
-                custom_theme.button = custom_theme.accent;
-                custom_theme.splitter_hover = custom_theme.accent;
-                self.config.theme = custom_theme.clone();
-            }
-        } else {
-            let notice = Rect::new(px + 16.0, y, width - 32.0, 32.0);
-            ui.painter
-                .fill_round_rect(notice, 4.0, self.config.theme.panel_alt);
-            ui.painter.text_clipped(
-                notice.x + 10.0,
-                notice.y + 8.0,
-                "Choose Custom to edit and preview your own palette.",
-                12.0,
-                self.config.theme.text_dim,
-                (notice.w - 20.0).max(0.0),
-            );
-            y += 42.0;
-        }
-
-        ui.painter
-            .text(px + 16.0, y, "Workflow", 12.0, self.config.theme.text_dim);
-        y += 17.0;
-        let preference_width = (width - 32.0) * 0.5;
-        for (index, (label, value)) in [
-            ("Show tooltips", &mut show_tooltips),
-            ("Show default window bounds", &mut show_window_bounds),
-            ("Show Scene transform HUD", &mut show_transform_hud),
-            ("Preview scene lighting", &mut preview_lighting),
-            ("Autosave before Run", &mut autosave_before_run),
-            ("Autosave before Build", &mut autosave_before_build),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let column = index % 2;
-            let row = index / 2;
-            let item_x = px + 16.0 + column as f32 * preference_width;
-            let item_y = y + row as f32 * 25.0;
-            ui.painter.text_clipped(
-                item_x + 28.0,
-                item_y + 4.0,
-                label,
-                12.0,
-                self.config.theme.text,
-                (preference_width - 36.0).max(0.0),
-            );
-            if let Some(next) = ui.checkbox(Rect::new(item_x, item_y, FIELD_H, FIELD_H), *value) {
-                *value = next;
-            }
-        }
-
-        y += 82.0;
-        ui.painter.text(
-            px + 16.0,
-            y,
-            "Viewport camera",
-            12.0,
-            self.config.theme.text_dim,
-        );
-        y += 17.0;
-        for (index, (label, value, min, max, suffix)) in [
-            (
-                "Sensitivity",
-                &mut viewport_camera_sensitivity,
-                0.05,
-                8.0,
-                "x",
-            ),
-            (
-                "Move speed",
-                &mut viewport_camera_speed,
-                0.1,
-                1_000.0,
-                " u/s",
-            ),
-            ("Field of view", &mut viewport_camera_fov, 20.0, 140.0, "°"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let row_y = y + index as f32 * 23.0;
-            ui.painter.text_clipped(
-                px + 16.0,
-                row_y + 3.0,
-                label,
-                12.0,
-                self.config.theme.text,
-                104.0,
-            );
-            let slider = Rect::new(px + 120.0, row_y, (width - 214.0).max(80.0), 18.0);
-            if interactive && let Some(next) = ui.slider(slider, *value, min, max) {
-                *value = next;
-            }
-            ui.painter.text_clipped(
-                panel.right() - 82.0,
-                row_y + 3.0,
-                &format!("{}{suffix}", format_num(*value)),
-                12.0,
-                self.config.theme.text_dim,
-                66.0,
-            );
-        }
-
-        let option_y = y + 70.0;
-        let option_width = (width - 32.0) * 0.5;
-        for (index, (label, value)) in [
-            ("Invert horizontal look", &mut viewport_invert_mouse_x),
-            ("Invert vertical look", &mut viewport_invert_mouse_look),
-            (
-                "Fly keys without holding RMB",
-                &mut viewport_fly_without_mouse_hold,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let column = index % 2;
-            let row = index / 2;
-            let item_x = px + 16.0 + column as f32 * option_width;
-            let item_y = option_y + row as f32 * 25.0;
-            ui.painter.text_clipped(
-                item_x + 28.0,
-                item_y + 4.0,
-                label,
-                12.0,
-                self.config.theme.text,
-                (option_width - 34.0).max(0.0),
-            );
-            if let Some(next) = ui.checkbox(Rect::new(item_x, item_y, FIELD_H, FIELD_H), *value) {
-                *value = next;
-            }
-        }
-
-        let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let cancel = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
-        let save_clicked = interactive
-            && ui.button_colored(
-                save,
-                "Save",
-                self.config.theme.button,
-                self.config.theme.text,
-            );
-        let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
-        if save_clicked {
-            let next_font_path = font_path.trim().to_string();
-            let font_result = if next_font_path.is_empty() {
-                super::ui::load_fonts()
-            } else {
-                super::ui::load_fonts_from_path(Some(Path::new(&next_font_path)))
-            };
-            if let Err(error) = font_result {
-                self.status = error;
-                self.popup = Some(Popup::EditorSettings {
-                    theme_name,
-                    custom_theme,
-                    original_theme,
-                    font_path,
-                    show_tooltips,
-                    show_window_bounds,
-                    show_transform_hud,
-                    preview_lighting,
-                    autosave_before_run,
-                    autosave_before_build,
-                    viewport_camera_sensitivity,
-                    viewport_camera_speed,
-                    viewport_camera_fov,
-                    viewport_invert_mouse_x,
-                    viewport_invert_mouse_look,
-                    viewport_fly_without_mouse_hold,
-                });
-                return;
-            }
-            let font_changed = self.config.settings.font_path != next_font_path;
-            self.config.settings.theme_name = theme_name.clone();
-            self.config.settings.font_path = next_font_path.clone();
-            self.config.settings.show_tooltips = show_tooltips;
-            self.config.settings.show_window_bounds = show_window_bounds;
-            self.config.settings.show_transform_hud = show_transform_hud;
-            self.config.settings.preview_lighting = preview_lighting;
-            self.config.settings.autosave_before_run = autosave_before_run;
-            self.config.settings.autosave_before_build = autosave_before_build;
-            self.config.settings.viewport_camera_sensitivity =
-                viewport_camera_sensitivity.clamp(0.05, 8.0);
-            self.config.settings.viewport_camera_speed = viewport_camera_speed.clamp(0.1, 1_000.0);
-            self.config.settings.viewport_camera_fov = viewport_camera_fov.clamp(20.0, 140.0);
-            self.config.settings.viewport_invert_mouse_x = viewport_invert_mouse_x;
-            self.config.settings.viewport_invert_mouse_look = viewport_invert_mouse_look;
-            self.config.settings.viewport_fly_without_mouse_hold =
-                viewport_fly_without_mouse_hold;
-            self.config.custom_theme = custom_theme.clone();
-            self.config.theme = if theme_name == "custom" {
-                custom_theme
-            } else {
-                theme_preset(&theme_name).unwrap_or_default()
-            };
-            if font_changed {
-                self.font_reload_request = Some(next_font_path);
-            }
-            self.dirty = true;
-            self.status = format!("Applied editor appearance ({})", theme_label(&theme_name));
-        } else if cancel_clicked {
-            self.config.theme = original_theme;
-        } else {
-            self.popup = Some(Popup::EditorSettings {
-                theme_name,
-                custom_theme,
-                original_theme,
-                font_path,
-                show_tooltips,
-                show_window_bounds,
-                show_transform_hud,
-                preview_lighting,
-                autosave_before_run,
-                autosave_before_build,
-                viewport_camera_sensitivity,
-                viewport_camera_speed,
-                viewport_camera_fov,
-                viewport_invert_mouse_x,
-                viewport_invert_mouse_look,
-                viewport_fly_without_mouse_hold,
-            });
         }
     }
 
@@ -18223,17 +20383,16 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let panel_w = 452.0;
         let panel_h = 352.0;
         let px = (w - panel_w) * 0.5;
         let py = (h - panel_h) * 0.5;
         let panel = Rect::new(px, py, panel_w, panel_h);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         ui.icon(
             px + 20.0,
             py + 22.0,
@@ -18401,17 +20560,16 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 132]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let panel_w = (w - 24.0).min(940.0).max(560.0);
         let panel_h = (h - 24.0).min(668.0).max(520.0);
         let px = (w - panel_w) * 0.5;
         let py = (h - panel_h) * 0.5;
         let panel = Rect::new(px, py, panel_w, panel_h);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
 
         ui.icon(
             px + 20.0,
@@ -18470,15 +20628,12 @@ impl EditorApp {
         ui.painter.fill_round_rect(
             swatch,
             3.0,
-            material.base_color.map(|channel| {
-                (channel.clamp(0.0, 1.0) * 255.0).round() as u8
-            }),
+            material
+                .base_color
+                .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8),
         );
-        ui.painter.stroke_round_rect(
-            swatch,
-            3.0,
-            self.config.theme.border,
-        );
+        ui.painter
+            .stroke_round_rect(swatch, 3.0, self.config.theme.border);
         ui.painter.text(
             swatch.right() + 10.0,
             swatch.y + 1.0,
@@ -18493,7 +20648,11 @@ impl EditorApp {
         ui.painter.text(
             swatch.right() + 10.0,
             swatch.y + 15.0,
-            &format!("{}  /  {}-SIDED", material.alpha_mode.to_uppercase(), if material.double_sided { "TWO" } else { "ONE" }),
+            &format!(
+                "{}  /  {}-SIDED",
+                material.alpha_mode.to_uppercase(),
+                if material.double_sided { "TWO" } else { "ONE" }
+            ),
             11.0,
             self.config.theme.text_dim,
         );
@@ -18548,9 +20707,13 @@ impl EditorApp {
             dirty = true;
         }
         y += 30.0;
-        ui.painter.text(ex, y, "SURFACE FACTORS", 11.0, self.config.theme.accent);
+        ui.painter
+            .text(ex, y, "SURFACE FACTORS", 11.0, self.config.theme.accent);
         y += 18.0;
-        for (index, label) in ["Base R", "Base G", "Base B", "Base A"].into_iter().enumerate() {
+        for (index, label) in ["Base R", "Base G", "Base B", "Base A"]
+            .into_iter()
+            .enumerate()
+        {
             if material_float_control(
                 ui,
                 &self.config.theme,
@@ -18609,8 +20772,7 @@ impl EditorApp {
         }
 
         self.inspector_label(ui, ex, y + 4.0, "Alpha", 74.0);
-        if interactive && ui.button(Rect::new(ex + 76.0, y, 88.0, FIELD_H), &material.alpha_mode)
-        {
+        if interactive && ui.button(Rect::new(ex + 76.0, y, 88.0, FIELD_H), &material.alpha_mode) {
             material.alpha_mode = match material.alpha_mode.as_str() {
                 "opaque" => "mask",
                 "mask" => "blend",
@@ -18648,7 +20810,8 @@ impl EditorApp {
             }
         }
         y += 29.0;
-        ui.painter.text(ex, y, "TEXTURE INPUTS", 11.0, self.config.theme.accent);
+        ui.painter
+            .text(ex, y, "TEXTURE INPUTS", 11.0, self.config.theme.accent);
         y += 17.0;
         for (id, label, color_space, texture) in [
             (
@@ -18664,7 +20827,12 @@ impl EditorApp {
                 "Linear",
                 &mut material.metallic_roughness_texture,
             ),
-            ("emissive", "Emissive", "sRGB", &mut material.emissive_texture),
+            (
+                "emissive",
+                "Emissive",
+                "sRGB",
+                &mut material.emissive_texture,
+            ),
         ] {
             if material_texture_control(
                 ui,
@@ -18698,13 +20866,17 @@ impl EditorApp {
         let save = Rect::new(panel.right() - 204.0, panel.bottom() - 38.0, 92.0, 27.0);
         let close = Rect::new(panel.right() - 104.0, panel.bottom() - 38.0, 90.0, 27.0);
         let save_clicked = interactive
-            && ui.button_colored(save, "Save", self.config.theme.button, self.config.theme.text);
+            && ui.button_colored(
+                save,
+                "Save",
+                self.config.theme.button,
+                self.config.theme.text,
+            );
         let close_clicked = interactive && ui.button(close, "Close");
         if save_clicked {
             match self.save_material_document(&path, &material) {
                 Ok(()) => {
-                    self.viewport_3d_assets = None;
-                    self.viewport_lighting_tables.clear();
+                    self.preview_runtime = None;
                     dirty = false;
                     preview_error = None;
                     self.status = format!("Saved 3D material {}", path.display());
@@ -18748,17 +20920,16 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 132]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let panel_w = (w - 24.0).min(680.0).max(500.0);
         let panel_h = (h - 24.0).min(410.0).max(330.0);
         let px = (w - panel_w) * 0.5;
         let py = (h - panel_h) * 0.5;
         let panel = Rect::new(px, py, panel_w, panel_h);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
 
         ui.icon(
             px + 20.0,
@@ -18784,8 +20955,7 @@ impl EditorApp {
         );
 
         let summary = Rect::new(px + 16.0, py + 48.0, 225.0, panel_h - 98.0);
-        ui.painter
-            .fill_rect(summary, self.config.theme.panel_alt);
+        ui.painter.fill_rect(summary, self.config.theme.panel_alt);
         ui.painter.stroke_rect(summary, self.config.theme.border);
         ui.painter.text(
             summary.x + 12.0,
@@ -18822,7 +20992,8 @@ impl EditorApp {
                 self.config.theme.text,
             );
             let track = Rect::new(summary.x + 12.0, y + 21.0, summary.w - 24.0, 9.0);
-            ui.painter.fill_round_rect(track, 4.5, self.config.theme.field);
+            ui.painter
+                .fill_round_rect(track, 4.5, self.config.theme.field);
             ui.painter.fill_round_rect(
                 Rect::new(track.x, track.y, track.w * value.clamp(0.0, 1.0), track.h),
                 4.5,
@@ -18853,7 +21024,8 @@ impl EditorApp {
             error = None;
         }
         y += 39.0;
-        ui.painter.text(ex, y, "SURFACE FACTORS", 11.0, self.config.theme.accent);
+        ui.painter
+            .text(ex, y, "SURFACE FACTORS", 11.0, self.config.theme.accent);
         y += 20.0;
         if material_float_control(
             ui,
@@ -18909,7 +21081,12 @@ impl EditorApp {
         let save = Rect::new(panel.right() - 204.0, panel.bottom() - 38.0, 92.0, 27.0);
         let close = Rect::new(panel.right() - 104.0, panel.bottom() - 38.0, 90.0, 27.0);
         let save_clicked = interactive
-            && ui.button_colored(save, "Save", self.config.theme.button, self.config.theme.text);
+            && ui.button_colored(
+                save,
+                "Save",
+                self.config.theme.button,
+                self.config.theme.text,
+            );
         let close_clicked = interactive && ui.button(close, "Close");
         if save_clicked {
             match self.save_physics_material_document(&path, &material) {
@@ -18964,17 +21141,16 @@ impl EditorApp {
                 .unwrap_or(0),
         );
 
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, h), [0, 0, 0, 120]);
+        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
         let panel_w = (w - 32.0).min(780.0).max(520.0);
         let panel_h = (h - 32.0).min(500.0).max(360.0);
         let px = (w - panel_w) * 0.5;
         let py = (h - panel_h) * 0.5;
         let panel = Rect::new(px, py, panel_w, panel_h);
         ui.painter
-            .fill_round_rect(panel, 6.0, self.config.theme.panel);
+            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
         ui.painter
-            .stroke_round_rect(panel, 6.0, self.config.theme.accent);
+            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
         ui.icon(
             px + 20.0,
             py + 22.0,
@@ -19244,6 +21420,7 @@ impl EditorApp {
             Action::RestartRun => self.restart_run(),
             Action::StopRun => self.stop_run(),
             Action::AddComponent(id, name) => {
+                let three_d = self.scene.kind == SceneKind::ThreeD;
                 if let Some(e) = self.scene.entity_mut(id) {
                     if name == "Script" {
                         e.components.push(Component::Script {
@@ -19251,7 +21428,16 @@ impl EditorApp {
                             variables: Vec::new(),
                         });
                     } else {
-                        e.components.push(Component::core(&name));
+                        let mut component = Component::core(&name);
+                        // New 3D meshes start with the grid material, so parts
+                        // show their size at a glance; any material can replace it.
+                        if name == "MeshRenderer3D" && three_d {
+                            component.set_core_text(
+                                "material",
+                                crate::mesh::MeshMaterial::BUILTIN_GRID_PATH,
+                            );
+                        }
+                        e.components.push(component);
                     }
                     self.mark_dirty();
                     self.status = format!("Added {name}");
@@ -19272,8 +21458,34 @@ impl EditorApp {
                 }
             }
             Action::AddEntity(parent) => self.add_entity(parent),
+            Action::SetEntityIcon(id, icon) => {
+                if let Some(entity) = self.scene.entity_mut(id)
+                    && entity.editor_icon != icon
+                {
+                    entity.editor_icon = icon;
+                    self.mark_dirty();
+                    self.status = "Changed the Scene View icon".to_string();
+                }
+            }
+            Action::PickEntityIcon(id) => {
+                let files = self.asset_paths(AssetKind::Image);
+                self.focus = Some("asset_picker_search".to_string());
+                self.edit_buffer.clear();
+                self.edit_cursor = 0;
+                self.edit_selection_anchor = None;
+                self.popup = Some(Popup::Asset {
+                    target: AssetTarget::EntityIcon { entity: id },
+                    kind: AssetKind::Image,
+                    files,
+                    query: String::new(),
+                    scroll: 0.0,
+                });
+            }
             Action::AddEntityAt(x, y) => self.add_entity_at(None, x, y),
+            Action::AddHudRoot => self.add_hud_root(),
+            Action::AddHudElement(component) => self.add_hud_element(component),
             Action::AddEntityAt3D(position) => self.add_entity_at_3d(None, position),
+            Action::InsertPart3D(primitive, position) => self.insert_part_3d(primitive, position),
             Action::Rename(id) => {
                 let cur = self
                     .scene
@@ -19294,11 +21506,14 @@ impl EditorApp {
                 }
                 self.mark_dirty();
             }
-            Action::Unparent(id) => {
-                if let Some(e) = self.scene.entity_mut(id) {
-                    e.parent = None;
+            Action::Unparent(id) => self.reparent_drag_selection(id, None),
+            Action::FitCollider3D(id) => {
+                if self.fit_collider_3d(id) {
+                    self.mark_dirty();
+                    self.status = "Fitted the collider to the mesh".to_string();
+                } else {
+                    self.status = "The collider already fits the mesh".to_string();
                 }
-                self.mark_dirty();
             }
             Action::ResetTransform(id) => {
                 let kind = self.scene.kind;
@@ -19321,9 +21536,13 @@ impl EditorApp {
             Action::NewFolder => {
                 self.open_prompt("New folder name", Pending::CreateFolder, "NewFolder")
             }
-            Action::NewScript => {
-                self.open_prompt("New script name", Pending::CreateScript, "script.luau")
-            }
+            Action::NewScript => self.open_prompt(
+                "New script name",
+                Pending::CreateScript,
+                crate::ProjectLanguage::read(&self.project_root)
+                    .unwrap_or_default()
+                    .script(),
+            ),
             Action::NewShader => {
                 self.open_prompt("New shader name", Pending::CreateShader, "shader.frag")
             }
@@ -19406,13 +21625,22 @@ impl EditorApp {
                 self.config.layout.undock_inspector = !self.config.layout.undock_inspector;
                 self.dirty = true;
             }
+            Action::ToggleDocs => self.show_docs = !self.show_docs,
             Action::ToggleProjectUndocked => {
                 self.config.layout.show_project = true;
                 self.config.layout.undock_project = !self.config.layout.undock_project;
                 self.dirty = true;
             }
+            Action::SetSceneTextureFilter(value) => {
+                if matches!(value.as_str(), "nearest" | "linear" | "smooth")
+                    && self.scene.effective_texture_filter() != value
+                {
+                    self.scene.set_texture_filter(&value);
+                    self.mark_dirty();
+                }
+            }
             Action::SetSceneAntialiasing(value) => {
-                if matches!(value.as_str(), "off" | "standard" | "high")
+                if matches!(value.as_str(), "off" | "standard" | "high" | "ultra")
                     && self.scene.antialiasing != value
                 {
                     self.scene.antialiasing = value;
@@ -19425,12 +21653,16 @@ impl EditorApp {
                 prop,
                 value,
             } => {
+                let entity_id = entity;
                 let mut changed = false;
+                let mut capsule_picked = false;
                 if let Some(entity) = self.scene.entity_mut(entity) {
                     if let Some(Component::Core { props, .. }) =
                         entity.components.get_mut(component)
                     {
                         if let Some(prop) = props.get_mut(prop) {
+                            capsule_picked = value == "capsule"
+                                && matches!(prop.name.as_str(), "primitive" | "shape");
                             if let PropValue::Enum {
                                 value: current,
                                 options,
@@ -19445,6 +21677,12 @@ impl EditorApp {
                             }
                         }
                     }
+                }
+                // Picking capsule for the mesh or the collider sizes the
+                // collider to the mesh (picking it again re-fits).
+                if capsule_picked && self.fit_capsule_collider_3d(entity_id) {
+                    changed = true;
+                    self.status = "Fitted the capsule collider to the mesh".to_string();
                 }
                 if changed {
                     self.mark_dirty();
@@ -19656,6 +21894,11 @@ impl EditorApp {
             Pending::RecoverDocument(path) => self.recover_document(path),
             Pending::CloseDocument(index) => self.close_document(index),
             Pending::UpdateEngine => self.launch_update(),
+            Pending::DownloadLanguage => {
+                if let Err(error) = self.language_tools.get(self.language) {
+                    self.status = error;
+                }
+            }
             _ => {}
         }
     }
@@ -19686,15 +21929,28 @@ impl EditorApp {
     }
 
     fn add_entity(&mut self, parent: Option<u64>) {
-        if self.scene.kind == SceneKind::ThreeD {
+        // A child starts where its parent is (no offset from it).
+        if let Some(parent) = parent.filter(|&id| self.scene.entity(id).is_some()) {
+            self.add_entity_at(Some(parent), 0.0, 0.0);
+            self.status = "Added a child at its parent".to_string();
+            return;
+        }
+        if self.uses_3d_view_tools() {
             let area = self.last_viewport;
-            let (x, y) = self.viewport_3d_cursor
+            let (x, y) = self
+                .viewport_3d_cursor
                 .filter(|&(x, y)| area.contains(x, y))
                 .unwrap_or((area.x + area.w * 0.5, area.y + area.h * 0.5));
             let position = viewport_surface_hit_3d(
-                &self.viewport_3d_triangle_hits, x, y, &HashSet::new(), false, 1.0,
-            ).map(|hit| hit.position).unwrap_or_else(||
-                viewport_drop_position_3d(self.viewport_camera_3d, area, x, y));
+                &self.viewport_3d_triangle_hits,
+                x,
+                y,
+                &HashSet::new(),
+                false,
+                1.0,
+            )
+            .map(|hit| hit.position)
+            .unwrap_or_else(|| viewport_drop_position_3d(self.viewport_camera_3d, area, x, y));
             self.add_entity_at_3d(parent, position);
         } else {
             self.add_entity_at(parent, 96.0, 96.0);
@@ -19703,12 +21959,17 @@ impl EditorApp {
 
     fn add_entity_at_3d(&mut self, parent: Option<u64>, world: Vec3) {
         let local = if let Some(model) = parent.and_then(|id| self.entity_world_model_3d(id)) {
-            let Some(local) = inverse_transform_direction_3d(model, sub_vec3(world, model.transform_point(Vec3::ZERO))) else {
+            let Some(local) = inverse_transform_direction_3d(
+                model,
+                sub_vec3(world, model.transform_point(Vec3::ZERO)),
+            ) else {
                 self.status = "Cannot place a child under a parent with zero scale".to_string();
                 return;
             };
             local
-        } else { world };
+        } else {
+            world
+        };
         self.add_entity_at(parent, local.x, local.y);
         if let Some(entity) = self.selected.and_then(|id| self.scene.entity_mut(id)) {
             entity.position_z = local.z;
@@ -19716,15 +21977,320 @@ impl EditorApp {
         self.status = "Added entity at scene cursor".to_string();
     }
 
+    fn open_hud_creation_menu(&mut self, x: f32, y: f32) {
+        self.popup = Some(Popup::Menu {
+            x, y,
+            items: vec![
+                MenuItem { action: Action::AddHudRoot, glyph: icon::VIEW_QUILT, label: "HUD root".into(), danger: false },
+                MenuItem { action: Action::AddHudElement("Panel"), glyph: icon::CROP_SQUARE, label: "Panel".into(), danger: false },
+                MenuItem { action: Action::AddHudElement("TextLabel"), glyph: icon::TITLE, label: "Text label".into(), danger: false },
+                MenuItem { action: Action::AddHudElement("Button"), glyph: icon::ADD_CIRCLE, label: "Button".into(), danger: false },
+                MenuItem { action: Action::AddHudElement("Image2D"), glyph: icon::IMAGE, label: "Image".into(), danger: false },
+            ],
+        });
+    }
+
+    fn add_hud_element(&mut self, component_name: &str) {
+        let selected_parent = self.selected.filter(|&id| self.scene.entity_screen_space(id))
+            .and_then(|id| self.scene.entity(id))
+            .and_then(|entity| {
+                let container = entity.components.iter().any(|component|
+                    matches!(component.label(), "ScreenSpace" | "Panel" | "ScrollList"));
+                if container { Some(entity.id) } else {
+                    entity.parent.filter(|&id| self.scene.entity_screen_space(id))
+                }
+            });
+        let parent = selected_parent.or_else(|| {
+            self.scene.entities.iter().find(|entity| {
+                self.scene.entity_screen_space(entity.id)
+                    && !entity.parent.is_some_and(|parent| self.scene.entity_screen_space(parent))
+            }).map(|entity| entity.id)
+        });
+        let parent = match parent {
+            Some(id) => id,
+            None => {
+                self.add_hud_root();
+                self.selected.expect("new HUD root")
+            }
+        };
+        let (label, width, height) = match component_name {
+            "Panel" => ("Panel", 240.0, 140.0),
+            "TextLabel" => ("Text Label", 180.0, 32.0),
+            "Button" => ("Button", 140.0, 40.0),
+            "Image2D" => ("Image", 96.0, 96.0),
+            _ => return,
+        };
+        let mut entity = self.scene.add_entity(label, 16.0, 16.0);
+        entity.parent = Some(parent);
+        entity.size_x = width;
+        entity.size_y = height;
+        let mut component = Component::core(component_name);
+        if component_name == "TextLabel" || component_name == "Button" {
+            component.set_core_text("text", label);
+        }
+        entity.components.push(component);
+        let id = entity.id;
+        self.scene.replace_entity(id, entity);
+        self.select_only(id);
+        self.mark_dirty();
+        self.status = format!("Added {label}");
+    }
+
+    fn add_hud_root(&mut self) {
+        let (width, height) = self.preview_root_size();
+        let mut entity = self.scene.add_entity("HUD", 0.0, 0.0);
+        entity.size_x = width;
+        entity.size_y = height;
+        entity.components.push(Component::core("ScreenSpace"));
+        let mut scaler = Component::core("EntityScaler");
+        scaler.set_core_number("size_x_percent", 1.0);
+        scaler.set_core_number("size_y_percent", 1.0);
+        entity.components.push(scaler);
+        let id = entity.id;
+        self.scene.replace_entity(id, entity);
+        self.select_only(id);
+        self.mark_dirty();
+        self.status = "Added screen-space HUD root".into();
+    }
+
     fn add_entity_at(&mut self, parent: Option<u64>, x: f32, y: f32) {
+        let hud_root = self.editing_hud_layout() && !parent.is_some_and(|id| self.scene.entity_screen_space(id));
         let n = self.scene.entities.len() + 1;
         let mut e = self.scene.add_entity(format!("Entity {n}"), x, y);
         e.parent = parent;
+        if hud_root { e.components.push(Component::core("ScreenSpace")); }
         let id = e.id;
         self.scene.replace_entity(id, e);
         self.select_only(id);
         self.mark_dirty();
         self.status = "Added entity".to_string();
+    }
+
+    fn open_part_menu(&mut self, x: f32, y: f32, position: Option<Vec3>) {
+        self.popup = Some(Popup::Menu {
+            x,
+            y,
+            items: part_menu_items(position),
+        });
+    }
+
+    /// Insert a part like Roblox Studio's Part button: a solid grid-material
+    /// primitive resting on the ground (snapped to the 3D grid when snapping
+    /// is on) at `position`, or where the Scene View camera is looking.
+    fn insert_part_3d(&mut self, primitive: &'static str, position: Option<Vec3>) {
+        if self.scene.kind != SceneKind::ThreeD {
+            return;
+        }
+        let area = self.last_viewport;
+        let mut point = position.unwrap_or_else(|| {
+            viewport_drop_position_3d(
+                self.viewport_camera_3d,
+                area,
+                area.x + area.w * 0.5,
+                area.y + area.h * 0.5,
+            )
+        });
+        // Blocks come in at Studio's familiar 4 x 1 x 2 studs; other shapes
+        // stay one unit so spheres and cylinders are not squashed.
+        // A capsule is one unit across and two tall, built into its mesh
+        // (not stretched by scale) so the round ends stay round.
+        let size = match primitive {
+            "cube" => Vec3::new(4.0, 1.0, 2.0),
+            "capsule" => Vec3::new(1.0, 2.0, 1.0),
+            _ => Vec3::new(1.0, 1.0, 1.0),
+        };
+        let scale = if primitive == "capsule" { Vec3::new(1.0, 1.0, 1.0) } else { size };
+        if self.config.layout.snap {
+            // Snap the part's minimum corner to the grid so its edges line
+            // up with grid lines whatever its size.
+            let step = self.config.layout.grid_3d.clamp(0.0001, 100_000.0);
+            let snap = |centre: f32, extent: f32| {
+                let half = extent * 0.5;
+                ((centre - half) / step).round() * step + half
+            };
+            point.x = snap(point.x, size.x);
+            point.z = snap(point.z, size.z);
+        }
+        let label = part_label(primitive);
+        let id = self.scene.add_entity(label, point.x, point.y + size.y * 0.5).id;
+        let Some(entity) = self.scene.entity_mut(id) else {
+            return;
+        };
+        entity.position_z = point.z;
+        entity.scale_x = scale.x;
+        entity.scale_y = scale.y;
+        entity.scale_z = scale.z;
+        let mut renderer = Component::core("MeshRenderer3D");
+        renderer.set_core_text("primitive", primitive);
+        renderer.set_core_text("material", crate::mesh::MeshMaterial::BUILTIN_GRID_PATH);
+        if primitive == "capsule" {
+            // The mesh's height is end to end.
+            renderer.set_core_number("primitive_height", size.y);
+            if let Component::Core { props, .. } = &mut renderer
+                && let Some(prop) = props.iter_mut().find(|prop| prop.name == "primitive_segments")
+            {
+                prop.value = PropValue::Int(32);
+            }
+        }
+        entity.components.push(renderer);
+        if !matches!(primitive, "plane" | "quad") {
+            let mut collider = Component::core("Collider3D");
+            collider.set_core_text(
+                "shape",
+                match primitive {
+                    "sphere" => "sphere",
+                    "capsule" => "capsule",
+                    _ => "box",
+                },
+            );
+            if primitive == "capsule" {
+                // A capsule collider's height is the straight middle only,
+                // so the ends make up the rest of the mesh's two units.
+                collider.set_core_number("radius", size.x * 0.5);
+                collider.set_core_number("height", size.y - size.x);
+            }
+            entity.components.push(collider);
+        }
+        self.select_only(id);
+        self.mark_dirty();
+        if !ui::motion::reduced() {
+            self.pop_animations.insert(id, Instant::now());
+        }
+        self.status = format!("Inserted {label}");
+    }
+
+    /// Size the entity's box, sphere or capsule Collider3D to its primitive
+    /// mesh. Returns whether anything changed.
+    fn fit_collider_3d(&mut self, id: u64) -> bool {
+        let Some(entity) = self.scene.entity_mut(id) else {
+            return false;
+        };
+        let Some(key) = collider_fit_key_3d(entity) else {
+            return false;
+        };
+        let Some(values) = collider_fit_values_3d(&key) else {
+            return false;
+        };
+        let changed = entity
+            .components
+            .iter_mut()
+            .find(|component| matches!(component, Component::Core { name, .. } if name == "Collider3D"))
+            .is_some_and(|collider| {
+                let mut changed = set_core_bool(collider, "fit_to_mesh", true);
+                for (name, value) in values {
+                    changed |= collider.set_core_number(name, value);
+                }
+                changed
+            });
+        if let Some(entity) = self.scene.entity(id)
+            && let Some(key) = collider_fit_key_3d(entity)
+        {
+            self.collider_fit_keys.insert(id, (key, collider_values_3d(entity)));
+        }
+        changed
+    }
+
+    /// Keep colliders on their meshes. A Collider3D with Fit to Mesh on
+    /// (the default) is sized to its entity's primitive mesh and follows
+    /// every mesh edit; typing a collider size turns Fit to Mesh off, so a
+    /// hand-sized collider stays as authored.
+    fn follow_mesh_colliders_3d(&mut self) {
+        if self.scene.kind != SceneKind::ThreeD {
+            return;
+        }
+        let mut refit = Vec::new();
+        let mut released = Vec::new();
+        let mut seen = HashSet::new();
+        for entity in &self.scene.entities {
+            let Some(key) = collider_fit_key_3d(entity) else {
+                continue;
+            };
+            seen.insert(entity.id);
+            let values = collider_values_3d(entity);
+            let previous = self.collider_fit_keys.insert(entity.id, (key.clone(), values));
+            if !collider_fit_enabled_3d(entity) {
+                continue;
+            }
+            let edited_by_hand = previous.as_ref().is_some_and(|(previous_key, previous_values)| {
+                *previous_key == key && *previous_values != values
+            });
+            if edited_by_hand {
+                released.push(entity.id);
+            } else if collider_fit_values_3d(&key)
+                .is_some_and(|fit| !collider_matches_3d(entity, &fit))
+            {
+                refit.push(entity.id);
+            }
+        }
+        self.collider_fit_keys.retain(|id, _| seen.contains(id));
+        let mut changed = false;
+        for id in released {
+            if let Some(collider) = self.scene.entity_mut(id).and_then(|entity| {
+                entity.components.iter_mut().find(
+                    |component| matches!(component, Component::Core { name, .. } if name == "Collider3D"),
+                )
+            }) {
+                changed |= set_core_bool(collider, "fit_to_mesh", false);
+            }
+        }
+        for id in refit {
+            changed |= self.fit_collider_3d(id);
+        }
+        if changed {
+            self.mark_dirty();
+        }
+    }
+
+    /// Size a capsule Collider3D to the entity's capsule mesh. Returns
+    /// whether anything changed.
+    fn fit_capsule_collider_3d(&mut self, id: u64) -> bool {
+        let Some(entity) = self.scene.entity_mut(id) else {
+            return false;
+        };
+        let core = |component: &Component, label: &str, key: &str| match component {
+            Component::Core { name, props } if name == label => props
+                .iter()
+                .find(|prop| prop.name == key)
+                .and_then(|prop| match &prop.value {
+                    PropValue::Enum { value, .. } => Some(value.clone()),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let Some((radius, height)) = entity
+            .components
+            .iter()
+            .find(|component| core(component, "MeshRenderer3D", "primitive").as_deref() == Some("capsule"))
+            .and_then(|component| match component {
+                Component::Core { props, .. } => Some((
+                    prop_number(props, &["primitive_radius"]).unwrap_or(0.5).abs().max(0.0001),
+                    prop_number(props, &["primitive_height"]).unwrap_or(1.0).abs(),
+                )),
+                _ => None,
+            })
+        else {
+            return false;
+        };
+        let Some(collider) = entity
+            .components
+            .iter_mut()
+            .find(|component| core(component, "Collider3D", "shape").as_deref() == Some("capsule"))
+        else {
+            return false;
+        };
+        // The collider's height is the straight middle between the ends.
+        let middle = (height - radius * 2.0).max(0.0);
+        let mut changed = false;
+        for (key, number) in [("radius", radius), ("height", middle)] {
+            if let Component::Core { props, .. } = collider
+                && let Some(prop) = props.iter_mut().find(|prop| prop.name == key)
+                && prop.value != PropValue::Number(number)
+            {
+                prop.value = PropValue::Number(number);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn add_directional_light_3d(&mut self) {
@@ -19757,11 +22323,19 @@ impl EditorApp {
             return;
         }
         let id = self.scene.add_entity("Environment", 0.0, 0.0).id;
+        let mut environment = Component::core("Environment3D");
+        if let Component::Core { props, .. } = &mut environment
+            && let Some(prop) = props
+                .iter_mut()
+                .find(|prop| prop.name == "ambient_intensity")
+        {
+            prop.value = PropValue::Number(0.35);
+        }
         self.scene
             .entity_mut(id)
-            .expect("a newly-added 3D environment entity must exist")
+            .expect("new environment")
             .components
-            .push(Component::core("Environment3D"));
+            .push(environment);
         self.select_only(id);
         self.mark_dirty();
         self.status = "Added Environment3D".to_string();
@@ -19783,19 +22357,15 @@ impl EditorApp {
     }
 
     fn copy_entity(&mut self, id: u64) {
-        if let Some(e) = self.scene.entity(id) {
-            self.clipboard = Some(e.clone());
-            self.status = format!("Copied {}", e.name);
+        let subtree = self.scene.subtree(id);
+        if let Some(root) = subtree.first() {
+            self.status = format!("Copied {}", root.name);
+            self.clipboard = subtree;
         }
     }
 
     fn paste_entity(&mut self) {
-        if let Some(mut e) = self.clipboard.clone() {
-            e.x += 16.0;
-            e.y += 16.0;
-            e.parent = None;
-            e.name = format!("{} Copy", e.name);
-            let id = self.scene.insert_entity(e);
+        if let Some(id) = self.insert_entity_copy(self.clipboard.clone(), None) {
             self.select_only(id);
             self.mark_dirty();
             self.status = "Pasted entity".to_string();
@@ -19805,16 +22375,41 @@ impl EditorApp {
     }
 
     fn duplicate_entity(&mut self, id: u64) {
-        if let Some(e) = self.scene.entity(id) {
-            let mut clone = e.clone();
-            clone.x += 16.0;
-            clone.y += 16.0;
-            clone.name = format!("{} Copy", clone.name);
-            let new_id = self.scene.insert_entity(clone);
-            self.select_only(new_id);
+        let parent = self.scene.entity(id).and_then(|entity| entity.parent);
+        if let Some(id) = self.insert_entity_copy(self.scene.subtree(id), parent) {
+            self.select_only(id);
             self.mark_dirty();
             self.status = "Duplicated entity".to_string();
         }
+    }
+
+    fn insert_entity_copy(&mut self, mut subtree: Vec<Entity>, parent: Option<u64>) -> Option<u64> {
+        let root = subtree.first_mut()?;
+        root.name = format!("{} Copy", root.name);
+        if self.editing_hud_layout() && !parent.is_some_and(|id| self.scene.entity_screen_space(id))
+            && !root.is_screen_space_root() {
+            root.components.push(Component::core("ScreenSpace"));
+        }
+        let screen_space = root.is_screen_space_root()
+            || parent.is_some_and(|id| self.scene.entity_screen_space(id));
+        if self.scene.kind == SceneKind::ThreeD && !screen_space {
+            root.x += 1.0;
+            root.position_z += 1.0;
+        } else if let Some(scaler) = entity_scaler_editor_state(root) {
+            set_entity_scaler_numbers(
+                root,
+                &[
+                    ("offset_x", "Offset X", scaler.offset_x + 16.0),
+                    ("offset_y", "Offset Y", scaler.offset_y + 16.0),
+                ],
+            );
+        } else {
+            root.x += 16.0;
+            root.y += 16.0;
+        }
+        let id = self.scene.instantiate(subtree)?;
+        self.scene.entity_mut(id)?.parent = parent;
+        Some(id)
     }
 
     // ---- Color target plumbing --------------------------------------------
@@ -19882,7 +22477,7 @@ impl EditorApp {
             number += 1;
             path = self.project_root.join(format!("scene_{number}.neoscene"));
         }
-        let mut scene = Scene::new_for_kind(kind);
+        let mut scene = Scene::new_starter(kind);
         scene.name = format!("Scene {number}");
         self.add_document(path, scene, DocumentKind::Scene);
         self.mark_dirty();
@@ -19905,6 +22500,7 @@ impl EditorApp {
     }
 
     fn save(&mut self) {
+        self.poll_external_changes(true);
         let result = match self.document_kind {
             DocumentKind::Scene => self.scene.save(&self.scene_path),
             DocumentKind::Prefab => {
@@ -19920,6 +22516,8 @@ impl EditorApp {
                 self.scene_dirty = false;
                 if let Some(document) = self.documents.get_mut(self.active_document) {
                     document.scene = self.scene.clone();
+                    document.baseline_scene = document.scene.clone();
+                    document.disk_stamp = crate::project_changes::stamp(&document.path);
                     document.dirty = false;
                 }
                 if self.document_kind == DocumentKind::Prefab {
@@ -19972,14 +22570,18 @@ impl EditorApp {
                     );
                 }
                 self.scene = scene.clone();
+                self.preview_runtime = None;
                 self.scene_dirty = false;
                 if let Some(document) = self.documents.get_mut(self.active_document) {
                     document.scene = scene;
+                    document.baseline_scene = document.scene.clone();
+                    document.disk_stamp = crate::project_changes::stamp(&document.path);
                     document.dirty = false;
                 }
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.undo_baseline = self.scene.to_json().unwrap_or_default();
+                self.undo_pending = false;
                 self.clear_scene_view_state();
                 self.status = format!("Reloaded {}", path.display());
             }
@@ -20055,6 +22657,8 @@ impl EditorApp {
                     self.status = format!("Prefab propagated, but scene save failed: {error}");
                 } else {
                     document.dirty = false;
+                    document.baseline_scene = document.scene.clone();
+                    document.disk_stamp = crate::project_changes::stamp(&document.path);
                     if document.scene.kind == SceneKind::ThreeD {
                         let _ = remove_recovery_snapshot(&self.project_root, &document.path);
                     }
@@ -20064,6 +22668,7 @@ impl EditorApp {
         }
         let active = self.documents[self.active_document].clone();
         self.scene = active.scene;
+        self.preview_runtime = None;
         self.scene_dirty = active.dirty;
 
         let mut disk_paths = Vec::new();
@@ -20111,6 +22716,8 @@ impl EditorApp {
                 if let Some(document) = self.documents.get_mut(self.active_document) {
                     document.path = new_path.clone();
                     document.scene = self.scene.clone();
+                    document.baseline_scene = document.scene.clone();
+                    document.disk_stamp = crate::project_changes::stamp(&document.path);
                     document.dirty = false;
                 }
                 if self.scene.kind == SceneKind::ThreeD {
@@ -20153,16 +22760,99 @@ impl EditorApp {
         }
     }
 
+    fn csharp_component_template(class: &str) -> String {
+        include_str!("../project_template/Script.cs")
+            .replace("class Script", &format!("class {class}"))
+            .replace("public Script(", &format!("public {class}("))
+    }
+
     fn create_script(&mut self, name: &str) {
         let mut name = name.trim().to_string();
         if name.is_empty() {
             return;
         }
-        if !name.ends_with(".luau") && !name.ends_with(".lua") {
-            name.push_str(".luau");
+        let language = crate::ProjectLanguage::read(&self.project_root).unwrap_or_default();
+        if !name.ends_with(".luau")
+            && !name.ends_with(".lua")
+            && !name.ends_with(".py")
+            && !name.ends_with(".cs")
+            && !name.ends_with(".js")
+            && !name.ends_with(".ts")
+            && !name.ends_with(".rs")
+            && !name.ends_with(".c")
+            && !name.ends_with(".cpp")
+        {
+            name.push_str(match language {
+                crate::ProjectLanguage::Python => ".py",
+                crate::ProjectLanguage::CSharp => ".cs",
+                crate::ProjectLanguage::JavaScript => ".js",
+                crate::ProjectLanguage::TypeScript => ".ts",
+                crate::ProjectLanguage::Rust => ".rs",
+                crate::ProjectLanguage::C => ".c",
+                crate::ProjectLanguage::Cpp => ".cpp",
+                _ => ".luau",
+            });
         }
-        let path = self.bin_dir.join(&name);
+        let native = [".rs", ".c", ".cpp"].iter().any(|extension| name.ends_with(extension));
+        // Native components compile with the project's library, so they live
+        // in native/src whatever folder the asset browser shows.
+        let path = if native {
+            self.project_root.join("native").join("src").join(&name)
+        } else {
+            self.bin_dir.join(&name)
+        };
+        let native_template;
         let template = "--!strict\n-- Values wrapped in Inspector appear in the visual editor.\n\nlocal Behaviour = {\n\tspeed = Inspector(100),\n\ttint = Inspector(Color4(255, 255, 255)),\n}\n\nfunction Behaviour.awake(entity, self)\nend\n\nfunction Behaviour.update(entity, self, dt)\nend\n\nreturn Behaviour\n";
+        let csharp_template;
+        let template =
+            if name.ends_with(".cs") {
+                let class = path.file_stem().unwrap().to_string_lossy();
+                if !class.chars().enumerate().all(|(i, c)| {
+                    c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                }) {
+                    self.status = "C# script names must be valid identifiers".into();
+                    return;
+                }
+                csharp_template = Self::csharp_component_template(&class);
+                &csharp_template
+            } else if native {
+                let module = path.file_stem().unwrap().to_string_lossy();
+                if module.is_empty()
+                    || !module.chars().enumerate().all(|(i, c)| {
+                        c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
+                    })
+                {
+                    self.status = "Native script names must be valid identifiers".into();
+                    return;
+                }
+                if path.exists() {
+                    self.status = format!("native/src/{name} already exists");
+                    return;
+                }
+                let language = if name.ends_with(".rs") {
+                    crate::ProjectLanguage::Rust
+                } else if name.ends_with(".cpp") {
+                    crate::ProjectLanguage::Cpp
+                } else {
+                    crate::ProjectLanguage::C
+                };
+                native_template = crate::native_module::component_template(language, &module);
+                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap())
+                    .and_then(|()| crate::native_module::write_sdk(&self.project_root))
+                {
+                    self.status = format!("Create script failed: {e}");
+                    return;
+                }
+                &native_template
+            } else if name.ends_with(".ts") {
+                include_str!("../project_template/script.ts")
+            } else if name.ends_with(".js") {
+                include_str!("../project_template/script.js")
+            } else if name.ends_with(".py") {
+                include_str!("../project_template/script.py")
+            } else {
+                template
+            };
         match std::fs::write(&path, template) {
             Ok(()) => {
                 self.status = format!("Created script {name}");
@@ -20212,6 +22902,9 @@ impl EditorApp {
                 self.edit_cursor = duration.chars().count();
                 self.edit_selection_anchor = None;
                 self.edit_buffer = duration;
+                self.animation_disk_baseline = serde_json::to_value(&clip)
+                    .ok()
+                    .map(|value| (path.clone(), value));
                 self.popup = Some(Popup::AnimationEditor {
                     path,
                     clip,
@@ -20418,11 +23111,7 @@ impl EditorApp {
             .map_err(|error| error.to_string())
     }
 
-    fn save_material_document(
-        &self,
-        path: &Path,
-        material: &Material3DFile,
-    ) -> Result<(), String> {
+    fn save_material_document(&self, path: &Path, material: &Material3DFile) -> Result<(), String> {
         self.validate_material_document(path, material)?;
         let bytes = serde_json::to_vec_pretty(material)
             .map_err(|error| format!("JSON encode failed: {error}"))?;
@@ -20493,10 +23182,12 @@ impl EditorApp {
             tint: Color::WHITE,
             texture: None,
             materials: vec![Some(handle)],
+            surface_shader: Default::default(),
             shader: None,
             double_sided: material.double_sided,
             casts_shadows: false,
             receives_shadows: true,
+            filter: None,
         };
         let lights = [
             RenderLight3D {
@@ -20508,8 +23199,15 @@ impl EditorApp {
                 range: 20.0,
                 spot_angle_radians: 1.0,
                 spot_softness: 0.0,
+                spot_inner_angle: -1.0,
+                shadow_near_clip: 0.0,
+                falloff: 2.0,
+                specular_strength: 1.0,
                 casts_shadows: false,
                 shadow_bias: 0.005,
+                shadow_distance: 100.0,
+                shadow_strength: 1.0,
+                shadow_softness: 1.0,
             },
             RenderLight3D {
                 kind: LightKind3D::Point,
@@ -20520,8 +23218,15 @@ impl EditorApp {
                 range: 6.0,
                 spot_angle_radians: 1.0,
                 spot_softness: 0.0,
+                spot_inner_angle: -1.0,
+                shadow_near_clip: 0.0,
+                falloff: 2.0,
+                specular_strength: 1.0,
                 casts_shadows: false,
                 shadow_bias: 0.005,
+                shadow_distance: 100.0,
+                shadow_strength: 1.0,
+                shadow_softness: 1.0,
             },
         ];
         let mut renderer = renderer::SoftwareRenderer::new(SIZE, SIZE);
@@ -20562,6 +23267,9 @@ impl EditorApp {
                 self.edit_cursor = duration.chars().count();
                 self.edit_selection_anchor = None;
                 self.edit_buffer = duration;
+                self.animation_disk_baseline = serde_json::to_value(&clip)
+                    .ok()
+                    .map(|value| (path.clone(), value));
                 self.popup = Some(Popup::AnimationEditor {
                     path,
                     clip,
@@ -20601,8 +23309,13 @@ impl EditorApp {
             variables,
         });
         let entity_name = entity.name.clone();
+        let count = Self::script_count(entity, &display_path);
         self.mark_dirty();
-        self.status = format!("Added {display_path} to {entity_name}");
+        self.status = if count > 1 {
+            format!("{entity_name} now has {display_path} {count} times; each copy runs and has its own fields")
+        } else {
+            format!("Added {display_path} to {entity_name}")
+        };
         true
     }
 
@@ -20802,7 +23515,14 @@ impl EditorApp {
                 return false;
             }
         };
-        let path = self.project_root.join("main.luau");
+        let language = match crate::ProjectLanguage::read(&self.project_root) {
+            Ok(language) => language,
+            Err(error) => {
+                self.status = error;
+                return false;
+            }
+        };
+        let path = self.project_root.join(language.entry());
         if let Err(error) = ensure_editor_owned_output(&path) {
             self.status = error;
             return false;
@@ -20815,7 +23535,7 @@ impl EditorApp {
             return false;
         }
         let rel = project_relative_path(&self.project_root, &scene_path);
-        if let Err(e) = std::fs::write(&path, scene.to_luau_loader(&rel)) {
+        if let Err(e) = std::fs::write(&path, language.scene_loader(&scene, &rel)) {
             self.status = format!("Export failed: {e}");
             return false;
         }
@@ -20860,6 +23580,7 @@ impl EditorApp {
     /// unset and the loaded scene can crash (e.g. `audio.play(nil)`). Returns
     /// false if any save failed, in which case the caller should abort.
     fn save_all_open_documents(&mut self) -> bool {
+        self.poll_external_changes(true);
         // Persist the active tab first; `save` also finalizes prefab
         // propagation and refreshes its document copy from the live scene.
         if self.scene_dirty {
@@ -20890,6 +23611,8 @@ impl EditorApp {
             match result {
                 Ok(()) => {
                     self.documents[index].dirty = false;
+                    self.documents[index].baseline_scene = self.documents[index].scene.clone();
+                    self.documents[index].disk_stamp = crate::project_changes::stamp(&path);
                     if is_three_d
                         && let Err(error) = remove_recovery_snapshot(&self.project_root, &path)
                     {
@@ -20962,8 +23685,9 @@ impl EditorApp {
             .save(&scene_path)
             .map_err(|error| format!("stage unsaved scene: {error}"))?;
         let relative_scene = project_relative_path(&self.project_root, &scene_path);
-        let entry_path = stage_dir.join("main.luau");
-        std::fs::write(&entry_path, scene.to_luau_loader(&relative_scene))
+        let language = crate::ProjectLanguage::read(&self.project_root)?;
+        let entry_path = stage_dir.join(language.entry());
+        std::fs::write(&entry_path, language.scene_loader(&scene, &relative_scene))
             .map_err(|error| format!("stage runtime loader: {error}"))?;
         Ok((stage_dir, entry_path))
     }
@@ -20978,9 +23702,55 @@ impl EditorApp {
         }
     }
 
+    fn follow_language_download(&mut self, ui: &mut Ui) {
+        use crate::language_tools::State;
+        ui.wants_redraw |= self.language_tools.poll();
+        let state = self.language_tools.state(self.language);
+        let downloading = matches!(state, State::Downloading(..));
+        if self.language_downloading && !downloading {
+            let name = self.language.label();
+            self.status = match state {
+                State::Failed(error) => format!("{name} could not be downloaded: {error}"),
+                State::Ready => format!("{name} is ready. Press Play."),
+                _ => format!("The {name} download was canceled"),
+            };
+        }
+        self.language_downloading = downloading;
+    }
+
+    /// Whether the project's language can run here. If not, says what is
+    /// happening or offers to download it.
+    fn language_ready(&mut self) -> bool {
+        use crate::language_tools::State;
+        let name = self.language.label();
+        let needs = crate::language_tools::needed_name(self.language);
+        match self.language_tools.state(self.language) {
+            State::Ready | State::Checking => return true,
+            state @ State::Downloading(..) => {
+                let progress = state.progress_text(self.language).unwrap_or_default();
+                self.status = format!("{name} is not ready yet. {progress}.");
+            }
+            State::Missing(size) => self.open_confirm(
+                &format!("This project needs {needs}. Download it ({size} MB)?"),
+                Pending::DownloadLanguage,
+            ),
+            State::Failed(error) => self.open_confirm(
+                &format!("The {name} download failed: {error}. Try again?"),
+                Pending::DownloadLanguage,
+            ),
+            State::Unavailable => {
+                self.status = format!("This project needs {needs}. Install it, then restart the editor.");
+            }
+        }
+        false
+    }
+
     fn run_scene_with_camera(&mut self, camera: Option<u64>) {
         if self.run_rx.is_some() {
             self.status = "Runtime preview is already running".to_string();
+            return;
+        }
+        if !self.language_ready() {
             return;
         }
         let embedded_three_d = self.scene.kind == SceneKind::ThreeD;
@@ -21007,7 +23777,7 @@ impl EditorApp {
             }
             None
         };
-        let exe = match std::env::current_exe() {
+        let exe = match super::own_executable() {
             Ok(exe) => exe,
             Err(e) => {
                 self.status = format!("Run failed: {e}");
@@ -21023,7 +23793,8 @@ impl EditorApp {
                 let addr = session.addr.clone();
                 self.run_command_tx = Some(session.command_sender());
                 self.runtime_state = Some(session.state.clone());
-                self.pending_logger_session = Some(session);
+                self.runtime_panel = Some(crate::editor::logger::LoggerWindow::new(session.state.clone()));
+                self.runtime_session = Some(session);
                 Some(addr)
             }
             Err(error) => {
@@ -21040,6 +23811,7 @@ impl EditorApp {
                     .to_string();
             return;
         }
+        let embedded = ipc_addr.is_some();
         let embedded_size = self.game_view_size;
         let (tx, rx) = std::sync::mpsc::channel();
         // Run the game on a worker thread, capturing its output, so the editor
@@ -21052,11 +23824,19 @@ impl EditorApp {
                 command.env("NEOLOVE_EDITOR_IPC", addr);
             }
             if let Some(entry) = staged_entry {
+                command.env("NEOLOVE_EDITOR_ENTRY", entry);
+            }
+            // Every playtest renders into the editor's Game View, never a
+            // window of its own; without the IPC channel there is nowhere to
+            // stream frames, so the game falls back to its own window.
+            if embedded {
                 command
-                    .env("NEOLOVE_EDITOR_ENTRY", entry)
                     .env("NEOLOVE_EDITOR_EMBEDDED", "1")
                     .env("NEOLOVE_EDITOR_EMBEDDED_WIDTH", embedded_size.0.to_string())
-                    .env("NEOLOVE_EDITOR_EMBEDDED_HEIGHT", embedded_size.1.to_string());
+                    .env(
+                        "NEOLOVE_EDITOR_EMBEDDED_HEIGHT",
+                        embedded_size.1.to_string(),
+                    );
             }
             let outcome = match command.output() {
                 Ok(out) if out.status.success() => None,
@@ -21074,15 +23854,16 @@ impl EditorApp {
         });
         self.run_rx = Some(rx);
         self.run_paused = false;
-        if embedded_three_d {
+        if embedded {
             self.game_view_active = true;
+            self.runtime_tab_active = false;
             self.game_view_focused = false;
             self.game_frame = None;
             self.game_frame_serial = 0;
             self.status = if camera.is_some() {
-                "Running isolated 3D Game View from selected camera…".to_string()
+                "Running in the Game View from the selected camera…".to_string()
             } else {
-                "Running isolated 3D Game View…".to_string()
+                "Running in the Game View…".to_string()
             };
         } else {
             self.status = "Running preview…".to_string();
@@ -21153,57 +23934,50 @@ impl EditorApp {
         }
     }
 
-    fn build_project(&mut self, target: BuildTarget) {
-        if self.build_rx.is_some() {
-            self.status = "Build already running".to_string();
-            return;
-        }
+    fn prepare_build(&mut self) -> bool {
         if self.config.settings.autosave_before_build && !self.save_all_open_documents() {
-            return;
+            return false;
         }
-        if !self.export_luau() {
-            return;
-        }
-        let exe = match std::env::current_exe() {
-            Ok(exe) => exe,
-            Err(e) => {
-                self.status = format!("Build failed: {e}");
-                return;
+        let language = match crate::ProjectLanguage::read(&self.project_root) {
+            Ok(language) => language,
+            Err(error) => {
+                self.status = error;
+                return false;
             }
         };
+        let entry = self.project_root.join(language.entry());
+        match std::fs::read(&entry) {
+            Ok(contents) if !is_editor_generated_entry(&contents) => true,
+            Ok(_) => self.export_luau(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => self.export_luau(),
+            Err(error) => {
+                self.status = format!("Could not read {}: {error}", entry.display());
+                false
+            }
+        }
+    }
+
+    fn build_project(&mut self, target: BuildTarget) {
+        if self.build_pending() {
+            return;
+        }
+        if !self.prepare_build() {
+            self.popup = Some(Popup::Error { message: self.status.clone(), copied: false });
+            self.status = "Build failed".into();
+            return;
+        }
         let root = self.project_root.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut command = std::process::Command::new(exe);
-            command.arg("build").arg(&root);
-            if let Some(arg) = target.cli_arg() {
-                command.arg(arg);
-            }
-            let outcome = match command.output() {
-                Ok(out) if out.status.success() => {
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    Ok(if stdout.is_empty() {
-                        "Build complete".to_string()
-                    } else {
-                        stdout
-                    })
-                }
-                Ok(out) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    Err(if !stderr.is_empty() {
-                        stderr
-                    } else if !stdout.is_empty() {
-                        stdout
-                    } else {
-                        format!("Build exited with {}.", out.status)
-                    })
-                }
-                Err(e) => Err(format!("Failed to launch build: {e}")),
-            };
-            let _ = tx.send(outcome);
+            let result = run_editor_build(&root, target, &tx);
+            let _ = tx.send(EditorBuildEvent::Finished(result));
         });
         self.build_rx = Some(rx);
+        self.popup = Some(Popup::BuildProgress {
+            target,
+            fraction: 0.0,
+            message: "Preparing project".into(),
+        });
         self.status = format!("Building {}…", target.label());
     }
 
@@ -21212,18 +23986,8 @@ impl EditorApp {
         self.run_rx.is_some()
     }
 
-    pub fn embedded_game_view_active(&self) -> bool {
-        self.scene.kind == SceneKind::ThreeD && self.run_pending()
-    }
-
     pub fn build_pending(&self) -> bool {
         self.build_rx.is_some()
-    }
-
-    /// Take a pending logger session (set when a run starts) so the windowing
-    /// layer can open/show the live logger window. Returns `None` if none.
-    pub fn take_logger_session(&mut self) -> Option<crate::editor_ipc::LoggerSession> {
-        self.pending_logger_session.take()
     }
 
     /// Poll the running preview; returns true if it just finished (so the
@@ -21274,58 +24038,116 @@ impl EditorApp {
 
     pub fn poll_build(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
-        let result = match &self.build_rx {
-            Some(rx) => rx.try_recv(),
-            None => return false,
-        };
-        match result {
-            Ok(outcome) => {
-                self.build_rx = None;
-                match outcome {
-                    Ok(message) => {
-                        self.status = message
-                            .lines()
-                            .last()
-                            .unwrap_or("Build complete")
-                            .to_string()
+
+        let mut changed = false;
+        while let Some(rx) = &self.build_rx {
+            let outcome = match rx.try_recv() {
+                Ok(EditorBuildEvent::Progress { fraction, message }) => {
+                    if let Some(Popup::BuildProgress { fraction: current, message: stage, .. }) = &mut self.popup {
+                        *current = current.max(fraction.clamp(0.0, 1.0));
+                        *stage = message;
                     }
-                    Err(message) => {
-                        self.status = "Build failed".to_string();
-                        self.popup = Some(Popup::Error {
-                            message,
-                            copied: false,
-                        });
-                    }
+                    changed = true;
+                    continue;
                 }
-                true
+                Ok(EditorBuildEvent::Finished(outcome)) => outcome,
+                Err(TryRecvError::Empty) => return changed,
+                Err(TryRecvError::Disconnected) => Err("The build worker stopped unexpectedly.".into()),
+            };
+            self.build_rx = None;
+            if matches!(self.popup, Some(Popup::BuildProgress { .. })) {
+                self.popup = None;
             }
-            Err(TryRecvError::Empty) => false,
-            Err(TryRecvError::Disconnected) => {
-                self.build_rx = None;
-                true
+            match outcome {
+                Ok(artifact) => {
+                    let directory = artifact.parent().unwrap_or(&self.project_root).to_path_buf();
+                    self.open_path(&directory);
+                    self.status = format!("Built {}  ·  {}", artifact.display(), self.status);
+                }
+                Err(message) => {
+                    self.status = "Build failed".into();
+                    self.popup = Some(Popup::Error { message, copied: false });
+                }
             }
+            return true;
         }
+        changed
     }
+
 }
 
-/// Cached viewport light grid plus the inputs it was built from. The editor
-/// redraws continuously; while the camera, viewport, and lighting inputs are
-/// unchanged the grid (and its shadow rays) is reused instead of recomputed.
-struct PreviewLightGrid {
-    cam_x: f32,
-    cam_y: f32,
-    cam_zoom: f32,
-    /// Grid origin in screen space and its dimensions/step footprint.
-    gx0: f32,
-    gy0: f32,
-    gw: usize,
-    gh: usize,
-    config: crate::lighting::LightConfig,
-    lights: Vec<crate::lighting::Light>,
-    occluders: Vec<crate::lighting::Occluder>,
-    /// Bilinearly upsampled by the composite: one `(r, g, b)` light multiplier
-    /// per grid node, row-major over `gw × gh`.
-    grid: Vec<(f32, f32, f32)>,
+fn run_editor_build(
+    project: &Path,
+    target: BuildTarget,
+    events: &std::sync::mpsc::Sender<EditorBuildEvent>,
+) -> Result<PathBuf, String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+
+    let executable = super::own_executable().map_err(|error| error.to_string())?;
+    let mut command = Command::new(executable);
+    command.arg("build").arg(project).env("NEOLOVE_EDITOR_BUILD", "1");
+    if let Some(arg) = target.cli_arg() {
+        command.arg(arg);
+    }
+
+    // Editors launched from the desktop may not inherit the shell's Rust PATH.
+    if let Some(cargo_bin) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| crate::user_home_dir().map(|home| home.join(".cargo")))
+        .map(|home| home.join("bin"))
+        .filter(|bin| bin.is_dir())
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::env::split_paths(&path).chain(std::iter::once(cargo_bin));
+        if let Ok(path) = std::env::join_paths(paths) {
+            command.env("PATH", path);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|error| format!("Failed to launch build: {error}"))?;
+    let stdout = child.stdout.take().expect("piped build stdout");
+    let mut stderr = child.stderr.take().expect("piped build stderr");
+    let diagnostics = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).trim().to_string()
+    });
+
+    let mut artifact = None;
+    let mut last_line = String::new();
+    for line in BufReader::new(stdout).split(b'\n') {
+        let Ok(line) = line else { break };
+        let line = String::from_utf8_lossy(&line);
+        match line.trim().strip_prefix("NEOLOVE_BUILD ").and_then(|json| serde_json::from_str(json).ok()) {
+            Some(crate::BuildUpdate::Progress { fraction, message }) => {
+                let _ = events.send(EditorBuildEvent::Progress { fraction, message });
+            }
+            Some(crate::BuildUpdate::Artifact(path)) => artifact = Some(path),
+            None if !line.trim().is_empty() => last_line = line.trim().to_string(),
+            None => {}
+        }
+    }
+    let status = child.wait().map_err(|error| format!("Could not wait for build: {error}"))?;
+    let diagnostics = diagnostics.join().unwrap_or_default();
+    if !status.success() {
+        return Err(if !diagnostics.is_empty() {
+            diagnostics
+        } else if !last_line.is_empty() {
+            last_line
+        } else {
+            format!("Build exited with {status}.")
+        });
+    }
+    artifact.filter(|path| path.exists()).ok_or_else(|| "The build did not report an output file.".into())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -21395,9 +24217,7 @@ fn grid_3d_layout(camera: RenderCamera3D, area: Rect) -> Grid3DLayout {
         .clamp(camera.near_clip.max(0.01), camera.far_clip.max(1.0));
     let vertical_span = match camera.projection {
         Projection3D::Perspective => {
-            centre_distance
-                * 2.0
-                * (camera.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan()
+            centre_distance * 2.0 * (camera.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan()
         }
         Projection3D::Orthographic => camera.orthographic_size.max(0.0001) * 2.0,
     };
@@ -21508,6 +24328,43 @@ fn rotation_matrix_to_euler_xyz_degrees_3d(rotation: Mat4) -> Option<Vec3> {
     }
 }
 
+fn model_basis_column(model: Mat4, index: usize) -> Vec3 {
+    Vec3::new(
+        model.values[0][index],
+        model.values[1][index],
+        model.values[2][index],
+    )
+}
+
+fn decompose_orthogonal_basis(basis: [Vec3; 3]) -> Option<(Vec3, Vec3)> {
+    let mut scales = basis.map(length_vec3);
+    if scales
+        .iter()
+        .any(|scale| !scale.is_finite() || *scale <= f32::EPSILON)
+    {
+        return None;
+    }
+    if dot_vec3(cross_vec3(basis[0], basis[1]), basis[2]) < 0.0 {
+        scales[0] = -scales[0];
+    }
+    let [x, y, z] = [0, 1, 2].map(|index| scale_vec3(basis[index], 1.0 / scales[index]));
+    if [dot_vec3(x, y), dot_vec3(y, z), dot_vec3(z, x)]
+        .iter()
+        .any(|dot| dot.abs() > 1.0e-5)
+    {
+        return None;
+    }
+    let rotation = rotation_matrix_to_euler_xyz_degrees_3d(Mat4 {
+        values: [
+            [x.x, y.x, z.x, 0.0],
+            [x.y, y.y, z.y, 0.0],
+            [x.z, y.z, z.z, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+    })?;
+    Some((rotation, Vec3::new(scales[0], scales[1], scales[2])))
+}
+
 fn surface_aligned_local_euler_3d(
     parent_world_rotation: Mat4,
     current_world_rotation: Mat4,
@@ -21518,12 +24375,10 @@ fn surface_aligned_local_euler_3d(
     if length_vec3(up) <= 0.5 {
         return None;
     }
-    let current_forward = normalized_vec3(
-        current_world_rotation.transform_direction(Vec3::new(0.0, 0.0, 1.0)),
-    );
-    let project_to_surface = |direction: Vec3| {
-        sub_vec3(direction, scale_vec3(up, dot_vec3(direction, up)))
-    };
+    let current_forward =
+        normalized_vec3(current_world_rotation.transform_direction(Vec3::new(0.0, 0.0, 1.0)));
+    let project_to_surface =
+        |direction: Vec3| sub_vec3(direction, scale_vec3(up, dot_vec3(direction, up)));
     let mut forward = project_to_surface(current_forward);
     if length_vec3(forward) <= 1.0e-4 {
         forward = project_to_surface(camera_forward_direction);
@@ -21565,6 +24420,20 @@ fn normalized_vec3(value: Vec3) -> Vec3 {
     }
 }
 
+fn viewport_plane_offset(
+    camera: RenderCamera3D,
+    area: Rect,
+    dx: f32,
+    dy: f32,
+    half_height: f32,
+) -> Vec3 {
+    let scale = 2.0 * half_height / area.h.max(1.0);
+    add_vec3(
+        scale_vec3(camera_right(camera.euler), dx * scale),
+        scale_vec3(camera_up(camera.euler), -dy * scale),
+    )
+}
+
 fn camera_forward(euler: Vec3) -> Vec3 {
     normalized_vec3(
         Mat4::rotation_euler_degrees(euler).transform_direction(Vec3::new(0.0, 0.0, -1.0)),
@@ -21583,12 +24452,53 @@ fn camera_up(euler: Vec3) -> Vec3 {
     )
 }
 
+/// Part shapes offered by Insert Part, as (primitive, label).
+const PART_SHAPES: [(&str, &str); 7] = [
+    ("cube", "Block"),
+    ("sphere", "Sphere"),
+    ("cylinder", "Cylinder"),
+    ("capsule", "Capsule"),
+    ("cone", "Cone"),
+    ("plane", "Plane"),
+    ("quad", "Simple Plane"),
+];
+
+fn part_label(primitive: &str) -> &'static str {
+    PART_SHAPES
+        .iter()
+        .find(|(name, _)| *name == primitive)
+        .map_or("Part", |(_, label)| label)
+}
+
+fn part_menu_items(position: Option<Vec3>) -> Vec<MenuItem> {
+    PART_SHAPES
+        .iter()
+        .map(|(primitive, label)| MenuItem {
+            action: Action::InsertPart3D(primitive, position),
+            glyph: icon::VIEW_IN_AR,
+            label: format!("Insert {label}"),
+            danger: false,
+        })
+        .collect()
+}
+
 fn viewport_drop_position_3d(
     camera: RenderCamera3D,
     area: Rect,
     mouse_x: f32,
     mouse_y: f32,
 ) -> Vec3 {
+    let (origin, direction) = viewport_mouse_ray_3d(camera, area, mouse_x, mouse_y);
+    viewport_drop_position_from_ray_3d(origin, direction)
+}
+
+/// World-space ray through a viewport pixel (origin, unit direction).
+fn viewport_mouse_ray_3d(
+    camera: RenderCamera3D,
+    area: Rect,
+    mouse_x: f32,
+    mouse_y: f32,
+) -> (Vec3, Vec3) {
     let ndc_x = ((mouse_x - area.x) / area.w.max(1.0)) * 2.0 - 1.0;
     let ndc_y = 1.0 - ((mouse_y - area.y) / area.h.max(1.0)) * 2.0;
     let aspect = area.w / area.h.max(1.0);
@@ -21619,6 +24529,123 @@ fn viewport_drop_position_3d(
             (origin, forward)
         }
     };
+    (origin, direction)
+}
+
+/// Intersection of a ray with a plane, ignoring hits behind the camera.
+fn viewport_ray_plane_hit_3d(ray: (Vec3, Vec3), point: Vec3, normal: Vec3) -> Option<(Vec3, f32)> {
+    let (origin, direction) = ray;
+    let denominator = dot_vec3(direction, normal);
+    if denominator.abs() < 1.0e-4 {
+        return None;
+    }
+    let t = dot_vec3(sub_vec3(point, origin), normal) / denominator;
+    (t.is_finite() && t > 1.0e-4).then(|| (add_vec3(origin, scale_vec3(direction, t)), t))
+}
+
+/// Parameter along `axis` (from `line_origin`) of the point closest to the ray.
+fn viewport_ray_axis_param_3d(ray: (Vec3, Vec3), line_origin: Vec3, axis: Vec3) -> Option<f32> {
+    let (origin, direction) = ray;
+    let offset = sub_vec3(line_origin, origin);
+    let b = dot_vec3(axis, direction);
+    let denominator = 1.0 - b * b;
+    // A ray looking straight down the axis cannot choose a point on it.
+    if denominator < 2.0e-3 {
+        return None;
+    }
+    let ray_dot = dot_vec3(direction, offset);
+    let axis_dot = dot_vec3(axis, offset);
+    let param = (b * ray_dot - axis_dot) / denominator;
+    let ray_t = ray_dot + param * b;
+    (param.is_finite() && ray_t > 0.0).then_some(param)
+}
+
+fn viewport_ray_plane_drag_3d(
+    ray: (Vec3, Vec3),
+    point: Vec3,
+    normal: Vec3,
+    axes: [Vec3; 2],
+) -> Option<Viewport3DRayDrag> {
+    let normal = normalized_vec3(normal);
+    // Planes seen nearly edge-on map tiny pointer motion to huge distances.
+    if dot_vec3(ray.1, normal).abs() < 0.08 {
+        return None;
+    }
+    let (start_hit, t) = viewport_ray_plane_hit_3d(ray, point, normal)?;
+    Some(Viewport3DRayDrag::Plane {
+        point,
+        normal,
+        start_hit,
+        axes,
+        max_distance: (t * 25.0).clamp(10.0, 50_000.0),
+    })
+}
+
+fn viewport_ray_axis_drag_3d(
+    ray: (Vec3, Vec3),
+    origin: Vec3,
+    axis: Vec3,
+) -> Option<Viewport3DRayDrag> {
+    let axis = normalized_vec3(axis);
+    if length_vec3(axis) < 0.5 {
+        return None;
+    }
+    let start_param = viewport_ray_axis_param_3d(ray, origin, axis)?;
+    let distance = length_vec3(sub_vec3(origin, ray.0)).max(1.0);
+    Some(Viewport3DRayDrag::Axis {
+        origin,
+        axis,
+        start_param,
+        max_distance: (distance * 25.0).clamp(10.0, 50_000.0),
+    })
+}
+
+/// World-space displacement of an exact move gesture for the current pointer ray.
+fn viewport_ray_drag_delta_3d(
+    drag: Viewport3DRayDrag,
+    ray: (Vec3, Vec3),
+    snap_step: Option<f32>,
+) -> Option<Vec3> {
+    let snap = |value: f32| match snap_step {
+        Some(step) if step > 0.0 => (value / step).round() * step,
+        _ => value,
+    };
+    let delta = match drag {
+        Viewport3DRayDrag::Plane {
+            point,
+            normal,
+            start_hit,
+            axes,
+            max_distance,
+        } => {
+            let (hit, _) = viewport_ray_plane_hit_3d(ray, point, normal)?;
+            let mut delta = sub_vec3(hit, start_hit);
+            if snap_step.is_some() {
+                let first = snap(dot_vec3(delta, axes[0]));
+                let second = snap(dot_vec3(delta, axes[1]));
+                delta = add_vec3(scale_vec3(axes[0], first), scale_vec3(axes[1], second));
+            }
+            let length = length_vec3(delta);
+            if length > max_distance {
+                delta = scale_vec3(delta, max_distance / length);
+            }
+            delta
+        }
+        Viewport3DRayDrag::Axis {
+            origin,
+            axis,
+            start_param,
+            max_distance,
+        } => {
+            let param = viewport_ray_axis_param_3d(ray, origin, axis)?;
+            let along = snap(param - start_param).clamp(-max_distance, max_distance);
+            scale_vec3(axis, along)
+        }
+    };
+    (delta.x.is_finite() && delta.y.is_finite() && delta.z.is_finite()).then_some(delta)
+}
+
+fn viewport_drop_position_from_ray_3d(origin: Vec3, direction: Vec3) -> Vec3 {
     // Prefer the conventional XZ ground plane. If the camera is parallel to
     // it or points away, place the asset a comfortable distance down the ray.
     let ground_t = if direction.y.abs() > 1.0e-5 {
@@ -21634,11 +24661,15 @@ fn viewport_drop_position_3d(
     add_vec3(origin, scale_vec3(direction, distance))
 }
 
+/// `display_rotations` replaces the authored rotation of parts that are
+/// still animating a quarter turn (R / T), so everything drawn follows it.
 fn scene_world_model_3d_cached(
     scene: &Scene,
     id: u64,
     visiting: &mut HashSet<u64>,
     cache: &mut HashMap<u64, Mat4>,
+    display_rotations: &HashMap<u64, Vec3>,
+    display_scales: &HashMap<u64, f32>,
 ) -> Option<Mat4> {
     if let Some(model) = cache.get(&id).copied() {
         return Some(model);
@@ -21649,11 +24680,19 @@ fn scene_world_model_3d_cached(
     let entity = scene.entity(id)?;
     let local = Mat4::trs(
         Vec3::new(entity.x, entity.y, entity.position_z),
-        Vec3::new(entity.rotation_x, entity.rotation_y, entity.rotation_z),
-        Vec3::new(entity.scale_x, entity.scale_y, entity.scale_z),
+        display_rotations.get(&id).copied().unwrap_or(Vec3::new(
+            entity.rotation_x,
+            entity.rotation_y,
+            entity.rotation_z,
+        )),
+        scale_vec3(
+            Vec3::new(entity.scale_x, entity.scale_y, entity.scale_z),
+            display_scales.get(&id).copied().unwrap_or(1.0),
+        ),
     );
     let world = if let Some(parent) = entity.parent {
-        scene_world_model_3d_cached(scene, parent, visiting, cache)?.mul(local)
+        scene_world_model_3d_cached(scene, parent, visiting, cache, display_rotations, display_scales)?
+            .mul(local)
     } else {
         local
     };
@@ -21765,6 +24804,384 @@ fn viewport_display_scale(scale: f32) -> f32 {
     }
 }
 
+/// Nearest double-sided hit of a world ray on `mesh` placed by `model`.
+fn raycast_displacement_mesh(
+    mesh: &crate::mesh::MeshData,
+    model: Mat4,
+    origin: Vec3,
+    direction: Vec3,
+) -> Option<DisplacementPaintHit> {
+    let world = mesh
+        .vertices
+        .iter()
+        .map(|vertex| {
+            model.transform_point(Vec3::new(
+                vertex.position[0],
+                vertex.position[1],
+                vertex.position[2],
+            ))
+        })
+        .collect::<Vec<_>>();
+    let mut best: Option<(f32, [usize; 3], f32, f32)> = None;
+    for triangle in mesh.indices.chunks_exact(3) {
+        let [a, b, c] = [triangle[0] as usize, triangle[1] as usize, triangle[2] as usize];
+        let (p0, p1, p2) = (world[a], world[b], world[c]);
+        let e1 = sub_vec3(p1, p0);
+        let e2 = sub_vec3(p2, p0);
+        let p = cross_vec3(direction, e2);
+        let det = dot_vec3(e1, p);
+        if det.abs() < 1.0e-9 {
+            continue;
+        }
+        let inverse = 1.0 / det;
+        let t_vec = sub_vec3(origin, p0);
+        let u = dot_vec3(t_vec, p) * inverse;
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = cross_vec3(t_vec, e1);
+        let v = dot_vec3(direction, q) * inverse;
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let t = dot_vec3(e2, q) * inverse;
+        if t > 1.0e-4 && best.is_none_or(|(best_t, ..)| t < best_t) {
+            best = Some((t, [a, b, c], u, v));
+        }
+    }
+    let (t, [a, b, c], u, v) = best?;
+    let w = 1.0 - u - v;
+    let uv_of = |index: usize| mesh.vertices[index].uv;
+    let (uv0, uv1, uv2) = (uv_of(a), uv_of(b), uv_of(c));
+    let uv = [
+        uv0[0] * w + uv1[0] * u + uv2[0] * v,
+        uv0[1] * w + uv1[1] * u + uv2[1] * v,
+    ];
+    // Solve [e1 e2] = [dP/du dP/dv] * [[du1 du2], [dv1 dv2]].
+    let e1 = sub_vec3(world[b], world[a]);
+    let e2 = sub_vec3(world[c], world[a]);
+    let (du1, dv1) = (uv1[0] - uv0[0], uv1[1] - uv0[1]);
+    let (du2, dv2) = (uv2[0] - uv0[0], uv2[1] - uv0[1]);
+    let det = du1 * dv2 - du2 * dv1;
+    if det.abs() < 1.0e-12 {
+        return None;
+    }
+    let inverse = 1.0 / det;
+    let d_du = scale_vec3(sub_vec3(scale_vec3(e1, dv2), scale_vec3(e2, dv1)), inverse);
+    let d_dv = scale_vec3(sub_vec3(scale_vec3(e2, du1), scale_vec3(e1, du2)), inverse);
+    let mut normal = normalized_vec3(cross_vec3(e1, e2));
+    if dot_vec3(normal, direction) > 0.0 {
+        normal = scale_vec3(normal, -1.0);
+    }
+    Some(DisplacementPaintHit {
+        position: add_vec3(origin, scale_vec3(direction, t)),
+        normal,
+        uv,
+        d_du,
+        d_dv,
+    })
+}
+
+/// Apply one brush dab. `amount` is the per-dab rate before falloff.
+fn apply_displacement_brush(
+    canvas: &mut DisplacementCanvas,
+    hit: &DisplacementPaintHit,
+    mode: DisplacementBrushMode,
+    radius: f32,
+    amount: f32,
+    flatten_level: f32,
+) -> bool {
+    // World distance² of a UV offset is duv^T G duv with metric tensor G.
+    let guu = dot_vec3(hit.d_du, hit.d_du);
+    let guv = dot_vec3(hit.d_du, hit.d_dv);
+    let gvv = dot_vec3(hit.d_dv, hit.d_dv);
+    let det = guu * gvv - guv * guv;
+    if !(det.is_finite() && det > 1.0e-12 && radius > 0.0) {
+        return false;
+    }
+    let half_u = radius * (gvv / det).sqrt();
+    let half_v = radius * (guu / det).sqrt();
+    let (width, height) = (canvas.width, canvas.height);
+    let to_px = |value: f32, size: usize| value * (size - 1) as f32;
+    let x0 = to_px(hit.uv[0] - half_u, width).floor().max(0.0) as usize;
+    let x1 = (to_px(hit.uv[0] + half_u, width).ceil().max(0.0) as usize).min(width - 1);
+    let y0 = to_px(hit.uv[1] - half_v, height).floor().max(0.0) as usize;
+    let y1 = (to_px(hit.uv[1] + half_v, height).ceil().max(0.0) as usize).min(height - 1);
+    if x0 > x1 || y0 > y1 {
+        return false;
+    }
+    let source = (mode == DisplacementBrushMode::Smooth).then(|| canvas.values.clone());
+    let mut changed = false;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let du = x as f32 / (width - 1).max(1) as f32 - hit.uv[0];
+            let dv = y as f32 / (height - 1).max(1) as f32 - hit.uv[1];
+            let distance_sq = guu * du * du + 2.0 * guv * du * dv + gvv * dv * dv;
+            let normalized = distance_sq / (radius * radius);
+            if normalized >= 1.0 {
+                continue;
+            }
+            let falloff = (1.0 - normalized) * (1.0 - normalized);
+            let index = y * width + x;
+            let current = canvas.values[index];
+            let next = match mode {
+                DisplacementBrushMode::Raise => current + amount * falloff,
+                DisplacementBrushMode::Lower => current - amount * falloff,
+                DisplacementBrushMode::Flatten => {
+                    current + (flatten_level - current) * (amount * falloff * 8.0).min(1.0)
+                }
+                DisplacementBrushMode::Smooth => {
+                    let source = source.as_ref().expect("smooth source");
+                    let mut total = 0.0;
+                    let mut count = 0.0;
+                    for sy in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                        for sx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                            total += source[sy * width + sx];
+                            count += 1.0;
+                        }
+                    }
+                    let average = total / count;
+                    current + (average - current) * (amount * falloff * 8.0).min(1.0)
+                }
+            }
+            .clamp(0.0, 1.0);
+            if next != current {
+                canvas.values[index] = next;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        canvas.revision = canvas.revision.wrapping_add(1);
+    }
+    changed
+}
+
+fn sanitize_heightmap_file_stem(name: &str) -> String {
+    let stem = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '_' })
+        .collect::<String>();
+    let stem = stem.trim_matches('_');
+    if stem.is_empty() { "heightmap".to_string() } else { stem.to_string() }
+}
+
+/// How much `model` stretches each local axis.
+fn model_axis_scale_3d(model: Mat4) -> [f32; 3] {
+    [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ]
+    .map(|axis| length_vec3(model.transform_direction(axis)))
+}
+
+/// A capsule collider in world terms, as physics builds it: an unscaled
+/// frame at its centre, its radius and its straight half-height. The radius
+/// follows the larger of X and Z scale; the overall height follows Y.
+/// The mesh dimensions and collider shape a fitted collider depends on.
+#[derive(Clone, Debug, PartialEq)]
+struct ColliderFitKey3D {
+    primitive: String,
+    /// primitive size x/y/z, radius, height.
+    dimensions: [f32; 5],
+    collider_shape: String,
+}
+
+fn collider_fit_key_3d(entity: &Entity) -> Option<ColliderFitKey3D> {
+    let core = |label: &str| {
+        entity.components.iter().find_map(|component| match component {
+            Component::Core { name, props } if name == label => Some(props),
+            _ => None,
+        })
+    };
+    let mesh = core("MeshRenderer3D")?;
+    let collider = core("Collider3D")?;
+    let primitive = prop_string_like(mesh, &["primitive"])?.trim().to_ascii_lowercase();
+    if matches!(primitive.as_str(), "" | "none" | "terrain") {
+        return None;
+    }
+    let collider_shape = prop_string_like(collider, &["shape"])
+        .unwrap_or_else(|| "box".to_string())
+        .to_ascii_lowercase();
+    if !matches!(collider_shape.as_str(), "box" | "sphere" | "capsule") {
+        return None;
+    }
+    let number = |name: &str, fallback: f32| prop_number(mesh, &[name]).unwrap_or(fallback);
+    Some(ColliderFitKey3D {
+        primitive,
+        dimensions: [
+            number("primitive_size_x", 1.0),
+            number("primitive_size_y", 1.0),
+            number("primitive_size_z", 1.0),
+            number("primitive_radius", 0.5),
+            number("primitive_height", 1.0),
+        ],
+        collider_shape,
+    })
+}
+
+/// Collider3D numbers that wrap the key's mesh, in the entity's own space
+/// (scale applies to both alike).
+fn collider_fit_values_3d(key: &ColliderFitKey3D) -> Option<Vec<(&'static str, f32)>> {
+    let [size_x, size_y, size_z, radius, height] = key.dimensions;
+    let options = crate::mesh::PrimitiveOptions {
+        size: [size_x, size_y, size_z],
+        radius,
+        height,
+        ..Default::default()
+    };
+    let mesh = crate::mesh::primitive_mesh(&key.primitive, options).ok()?;
+    let bounds = mesh.snapshot().ok()?.mesh.bounds;
+    let half = std::array::from_fn::<f32, 3, _>(|axis| {
+        ((bounds.max[axis] - bounds.min[axis]) * 0.5).max(0.0)
+    });
+    let center = std::array::from_fn::<f32, 3, _>(|axis| (bounds.max[axis] + bounds.min[axis]) * 0.5);
+    if !half.iter().chain(center.iter()).all(|value| value.is_finite()) {
+        return None;
+    }
+    let round = |value: f32| (value * 10_000.0).round() / 10_000.0;
+    let mut values = vec![
+        ("offset_x", round(center[0])),
+        ("offset_y", round(center[1])),
+        ("offset_z", round(center[2])),
+    ];
+    match key.collider_shape.as_str() {
+        "box" => values.extend([
+            ("size_x", round(half[0] * 2.0)),
+            ("size_y", round(half[1] * 2.0)),
+            ("size_z", round(half[2] * 2.0)),
+        ]),
+        "sphere" => values.push(("radius", round(half[0].max(half[1]).max(half[2])))),
+        "capsule" => {
+            // Collider height is the straight middle between the round ends.
+            let radius = half[0].max(half[2]);
+            values.push(("radius", round(radius)));
+            values.push(("height", round((half[1] * 2.0 - radius * 2.0).max(0.0))));
+        }
+        _ => return None,
+    }
+    Some(values)
+}
+
+const COLLIDER_VALUE_NAMES_3D: [&str; 8] =
+    ["size_x", "size_y", "size_z", "radius", "height", "offset_x", "offset_y", "offset_z"];
+
+fn collider_props_3d(entity: &Entity) -> Option<&[Prop]> {
+    entity.components.iter().find_map(|component| match component {
+        Component::Core { name, props } if name == "Collider3D" => Some(props.as_slice()),
+        _ => None,
+    })
+}
+
+/// The collider's size numbers, to notice hand edits.
+fn collider_values_3d(entity: &Entity) -> [f32; 8] {
+    let props = collider_props_3d(entity).unwrap_or(&[]);
+    COLLIDER_VALUE_NAMES_3D.map(|name| prop_number(props, &[name]).unwrap_or(f32::NAN))
+}
+
+fn collider_fit_enabled_3d(entity: &Entity) -> bool {
+    collider_props_3d(entity)
+        .and_then(|props| prop_bool(props, &["fit_to_mesh"]))
+        .unwrap_or(true)
+}
+
+fn set_core_bool(component: &mut Component, key: &str, value: bool) -> bool {
+    let Component::Core { props, .. } = component else {
+        return false;
+    };
+    match props.iter_mut().find(|prop| prop.name == key) {
+        Some(prop) if prop.value == PropValue::Bool(value) => false,
+        Some(prop) => {
+            prop.value = PropValue::Bool(value);
+            true
+        }
+        None => false,
+    }
+}
+
+fn collider_matches_3d(entity: &Entity, values: &[(&'static str, f32)]) -> bool {
+    entity.components.iter().any(|component| match component {
+        Component::Core { name, props } if name == "Collider3D" => values.iter().all(|(key, value)| {
+            let fallback = match *key {
+                "radius" => 0.5,
+                "height" => 1.0,
+                name if name.starts_with("size") => 1.0,
+                _ => 0.0,
+            };
+            (prop_number(props, &[key]).unwrap_or(fallback) - value).abs() < 1.0e-3
+        }),
+        _ => false,
+    })
+}
+
+/// `model` with its scale removed: position and orientation only.
+/// Canvas stream id of the embedded Game View's frames.
+const GAME_VIEW_IMAGE_STREAM: u64 = 1;
+
+fn unscaled_model_3d(model: Mat4) -> Mat4 {
+    let scale = model_axis_scale_3d(model);
+    let mut frame = model;
+    for row in 0..3 {
+        for column in 0..3 {
+            frame.values[row][column] /= scale[column].max(1.0e-6);
+        }
+    }
+    frame
+}
+
+fn world_capsule_3d(model: Mat4, offset: Vec3, radius: f32, half_height: f32) -> (Mat4, f32, f32) {
+    let scale = model_axis_scale_3d(model);
+    let centre = model.transform_point(offset);
+    let mut frame = model;
+    for row in 0..3 {
+        for column in 0..3 {
+            frame.values[row][column] /= scale[column].max(1.0e-6);
+        }
+        frame.values[row][3] = [centre.x, centre.y, centre.z][row];
+    }
+    let scaled_radius = radius * scale[0].max(scale[2]);
+    let overall_half = (half_height + radius) * scale[1];
+    (frame, scaled_radius, (overall_half - scaled_radius).max(0.0))
+}
+
+fn viewport_primitive_options(
+    props: &[Prop],
+    primitive: &str,
+    scale: [f32; 3],
+) -> crate::mesh::PrimitiveOptions {
+    let minimum_rings = if matches!(
+        primitive.trim().to_ascii_lowercase().as_str(),
+        "sphere" | "uvsphere"
+    ) {
+        2.0
+    } else {
+        1.0
+    };
+    crate::mesh::PrimitiveOptions {
+        size: [
+            prop_number(props, &["primitive_size_x"]).unwrap_or(1.0),
+            prop_number(props, &["primitive_size_y"]).unwrap_or(1.0),
+            prop_number(props, &["primitive_size_z"]).unwrap_or(1.0),
+        ],
+        radius: prop_number(props, &["primitive_radius"]).unwrap_or(0.5),
+        height: prop_number(props, &["primitive_height"]).unwrap_or(1.0),
+        segments: prop_number(props, &["primitive_segments"])
+            .unwrap_or(24.0)
+            .round()
+            .clamp(3.0, 1024.0) as u32,
+        rings: prop_number(props, &["primitive_rings"])
+            .unwrap_or(12.0)
+            .round()
+            .clamp(minimum_rings, 512.0) as u32,
+        cap_scale: if primitive.trim().eq_ignore_ascii_case("capsule") {
+            crate::mesh::capsule_cap_scale(scale)
+        } else {
+            1.0
+        },
+    }
+}
+
 fn viewport_triangle_budget(area: Rect) -> usize {
     const MIN_TRIANGLES: usize = 30_000;
     const MAX_TRIANGLES: usize = 250_000;
@@ -21833,14 +25250,8 @@ fn uv_edge_differs(left: [[f32; 2]; 2], right: [[f32; 2]; 2]) -> bool {
         .any(|(left, right)| (left - right).abs() > 0.001)
 }
 
-fn collect_uv_seam_segments_3d(
-    hits: &[Viewport3DHit],
-    limit: usize,
-) -> Vec<[(f32, f32); 2]> {
-    let mut first_edges = HashMap::<
-        QuantizedWorldEdge,
-        ([[f32; 2]; 2], [(f32, f32); 2]),
-    >::new();
+fn collect_uv_seam_segments_3d(hits: &[Viewport3DHit], limit: usize) -> Vec<[(f32, f32); 2]> {
+    let mut first_edges = HashMap::<QuantizedWorldEdge, ([[f32; 2]; 2], [(f32, f32); 2])>::new();
     let mut seams = Vec::new();
     for hit in hits.iter().take(60_000) {
         for [first, second] in [[0, 1], [1, 2], [2, 0]] {
@@ -21888,11 +25299,10 @@ fn viewport_hit_3d(
     let mut closest: Option<(f32, u64)> = None;
     for hit in triangles {
         if hit.pickable
-            && hit.bounds.contains(mouse_x, mouse_y)
-            && point_in_triangle_3d_preview((mouse_x, mouse_y), hit.points)
-            && closest.is_none_or(|(depth, _)| hit.depth < depth)
+            && let Some((depth, _)) = viewport_triangle_depth_3d(hit, (mouse_x, mouse_y))
+            && closest.is_none_or(|(best, _)| depth < best)
         {
-            closest = Some((hit.depth, hit.id));
+            closest = Some((depth, hit.id));
         }
     }
     for hit in proxies {
@@ -21907,6 +25317,24 @@ fn viewport_hit_3d(
     closest.map(|(_, id)| id)
 }
 
+fn triangle_intersects_marquee_3d(points: [(f32, f32); 3], rect: Rect) -> bool {
+    let center = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+    for index in 0..3 {
+        let a = points[index];
+        let b = points[(index + 1) % 3];
+        let normal = (a.1 - b.1, b.0 - a.0);
+        let projected =
+            points.map(|point| (point.0 - center.0) * normal.0 + (point.1 - center.1) * normal.1);
+        let radius = (rect.w * normal.0.abs() + rect.h * normal.1.abs()) * 0.5;
+        if projected.iter().all(|&value| value > radius)
+            || projected.iter().all(|&value| value < -radius)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn viewport_marquee_ids_3d(
     triangles: &[Viewport3DHit],
     proxies: &[Viewport3DProxyHit],
@@ -21915,7 +25343,8 @@ fn viewport_marquee_ids_3d(
     let mut seen = HashSet::new();
     let mut ids = Vec::new();
     for hit in triangles {
-        if hit.pickable && rects_intersect(marquee, hit.bounds) && seen.insert(hit.id) {
+        if hit.pickable && rects_intersect(marquee, hit.bounds)
+            && triangle_intersects_marquee_3d(hit.points, marquee) && seen.insert(hit.id) {
             ids.push(hit.id);
         }
     }
@@ -21933,10 +25362,7 @@ fn viewport_marquee_ids_3d(
     ids
 }
 
-fn screen_barycentric_3d_preview(
-    point: (f32, f32),
-    triangle: [(f32, f32); 3],
-) -> Option<[f32; 3]> {
+fn screen_barycentric_3d_preview(point: (f32, f32), triangle: [(f32, f32); 3]) -> Option<[f32; 3]> {
     let denominator = (triangle[1].1 - triangle[2].1) * (triangle[0].0 - triangle[2].0)
         + (triangle[2].0 - triangle[1].0) * (triangle[0].1 - triangle[2].1);
     if !denominator.is_finite() || denominator.abs() <= 1.0e-6 {
@@ -21954,6 +25380,66 @@ fn screen_barycentric_3d_preview(
     } else {
         None
     }
+}
+
+/// NDC depth is affine in screen-space barycentric coordinates, just as
+/// in the rasterizer. A large slanted triangle can be closer at the cursor
+/// even when its average depth is farther away.
+// Projected vertices on duplicated import seams share the same quantized
+// screen position. Remove interior triangulation edges from the selection.
+fn selected_mesh_outline_3d(
+    triangles: &[Viewport3DDrawTriangle],
+    selected: impl Fn(u64) -> bool,
+) -> Vec<[(f32, f32); 2]> {
+    let mut edges = std::collections::BTreeMap::new();
+    let quantize = |point: (f32, f32)| {
+        (
+            (point.0 * 32.0).round() as i32,
+            (point.1 * 32.0).round() as i32,
+        )
+    };
+    let front_facing = |triangle: &Viewport3DDrawTriangle| {
+        let [a, b, c] = triangle.points;
+        (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) < 0.0
+    };
+    let front = triangles
+        .iter()
+        .filter(|triangle| selected(triangle.id) && front_facing(triangle))
+        .map(|triangle| triangle.id)
+        .collect::<HashSet<_>>();
+    for triangle in triangles.iter().filter(|triangle| selected(triangle.id)) {
+        // Use front-facing boundaries when available, and support double-sided
+        // surfaces whose entire visible geometry is facing away.
+        if front.contains(&triangle.id) && !front_facing(triangle) {
+            continue;
+        }
+        for index in 0..3 {
+            let a = triangle.points[index];
+            let b = triangle.points[(index + 1) % 3];
+            let (left, right) = (quantize(a), quantize(b));
+            let key = (triangle.id, left.min(right), left.max(right));
+            edges
+                .entry(key)
+                .and_modify(|entry: &mut (usize, [(f32, f32); 2])| entry.0 += 1)
+                .or_insert((1, [a, b]));
+        }
+    }
+    edges
+        .into_values()
+        .filter_map(|(count, points)| (count == 1).then_some(points))
+        .collect()
+}
+
+fn viewport_triangle_depth_3d(hit: &Viewport3DHit, point: (f32, f32)) -> Option<(f32, [f32; 3])> {
+    if !hit.bounds.contains(point.0, point.1) {
+        return None;
+    }
+    let weights = screen_barycentric_3d_preview(point, hit.points)?;
+    if weights.iter().any(|&weight| weight < -1.0e-5) {
+        return None;
+    }
+    let depth: f32 = (0..3).map(|i| hit.depths[i] * weights[i]).sum();
+    depth.is_finite().then_some((depth, weights))
 }
 
 /// Resolve the visible transformed mesh surface under the cursor. World
@@ -21986,9 +25472,10 @@ fn viewport_surface_hit_3d(
                 };
                 if closest.is_none_or(|(best_distance, best_depth, _)| {
                     distance < best_distance - 0.01
-                        || ((distance - best_distance).abs() <= 0.01 && hit.depth < best_depth)
+                        || ((distance - best_distance).abs() <= 0.01
+                            && hit.depths[index] < best_depth)
                 }) {
-                    closest = Some((distance, hit.depth, candidate));
+                    closest = Some((distance, hit.depths[index], candidate));
                 }
             }
         }
@@ -21998,19 +25485,13 @@ fn viewport_surface_hit_3d(
     }
 
     let point = (mouse_x, mouse_y);
-    let hit = triangles
+    let (hit, _, barycentric) = triangles
         .iter()
         .filter(|hit| !excluded.contains(&hit.id))
-        .filter(|hit| {
-            hit.bounds.contains(mouse_x, mouse_y)
-                && point_in_triangle_3d_preview(point, hit.points)
+        .filter_map(|hit| {
+            viewport_triangle_depth_3d(hit, point).map(|(depth, weights)| (hit, depth, weights))
         })
-        .min_by(|left, right| {
-            left.depth
-                .partial_cmp(&right.depth)
-                .unwrap_or(Ordering::Equal)
-        })?;
-    let barycentric = screen_barycentric_3d_preview(point, hit.points)?;
+        .min_by(|left, right| left.1.total_cmp(&right.1))?;
     let mut weights = [0.0; 3];
     let mut total = 0.0;
     for index in 0..3 {
@@ -22026,7 +25507,10 @@ fn viewport_surface_hit_3d(
     let mut position = Vec3::ZERO;
     let mut normal = Vec3::ZERO;
     for index in 0..3 {
-        position = add_vec3(position, scale_vec3(hit.world_points[index], weights[index]));
+        position = add_vec3(
+            position,
+            scale_vec3(hit.world_points[index], weights[index]),
+        );
         normal = add_vec3(normal, scale_vec3(hit.world_normals[index], weights[index]));
     }
     Some(Viewport3DSurfaceHit {
@@ -22070,7 +25554,7 @@ fn append_box_collider_surface_hits_3d(
         for indices in [[face[0], face[1], face[2]], [face[0], face[2], face[3]]] {
             let world_points = indices.map(|index| world[index]);
             let mut points = [(0.0, 0.0); 3];
-            let mut depth = 0.0;
+            let mut depths = [0.0; 3];
             let mut clip_w = [0.0; 3];
             let mut visible = true;
             for index in 0..3 {
@@ -22081,14 +25565,13 @@ fn append_box_collider_surface_hits_3d(
                     break;
                 };
                 points[index] = (projected.0, projected.1);
-                depth += projected.2 / 3.0;
-                clip_w[index] = view_projection
-                    .transform_vec4([
-                        world_points[index].x,
-                        world_points[index].y,
-                        world_points[index].z,
-                        1.0,
-                    ])[3];
+                depths[index] = projected.2;
+                clip_w[index] = view_projection.transform_vec4([
+                    world_points[index].x,
+                    world_points[index].y,
+                    world_points[index].z,
+                    1.0,
+                ])[3];
             }
             if !visible {
                 continue;
@@ -22108,7 +25591,7 @@ fn append_box_collider_surface_hits_3d(
                 id,
                 points,
                 bounds: triangle_screen_bounds(points),
-                depth,
+                depths,
                 world_points,
                 world_normals: [normal; 3],
                 world_tangents: [Vec3::ZERO; 3],
@@ -22117,6 +25600,7 @@ fn append_box_collider_surface_hits_3d(
                 // Collider chrome remains a placement target, not a second
                 // competing geometry-picking surface.
                 pickable: false,
+                collider: true,
             });
         }
     }
@@ -22140,7 +25624,7 @@ fn append_projected_collider_surface_hits_3d(
             id,
             points,
             bounds: triangle_screen_bounds(points),
-            depth: triangle.depth,
+            depths: triangle.vertices.map(|vertex| vertex.ndc[2]),
             world_points: triangle.vertices.map(|vertex| {
                 Vec3::new(
                     vertex.world_position[0],
@@ -22157,10 +25641,9 @@ fn append_projected_collider_surface_hits_3d(
             }),
             world_tangents: [Vec3::ZERO; 3],
             uvs: [[0.0; 2]; 3],
-            clip_w: triangle
-                .vertices
-                .map(|vertex| vertex.clip_position[3]),
+            clip_w: triangle.vertices.map(|vertex| vertex.clip_position[3]),
             pickable: false,
+            collider: true,
         });
     }
 }
@@ -22201,14 +25684,11 @@ fn inverse_transform_direction_3d(transform: Mat4, world: Vec3) -> Option<Vec3> 
     }
     let inverse_det = determinant.recip();
     let local = Vec3::new(
-        ((e * i - f * h) * world.x + (c * h - b * i) * world.y
-            + (b * f - c * e) * world.z)
+        ((e * i - f * h) * world.x + (c * h - b * i) * world.y + (b * f - c * e) * world.z)
             * inverse_det,
-        ((f * g - d * i) * world.x + (a * i - c * g) * world.y
-            + (c * d - a * f) * world.z)
+        ((f * g - d * i) * world.x + (a * i - c * g) * world.y + (c * d - a * f) * world.z)
             * inverse_det,
-        ((d * h - e * g) * world.x + (b * g - a * h) * world.y
-            + (a * e - b * d) * world.z)
+        ((d * h - e * g) * world.x + (b * g - a * h) * world.y + (a * e - b * d) * world.z)
             * inverse_det,
     );
     if local.x.is_finite() && local.y.is_finite() && local.z.is_finite() {
@@ -22299,15 +25779,23 @@ fn viewport_gizmo_hit_3d(
     let point = (mouse_x, mouse_y);
     let endpoint_radius = 11.0 * display_scale;
     if matches!(tool, ViewTool::Scale | ViewTool::Transform) {
-        let mut closest: Option<(f32, Viewport3DAxis)> = None;
-        for projected in gizmo.axes.into_iter().flatten() {
+        let mut closest: Option<(f32, Viewport3DGizmoHit)> = None;
+        let ends = gizmo
+            .axes
+            .into_iter()
+            .flatten()
+            .map(|projected| (projected, Viewport3DGizmoHit::ScaleAxis(projected.axis)))
+            .chain(gizmo.negative_axes.into_iter().flatten().map(|projected| {
+                (projected, Viewport3DGizmoHit::ScaleAxisNegative(projected.axis))
+            }));
+        for (projected, hit) in ends {
             let distance = vector2_length((point.0 - projected.end.0, point.1 - projected.end.1));
             if distance <= endpoint_radius && closest.is_none_or(|(best, _)| distance < best) {
-                closest = Some((distance, projected.axis));
+                closest = Some((distance, hit));
             }
         }
-        if let Some((_, axis)) = closest {
-            return Some(Viewport3DGizmoHit::ScaleAxis(axis));
+        if let Some((_, hit)) = closest {
+            return Some(hit);
         }
     }
 
@@ -22331,21 +25819,16 @@ fn viewport_gizmo_hit_3d(
     if tool == ViewTool::Move {
         let mut closest_plane: Option<(f32, Viewport3DPlane)> = None;
         for plane in gizmo.planes.into_iter().flatten() {
-            if point_in_triangle_3d_preview(point, [
-                plane.points[0],
-                plane.points[1],
-                plane.points[2],
-            ]) || point_in_triangle_3d_preview(point, [
-                plane.points[0],
-                plane.points[2],
-                plane.points[3],
-            ]) {
-                let center = plane
-                    .points
-                    .into_iter()
-                    .fold((0.0, 0.0), |sum, value| {
-                        (sum.0 + value.0 * 0.25, sum.1 + value.1 * 0.25)
-                    });
+            if point_in_triangle_3d_preview(
+                point,
+                [plane.points[0], plane.points[1], plane.points[2]],
+            ) || point_in_triangle_3d_preview(
+                point,
+                [plane.points[0], plane.points[2], plane.points[3]],
+            ) {
+                let center = plane.points.into_iter().fold((0.0, 0.0), |sum, value| {
+                    (sum.0 + value.0 * 0.25, sum.1 + value.1 * 0.25)
+                });
                 let distance = vector2_length((point.0 - center.0, point.1 - center.1));
                 if closest_plane.is_none_or(|(best, _)| distance < best) {
                     closest_plane = Some((distance, plane.plane));
@@ -22364,18 +25847,35 @@ fn viewport_gizmo_hit_3d(
     }
 
     // The combined tool reserves endpoints for scale and its centre for free
-    // movement. Dedicated Move provides the larger axis-arm hit targets.
-    if tool == ViewTool::Move {
+    // movement. The remaining shafts translate along the visible local axes.
+    if matches!(tool, ViewTool::Move | ViewTool::Transform | ViewTool::Scale) {
         let line_radius_squared = (8.0 * display_scale).powi(2);
-        let mut closest: Option<(f32, Viewport3DAxis)> = None;
-        for projected in gizmo.axes.into_iter().flatten() {
+        let mut closest: Option<(f32, Viewport3DGizmoHit)> = None;
+        let shafts = gizmo
+            .axes
+            .into_iter()
+            .flatten()
+            .map(|projected| {
+                (
+                    projected,
+                    if tool == ViewTool::Scale {
+                        Viewport3DGizmoHit::ScaleAxis(projected.axis)
+                    } else {
+                        Viewport3DGizmoHit::MoveAxis(projected.axis)
+                    },
+                )
+            })
+            .chain(gizmo.negative_axes.into_iter().flatten().map(|projected| {
+                (projected, Viewport3DGizmoHit::ScaleAxisNegative(projected.axis))
+            }));
+        for (projected, hit) in shafts {
             let distance = point_segment_distance_squared(point, gizmo.origin, projected.end);
             if distance <= line_radius_squared && closest.is_none_or(|(best, _)| distance < best) {
-                closest = Some((distance, projected.axis));
+                closest = Some((distance, hit));
             }
         }
-        if let Some((_, axis)) = closest {
-            return Some(Viewport3DGizmoHit::MoveAxis(axis));
+        if let Some((_, hit)) = closest {
+            return Some(hit);
         }
     }
     None
@@ -22389,61 +25889,207 @@ fn vec3_axis(value: Vec3, axis: Viewport3DAxis) -> f32 {
     }
 }
 
-fn entity_scale_axis_3d(entity: &Entity, axis: Viewport3DAxis) -> f32 {
-    match axis {
-        Viewport3DAxis::X => entity.scale_x,
-        Viewport3DAxis::Y => entity.scale_y,
-        Viewport3DAxis::Z => entity.scale_z,
+fn apply_drag_scale_3d(entity: &mut Entity, scale: Vec3) -> bool {
+    let before = Vec3::new(entity.scale_x, entity.scale_y, entity.scale_z);
+    entity.scale_x = scale.x;
+    entity.scale_y = scale.y;
+    entity.scale_z = scale.z;
+    length_vec3(sub_vec3(before, scale)) > 1.0e-6
+}
+
+fn apply_drag_position_3d(
+    entity: &mut Entity,
+    start: &Viewport3DTransformStart,
+    world: Vec3,
+) -> bool {
+    let Some(local_delta) =
+        inverse_transform_direction_3d(start.parent_model, sub_vec3(world, start.world_position))
+    else {
+        return false;
+    };
+    let position = add_vec3(start.position, local_delta);
+    let before = Vec3::new(entity.x, entity.y, entity.position_z);
+    entity.x = position.x;
+    entity.y = position.y;
+    entity.position_z = position.z;
+    length_vec3(sub_vec3(before, position)) > 1.0e-6
+}
+
+/// Move an entity so that scaling `axis` from `start.scale` to `scale`
+/// keeps the face opposite the handle where it was. Meshes are assumed to be
+/// centred on their pivot, as every primitive is.
+fn apply_one_face_scale_position_3d(
+    entity: &mut Entity,
+    start: &Viewport3DTransformStart,
+    axis: Viewport3DAxis,
+    scale: Vec3,
+    face_sign: f32,
+) -> bool {
+    let grown = (vec3_axis(scale, axis) - vec3_axis(start.scale, axis)) * face_sign;
+    let unit = match axis {
+        Viewport3DAxis::X => Vec3::new(1.0, 0.0, 0.0),
+        Viewport3DAxis::Y => Vec3::new(0.0, 1.0, 0.0),
+        Viewport3DAxis::Z => Vec3::new(0.0, 0.0, 1.0),
+    };
+    let direction = Mat4::rotation_euler_degrees(start.rotation).transform_direction(unit);
+    let position = add_vec3(start.position, scale_vec3(direction, grown * 0.5));
+    if !(position.x.is_finite() && position.y.is_finite() && position.z.is_finite()) {
+        return false;
+    }
+    let before = Vec3::new(entity.x, entity.y, entity.position_z);
+    entity.x = position.x;
+    entity.y = position.y;
+    entity.position_z = position.z;
+    length_vec3(sub_vec3(before, position)) > 1.0e-6
+}
+
+fn apply_group_scale_position_3d(
+    entity: &mut Entity,
+    start: &Viewport3DTransformStart,
+    pivot: Vec3,
+    axis: Option<Vec3>,
+    factor: f32,
+) -> bool {
+    let offset = sub_vec3(start.world_position, pivot);
+    let scaled = if let Some(axis) = axis {
+        add_vec3(
+            offset,
+            scale_vec3(axis, dot_vec3(offset, axis) * (factor - 1.0)),
+        )
+    } else {
+        scale_vec3(offset, factor)
+    };
+    apply_drag_position_3d(entity, start, add_vec3(pivot, scaled))
+}
+
+fn axis_angle_3d(axis: Vec3, degrees: f32) -> Mat4 {
+    let axis = normalized_vec3(axis);
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let one_minus = 1.0 - cos;
+    let (x, y, z) = (axis.x, axis.y, axis.z);
+    Mat4 {
+        values: [
+            [
+                cos + x * x * one_minus,
+                x * y * one_minus - z * sin,
+                x * z * one_minus + y * sin,
+                0.0,
+            ],
+            [
+                y * x * one_minus + z * sin,
+                cos + y * y * one_minus,
+                y * z * one_minus - x * sin,
+                0.0,
+            ],
+            [
+                z * x * one_minus - y * sin,
+                z * y * one_minus + x * sin,
+                cos + z * z * one_minus,
+                0.0,
+            ],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
     }
 }
 
-fn set_entity_scale_axis_3d(entity: &mut Entity, axis: Viewport3DAxis, value: f32) {
-    if !value.is_finite() {
-        return;
+fn apply_rotation_drag_3d(
+    entity: &mut Entity,
+    start: &Viewport3DTransformStart,
+    world_axis: Vec3,
+    delta: f32,
+    pivot: Option<Vec3>,
+) -> bool {
+    let axis = inverse_rotation_direction_3d(start.parent_rotation, world_axis);
+    let local_delta = axis_angle_3d(axis, delta);
+    let local_rotation = local_delta.mul(Mat4::rotation_euler_degrees(start.rotation));
+    let Some(canonical) = rotation_matrix_to_euler_xyz_degrees_3d(local_rotation) else {
+        return false;
+    };
+    // Choose the equivalent Euler representation closest to the captured
+    // authored angles and gesture. This avoids jumping by 180/360 degrees.
+    let reference = add_vec3(start.rotation, scale_vec3(axis, delta));
+    let near = |value: f32, reference: f32| {
+        let value = value + ((reference - value) / 360.0).round() * 360.0;
+        if (value - value.round()).abs() < 0.0001 {
+            value.round()
+        } else {
+            value
+        }
+    };
+    let wrap = |value: Vec3| {
+        Vec3::new(
+            near(value.x, reference.x),
+            near(value.y, reference.y),
+            near(value.z, reference.z),
+        )
+    };
+    let a = wrap(canonical);
+    let b = wrap(Vec3::new(
+        canonical.x + 180.0,
+        180.0 - canonical.y,
+        canonical.z + 180.0,
+    ));
+    let rotation = if length_vec3(sub_vec3(a, reference)) <= length_vec3(sub_vec3(b, reference)) {
+        a
+    } else {
+        b
+    };
+    let before = Vec3::new(entity.rotation_x, entity.rotation_y, entity.rotation_z);
+    entity.rotation_x = rotation.x;
+    entity.rotation_y = rotation.y;
+    entity.rotation_z = rotation.z;
+    let mut changed = length_vec3(sub_vec3(before, rotation)) > 1.0e-6;
+    if let Some(pivot) = pivot {
+        let offset = sub_vec3(start.world_position, pivot);
+        let world = add_vec3(
+            pivot,
+            axis_angle_3d(world_axis, delta).transform_direction(offset),
+        );
+        changed |= apply_drag_position_3d(entity, start, world);
     }
-    match axis {
-        Viewport3DAxis::X => entity.scale_x = value,
-        Viewport3DAxis::Y => entity.scale_y = value,
-        Viewport3DAxis::Z => entity.scale_z = value,
-    }
+    changed
 }
 
-fn entity_rotation_axis_3d(entity: &Entity, axis: Viewport3DAxis) -> f32 {
-    match axis {
-        Viewport3DAxis::X => entity.rotation_x,
-        Viewport3DAxis::Y => entity.rotation_y,
-        Viewport3DAxis::Z => entity.rotation_z,
-    }
-}
+const MIN_ABS_SCALE_3D: f32 = 0.001;
+const MAX_ABS_SCALE_3D: f32 = 1_000.0;
 
-fn set_entity_rotation_axis_3d(entity: &mut Entity, axis: Viewport3DAxis, value: f32) {
-    if !value.is_finite() {
-        return;
+fn proportional_drag_scale_3d(start: Vec3, axis: Viewport3DAxis, factor: f32, snap: bool) -> Vec3 {
+    if factor == 1.0 {
+        return start;
     }
-    match axis {
-        Viewport3DAxis::X => entity.rotation_x = value,
-        Viewport3DAxis::Y => entity.rotation_y = value,
-        Viewport3DAxis::Z => entity.rotation_z = value,
-    }
+    let values =
+        [start.x, start.y, start.z].map(|value| value.abs().max(MIN_ABS_SCALE_3D).copysign(value));
+    let primary = values[axis as usize];
+    let desired = stable_drag_scale_3d(primary, factor, snap) / primary;
+    let max_scale = values
+        .iter()
+        .map(|value| value.abs())
+        .fold(0.0_f32, f32::max);
+    let min_scale = values
+        .iter()
+        .map(|value| value.abs())
+        .fold(f32::INFINITY, f32::min);
+    let upper = MAX_ABS_SCALE_3D / max_scale;
+    let lower = (MIN_ABS_SCALE_3D / min_scale).min(upper);
+    scale_vec3(
+        Vec3::new(values[0], values[1], values[2]),
+        desired.clamp(lower, upper),
+    )
 }
 
 fn stable_drag_scale_3d(start: f32, factor: f32, snap: bool) -> f32 {
-    const MIN_ABS_SCALE: f32 = 0.001;
-    const MAX_ABS_SCALE: f32 = 1_000.0;
+    if factor == 1.0 {
+        return start;
+    }
     let sign = if start.is_sign_negative() { -1.0 } else { 1.0 };
-    let mut magnitude = start.abs().max(MIN_ABS_SCALE) * factor.clamp(0.01, 32.0);
+    let mut magnitude = start.abs().max(MIN_ABS_SCALE_3D) * factor.clamp(0.01, 32.0);
     if snap {
         magnitude = (magnitude / 0.1).round() * 0.1;
     }
-    sign * magnitude.clamp(MIN_ABS_SCALE, MAX_ABS_SCALE)
+    sign * magnitude.clamp(MIN_ABS_SCALE_3D, MAX_ABS_SCALE_3D)
 }
 
-fn stable_drag_rotation_3d(
-    start: f32,
-    delta_degrees: f32,
-    snap: bool,
-    snap_degrees: f32,
-) -> f32 {
+fn stable_drag_rotation_3d(start: f32, delta_degrees: f32, snap: bool, snap_degrees: f32) -> f32 {
     const MAX_ABS_ROTATION: f32 = 1_000_000.0;
     let mut value = (start + delta_degrees.clamp(-36_000.0, 36_000.0))
         .clamp(-MAX_ABS_ROTATION, MAX_ABS_ROTATION);
@@ -22458,7 +26104,90 @@ fn stable_drag_rotation_3d(
     }
 }
 
+/// Scene View icon badge radius, in logical pixels.
+const ENTITY_ICON_RADIUS_3D: f32 = 12.0;
+
+/// Built-in Scene View icons: (preset name, glyph, menu label).
+const ENTITY_ICON_PRESETS: &[(&str, char, &str)] = &[
+    ("empty", '\u{e39e}', "Empty"),
+    ("group", icon::FOLDER, "Group"),
+    ("spawn", '\u{e153}', "Spawn point"),
+    ("waypoint", '\u{e55d}', "Waypoint"),
+    ("pin", '\u{e55f}', "Pin"),
+    ("star", '\u{e838}', "Star"),
+    ("trigger", icon::BOLT, "Trigger"),
+    ("sound", '\u{e050}', "Sound"),
+    ("script", icon::CODE, "Script"),
+    ("person", '\u{e7fd}', "Character"),
+    ("enemy", '\u{e868}', "Enemy"),
+    ("item", '\u{e8b1}', "Item"),
+    ("key", '\u{e0da}', "Key"),
+    ("heart", '\u{e87d}', "Health"),
+    ("home", '\u{e88a}', "Home"),
+    ("globe", '\u{e80b}', "World"),
+    ("camera", icon::VIDEOCAM, "Camera"),
+    ("light", icon::LIGHTBULB, "Light"),
+    ("info", '\u{e88e}', "Info"),
+    ("warning", '\u{e002}', "Warning"),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum EntityIcon3D {
+    Glyph(char),
+    Image(String),
+}
+
+fn entity_icon_preset_3d(name: &str) -> Option<char> {
+    ENTITY_ICON_PRESETS
+        .iter()
+        .find(|(preset, ..)| *preset == name)
+        .map(|(_, glyph, _)| *glyph)
+}
+
+/// The icon an entity shows in the Scene View: its chosen one, or for an
+/// entity with nothing else to see (no mesh, particles, camera, light or
+/// probe) one picked from its components.
+fn entity_icon_3d(entity: &Entity) -> Option<EntityIcon3D> {
+    let chosen = entity.editor_icon.trim();
+    match chosen {
+        "none" => return None,
+        "" => {}
+        _ => {
+            return Some(match chosen.strip_prefix("preset:") {
+                Some(name) => EntityIcon3D::Glyph(entity_icon_preset_3d(name)?),
+                None => EntityIcon3D::Image(chosen.to_string()),
+            });
+        }
+    }
+    let has = |names: &[&str]| {
+        entity.components.iter().any(|component| match component {
+            Component::Core { name, .. } => names.contains(&name.as_str()),
+            _ => false,
+        })
+    };
+    if has(&["MeshRenderer3D", "ParticleSystem3D", "Camera3D", "Light3D", "ReflectionProbe3D"]) {
+        return None;
+    }
+    let preset = if has(&["Environment3D", "Skybox3D"]) {
+        "globe"
+    } else if has(&["AudioSource3D", "AudioListener3D"]) {
+        "sound"
+    } else if has(&["CharacterController3D"]) {
+        "person"
+    } else if has(&["Trigger3D"]) {
+        "trigger"
+    } else if entity.components.iter().any(|component| matches!(component, Component::Script { .. })) {
+        "script"
+    } else {
+        "empty"
+    };
+    entity_icon_preset_3d(preset).map(EntityIcon3D::Glyph)
+}
+
 fn entity_proxy_radius_3d(entity: &Entity) -> f32 {
+    if entity_icon_3d(entity).is_some() {
+        return ENTITY_ICON_RADIUS_3D + 2.0;
+    }
     if entity.components.iter().any(|component| {
         matches!(component, Component::Core { name, .. } if matches!(name.as_str(), "Camera3D" | "Light3D" | "ReflectionProbe3D" | "Collider3D" | "Trigger3D" | "CharacterController3D" | "AudioSource3D" | "AudioListener3D"))
     }) {
@@ -22563,12 +26292,9 @@ fn draw_world_frustum_3d(
         (2, 6),
         (3, 7),
     ] {
-        if let Some((from, to)) = project_world_segment_clipped(
-            view_projection,
-            corners[start],
-            corners[end],
-            area,
-        ) {
+        if let Some((from, to)) =
+            project_world_segment_clipped(view_projection, corners[start], corners[end], area)
+        {
             painter.stroke_line(from.0, from.1, to.0, to.1, color);
         }
     }
@@ -22760,95 +26486,728 @@ fn draw_wire_capsule_3d(
     ] {
         let start = model.transform_point(add_vec3(bottom, side));
         let end = model.transform_point(add_vec3(top, side));
-        if let Some((from, to)) =
-            project_world_segment_clipped(view_projection, start, end, area)
-        {
+        if let Some((from, to)) = project_world_segment_clipped(view_projection, start, end, area) {
             painter.stroke_line(from.0, from.1, to.0, to.1, color);
         }
     }
 }
 
+/// How a scene camera's proxy is emphasised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProxyHighlight3D {
+    None,
+    Hovered,
+    Selected(Rgba),
+}
+
+/// One flat, convex face of a proxy model in its local space. `normal` points
+/// out of the solid it belongs to.
+struct ProxyFace3D {
+    points: Vec<Vec3>,
+    normal: Vec3,
+    color: Rgba,
+}
+
+/// Where a proxy model is seen from, in the model's own space. Homogeneous,
+/// so an orthographic view (an eye infinitely far away) needs no special case.
+#[derive(Clone, Copy, Debug)]
+struct ProxyEye3D([f32; 4]);
+
+impl ProxyEye3D {
+    /// The eye is the one point that projects to `x = y = w = 0`.
+    fn new(model_view_projection: Mat4) -> Self {
+        let columns = [
+            model_view_projection.transform_vec4([1.0, 0.0, 0.0, 0.0]),
+            model_view_projection.transform_vec4([0.0, 1.0, 0.0, 0.0]),
+            model_view_projection.transform_vec4([0.0, 0.0, 1.0, 0.0]),
+            model_view_projection.transform_vec4([0.0, 0.0, 0.0, 1.0]),
+        ];
+        let minor = |a: usize, b: usize, c: usize| {
+            let at = |row: usize, column: usize| columns[column][row] as f64;
+            at(0, a) * (at(1, b) * at(3, c) - at(1, c) * at(3, b))
+                - at(0, b) * (at(1, a) * at(3, c) - at(1, c) * at(3, a))
+                + at(0, c) * (at(1, a) * at(3, b) - at(1, b) * at(3, a))
+        };
+        let mut eye = [minor(1, 2, 3), -minor(0, 2, 3), minor(0, 1, 3), -minor(0, 1, 2)];
+        let largest = eye.iter().fold(0.0f64, |largest, value| largest.max(value.abs()));
+        if largest > 0.0 {
+            eye = eye.map(|value| value / largest);
+        }
+        let flip = if eye[3].abs() > 1.0e-6 {
+            eye[3] < 0.0
+        } else {
+            // Orthographic: a direction, which must lead towards the viewer.
+            let depth: f64 = (0..4).map(|index| columns[index][2] as f64 * eye[index]).sum();
+            depth > 0.0
+        };
+        Self(eye.map(|value| if flip { -value } else { value } as f32))
+    }
+
+    /// Whether the eye is on the side of the plane that `normal` points to.
+    fn in_front(self, normal: Vec3, point: Vec3) -> bool {
+        let [x, y, z, w] = self.0;
+        normal.x * x + normal.y * y + normal.z * z > dot_vec3(normal, point) * w
+    }
+}
+
+/// Indices of slabs separated by the ascending planes `z = cuts[..]`, ordered
+/// back to front for `eye`.
+fn proxy_slab_order(eye: ProxyEye3D, cuts: &[f32]) -> Vec<usize> {
+    let axis = Vec3::new(0.0, 0.0, 1.0);
+    let near = cuts.iter().filter(|cut| eye.in_front(axis, Vec3::new(0.0, 0.0, **cut))).count();
+    (0..near).chain((near + 1..=cuts.len()).rev()).chain([near]).collect()
+}
+
+/// An axis-aligned box.
+fn proxy_box(min: Vec3, max: Vec3, color: Rgba) -> Vec<ProxyFace3D> {
+    let corner = |x: bool, y: bool, z: bool| {
+        Vec3::new(if x { max.x } else { min.x }, if y { max.y } else { min.y }, if z { max.z } else { min.z })
+    };
+    let mut faces = Vec::with_capacity(6);
+    for high in [false, true] {
+        let sign = if high { 1.0 } else { -1.0 };
+        let ring = [(false, false), (true, false), (true, true), (false, true)];
+        faces.push(ProxyFace3D {
+            points: ring.map(|(a, b)| corner(high, a, b)).to_vec(),
+            normal: Vec3::new(sign, 0.0, 0.0),
+            color,
+        });
+        faces.push(ProxyFace3D {
+            points: ring.map(|(a, b)| corner(a, high, b)).to_vec(),
+            normal: Vec3::new(0.0, sign, 0.0),
+            color,
+        });
+        faces.push(ProxyFace3D {
+            points: ring.map(|(a, b)| corner(a, b, high)).to_vec(),
+            normal: Vec3::new(0.0, 0.0, sign),
+            color,
+        });
+    }
+    faces
+}
+
+/// A regular polygon facing along `axis` (a unit X or Z axis).
+fn proxy_disc(center: Vec3, axis: Vec3, radius: f32, sides: usize, color: Rgba) -> ProxyFace3D {
+    let along_x = axis.x.abs() > 0.5;
+    let points = (0..sides)
+        .map(|index| {
+            let angle = (index as f32 + 0.5) * std::f32::consts::TAU / sides as f32;
+            let (sin, cos) = (angle.sin() * radius, angle.cos() * radius);
+            let offset = if along_x { Vec3::new(0.0, sin, cos) } else { Vec3::new(cos, sin, 0.0) };
+            add_vec3(center, offset)
+        })
+        .collect();
+    ProxyFace3D { points, normal: axis, color }
+}
+
+/// A closed tube from `from` to `to` along the X or Z axis. Different radii
+/// make a cone section.
+fn proxy_tube(
+    from: Vec3,
+    to: Vec3,
+    radii: (f32, f32),
+    sides: usize,
+    side: Rgba,
+    cap: Rgba,
+) -> Vec<ProxyFace3D> {
+    let axis = normalized_vec3(sub_vec3(to, from));
+    let start = proxy_disc(from, scale_vec3(axis, -1.0), radii.0, sides, cap);
+    let end = proxy_disc(to, axis, radii.1, sides, cap);
+    let slope = (radii.0 - radii.1) / length_vec3(sub_vec3(to, from)).max(1.0e-6);
+    let mut faces: Vec<ProxyFace3D> = (0..sides)
+        .map(|index| {
+            let next = (index + 1) % sides;
+            let middle = scale_vec3(add_vec3(start.points[index], start.points[next]), 0.5);
+            let outward = normalized_vec3(sub_vec3(middle, from));
+            ProxyFace3D {
+                points: vec![start.points[index], start.points[next], end.points[next], end.points[index]],
+                normal: normalized_vec3(add_vec3(outward, scale_vec3(axis, slope))),
+                color: side,
+            }
+        })
+        .collect();
+    faces.push(start);
+    faces.push(end);
+    faces
+}
+
+/// The camera model's faces, back to front for `eye`. Every part is convex and
+/// planes separate the parts, so this order is exact from any angle.
+fn camera_proxy_faces(eye: ProxyEye3D, accent: Rgba) -> Vec<ProxyFace3D> {
+    const SHELL: Rgba = [142, 150, 165, 255];
+    const TRIM: Rgba = [84, 91, 104, 255];
+    const DARK: Rgba = [52, 57, 67, 255];
+    const GLASS: Rgba = [22, 44, 58, 255];
+    let accent = [accent[0], accent[1], accent[2], 255];
+    let (left, right) = (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+    let front = Vec3::new(0.0, 0.0, -1.0);
+    let (top, body_front, body_back) = (0.13, -0.2, 0.26);
+
+    let mut body = proxy_box(Vec3::new(-0.12, -0.15, body_front), Vec3::new(0.12, top, body_back), SHELL);
+    for (x, normal) in [(-0.12, left), (0.12, right)] {
+        // A recessed door on each side. Decals follow the face they lie on.
+        body.push(ProxyFace3D {
+            points: [(-0.1, -0.13), (0.08, -0.13), (0.08, 0.24), (-0.1, 0.24)]
+                .map(|(y, z)| Vec3::new(x, y, z))
+                .to_vec(),
+            normal,
+            color: TRIM,
+        });
+    }
+    let reel = |z: f32, radius: f32| {
+        let y = top + radius;
+        let mut faces =
+            proxy_tube(Vec3::new(-0.05, y, z), Vec3::new(0.05, y, z), (radius, radius), 20, TRIM, SHELL);
+        for (x, normal) in [(-0.05, left), (0.05, right)] {
+            faces.push(proxy_disc(Vec3::new(x, y, z), normal, radius * 0.7, 20, DARK));
+            faces.push(proxy_disc(Vec3::new(x, y, z), normal, radius * 0.28, 12, accent));
+        }
+        faces
+    };
+    let mut hood =
+        proxy_tube(Vec3::new(0.0, 0.0, -0.28), Vec3::new(0.0, 0.0, -0.38), (0.085, 0.13), 20, TRIM, DARK);
+    hood.push(proxy_disc(Vec3::new(0.0, 0.0, -0.38), front, 0.112, 20, accent));
+    hood.push(proxy_disc(Vec3::new(0.0, 0.0, -0.38), front, 0.092, 20, GLASS));
+    hood.push(proxy_disc(Vec3::new(-0.03, 0.035, -0.38), front, 0.022, 10, [150, 205, 225, 255]));
+    let barrel =
+        proxy_tube(Vec3::new(0.0, 0.0, body_front), Vec3::new(0.0, 0.0, -0.28), (0.085, 0.085), 20, DARK, DARK);
+    let viewfinder = proxy_box(Vec3::new(-0.05, 0.0, body_back), Vec3::new(0.05, 0.09, 0.34), DARK);
+
+    // Body and reels share a slab; the body's top face separates them.
+    let mut reels = [Some(reel(-0.09, 0.1)), Some(reel(0.13, 0.12))];
+    let reels: Vec<ProxyFace3D> = proxy_slab_order(eye, &[0.01])
+        .into_iter()
+        .filter_map(|index| reels[index].take())
+        .flatten()
+        .collect();
+    let above = eye.in_front(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, top, 0.0));
+    let (first, second) = if above { (body, reels) } else { (reels, body) };
+    let middle: Vec<ProxyFace3D> = first.into_iter().chain(second).collect();
+
+    let mut slabs = [Some(hood), Some(barrel), Some(middle), Some(viewfinder)];
+    proxy_slab_order(eye, &[-0.28, body_front, body_back])
+        .into_iter()
+        .filter_map(|index| slabs[index].take())
+        .flatten()
+        .filter(|face| eye.in_front(face.normal, face.points[0]))
+        .collect()
+}
+
+/// A scene camera: a small shaded movie camera (body, lens, viewfinder and
+/// two film reels) with its view frustum. A hovered or selected camera gets the same
+/// rim as an outlined part.
+#[allow(clippy::too_many_arguments)]
 fn draw_camera_proxy_3d(
     painter: &mut Painter<'_>,
     area: Rect,
     view_projection: Mat4,
     model: Mat4,
     fov_degrees: f32,
-    color: Rgba,
+    aspect: f32,
+    accent: Rgba,
+    highlight: ProxyHighlight3D,
     display_scale: f32,
+    antialias: bool,
 ) {
-    // Solid camera body in local space, followed by a perspective frustum.
-    draw_wire_box_3d(
-        painter,
-        area,
-        view_projection,
-        model,
-        Vec3::ZERO,
-        Vec3::new(0.36, 0.23, 0.32),
-        color,
-    );
+    let selected_color = match highlight {
+        ProxyHighlight3D::Selected(color) => Some(color),
+        _ => None,
+    };
+    let frame_color = selected_color.unwrap_or(accent);
 
-    let near_distance = 0.56;
-    let far_distance = 1.75;
+    // Frustum first, so the body sits on top of its lines.
+    let near_distance = 0.4;
+    let far_distance = 1.5;
     let tangent = (fov_degrees.to_radians() * 0.5).tan().clamp(0.15, 3.5);
-    let near_half_y = tangent * near_distance * 0.55;
-    let near_half_x = near_half_y * 1.6;
-    let far_half_y = tangent * far_distance * 0.55;
-    let far_half_x = far_half_y * 1.6;
-    let local = [
-        Vec3::new(-near_half_x, -near_half_y, -near_distance),
-        Vec3::new(near_half_x, -near_half_y, -near_distance),
-        Vec3::new(near_half_x, near_half_y, -near_distance),
-        Vec3::new(-near_half_x, near_half_y, -near_distance),
-        Vec3::new(-far_half_x, -far_half_y, -far_distance),
-        Vec3::new(far_half_x, -far_half_y, -far_distance),
-        Vec3::new(far_half_x, far_half_y, -far_distance),
-        Vec3::new(-far_half_x, far_half_y, -far_distance),
-    ];
-    let world = local.map(|point| model.transform_point(point));
-    for (start, end) in [
-        (0, 1),
-        (1, 2),
-        (2, 3),
-        (3, 0),
-        (4, 5),
-        (5, 6),
-        (6, 7),
-        (7, 4),
-        (0, 4),
-        (1, 5),
-        (2, 6),
-        (3, 7),
-    ] {
-        if let Some((from, to)) =
-            project_world_segment_clipped(view_projection, world[start], world[end], area)
-        {
-            stroke_line_hidpi(painter, from, to, color, display_scale);
+    let corners = |distance: f32| {
+        let half_y = tangent * distance;
+        let half_x = half_y * aspect;
+        [
+            Vec3::new(-half_x, -half_y, -distance),
+            Vec3::new(half_x, -half_y, -distance),
+            Vec3::new(half_x, half_y, -distance),
+            Vec3::new(-half_x, half_y, -distance),
+        ]
+        .map(|point| model.transform_point(point))
+    };
+    let (near, far) = (corners(near_distance), corners(far_distance));
+    let project = |point: Vec3| project_world_point(view_projection, point, area);
+    if let (Some(a), Some(b), Some(c), Some(d)) =
+        (project(far[0]), project(far[1]), project(far[2]), project(far[3]))
+    {
+        let tint = ui::with_alpha_scaled(frame_color, 0.07);
+        painter.fill_triangle((a.0, a.1), (b.0, b.1), (c.0, c.1), tint);
+        painter.fill_triangle((a.0, a.1), (c.0, c.1), (d.0, d.1), tint);
+    }
+    let line = ui::with_alpha_scaled(frame_color, if selected_color.is_some() { 0.95 } else { 0.7 });
+    let mut segments = Vec::with_capacity(12);
+    for index in 0..4 {
+        let next = (index + 1) % 4;
+        segments.push((near[index], near[next]));
+        segments.push((far[index], far[next]));
+        segments.push((near[index], far[index]));
+    }
+    for (from, to) in segments {
+        if let Some((from, to)) = project_world_segment_clipped(view_projection, from, to, area) {
+            stroke_line_hidpi(painter, from, to, line, display_scale);
         }
+    }
+    // A filled triangle above the far plane marks which way is up.
+    let up_height = tangent * far_distance * 0.35;
+    let half_x = tangent * far_distance * aspect;
+    let top = tangent * far_distance;
+    let up = [
+        Vec3::new(-half_x * 0.3, top + 0.06, -far_distance),
+        Vec3::new(half_x * 0.3, top + 0.06, -far_distance),
+        Vec3::new(0.0, top + 0.06 + up_height, -far_distance),
+    ]
+    .map(|point| model.transform_point(point));
+    if let (Some(a), Some(b), Some(c)) = (project(up[0]), project(up[1]), project(up[2])) {
+        painter.fill_triangle((a.0, a.1), (b.0, b.1), (c.0, c.1), line);
     }
 
-    // Lens and raised viewfinder make the proxy recognizable even when the
-    // frustum is edge-on.
-    if let Some(lens) = project_world_point(
-        view_projection,
-        model.transform_point(Vec3::new(0.0, 0.0, -0.37)),
-        area,
-    ) {
-        painter.fill_circle(lens.0, lens.1, 4.0 * display_scale, color);
-        painter.fill_circle(lens.0, lens.1, 1.8 * display_scale, [18, 45, 58, 255]);
+    // The body.
+    struct Projected {
+        points: Vec<(f32, f32)>,
+        color: Rgba,
     }
-    let finder = [
-        model.transform_point(Vec3::new(-0.19, 0.23, 0.08)),
-        model.transform_point(Vec3::new(0.0, 0.48, 0.02)),
-        model.transform_point(Vec3::new(0.19, 0.23, 0.08)),
-    ];
-    for (start, end) in [(0, 1), (1, 2), (2, 0)] {
-        if let Some((from, to)) =
-            project_world_segment_clipped(view_projection, finder[start], finder[end], area)
-        {
-            stroke_line_hidpi(painter, from, to, color, display_scale);
+    let light = normalized_vec3(Vec3::new(0.35, 0.85, 0.4));
+    let eye = ProxyEye3D::new(view_projection.mul(model));
+    let mut projected: Vec<Projected> = Vec::with_capacity(96);
+    for face in camera_proxy_faces(eye, accent) {
+        let Some(points) = face
+            .points
+            .iter()
+            .map(|point| project(model.transform_point(*point)).map(|point| (point.0, point.1)))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let normal = normalized_vec3(model.transform_direction(face.normal));
+        let shade = 0.66 + 0.34 * dot_vec3(normal, light);
+        let channel = |value: u8| (value as f32 * shade).clamp(0.0, 255.0) as u8;
+        let color = [channel(face.color[0]), channel(face.color[1]), channel(face.color[2]), 255];
+        projected.push(Projected { points, color });
+    }
+    // A rim behind the faces: every face edge drawn wide, then the faces
+    // cover the inside so only the silhouette band remains.
+    let rim = match highlight {
+        ProxyHighlight3D::None => None,
+        ProxyHighlight3D::Hovered => Some(([238, 241, 246, 255], (2.0 * display_scale).max(1.5))),
+        ProxyHighlight3D::Selected(color) => Some((color, (3.0 * display_scale).max(2.5))),
+    };
+    let edges: Vec<((f32, f32), (f32, f32))> = projected
+        .iter()
+        .flat_map(|face| {
+            face.points
+                .iter()
+                .zip(face.points.iter().cycle().skip(1))
+                .map(|(a, b)| (*a, *b))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if let Some((color, width)) = rim {
+        stroke_outline_edges(painter, &edges, width * 2.0 + 2.0, [10, 11, 14, 190], antialias);
+        stroke_outline_edges(painter, &edges, width * 2.0, color, antialias);
+    } else {
+        stroke_outline_edges(painter, &edges, 2.0 * display_scale, [12, 13, 16, 170], antialias);
+    }
+    for face in &projected {
+        for index in 1..face.points.len().saturating_sub(1) {
+            painter.fill_triangle(face.points[0], face.points[index], face.points[index + 1], face.color);
         }
     }
+}
+
+/// Height of the first non-dragged surface straight below `point`.
+fn viewport_ground_below_3d(
+    triangle_hits: &[Viewport3DHit],
+    excluded: &HashSet<u64>,
+    point: Vec3,
+) -> Option<f32> {
+    let origin = Vec3::new(point.x, point.y + 0.01, point.z);
+    let mut best: Option<f32> = None;
+    for hit in triangle_hits {
+        if excluded.contains(&hit.id) {
+            continue;
+        }
+        let [a, b, c] = hit.world_points;
+        // Barycentric test in the XZ plane, then interpolate Y.
+        let denominator = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+        if denominator.abs() < 1.0e-9 {
+            continue;
+        }
+        let u = ((b.z - c.z) * (origin.x - c.x) + (c.x - b.x) * (origin.z - c.z)) / denominator;
+        let v = ((c.z - a.z) * (origin.x - c.x) + (a.x - c.x) * (origin.z - c.z)) / denominator;
+        let w = 1.0 - u - v;
+        if u < -1.0e-4 || v < -1.0e-4 || w < -1.0e-4 {
+            continue;
+        }
+        let y = a.y * u + b.y * v + c.y * w;
+        if y <= origin.y && best.is_none_or(|best| y > best) {
+            best = Some(y);
+        }
+    }
+    best
+}
+
+const WORLD_CIRCLE_SEGMENTS: usize = 40;
+
+/// Fill a rounded rectangle lying flat on the ground (a superellipse with
+/// half extents `half.x` by `half.z`), projected to the screen.
+fn fill_world_footprint_3d(
+    painter: &mut Painter<'_>,
+    project: &impl Fn(Vec3) -> Option<(f32, f32)>,
+    centre: Vec3,
+    half: Vec3,
+    color: Rgba,
+) {
+    let Some(middle) = project(centre) else {
+        return;
+    };
+    let mut points = [(0.0, 0.0); WORLD_CIRCLE_SEGMENTS];
+    for (index, point) in points.iter_mut().enumerate() {
+        let angle = index as f32 / WORLD_CIRCLE_SEGMENTS as f32 * std::f32::consts::TAU;
+        // Exponent 2/4: a squircle, i.e. a rectangle with soft corners.
+        let shape = |value: f32| value.signum() * value.abs().sqrt();
+        let Some(projected) = project(Vec3::new(
+            centre.x + shape(angle.cos()) * half.x,
+            centre.y,
+            centre.z + shape(angle.sin()) * half.z,
+        )) else {
+            return;
+        };
+        *point = projected;
+    }
+    for index in 0..WORLD_CIRCLE_SEGMENTS {
+        let next = points[(index + 1) % WORLD_CIRCLE_SEGMENTS];
+        painter.fill_triangle(middle, points[index], next, color);
+    }
+}
+
+/// Entity fields that `sync_preview_transforms_3d` writes into the preview.
+/// Opacity of parts while they are dragged in the Scene View.
+const DRAG_GHOST_ALPHA: f32 = 0.5;
+
+const PREVIEW_TRANSFORM_FIELDS: [&str; 13] = [
+    "x",
+    "y",
+    "position_z",
+    "rotation",
+    "rotation_x",
+    "rotation_y",
+    "rotation_z",
+    "scale",
+    "scale_x",
+    "scale_y",
+    "scale_z",
+    "size_x",
+    "size_y",
+];
+
+fn entity_transform_values(entity: &Entity) -> [f32; 13] {
+    [
+        entity.x,
+        entity.y,
+        entity.position_z,
+        entity.rotation,
+        entity.rotation_x,
+        entity.rotation_y,
+        entity.rotation_z,
+        entity.scale,
+        entity.scale_x,
+        entity.scale_y,
+        entity.scale_z,
+        entity.size_x,
+        entity.size_y,
+    ]
+}
+
+/// A 3D scene as JSON with entity transforms removed, plus the transforms.
+/// Two scenes with equal layouts differ only in where things are.
+fn preview_layout_3d(scene: &Scene) -> (serde_json::Value, HashMap<u64, [f32; 13]>) {
+    let mut layout = serde_json::to_value(scene).unwrap_or(serde_json::Value::Null);
+    if let Some(entities) = layout
+        .get_mut("entities")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for entity in entities.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            for field in PREVIEW_TRANSFORM_FIELDS {
+                entity.remove(field);
+            }
+        }
+    }
+    let transforms = scene
+        .entities
+        .iter()
+        .map(|entity| (entity.id, entity_transform_values(entity)))
+        .collect();
+    (layout, transforms)
+}
+
+/// Outline the on-screen silhouette of the entities in `ids`.
+///
+/// The silhouette is the set of projected triangle edges that belong to only
+/// one visible triangle: edges shared by two front faces are interior, while
+/// an edge whose neighbour faces away (or does not exist) is on the outline.
+/// That costs one hash per edge instead of rasterising and dilating a
+/// coverage mask every frame, so outlining a large part stays cheap. Edges
+/// are drawn as thick strips over a dark rim; with `antialias` their sides
+/// and joins are smoothed, otherwise they are pixel-exact.
+fn silhouette_edges_3d(triangle_hits: &[Viewport3DHit], ids: &HashSet<u64>) -> Vec<OutlineEdge> {
+    type Key = (i64, i64, i64);
+    let key = |point: Vec3| -> Key {
+        // Faces of a flat-shaded mesh repeat corner vertices; quantising
+        // the world position makes those copies meet.
+        let q = |value: f32| (value * 4096.0).round() as i64;
+        (q(point.x), q(point.y), q(point.z))
+    };
+    // Every face kept below has the same winding, so a face always lies on
+    // the same side of an edge it walks forwards. An edge with faces on both
+    // sides is interior; one with faces on one side only is the outline.
+    // (Sides rather than counts, because a part's collider box repeats its
+    // faces exactly and would otherwise pair up the outline edges.)
+    let mut edges: HashMap<(Key, Key), (bool, bool, (f32, f32), (f32, f32))> = HashMap::new();
+    // Collider surfaces ride along in the hit list as placement targets.
+    // The outline follows the visible mesh; only a part with nothing but a
+    // collider (an invisible wall, a trigger) is outlined by its collider.
+    let has_mesh: HashSet<u64> = triangle_hits
+        .iter()
+        .filter(|hit| !hit.collider && ids.contains(&hit.id))
+        .map(|hit| hit.id)
+        .collect();
+    for hit in triangle_hits
+        .iter()
+        .filter(|hit| ids.contains(&hit.id) && (!hit.collider || !has_mesh.contains(&hit.id)))
+    {
+        // Only faces turned towards the viewer: a back face shares every
+        // silhouette edge with the front face beside it.
+        let [a, b, c] = hit.points;
+        if (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) >= 0.0 {
+            continue;
+        }
+        let keys = hit.world_points.map(key);
+        if keys[0] == keys[1] || keys[1] == keys[2] || keys[2] == keys[0] {
+            continue;
+        }
+        for (from, to) in [(0, 1), (1, 2), (2, 0)] {
+            let forward = keys[from] <= keys[to];
+            let (edge, points) = if forward {
+                ((keys[from], keys[to]), (hit.points[from], hit.points[to]))
+            } else {
+                ((keys[to], keys[from]), (hit.points[to], hit.points[from]))
+            };
+            let entry = edges.entry(edge).or_insert((false, false, points.0, points.1));
+            if forward {
+                entry.0 = true;
+            } else {
+                entry.1 = true;
+            }
+        }
+    }
+    edges
+        .into_values()
+        .filter(|(forward, backward, _, _)| forward != backward)
+        .map(|(_, _, a, b)| (a, b))
+        .collect()
+}
+
+/// Draw an outline at `thickness` of its full `width`, with a dark rim. It
+/// thins out instead of fading: see-through strips would show where they
+/// overlap.
+fn draw_outline_3d(
+    painter: &mut Painter<'_>,
+    area: Rect,
+    edges: &[OutlineEdge],
+    width: f32,
+    thickness: f32,
+    color: Rgba,
+    antialias: bool,
+) {
+    if edges.is_empty() || thickness <= 0.02 {
+        return;
+    }
+    let previous_clip = painter.push_clip(area);
+    let rim = [10, 11, 14, 190];
+    stroke_outline_edges(painter, edges, (width + 2.0) * thickness, rim, antialias);
+    stroke_outline_edges(painter, edges, width * thickness, color, antialias);
+    painter.set_clip_raw(previous_clip);
+}
+
+/// Draw each segment as a `width`-wide strip with rounded joins.
+fn stroke_outline_edges(
+    painter: &mut Painter<'_>,
+    edges: &[((f32, f32), (f32, f32))],
+    width: f32,
+    color: Rgba,
+    antialias: bool,
+) {
+    let half = width * 0.5;
+    // The antialiased side lines carry the outermost pixel of the strip.
+    let core_half = if antialias { (half - 0.5).max(0.25) } else { half };
+    for &(a, b) in edges {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let length = dx.hypot(dy);
+        if length < 0.01 {
+            continue;
+        }
+        let (nx, ny) = (-dy / length, dx / length);
+        let corner = |point: (f32, f32), side: f32| (point.0 + nx * side, point.1 + ny * side);
+        let (a0, a1) = (corner(a, core_half), corner(a, -core_half));
+        let (b0, b1) = (corner(b, core_half), corner(b, -core_half));
+        painter.fill_triangle(a0, b0, b1, color);
+        painter.fill_triangle(a0, b1, a1, color);
+        if antialias {
+            let (a0, b0) = (corner(a, half - 0.5), corner(b, half - 0.5));
+            let (a1, b1) = (corner(a, 0.5 - half), corner(b, 0.5 - half));
+            painter.stroke_line(a0.0, a0.1, b0.0, b0.1, color);
+            painter.stroke_line(a1.0, a1.1, b1.0, b1.1, color);
+        }
+    }
+    // Round joins, so corners don't show notches.
+    for &(a, b) in edges {
+        for point in [a, b] {
+            if antialias {
+                painter.fill_circle(point.0, point.1, half, color);
+            } else {
+                let r = half;
+                painter.fill_rect(Rect::new(point.0 - r, point.1 - r, r * 2.0, r * 2.0), color);
+            }
+        }
+    }
+}
+
+/// A quarter turn easing into place: from `start` (Euler degrees) by 90°
+/// about `axis`, given in the part's parent space.
+#[derive(Clone, Copy, Debug)]
+struct TurnAnimation {
+    axis: Vec3,
+    start: Vec3,
+    started: Instant,
+}
+
+/// How long a quarter turn takes to settle on screen.
+const TURN_ANIMATION_SECONDS: f32 = 0.16;
+
+/// How long a menu or colour picker takes to unroll.
+const POPUP_UNROLL_SECONDS: f32 = 0.12;
+/// Dialogs fade in while growing from this fraction of their size.
+const POPUP_APPEAR_SECONDS: f32 = 0.16;
+const POPUP_APPEAR_SCALE: f32 = 0.94;
+/// The Scene View is drawn this many times after a change before its picture
+/// is reused.
+const PREVIEW_SETTLE_FRAMES: u32 = 8;
+/// A reused picture is drawn anew after this long.
+const PREVIEW_REFRESH: Duration = Duration::from_millis(250);
+
+/// Everything a Scene View picture depends on besides the preview world.
+#[derive(PartialEq)]
+struct PreviewInputs {
+    build: u64,
+    area: [f32; 2],
+    root: (f32, f32),
+    logical: [u32; 2],
+    camera_3d: Option<crate::render3d::Camera3D>,
+    camera_2d: (f32, f32),
+    hud_layout: bool,
+    lighting: [bool; 2],
+    shadow_maps: bool,
+}
+
+struct PreviewFrame {
+    /// What the last picture shows. `None` when the world was changed since.
+    shows: Option<PreviewInputs>,
+    repeats: u32,
+    serial: u64,
+    updated: Instant,
+}
+
+impl Default for PreviewFrame {
+    fn default() -> Self {
+        Self { shows: None, repeats: 0, serial: 0, updated: Instant::now() }
+    }
+}
+
+/// A closed popup takes this long to fade away.
+const POPUP_CLOSE_SECONDS: f32 = 0.09;
+/// How long the row of a new entity flashes in the hierarchy.
+const NEW_ENTITY_SECONDS: f32 = 0.7;
+/// Panels that appear (shown, or leaving the maximised view) slide open.
+const PANEL_REVEAL_SECONDS: f32 = 0.18;
+
+#[derive(Clone, Copy, Debug)]
+struct PopupUnroll {
+    /// Which popup (its kind and anchor) is unrolling.
+    key: u64,
+    started: Instant,
+    /// Its rect, measured on the first frame.
+    rect: Option<Rect>,
+}
+
+/// How long the Scene camera takes to glide to a new view.
+const CAMERA_GLIDE_SECONDS: f32 = 0.28;
+
+#[derive(Clone, Copy, Debug)]
+struct CameraGlide3D {
+    from_position: Vec3,
+    from_euler: Vec3,
+    started: Instant,
+}
+
+/// How long a newly inserted part takes to pop in.
+const POP_ANIMATION_SECONDS: f32 = 0.2;
+
+/// A new part's on-screen size: from 80% up past full size and back.
+fn pop_scale(t: f32) -> f32 {
+    0.8 + 0.2 * turn_ease(t)
+}
+
+/// Ease-out with a small overshoot, so a turn lands with a little settle.
+fn turn_ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c1 = 1.25;
+    let u = t - 1.0;
+    1.0 + (c1 + 1.0) * u * u * u + c1 * u * u
+}
+
+/// Eased display state for a transform drag.
+struct DragSmoothing {
+    last: Instant,
+    parts: HashMap<u64, SmoothedPart>,
+}
+
+struct SmoothedPart {
+    shown_position: Vec3,
+    shown_scale: Vec3,
+    target_position: Vec3,
+    target_scale: Vec3,
+}
+
+/// Which part of the transform gizmo is meant, for hover and drag styling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GizmoPart {
+    Axis(Viewport3DAxis),
+    NegativeAxis(Viewport3DAxis),
+    Plane(Viewport3DPlane),
+    Centre,
+}
+
+/// A thick screen-space line with square ends, for gizmo handles.
+fn gizmo_line(painter: &mut Painter<'_>, a: (f32, f32), b: (f32, f32), width: f32, color: Rgba) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length = (dx * dx + dy * dy).sqrt();
+    if length < 0.01 {
+        return;
+    }
+    let (nx, ny) = (-dy / length * width * 0.5, dx / length * width * 0.5);
+    // Extend slightly so consecutive ring segments join without gaps.
+    let (ex, ey) = (dx / length * 0.5, dy / length * 0.5);
+    let p0 = (a.0 + nx - ex, a.1 + ny - ey);
+    let p1 = (b.0 + nx + ex, b.1 + ny + ey);
+    let p2 = (b.0 - nx + ex, b.1 - ny + ey);
+    let p3 = (a.0 - nx - ex, a.1 - ny - ey);
+    painter.fill_triangle(p0, p1, p2, color);
+    painter.fill_triangle(p0, p2, p3, color);
 }
 
 fn stroke_line_hidpi(
@@ -23227,16 +27586,29 @@ fn scene_world_origin_to_local_position(
     root_size: (f32, f32),
 ) -> Option<(f32, f32)> {
     let entity = scene.entity(entity_id)?;
-    let local = editor_entity_local_transform(entity);
-    let parent_transform = entity
+    let parent = entity
         .parent
-        .and_then(|parent| scene_world_transform(scene, parent, root_size))
-        .unwrap_or(EditorWorldTransform {
-            x: 0.0,
-            y: 0.0,
-            scale: 1.0,
-            rotation: 0.0,
-        });
+        .and_then(|id| scene_world_transform(scene, id, root_size));
+    Some(editor_local_position_for_world_origin(
+        scene, entity, parent, world_x, world_y, root_size,
+    ))
+}
+
+fn editor_local_position_for_world_origin(
+    scene: &Scene,
+    entity: &Entity,
+    parent: Option<EditorWorldTransform>,
+    world_x: f32,
+    world_y: f32,
+    root_size: (f32, f32),
+) -> (f32, f32) {
+    let local = editor_entity_local_transform(entity);
+    let parent_transform = parent.unwrap_or(EditorWorldTransform {
+        x: 0.0,
+        y: 0.0,
+        scale: 1.0,
+        rotation: 0.0,
+    });
     let parent_scale = if parent_transform.scale.abs() < f32::EPSILON {
         1.0
     } else {
@@ -23253,22 +27625,10 @@ fn scene_world_origin_to_local_position(
         world_y - parent_transform.y,
         -parent_transform.rotation,
     );
-    Some((
+    (
         unrotated_x / parent_scale - anchor_x - pivot_offset_x,
         unrotated_y / parent_scale - anchor_y - pivot_offset_y,
-    ))
-}
-
-#[derive(Clone, Copy)]
-struct TextPreviewDefaults {
-    default_scale: f32,
-    default_align_x: TextAlignX,
-    default_align_y: TextAlignY,
-    default_text_scale: TextScaleMode,
-    default_wrap: TextWrapMode,
-    default_size_mode_uses_entity: bool,
-    color_names: &'static [&'static str],
-    fallback_color: [u8; 4],
+    )
 }
 
 fn compare_editor_entity_order(a: &Entity, b: &Entity) -> Ordering {
@@ -23278,125 +27638,109 @@ fn compare_editor_entity_order(a: &Entity, b: &Entity) -> Ordering {
     }
 }
 
-fn text_preview_request(
-    project_root: &Path,
-    props: &[Prop],
-    rect: Rect,
-    zoom: f32,
-    defaults: TextPreviewDefaults,
-) -> Option<TextRenderRequest> {
-    let text = prop_string_like(props, &["text"])?;
-    if text.is_empty() {
-        return None;
-    }
-
-    let zoom = zoom.max(0.01);
-    let padding = prop_number(props, &["padding"]).unwrap_or(0.0).max(0.0);
-    let padding_x = prop_number(props, &["padding_x", "paddingX"])
-        .unwrap_or(padding)
-        .max(0.0)
-        * zoom;
-    let padding_y = prop_number(props, &["padding_y", "paddingY"])
-        .unwrap_or(padding)
-        .max(0.0)
-        * zoom;
-    let size_mode_uses_entity =
-        text_size_mode_uses_entity(props, defaults.default_size_mode_uses_entity);
-    let legacy_scale_x = prop_number(props, &["scale_x", "scaleX"]).unwrap_or(0.0);
-    let legacy_scale_y = prop_number(props, &["scale_y", "scaleY"]).unwrap_or(0.0);
-    let use_legacy_stretch = !size_mode_uses_entity && legacy_scale_x > 0.0 && legacy_scale_y > 0.0;
-
-    let scale = if use_legacy_stretch {
-        legacy_scale_y.max(1.0)
-    } else {
-        prop_number(props, &["scale"])
-            .unwrap_or(defaults.default_scale)
-            .max(1.0)
-    } * zoom;
-    let min_scale = (prop_number(props, &["min_scale", "minScale"])
-        .unwrap_or(1.0)
-        .max(1.0)
-        * zoom)
-        .max(1.0)
-        .min(scale.max(1.0));
-
-    let bounds = if size_mode_uses_entity {
-        RenderRect {
-            x: rect.x,
-            y: rect.y,
-            w: rect.w.max(0.0),
-            h: rect.h.max(0.0),
-        }
-    } else {
-        RenderRect {
-            x: rect.x,
-            y: rect.y,
-            w: 0.0,
-            h: 0.0,
-        }
-    };
-    let color = prop_color_value(props, defaults.color_names).unwrap_or(defaults.fallback_color);
-
-    Some(TextRenderRequest {
-        text,
-        bounds,
-        // The editor viewport preview is axis-aligned today, like the rest of
-        // its component preview path. Reuse runtime layout/rasterization while
-        // leaving full transform rotation to the game runtime.
-        rotation: 0.0,
-        pivot: RenderVec2 {
-            x: rect.x,
-            y: rect.y,
-        },
-        color: Color::rgba(color[0], color[1], color[2], color[3]),
-        font: prop_string_like(props, &["font"])
-            .map(|font| resolve_editor_font_path(project_root, &font))
-            .unwrap_or(FontHandle::Default),
-        scale: scale.max(1.0),
-        min_scale,
-        text_scale: prop_string_like(props, &["text_scale", "textScale"])
-            .map(|value| parse_preview_text_scale(&value))
-            .unwrap_or(defaults.default_text_scale),
-        align_x: prop_string_like(props, &["align_x", "alignX", "align"])
-            .map(|value| parse_preview_align_x(&value))
-            .unwrap_or(defaults.default_align_x),
-        align_y: prop_string_like(
-            props,
-            &["align_y", "alignY", "vertical_align", "verticalAlign"],
-        )
-        .map(|value| parse_preview_align_y(&value))
-        .unwrap_or(defaults.default_align_y),
-        wrap: prop_wrap_mode(props).unwrap_or(defaults.default_wrap),
-        padding_x,
-        padding_y,
-        line_spacing: prop_number(props, &["line_spacing", "lineSpacing"]).unwrap_or(1.0),
-        letter_spacing: prop_number(props, &["letter_spacing", "letterSpacing"]).unwrap_or(0.0)
-            * zoom,
-        tab_size: prop_number(props, &["tab_size", "tabSize", "tab_width", "tabWidth"])
-            .unwrap_or(4.0),
-        stretch_width: if use_legacy_stretch {
-            legacy_scale_x * zoom
-        } else {
-            0.0
-        },
-        stretch_height: if use_legacy_stretch {
-            legacy_scale_y * zoom
-        } else {
-            0.0
-        },
-        rich_text: Vec::new(),
-        antialiasing: match prop_string_like(props, &["antialiasing"]).as_deref() {
-            Some("off" | "none" | "pixel") => TextAntialiasing::Off,
-            Some("standard" | "fast" | "normal") => TextAntialiasing::Standard,
-            _ => TextAntialiasing::High,
-        },
-    })
-}
-
 fn prop_by_name<'a>(props: &'a [Prop], names: &[&str]) -> Option<&'a Prop> {
     props
         .iter()
         .find(|prop| names.iter().any(|name| prop.name == *name))
+}
+
+/// Keep the Inspector focused on fields that affect the selected component
+/// mode. Authored properties remain in the scene so switching modes restores
+/// the previous choices.
+fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool {
+    let value = |name: &str, fallback: &str| {
+        prop_string_like(props, &[name]).unwrap_or_else(|| fallback.to_string()).to_ascii_lowercase()
+    };
+    match component {
+        "Camera3D" => match field {
+            "fov" => value("projection", "perspective") != "orthographic",
+            "orthographic_size" => value("projection", "perspective") == "orthographic",
+            _ => true,
+        },
+        "Light3D" => {
+            let kind = value("kind", "point");
+            let directional = matches!(kind.as_str(), "directional" | "sun");
+            let spot = matches!(kind.as_str(), "spot" | "spotlight");
+            let casts = prop_bool(props, &["casts_shadows"]).unwrap_or(true);
+            match field {
+                "range" | "falloff" => !directional,
+                "spot_angle" | "spot_inner_angle" => spot,
+                "spot_softness" => spot && prop_number(props, &["spot_inner_angle"]).unwrap_or(-1.0) < 0.0,
+                "shadow_near_clip" => casts && !directional,
+                "shadow_distance" => casts && directional,
+                "shadow_bias" | "shadow_strength" | "shadow_softness" => casts,
+                _ => true,
+            }
+        }
+        "Environment3D" | "Skybox3D" => {
+            let mode = value("mode", "gradient");
+            let fog = prop_bool(props, &["fog_enabled"]).unwrap_or(false);
+            let linear = value("fog_mode", "linear") == "linear";
+            let ao = prop_bool(props, &["ao_enabled"]).unwrap_or(true);
+            match field {
+                "color" => mode == "solid",
+                "top_color" | "bottom_color" => mode == "gradient",
+                "texture" | "texture_path" => mode == "equirectangular",
+                "positive_x" | "negative_x" | "positive_y" | "negative_y" | "positive_z" | "negative_z" => mode == "cubemap",
+                "rotation" => matches!(mode.as_str(), "cubemap" | "equirectangular"),
+                "ambient_sky" | "ambient_ground" => prop_number(props, &["ambient_intensity"]).unwrap_or(0.0) > 0.0,
+                "fog_mode" | "fog_color" => fog,
+                "fog_start" | "fog_end" => fog && linear,
+                "fog_density" => fog && !linear,
+                "ao_radius" | "ao_intensity" | "ao_bias" => ao,
+                _ => true,
+            }
+        }
+        "MeshRenderer3D" => {
+            let primitive = value("primitive", "cube");
+            let primitive = match primitive.as_str() {
+                "box" => "cube",
+                "uvsphere" => "sphere",
+                other => other,
+            };
+            let imported = !value("mesh_path", "").trim().is_empty();
+            let assigned_material = !value("material", "").trim().is_empty();
+            match field {
+                "primitive_size_x" | "primitive_size_z" => !imported && matches!(primitive, "cube" | "plane" | "quad"),
+                "primitive_size_y" => !imported && primitive == "cube",
+                "primitive_radius" => !imported && matches!(primitive, "sphere" | "capsule" | "cylinder" | "cone"),
+                "primitive_height" => !imported && matches!(primitive, "capsule" | "cylinder" | "cone"),
+                "primitive_segments" => !imported && matches!(primitive, "plane" | "sphere" | "capsule" | "cylinder" | "cone"),
+                "primitive_rings" => !imported && matches!(primitive, "plane" | "sphere" | "capsule"),
+                "csg_operation" => imported || matches!(primitive, "cube" | "sphere" | "cylinder" | "capsule" | "cone"),
+                field if field.starts_with("csg_") => value("csg_operation", "none") != "none",
+                "terrain_seed" | "terrain_frequency" | "terrain_octaves" => {
+                    !imported && primitive == "terrain" && value("terrain_heightmap", "").trim().is_empty()
+                }
+                field if field.starts_with("terrain_") => !imported && primitive == "terrain",
+                "normal_texture" | "metallic" | "roughness" => !assigned_material,
+                "animation_autoplay" | "animation_looping" | "animation_playing" | "animation_speed" | "animation_blend_time" => {
+                    imported || !value("animation", "").trim().is_empty()
+                }
+                _ => true,
+            }
+        }
+        "Collider3D" | "Trigger3D" => {
+            let shape = value("shape", "box");
+            match field {
+                "size_x" | "size_y" | "size_z" => shape == "box",
+                "radius" => matches!(shape.as_str(), "sphere" | "capsule"),
+                "height" => shape == "capsule",
+                "mesh_path" | "convex" => shape == "mesh",
+                _ => true,
+            }
+        }
+        "ParticleSystem3D" => {
+            let shape = value("shape", "point");
+            match field {
+                "box_size_x" | "box_size_y" | "box_size_z" => shape == "box",
+                "sphere_radius" => shape == "sphere",
+                "cone_angle" | "cone_length" => shape == "cone",
+                _ => true,
+            }
+        }
+        _ => true,
+    }
 }
 
 fn prop_number(props: &[Prop], names: &[&str]) -> Option<f32> {
@@ -23439,14 +27783,17 @@ struct ViewportRenderPolicy3D {
 }
 
 fn enabled_core_props_3d<'a>(entity: &'a Entity, expected: &str) -> Option<&'a [Prop]> {
-    entity.components.iter().find_map(|component| match component {
-        Component::Core { name, props }
-            if name == expected && prop_bool(props, &["enabled"]).unwrap_or(true) =>
-        {
-            Some(props.as_slice())
-        }
-        _ => None,
-    })
+    entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            Component::Core { name, props }
+                if name == expected && prop_bool(props, &["enabled"]).unwrap_or(true) =>
+            {
+                Some(props.as_slice())
+            }
+            _ => None,
+        })
 }
 
 fn viewport_visibility_state_3d(scene: &Scene, id: u64) -> ViewportVisibilityState3D {
@@ -23508,14 +27855,17 @@ fn viewport_lod_state_3d<'a>(
     world_origin: Vec3,
     camera_position: Vec3,
 ) -> Option<ViewportLodState3D<'a>> {
-    let props = entity.components.iter().find_map(|component| match component {
-        Component::Core { name, props }
-            if name == "LODGroup3D" && prop_bool(props, &["enabled"]).unwrap_or(true) =>
-        {
-            Some(props.as_slice())
-        }
-        _ => None,
-    })?;
+    let props = entity
+        .components
+        .iter()
+        .find_map(|component| match component {
+            Component::Core { name, props }
+                if name == "LODGroup3D" && prop_bool(props, &["enabled"]).unwrap_or(true) =>
+            {
+                Some(props.as_slice())
+            }
+            _ => None,
+        })?;
     let delta = Vec3::new(
         world_origin.x - camera_position.x,
         world_origin.y - camera_position.y,
@@ -23525,8 +27875,8 @@ fn viewport_lod_state_3d<'a>(
     let lod1 = prop_number(props, &["lod1_distance"]).unwrap_or(20.0);
     let lod2 = prop_number(props, &["lod2_distance"]).unwrap_or(50.0);
     let cull = prop_number(props, &["cull_distance"]).unwrap_or(100.0);
-    let force_value = prop_string_like(props, &["force_level"])
-        .unwrap_or_else(|| "automatic".to_string());
+    let force_value =
+        prop_string_like(props, &["force_level"]).unwrap_or_else(|| "automatic".to_string());
     Some(ViewportLodState3D {
         props,
         camera_distance,
@@ -23606,8 +27956,7 @@ fn estimated_particle_bounds_radius_3d(props: &[Prop]) -> f32 {
                 .abs(),
         )
         * 0.5;
-    (emitter_extent + speed * lifetime + gravity_travel + particle_radius)
-        .clamp(0.001, 100_000.0)
+    (emitter_extent + speed * lifetime + gravity_travel + particle_radius).clamp(0.001, 100_000.0)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -23656,7 +28005,11 @@ fn set_entity_scaler_numbers(entity: &mut Entity, values: &[(&str, &str, f32)]) 
         .components
         .iter_mut()
         .find_map(|component| match component {
-            Component::Core { name, props } if name == "EntityScaler" => Some(props),
+            Component::Core { name, props }
+                if name == "EntityScaler" && prop_bool(props, &["enabled"]).unwrap_or(true) =>
+            {
+                Some(props)
+            }
             _ => None,
         })
     else {
@@ -23665,7 +28018,19 @@ fn set_entity_scaler_numbers(entity: &mut Entity, values: &[(&str, &str, f32)]) 
 
     let mut changed = false;
     for (name, label, value) in values {
-        if let Some(prop) = props.iter_mut().find(|prop| prop.name == *name) {
+        let aliases: &[&str] = match *name {
+            "offset_x" => &["offsetX"],
+            "offset_y" => &["offsetY"],
+            "x_percent" => &["xPercent", "percent_x", "percentX"],
+            "y_percent" => &["yPercent", "percent_y", "percentY"],
+            "size_x_percent" => &["sizeXPercent"],
+            "size_y_percent" => &["sizeYPercent"],
+            _ => &[],
+        };
+        if let Some(prop) = props
+            .iter_mut()
+            .find(|prop| prop.name == *name || aliases.contains(&prop.name.as_str()))
+        {
             if !matches!(prop.value, PropValue::Number(current) if current == *value) {
                 prop.value = PropValue::Number(*value);
                 changed = true;
@@ -23706,69 +28071,6 @@ fn prop_string_like(props: &[Prop], names: &[&str]) -> Option<String> {
     })
 }
 
-fn prop_color_value(props: &[Prop], names: &[&str]) -> Option<[u8; 4]> {
-    prop_by_name(props, names).and_then(|prop| match &prop.value {
-        PropValue::Color(color) => Some(*color),
-        _ => None,
-    })
-}
-
-fn prop_wrap_mode(props: &[Prop]) -> Option<TextWrapMode> {
-    prop_by_name(props, &["wrap"]).and_then(|prop| match &prop.value {
-        PropValue::Bool(true) => Some(TextWrapMode::Word),
-        PropValue::Bool(false) => Some(TextWrapMode::None),
-        PropValue::Text(value) | PropValue::Enum { value, .. } => Some(parse_preview_wrap(value)),
-        _ => None,
-    })
-}
-
-fn text_size_mode_uses_entity(props: &[Prop], default_uses_entity: bool) -> bool {
-    match prop_string_like(
-        props,
-        &["size_mode", "sizeMode", "bounds_mode", "boundsMode"],
-    ) {
-        Some(value) => match value.trim().to_ascii_lowercase().as_str() {
-            "entity" | "box" | "bounds" => true,
-            "content" | "label" => false,
-            _ => !prop_bool(props, &["auto_size", "autoSize"]).unwrap_or(true),
-        },
-        None => default_uses_entity,
-    }
-}
-
-fn parse_preview_text_scale(raw: &str) -> TextScaleMode {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "fit" | "contain" => TextScaleMode::Fit,
-        "fit_width" | "fitwidth" | "width" => TextScaleMode::FitWidth,
-        "fit_height" | "fitheight" | "height" => TextScaleMode::FitHeight,
-        _ => TextScaleMode::None,
-    }
-}
-
-fn parse_preview_align_x(raw: &str) -> TextAlignX {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "center" | "centre" | "middle" => TextAlignX::Center,
-        "right" | "end" => TextAlignX::Right,
-        _ => TextAlignX::Left,
-    }
-}
-
-fn parse_preview_align_y(raw: &str) -> TextAlignY {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "center" | "centre" | "middle" => TextAlignY::Center,
-        "bottom" | "end" => TextAlignY::Bottom,
-        _ => TextAlignY::Top,
-    }
-}
-
-fn parse_preview_wrap(raw: &str) -> TextWrapMode {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "word" | "words" => TextWrapMode::Word,
-        "char" | "character" | "characters" => TextWrapMode::Char,
-        _ => TextWrapMode::None,
-    }
-}
-
 /// Remove a previously generated artifact, but only if it still carries our
 /// "Generated by the NeoLOVE visual editor" header, so a hand-edited file is
 /// never silently deleted.
@@ -23783,12 +28085,18 @@ fn remove_generated_file(path: &Path) {
 
 const EDITOR_GENERATED_HEADER: &[u8] = b"-- Generated by the NeoLOVE visual editor";
 
+fn is_editor_generated_entry(contents: &[u8]) -> bool {
+    contents.starts_with(EDITOR_GENERATED_HEADER)
+        || contents.starts_with(b"# Generated by the NeoLOVE visual editor")
+        || contents.starts_with(b"// Generated by the NeoLOVE visual editor")
+}
+
 /// Refuse to replace an entry point unless it was previously generated by the
 /// visual editor. In particular, opening a code-first project and pressing Run
 /// must never turn its `main.luau` into a scene loader.
 fn ensure_editor_owned_output(path: &Path) -> Result<(), String> {
     match std::fs::read(path) {
-        Ok(contents) if contents.starts_with(EDITOR_GENERATED_HEADER) => Ok(()),
+        Ok(contents) if is_editor_generated_entry(&contents) => Ok(()),
         Ok(_) => Err(format!(
             "Export stopped: {} contains user-authored code and was left unchanged. Move or rename it before exporting a visual scene.",
             path.display()
@@ -23801,177 +28109,12 @@ fn ensure_editor_owned_output(path: &Path) -> Result<(), String> {
     }
 }
 
-fn normalize_editor_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::Normal(part) => normalized.push(part),
-            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
-                normalized.push(component.as_os_str())
-            }
-        }
-    }
-    normalized
-}
-
-fn resolve_editor_font_path(root: &Path, input: &str) -> FontHandle {
-    let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
-        return FontHandle::Default;
-    }
-
-    let path = PathBuf::from(trimmed);
-    let candidate = if path.is_absolute() {
-        path
-    } else {
-        root.join(path)
-    };
-    let resolved = normalize_editor_path(&candidate);
-    if !resolved.starts_with(root) {
-        return FontHandle::Default;
-    }
-    FontHandle::Path(resolved.to_string_lossy().into_owned())
-}
-
 /// Draw a 9-slice image into `dest`: corners keep their (zoom-scaled) size
 /// while edges and the center stretch — matching the engine's renderer.
-fn draw_nine_slice(
-    p: &mut Painter,
-    img: &image::RgbaImage,
-    dest: Rect,
-    l: f32,
-    r: f32,
-    t: f32,
-    b: f32,
-    tint: [u8; 4],
-    z: f32,
-) {
-    let iw = img.width() as f32;
-    let ih = img.height() as f32;
-    // Source slice sizes, clamped so they don't overlap.
-    let sl = l.max(0.0).min(iw);
-    let sr = r.max(0.0).min(iw - sl);
-    let st = t.max(0.0).min(ih);
-    let sb = b.max(0.0).min(ih - st);
-    // Destination corner sizes, clamped to the destination.
-    let dl = (sl * z).min(dest.w);
-    let dr = (sr * z).min(dest.w - dl);
-    let dt = (st * z).min(dest.h);
-    let db = (sb * z).min(dest.h - dt);
-    let sx = [0.0, sl, iw - sr];
-    let sw = [sl, (iw - sl - sr).max(0.0), sr];
-    let sy = [0.0, st, ih - sb];
-    let sh = [st, (ih - st - sb).max(0.0), sb];
-    let dx = [dest.x, dest.x + dl, dest.right() - dr];
-    let dw = [dl, (dest.w - dl - dr).max(0.0), dr];
-    let dy = [dest.y, dest.y + dt, dest.bottom() - db];
-    let dh = [dt, (dest.h - dt - db).max(0.0), db];
-    for row in 0..3 {
-        for col in 0..3 {
-            if sw[col] <= 0.0 || sh[row] <= 0.0 || dw[col] <= 0.0 || dh[row] <= 0.0 {
-                continue;
-            }
-            p.draw_image(
-                img,
-                Rect::new(dx[col], dy[row], dw[col], dh[row]),
-                Some(Rect::new(sx[col], sy[row], sw[col], sh[row])),
-                tint,
-            );
-        }
-    }
-}
 
 /// Tile an image across `dest` at the given (zoom-scaled) tile size.
-fn draw_tiled(
-    p: &mut Painter,
-    img: &image::RgbaImage,
-    dest: Rect,
-    tile_w: f32,
-    tile_h: f32,
-    tint: [u8; 4],
-    z: f32,
-) {
-    let tw = (tile_w * z).max(2.0);
-    let th = (tile_h * z).max(2.0);
-    let mut y = dest.y;
-    while y < dest.bottom() {
-        let mut x = dest.x;
-        while x < dest.right() {
-            let cw = tw.min(dest.right() - x);
-            let ch = th.min(dest.bottom() - y);
-            let src = Rect::new(
-                0.0,
-                0.0,
-                img.width() as f32 * (cw / tw),
-                img.height() as f32 * (ch / th),
-            );
-            p.draw_image(img, Rect::new(x, y, cw, ch), Some(src), tint);
-            x += tw;
-        }
-        y += th;
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
-fn draw_tilemap(
-    p: &mut Painter,
-    img: &image::RgbaImage,
-    dest: Rect,
-    columns: usize,
-    rows: usize,
-    tile_w: f32,
-    tile_h: f32,
-    spacing: f32,
-    margin: f32,
-    data: &str,
-    tint: [u8; 4],
-) {
-    let tile_w = tile_w.max(1.0);
-    let tile_h = tile_h.max(1.0);
-    let atlas_columns = (((img.width() as f32 - margin * 2.0 + spacing) / (tile_w + spacing))
-        .floor() as i32)
-        .max(1) as usize;
-    let atlas_rows = (((img.height() as f32 - margin * 2.0 + spacing) / (tile_h + spacing)).floor()
-        as i32)
-        .max(1) as usize;
-    let atlas_len = atlas_columns * atlas_rows;
-    let ids: Vec<i32> = data
-        .split(|character: char| character == ',' || character.is_whitespace())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse().ok())
-        .collect();
-    let cell_w = dest.w / columns as f32;
-    let cell_h = dest.h / rows as f32;
-    for row in 0..rows {
-        for column in 0..columns {
-            let id = ids.get(row * columns + column).copied().unwrap_or(-1);
-            if id < 0 || id as usize >= atlas_len {
-                continue;
-            }
-            let id = id as usize;
-            p.draw_image(
-                img,
-                Rect::new(
-                    dest.x + column as f32 * cell_w,
-                    dest.y + row as f32 * cell_h,
-                    cell_w,
-                    cell_h,
-                ),
-                Some(Rect::new(
-                    margin + (id % atlas_columns) as f32 * (tile_w + spacing),
-                    margin + (id / atlas_columns) as f32 * (tile_h + spacing),
-                    tile_w,
-                    tile_h,
-                )),
-                tint,
-            );
-        }
-    }
-}
 
 fn parse_tile_ids(data: &str, len: usize) -> Vec<i32> {
     let mut ids: Vec<i32> = data
@@ -24277,6 +28420,7 @@ fn core_icon(name: &str) -> char {
         "SpatialSound2D" => icon::AUDIOTRACK,
         "AudioSource3D" => icon::AUDIOTRACK,
         "AudioListener3D" => icon::MY_LOCATION,
+        "MouseLook3D" => icon::SCREEN_ROTATION,
         "TextBox" | "TextLabel" | "RudimentaryTextLabel" | "TextInput" => icon::TITLE,
         "Sprite2D" | "SpriteSheet2D" | "Image2D" | "NineSliceSprite2D" | "TileTexture2D"
         | "Tilemap2D" | "Spritebox2D" => icon::IMAGE,
@@ -24387,10 +28531,13 @@ fn collect_files_with_extension(root: &Path, extension: &str, out: &mut Vec<Path
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path
-            .file_name()
-            .is_some_and(|name| name == "dist" || name == "target" || name == ".git")
-        {
+        if path.file_name().is_some_and(|name| {
+            name == "dist"
+                || name == "target"
+                || name == ".git"
+                || name == "node_modules"
+                || name == ".neolove"
+        }) {
             continue;
         }
         if path.is_dir() {
@@ -24399,7 +28546,12 @@ fn collect_files_with_extension(root: &Path, extension: &str, out: &mut Vec<Path
             .extension()
             .is_some_and(|value| value.eq_ignore_ascii_case(extension))
         {
-            out.push(path);
+            if !path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".d.ts"))
+            {
+                out.push(path);
+            }
         }
     }
 }
@@ -24457,7 +28609,8 @@ fn file_icon(name: &str) -> char {
         "neoanim" | "animation" | "anim" => icon::PLAY,
         "neomaterial" => icon::PALETTE,
         "neophysicsmaterial" => icon::PALETTE,
-        "luau" | "lua" => icon::DATA_OBJECT,
+        "luau" | "lua" | "py" | "cs" | "js" | "ts" | "rs" | "c" | "cc" | "cpp" | "cxx" | "h"
+        | "hpp" => icon::DATA_OBJECT,
         "toml" | "json" | "txt" | "md" | "neoscene" => icon::ARTICLE,
         "neoprefab" => icon::VIEW_IN_AR,
         _ => icon::INSERT_DRIVE_FILE,
@@ -24872,13 +29025,19 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
                 }
             }
             ("window", "transparent") => {
-                if let Some(value) = parse_toml_bool(value) { settings.transparent = value; }
+                if let Some(value) = parse_toml_bool(value) {
+                    settings.transparent = value;
+                }
             }
             ("window", "decorations") => {
-                if let Some(value) = parse_toml_bool(value) { settings.decorations = value; }
+                if let Some(value) = parse_toml_bool(value) {
+                    settings.decorations = value;
+                }
             }
             ("window", "allow_movement") => {
-                if let Some(value) = parse_toml_bool(value) { settings.allow_movement = value; }
+                if let Some(value) = parse_toml_bool(value) {
+                    settings.allow_movement = value;
+                }
             }
             ("window", "resizable") => {
                 if let Some(value) = parse_toml_bool(value) {
@@ -24989,14 +29148,8 @@ fn material_float_control(
     let label_w = 72.0_f32.min((width * 0.3).max(38.0));
     let value_w = 54.0_f32.min((width * 0.24).max(42.0));
     let slider_w = (width - label_w - value_w - 7.0).max(18.0);
-    ui.painter.text_clipped(
-        x,
-        y + 4.0,
-        label,
-        12.0,
-        theme.text_dim,
-        label_w - 4.0,
-    );
+    ui.painter
+        .text_clipped(x, y + 4.0, label, 12.0, theme.text_dim, label_w - 4.0);
     if interactive
         && let Some(next) = ui.slider(
             Rect::new(x + label_w, y + 2.0, slider_w, FIELD_H - 4.0),
@@ -25039,14 +29192,8 @@ fn material_texture_control(
     y: f32,
 ) -> bool {
     let mut changed = false;
-    ui.painter.text_clipped(
-        x,
-        y,
-        label,
-        11.0,
-        theme.text,
-        (width - 58.0).max(20.0),
-    );
+    ui.painter
+        .text_clipped(x, y, label, 11.0, theme.text, (width - 58.0).max(20.0));
     ui.painter.text_clipped(
         x + (width - 54.0).max(0.0),
         y,
@@ -25056,10 +29203,7 @@ fn material_texture_control(
         54.0,
     );
     let control_y = y + 16.0;
-    if let Some(next) = ui.checkbox(
-        Rect::new(x, control_y, FIELD_H, FIELD_H),
-        texture.is_some(),
-    ) {
+    if let Some(next) = ui.checkbox(Rect::new(x, control_y, FIELD_H, FIELD_H), texture.is_some()) {
         if next && texture.is_none() {
             *texture = Some(MaterialTextureFile::default());
             changed = true;
@@ -25168,6 +29312,125 @@ mod tests {
     use super::*;
     use crate::editor::ui::{Fonts, FrameInput, Painter, Ui, load_fonts};
 
+    #[cfg(all(feature = "vulkan", target_os = "linux"))]
+    #[test]
+    #[ignore = "manual native high-zoom viewport performance verification"]
+    fn benchmark_zoomed_gpu_viewport() {
+        use crate::editor::{EditorFrameBuffer, editor_surface_dimensions, surface::EditorSurface};
+        use std::sync::Arc;
+        use winit::platform::run_return::EventLoopExtRunReturn;
+        use winit::{
+            event::Event,
+            event_loop::{ControlFlow, EventLoopBuilder},
+            window::WindowBuilder,
+        };
+        let mut builder = EventLoopBuilder::new();
+        winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+        winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+        let mut event_loop = builder.build();
+        let window = Arc::new(
+            WindowBuilder::new()
+                .with_title("NeoLOVE zoom verification")
+                .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 760.0))
+                .build(&event_loop)
+                .unwrap(),
+        );
+        let mut surface = EditorSurface::new(&event_loop, window.clone());
+        let mut frame = EditorFrameBuffer::default();
+        let mut scene = Scene::default();
+        let id_2d = scene.entities[0].id;
+        scene.entities[0].size_x = 320.0;
+        scene.entities[0].size_y = 240.0;
+        scene.entities[0]
+            .components
+            .push(Component::core("Shape2D"));
+        scene.entities[0]
+            .components
+            .push(Component::core("Collider2D"));
+        let mut text = Component::core("TextBox");
+        if let Component::Core { props, .. } = &mut text {
+            for prop in props {
+                match prop.name.as_str() {
+                    "text" => {
+                        prop.value = PropValue::Text("Viewport objects and text. ".repeat(40))
+                    }
+                    "wrap" => prop.value = PropValue::Text("word".into()),
+                    "color" => prop.value = PropValue::Color([25, 40, 55, 255]),
+                    _ => {}
+                }
+            }
+        }
+        scene.entities[0].components.push(text);
+        let mut harness = Harness::new(scene);
+        harness.app.select_only(id_2d);
+        harness.app.config.onboarding.completed = true;
+        harness.app.config.layout.show_grid = true;
+        let mut phase = 0;
+        let mut count = 0;
+        let mut started = std::time::Instant::now();
+        let names = ["2D text 100%", "2D text 500%", "2D text zooming"];
+        event_loop.run_return(|event, _, flow| {
+            *flow = ControlFlow::Poll;
+            match event {
+                Event::MainEventsCleared => window.request_redraw(),
+                Event::RedrawRequested(_) => {
+                    let zoom = match phase {
+                        0 => 1.0,
+                        1 => 5.0,
+                        _ => 4.0 + count as f32 / 64.0,
+                    };
+                    harness.app.cam_zoom = zoom;
+                    harness.app.cam_x = 200.0 - 200.0 * zoom;
+                    harness.app.cam_y = 200.0 - 150.0 * zoom;
+                    let (_, _, w, h) = editor_surface_dimensions(&window);
+                    let painter = surface
+                        .painter(&mut frame, w, h, harness.fonts.clone())
+                        .unwrap();
+                    assert!(painter.uses_game_renderer());
+                    let app = &mut harness.app;
+                    let mut ui = Ui::new(
+                        painter,
+                        FrameInput::default(),
+                        app.theme(),
+                        app.take_focus(),
+                        app.take_edit_buffer(),
+                        app.take_edit_cursor(),
+                        app.take_edit_selection_anchor(),
+                        app.take_pointer_capture(),
+                    );
+                    app.frame(&mut ui);
+                    let (f, e, c, a, p) = ui.into_focus_state();
+                    app.set_focus(f, e, c, a, p);
+                    let path = format!("/tmp/neolove-zoom-{phase}.png");
+                    surface
+                        .present(
+                            &mut frame,
+                            (count == 63).then_some(std::path::Path::new(&path)),
+                        )
+                        .unwrap();
+                    if count == 7 {
+                        started = std::time::Instant::now();
+                    }
+                    count += 1;
+                    if count == 64 {
+                        eprintln!(
+                            "{}: {:.3} ms/frame (56 frames, final GPU capture synchronized)",
+                            names[phase],
+                            started.elapsed().as_secs_f64() * 1000.0 / 56.0
+                        );
+                        assert!(frame.pixels.is_empty());
+                        phase += 1;
+                        count = 0;
+                        if phase == names.len() {
+                            *flow = ControlFlow::Exit;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
     struct Harness {
         app: EditorApp,
         fonts: Fonts,
@@ -25183,12 +29446,14 @@ mod tests {
         fn with_size(scene: Scene, w: usize, h: usize) -> Self {
             let dir = unique_test_path("harness");
             let _ = std::fs::create_dir_all(&dir);
-            let app = EditorApp::new(
+            let mut app = EditorApp::new(
                 dir.clone(),
                 dir.join("scene.neoscene"),
                 scene,
                 EditorConfig::default(),
             );
+            // Tests check exact values mid-drag; easing is tested on its own.
+            app.config.settings.smooth_transform_drags = false;
             Self {
                 app,
                 fonts: load_fonts().expect("fonts"),
@@ -25269,6 +29534,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "manual editor CPU frame-time benchmark"]
+    fn benchmark_editor_frames() {
+        for (label, kind, count) in [
+            ("2d starter", SceneKind::TwoD, 1),
+            ("2d 1000 entities", SceneKind::TwoD, 1000),
+            ("2d 10000 entities", SceneKind::TwoD, 10_000),
+            ("3d starter", SceneKind::ThreeD, 3),
+            ("3d 1000 parts", SceneKind::ThreeD, 1000),
+        ] {
+            let mut scene = Scene::new_for_kind(kind);
+            while scene.entities.len() < count {
+                let index = scene.entities.len();
+                let (x, y) = ((index % 100) as f32, (index / 100) as f32);
+                let three_d = kind == SceneKind::ThreeD;
+                let spacing = if three_d { 1.5 } else { 40.0 };
+                let id = scene.add_entity("Entity", x * spacing, y * spacing).id;
+                let name = if three_d { "MeshRenderer3D" } else { "Rect2D" };
+                if count > 3 {
+                    scene.entity_mut(id).unwrap().components.push(Component::core(name));
+                }
+            }
+            let mut harness = Harness::new(scene);
+            harness.app.select_only(harness.app.scene.entities[0].id);
+            harness.frame(FrameInput::default());
+            // The first frames start the scene preview.
+            let warm = Instant::now();
+            while warm.elapsed() < Duration::from_millis(700) {
+                harness.frame(FrameInput::default());
+            }
+            let mut times = Vec::new();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(1500) || times.len() < 5 {
+                let frame = Instant::now();
+                harness.frame(FrameInput::default());
+                std::hint::black_box(&harness.buffer);
+                times.push(frame.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!("{label}: {:.3} ms/frame ({} frames)", times[times.len() / 2], times.len());
+        }
+    }
+
+    #[test]
     fn three_d_recovery_snapshot_round_trips_through_the_scene_loader() {
         let root = unique_test_path("recovery_round_trip");
         std::fs::create_dir_all(&root).expect("recovery test directory");
@@ -25279,28 +29587,20 @@ mod tests {
         let mut edited = authored.clone();
         edited.name = "Recovered world".to_string();
         edited.add_entity("Unsaved mesh", 3.0, 4.0);
-        let snapshot = write_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            &edited,
-        )
-        .expect("write recovery snapshot");
+        let snapshot = write_recovery_snapshot(&root, &source, DocumentKind::Scene, &edited)
+            .expect("write recovery snapshot");
         assert!(snapshot.exists());
 
-        let recovered = load_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            true,
-        )
-        .expect("load recovery snapshot")
-        .expect("current recovery snapshot");
+        let recovered = load_recovery_snapshot(&root, &source, DocumentKind::Scene, true)
+            .expect("load recovery snapshot")
+            .expect("current recovery snapshot");
         assert_eq!(
             recovered.to_json().expect("serialize recovered scene"),
             edited.to_json().expect("serialize edited scene")
         );
-        let next = recovered.clone().add_entity("Allocated after recovery", 0.0, 0.0);
+        let next = recovered
+            .clone()
+            .add_entity("Allocated after recovery", 0.0, 0.0);
         assert!(
             !edited.entities.iter().any(|entity| entity.id == next.id),
             "Scene::from_json must restore the next entity id"
@@ -25367,13 +29667,8 @@ mod tests {
         authored.save(&source).expect("save authored scene");
         let mut edited = authored.clone();
         edited.name = "Recovered on startup".to_string();
-        write_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            &edited,
-        )
-        .expect("write startup recovery");
+        write_recovery_snapshot(&root, &source, DocumentKind::Scene, &edited)
+            .expect("write startup recovery");
 
         let mut app = EditorApp::new(
             root.clone(),
@@ -25415,30 +29710,19 @@ mod tests {
         authored.save(&source).expect("save authored scene");
         let mut edited = authored.clone();
         edited.name = "Backup recovery".to_string();
-        let target = write_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            &edited,
-        )
-        .expect("write recovery");
+        let target = write_recovery_snapshot(&root, &source, DocumentKind::Scene, &edited)
+            .expect("write recovery");
         let backup = recovery_backup_path(&target);
         std::fs::copy(&target, &backup).expect("copy recovery backup");
         std::fs::write(&target, b"not valid recovery data").expect("corrupt current snapshot");
-        let recovered = load_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            true,
-        )
-        .expect("fall back to backup")
-        .expect("valid backup recovery");
+        let recovered = load_recovery_snapshot(&root, &source, DocumentKind::Scene, true)
+            .expect("fall back to backup")
+            .expect("valid backup recovery");
         assert_eq!(recovered.name, "Backup recovery");
 
-        let mut snapshot: RecoverySnapshot = serde_json::from_slice(
-            &std::fs::read(&backup).expect("read recovery backup"),
-        )
-        .expect("parse recovery backup");
+        let mut snapshot: RecoverySnapshot =
+            serde_json::from_slice(&std::fs::read(&backup).expect("read recovery backup"))
+                .expect("parse recovery backup");
         std::fs::remove_file(&target).expect("remove corrupt current recovery");
         let mut newer_authored = authored.clone();
         newer_authored.name = "Newer authored file".to_string();
@@ -25446,14 +29730,9 @@ mod tests {
             .save(&source)
             .expect("replace the authored scene after recovery was written");
         assert!(
-            load_recovery_snapshot(
-                &root,
-                &source,
-                DocumentKind::Scene,
-                true,
-            )
-            .expect("stale recovery is not corrupt")
-            .is_none(),
+            load_recovery_snapshot(&root, &source, DocumentKind::Scene, true,)
+                .expect("stale recovery is not corrupt")
+                .is_none(),
             "changed authored bytes must make the prior recovery stale"
         );
 
@@ -25466,13 +29745,7 @@ mod tests {
         )
         .expect("write mismatched recovery");
         assert!(
-            load_recovery_snapshot(
-                &root,
-                &source,
-                DocumentKind::Scene,
-                true,
-            )
-            .is_err(),
+            load_recovery_snapshot(&root, &source, DocumentKind::Scene, true,).is_err(),
             "a hash-path collision or mismatched snapshot must be rejected"
         );
 
@@ -25489,13 +29762,8 @@ mod tests {
         authored.save(&source).expect("save authored scene");
         let mut edited = authored.clone();
         edited.name = "Unsaved recovery".to_string();
-        write_recovery_snapshot(
-            &root,
-            &source,
-            DocumentKind::Scene,
-            &edited,
-        )
-        .expect("write discardable recovery");
+        write_recovery_snapshot(&root, &source, DocumentKind::Scene, &edited)
+            .expect("write discardable recovery");
 
         let mut app = EditorApp::new(
             root.clone(),
@@ -25537,37 +29805,50 @@ mod tests {
     }
 
     #[test]
-    fn editor_preview_gathers_scene_lights_when_enabled() {
-        let mut scene = Scene::default();
-        scene.lighting.enabled = true;
-        scene.lighting.ambient = [0, 0, 0, 255];
-        scene.lighting.ambient_intensity = 0.0;
-        let mut torch = scene.add_entity("Torch", 200.0, 150.0);
-        torch.components.push(Component::core("Light2D"));
-        let id = torch.id;
-        scene.replace_entity(id, torch);
-
-        let mut h = Harness::new(scene);
-        let (config, lights, occluders) =
-            h.app.gather_scene_lighting().expect("lighting is enabled");
-        let sampler = crate::lighting::LightSampler::new(&config, &lights, &occluders);
-        // The light illuminates its own position but not points beyond its reach.
-        let (near, _, _) = sampler.sample(200.0, 150.0);
-        assert!(near > 0.5, "light should brighten its position, got {near}");
-        let (far, _, _) = sampler.sample(200.0 + 5000.0, 150.0);
-        assert!(far < 0.01, "beyond the radius should stay dark, got {far}");
-
-        // The editor preference suppresses only the viewport preview; it does
-        // not mutate the scene's authored lighting settings.
-        h.app.config.settings.preview_lighting = false;
-        assert!(h.app.gather_scene_lighting().is_none());
-        assert!(h.app.scene.lighting.enabled);
-
-        // A scene with lighting disabled produces no preview at all.
-        let mut off = Scene::default();
-        off.lighting.enabled = false;
-        let h2 = Harness::new(off);
-        assert!(h2.app.gather_scene_lighting().is_none());
+    fn ui_layout_adds_responsive_hud_widgets_and_uses_2d_tools_in_3d_projects() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let world = scene.add_entity("World object", 16.0, 16.0).id;
+        let mut harness = Harness::new(scene);
+        harness.app.set_hud_layout_active(true);
+        harness.app.perform(Action::AddHudElement("Button"));
+        let button = harness.app.selected.expect("button");
+        let root = harness.app.scene.entity(button).unwrap().parent.unwrap();
+        assert!(harness.app.scene.entity_screen_space(root));
+        assert!(harness.app.scene.entity_screen_space(button));
+        assert!(!harness.app.scene.entity_screen_space(world));
+        assert!(!harness.app.uses_3d_view_tools());
+        harness.frame(FrameInput::default());
+        if let Some(directory) = std::env::var_os("NEOLOVE_TEST_RENDER_DIR") {
+            let directory = PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let rgb: Vec<u8> = harness.buffer.iter()
+                .flat_map(|pixel| [(pixel >> 16) as u8, (pixel >> 8) as u8, *pixel as u8]).collect();
+            image::save_buffer(directory.join("hud-layout.png"), &rgb,
+                harness.w as u32, harness.h as u32, image::ColorType::Rgb8).unwrap();
+        }
+        let area = harness.app.last_viewport;
+        let rect = harness.app.entity_screen_rect(harness.app.scene.entity(button).unwrap(), area).unwrap();
+        assert!(harness.app.entity_screen_rect(harness.app.scene.entity(world).unwrap(), area).is_none());
+        assert_eq!(harness.app.viewport_hit(area, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0), Some(button));
+        let builds = harness.app.preview_builds;
+        harness.app.scene.entity_mut(button).unwrap().size_x = 180.0;
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.preview_builds, builds, "resizing HUD rebuilt its live preview");
+        harness.app.select_all();
+        assert!(!harness.app.is_selected(world));
+        harness.app.reparent_entities(vec![button], None);
+        assert!(harness.app.scene.entity_screen_space(button), "an unparented HUD must remain screen-space");
+        harness.app.set_hud_layout_active(false);
+        assert!(harness.app.uses_3d_view_tools());
+        assert_eq!(harness.app.scene.kind, SceneKind::ThreeD);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        harness.click(area.x + 7.0 + 96.0 + 4.0 + 46.0, area.y - 14.0);
+        assert!(harness.app.editing_hud_layout(), "UI Layout tab did not activate");
+        let area = harness.app.last_viewport;
+        harness.click(area.x + 7.0 + 48.0, area.y - 14.0);
+        assert!(!harness.app.editing_hud_layout(), "Scene View tab did not restore 3D");
     }
 
     #[test]
@@ -25580,10 +29861,17 @@ mod tests {
         let id = legacy_light.id;
         scene.replace_entity(id, legacy_light);
 
-        let harness = Harness::new(scene);
+        let mut harness = Harness::new(scene);
+        harness.frame(FrameInput::default());
+        let state = harness
+            .app
+            .preview_runtime
+            .as_ref()
+            .expect("runtime preview")
+            .render_state();
         assert!(
-            harness.app.gather_scene_lighting().is_none(),
-            "the 2D light-map compositor must not multiply a 3D Scene View"
+            !state.lock().unwrap().lighting_config().enabled,
+            "the runtime must disable the 2D compositor for 3D scenes"
         );
     }
 
@@ -25635,59 +29923,6 @@ mod tests {
         two_d.app.add_environment_3d();
         two_d.app.add_reflection_probe_3d();
         assert_eq!(two_d.app.scene.entities.len(), before);
-    }
-
-    #[test]
-    fn lighting_preview_skips_transform_work_for_ordinary_entities() {
-        let mut scene = Scene::default();
-        scene.lighting.enabled = true;
-        for index in 0..256 {
-            let mut entity = scene.add_entity(format!("Sprite {index}"), index as f32, 0.0);
-            entity.components.push(Component::core("Rect2D"));
-            let id = entity.id;
-            scene.replace_entity(id, entity);
-        }
-        let mut light = scene.add_entity("Light", 32.0, 48.0);
-        light.components.push(Component::core("Light2D"));
-        let light_id = light.id;
-        scene.replace_entity(light_id, light);
-
-        let h = Harness::new(scene);
-        let (_, lights, _) = h.app.gather_scene_lighting().expect("lighting preview");
-        assert_eq!(lights.len(), 1);
-        assert!(
-            h.app.world_transform_cache.borrow().len() <= 1,
-            "ordinary entities should not populate the transform cache"
-        );
-    }
-
-    #[test]
-    fn preview_light_grid_caches_and_tracks_camera() {
-        let mut scene = Scene::default();
-        scene.lighting.enabled = true;
-        scene.lighting.ambient = [0, 0, 0, 255];
-        scene.lighting.ambient_intensity = 0.0;
-        let mut torch = scene.add_entity("Torch", 200.0, 150.0);
-        torch.components.push(Component::core("Light2D"));
-        let id = torch.id;
-        scene.replace_entity(id, torch);
-
-        let mut h = Harness::new(scene);
-        h.frame(FrameInput::default());
-        {
-            let cache = h.app.preview_light_cache.borrow();
-            let cached = cache.as_ref().expect("grid cached after a lit frame");
-            assert!(!cached.grid.is_empty(), "grid should be populated");
-            assert_eq!(cached.cam_zoom, h.app.cam_zoom);
-        }
-
-        // Zooming must invalidate the cached grid, or the preview would show
-        // lighting at the wrong scale. The key tracks the live camera zoom.
-        h.app.cam_zoom += 0.5;
-        h.frame(FrameInput::default());
-        let cache = h.app.preview_light_cache.borrow();
-        let cached = cache.as_ref().expect("grid rebuilt after zoom");
-        assert_eq!(cached.cam_zoom, h.app.cam_zoom, "cache tracks current zoom");
     }
 
     #[test]
@@ -25835,6 +30070,181 @@ mod tests {
     }
 
     #[test]
+    fn contextual_3d_inspector_keeps_hidden_authored_options() {
+        let mut light = Component::core("Light3D");
+        let Component::Core { name, props } = &mut light else { panic!("light component"); };
+        let spot = props.iter_mut().find(|prop| prop.name == "spot_angle").expect("spot angle");
+        spot.value = PropValue::Number(74.0);
+        assert!(!component_prop_visible(name, props, "spot_angle"));
+        assert!(!component_prop_visible(name, props, "shadow_distance"));
+        let kind = props.iter_mut().find(|prop| prop.name == "kind").expect("kind");
+        if let PropValue::Enum { value, .. } = &mut kind.value { *value = "spot".into(); }
+        assert!(component_prop_visible(name, props, "spot_angle"));
+        assert_eq!(prop_number(props, &["spot_angle"]), Some(74.0));
+        let Component::Core { name, props } = Component::core("MeshRenderer3D") else { panic!("mesh component"); };
+        assert!(!component_prop_visible(&name, &props, "terrain_resolution"));
+        assert!(component_prop_visible(&name, &props, "primitive_size_y"));
+    }
+
+    #[test]
+    fn project_search_indexes_relative_paths_and_refreshes_after_changes() {
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        let root = harness.app.project_root.clone();
+        std::fs::create_dir_all(root.join("Assets/Models")).expect("models folder");
+        std::fs::create_dir_all(root.join("Assets/Textures")).expect("textures folder");
+        std::fs::write(root.join("Assets/Models/Tree.glb"), b"").expect("mesh");
+        std::fs::write(root.join("Assets/Textures/Tree.png"), b"").expect("texture");
+        harness.app.bin_search = "models TREE".into();
+        let results = harness.app.project_search_listing();
+        assert_eq!(results.files.len(), 1);
+        assert_eq!(results.files[0].1, "Assets/Models/Tree.glb");
+        std::fs::write(root.join("Assets/Models/Tree2.glb"), b"").expect("second mesh");
+        harness.app.refresh_project_browser();
+        assert_eq!(harness.app.project_search_listing().files.len(), 2);
+    }
+
+    #[test]
+    fn project_grid_toggle_preserves_dragging_navigation_and_layout() {
+        let mut h = Harness::with_size(Scene::default(), 520, 350);
+        let root = h.app.project_root.clone();
+        std::fs::create_dir(root.join("components")).unwrap();
+        std::fs::write(root.join("Player.cs"), "public class Player {}").unwrap();
+        let draw = |h: &mut Harness, input: FrameInput| {
+            let painter = Painter::new(&mut h.buffer, h.w, h.h, h.fonts.clone());
+            let mut ui = Ui::new(
+                painter,
+                input,
+                h.app.theme(),
+                None,
+                String::new(),
+                0,
+                None,
+                None,
+            );
+            h.app
+                .project_bin(&mut ui, Rect::new(0.0, 0.0, 520.0, 350.0));
+        };
+        draw(
+            &mut h,
+            FrameInput {
+                mouse_x: 520.0 - 30.0 - 7.0 * 28.0 + 12.0,
+                mouse_y: 12.0,
+                mouse_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert!(h.app.config.layout.project_grid);
+        let saved = serde_json::to_string(&h.app.config.layout).unwrap();
+        assert!(serde_json::from_str::<Layout>(&saved).unwrap().project_grid);
+        assert!(!serde_json::from_str::<Layout>("{}").unwrap().project_grid);
+        // The second grid tile is the C# script; pressing starts the same drag as list view.
+        draw(
+            &mut h,
+            FrameInput {
+                mouse_x: 150.0,
+                mouse_y: HEADER_H + 30.0,
+                mouse_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(h.app.script_drag, Some(root.join("Player.cs")));
+        draw(&mut h, FrameInput::default());
+        if let Some(dir) = std::env::var_os("NEOLOVE_HUB_CAPTURE_DIR") {
+            let rgb: Vec<u8> = h
+                .buffer
+                .iter()
+                .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+                .collect();
+            image::save_buffer(
+                PathBuf::from(dir).join("project-grid.png"),
+                &rgb,
+                520,
+                350,
+                image::ColorType::Rgb8,
+            )
+            .unwrap();
+        }
+        draw(
+            &mut h,
+            FrameInput {
+                mouse_x: 50.0,
+                mouse_y: HEADER_H + 30.0,
+                mouse_pressed: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(h.app.bin_dir, root.join("components"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn python_editor_exports_and_protects_the_selected_entry() {
+        let dir = unique_test_path("python_editor_export");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("neolove.toml"),
+            "[project]\nlanguage = \"python\"\n",
+        )
+        .unwrap();
+        let mut app = EditorApp::new(
+            dir.clone(),
+            dir.join("scene.neoscene"),
+            Scene::default(),
+            EditorConfig::default(),
+        );
+        assert!(app.export_luau());
+        let generated = std::fs::read_to_string(dir.join("main.py")).unwrap();
+        assert!(generated.contains("from neolove import ecs"));
+        assert!(generated.contains("ecs.loadScene(\"scene.neoscene\")"));
+        assert!(!dir.join("main.luau").exists());
+        assert!(app.export_luau());
+        std::fs::write(dir.join("main.py"), "print('user code')").unwrap();
+        assert!(!app.export_luau());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("main.py")).unwrap(),
+            "print('user code')"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn csharp_editor_exports_and_protects_the_selected_entry() {
+        let dir = unique_test_path("csharp_editor_export");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("neolove.toml"),
+            "[project]\nlanguage = \"csharp\"\n",
+        )
+        .unwrap();
+        let mut app = EditorApp::new(
+            dir.clone(),
+            dir.join("scene.neoscene"),
+            Scene::default(),
+            EditorConfig::default(),
+        );
+        assert!(app.export_luau());
+        let generated = std::fs::read_to_string(dir.join("main.cs")).unwrap();
+        assert!(generated.contains("public class Game : IGame"));
+        assert!(generated.contains("game.Ecs.LoadScene(\"scene.neoscene\")"));
+        assert!(!dir.join("main.luau").exists());
+        assert!(app.export_luau());
+        std::fs::write(
+            dir.join("Motion.cs"),
+            EditorApp::csharp_component_template("Motion"),
+        )
+        .unwrap();
+        // Compile the actual exported instance entry and renamed component template.
+        crate::csharp_runtime::prepare(&dir).unwrap();
+        std::fs::write(dir.join("main.cs"), "print('user code')").unwrap();
+        assert!(!app.export_luau());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("main.cs")).unwrap(),
+            "print('user code')"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn export_luau_uses_project_start_scene() {
         let dir = unique_test_path("project_start_scene_export");
         let levels = dir.join("levels");
@@ -25900,6 +30310,50 @@ mod tests {
     }
 
     #[test]
+    fn editor_build_accepts_a_user_authored_entry_point() {
+        let dir = unique_test_path("build_user_main");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("main.luau");
+        let source = "local score = 42\nprint(score)\n";
+        std::fs::write(&entry, source).unwrap();
+        let mut app = EditorApp::new(
+            dir.clone(),
+            dir.join("scene.neoscene"),
+            Scene::default(),
+            EditorConfig::default(),
+        );
+
+        assert!(app.prepare_build(), "{}", app.status);
+        assert_eq!(std::fs::read_to_string(&entry).unwrap(), source);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn editor_build_popup_tracks_worker_progress_and_errors() {
+        let mut h = Harness::new(Scene::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.app.build_rx = Some(rx);
+        h.app.popup = Some(Popup::BuildProgress {
+            target: BuildTarget::Desktop,
+            fraction: 0.0,
+            message: "Preparing project".into(),
+        });
+        tx.send(EditorBuildEvent::Progress {
+            fraction: 0.4,
+            message: "Building desktop runtime".into(),
+        }).unwrap();
+        assert!(h.app.poll_build());
+        assert!(matches!(&h.app.popup, Some(Popup::BuildProgress { fraction, message, .. })
+            if *fraction == 0.4 && message == "Building desktop runtime"));
+        h.frame(FrameInput { escape: true, ..Default::default() });
+        assert!(matches!(h.app.popup, Some(Popup::BuildProgress { .. })));
+        tx.send(EditorBuildEvent::Finished(Err("Compiler failed".into()))).unwrap();
+        assert!(h.app.poll_build());
+        assert!(!h.app.build_pending());
+        assert!(matches!(&h.app.popup, Some(Popup::Error { message, .. }) if message == "Compiler failed"));
+    }
+
+    #[test]
     fn export_luau_can_refresh_an_editor_generated_entry_point() {
         let dir = unique_test_path("refresh_generated_main");
         std::fs::create_dir_all(&dir).expect("create project dir");
@@ -25956,6 +30410,32 @@ mod tests {
         h.app.perform(Action::ToggleProject);
         assert!(!h.app.config.layout.show_project);
         assert!(!h.app.config.layout.undock_project);
+    }
+
+    #[test]
+    fn closing_detached_panels_restores_them_to_the_layout() {
+        let mut h = Harness::new(Scene::default());
+        let layout = &mut h.app.config.layout;
+        layout.show_hierarchy = true;
+        layout.show_inspector = true;
+        layout.show_project = true;
+        layout.undock_hierarchy = true;
+        layout.undock_inspector = true;
+        layout.undock_project = true;
+        h.app.show_docs = true;
+        for widget in [
+            EditorWidget::Hierarchy,
+            EditorWidget::Inspector,
+            EditorWidget::Project,
+            EditorWidget::Docs,
+        ] {
+            assert!(h.app.widget_undocked(widget));
+            h.app.close_detached_widget(widget);
+            assert!(!h.app.widget_undocked(widget));
+        }
+        let layout = &h.app.config.layout;
+        assert!(layout.show_hierarchy && layout.show_inspector && layout.show_project);
+        assert!(h.app.dirty);
     }
 
     #[test]
@@ -26116,6 +30596,19 @@ mod tests {
     }
 
     #[test]
+    fn inspector_label_columns_expand_with_available_panel_width() {
+        let narrow = EditorApp::inspector_label_column(180.0);
+        let standard = EditorApp::inspector_label_column(300.0);
+        let wide = EditorApp::inspector_label_column(460.0);
+        assert!(narrow < standard && standard < wide);
+        assert!(300.0 - standard >= 118.0, "inline fields need enough space");
+        assert!(180.0 - narrow >= 42.0);
+        let mut harness = Harness::new(Scene::default());
+        let painter = Painter::new(&mut harness.buffer, harness.w, harness.h, harness.fonts.clone());
+        assert!(painter.text_width("Surface Shader", 14.0) <= standard - 6.0);
+    }
+
+    #[test]
     fn inspector_identifiers_are_humanized() {
         assert_eq!(humanize_identifier("per_second"), "Per Second");
         assert_eq!(humanize_identifier("isEnabled"), "Is Enabled");
@@ -26130,9 +30623,9 @@ mod tests {
         assert!(AssetKind::Mesh.accepts(Path::new("models/robot.FBX")));
         assert!(AssetKind::Mesh.accepts(Path::new("models/level.glb")));
         assert!(AssetKind::Material.accepts(Path::new("materials/steel.neomaterial")));
-        assert!(AssetKind::PhysicsMaterial.accepts(Path::new(
-            "materials/rubber.NEOPHYSICSMATERIAL"
-        )));
+        assert!(
+            AssetKind::PhysicsMaterial.accepts(Path::new("materials/rubber.NEOPHYSICSMATERIAL"))
+        );
         assert!(AssetKind::Shader.accepts(Path::new("glow.GLSL")));
         assert!(!AssetKind::Sound.accepts(Path::new("notes.txt")));
 
@@ -26208,19 +30701,14 @@ mod tests {
             .expect("entity")
             .components
             .push(Component::core("Collider3D"));
-        let physics_material_index = match &harness
-            .app
-            .scene
-            .entity(id)
-            .expect("entity")
-            .components[collider_index]
-        {
-            Component::Core { props, .. } => props
-                .iter()
-                .position(|prop| prop.name == "physics_material")
-                .expect("physics material prop"),
-            _ => unreachable!(),
-        };
+        let physics_material_index =
+            match &harness.app.scene.entity(id).expect("entity").components[collider_index] {
+                Component::Core { props, .. } => props
+                    .iter()
+                    .position(|prop| prop.name == "physics_material")
+                    .expect("physics material prop"),
+                _ => unreachable!(),
+            };
         harness.app.assign_asset(
             AssetTarget::Prop {
                 entity: id,
@@ -26230,20 +30718,14 @@ mod tests {
             AssetKind::PhysicsMaterial,
             "assets/materials/rubber.neophysicsmaterial".into(),
         );
-        let Component::Core { props, .. } = &harness
-            .app
-            .scene
-            .entity(id)
-            .expect("entity")
-            .components[collider_index]
+        let Component::Core { props, .. } =
+            &harness.app.scene.entity(id).expect("entity").components[collider_index]
         else {
             unreachable!()
         };
         assert_eq!(
             props[physics_material_index].value,
-            PropValue::PhysicsMaterial(
-                "assets/materials/rubber.neophysicsmaterial".into()
-            )
+            PropValue::PhysicsMaterial("assets/materials/rubber.neophysicsmaterial".into())
         );
         assert!(harness.app.scene_dirty);
     }
@@ -26278,6 +30760,8 @@ mod tests {
         }
         harness.app.documents.push(OpenDocument {
             path: level_path.clone(),
+            baseline_scene: disk.clone(),
+            disk_stamp: crate::project_changes::stamp(&level_path),
             scene: edited,
             kind: DocumentKind::Scene,
             dirty: true,
@@ -26294,6 +30778,125 @@ mod tests {
             VarValue::Audio("assets/jump.wav".into()),
             "background scene edits were not flushed to disk before running"
         );
+    }
+
+    #[test]
+    fn external_changes_merge_open_scenes_and_preserve_unsaved_edits_on_save() {
+        let mut harness = Harness::new(Scene::default());
+        harness.app.save();
+        let mut remote = Scene::load(&harness.app.scene_path).unwrap();
+        harness.app.scene.entities[0].x = 123.0;
+        harness.app.mark_dirty();
+        remote.entities[0].y = 456.0;
+        remote.save(&harness.app.scene_path).unwrap();
+        crate::project_changes::record_change(&harness.app.project_root, &harness.app.scene_path);
+        harness.app.poll_external_changes(true);
+        assert_eq!(harness.app.scene.entities[0].x, 123.0);
+        assert_eq!(harness.app.scene.entities[0].y, 456.0);
+        assert!(harness.app.scene_dirty);
+        harness.app.save();
+        let saved = Scene::load(&harness.app.scene_path).unwrap();
+        assert_eq!(saved.entities[0].x, 123.0);
+        assert_eq!(saved.entities[0].y, 456.0);
+        assert!(!harness.app.scene_dirty);
+        // A second merge must start from the last save, not the initial file.
+        harness.app.scene.entities[0].x = 321.0;
+        harness.app.mark_dirty();
+        let mut remote = saved;
+        remote.entities[0].y = 654.0;
+        remote.save(&harness.app.scene_path).unwrap();
+        harness.app.save();
+        let saved = Scene::load(&harness.app.scene_path).unwrap();
+        assert_eq!(saved.entities[0].x, 321.0);
+        assert_eq!(saved.entities[0].y, 654.0);
+    }
+
+    #[test]
+    fn external_changes_reload_background_documents_and_invalidate_asset_previews() {
+        let mut harness = Harness::new(Scene::default());
+        harness.app.save();
+        let path = harness.app.project_root.join("other.neoscene");
+        let mut other = Scene::default();
+        other.save(&path).unwrap();
+        harness
+            .app
+            .add_document(path.clone(), other.clone(), DocumentKind::Scene);
+        harness.app.switch_document(0);
+        other.entities[0].name = "Changed from MCP".into();
+        other.save(&path).unwrap();
+        let image_path = harness.app.project_root.join("texture.png");
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255]))
+            .save(&image_path)
+            .unwrap();
+        assert!(harness.app.load_image("texture.png").is_some());
+        harness.app.poll_external_changes(true);
+        assert_eq!(
+            harness.app.documents[1].scene.entities[0].name,
+            "Changed from MCP"
+        );
+        assert!(!harness.app.documents[1].dirty);
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 255, 255]))
+            .save(&image_path)
+            .unwrap();
+        harness.app.poll_external_changes(true);
+        assert!(harness.app.image_cache.borrow().is_empty());
+        let image = harness.app.load_image("texture.png").unwrap();
+        assert_eq!(image.get_pixel(0, 0).0, [0, 0, 255, 255]);
+        crate::project_changes::record_change(&harness.app.project_root, &image_path);
+        harness.app.poll_external_changes(true);
+        assert!(harness.app.image_cache.borrow().is_empty());
+    }
+
+    #[test]
+    fn external_asset_edits_refresh_clean_material_and_animation_drafts() {
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        let path = harness.app.project_root.join("test.neomaterial");
+        let mut material = Material3DFile::default();
+        std::fs::write(&path, serde_json::to_vec(&material).unwrap()).unwrap();
+        harness.app.open_material_path(path.clone());
+        harness.app.poll_external_changes(true);
+        material.base_color = [0.0, 0.0, 1.0, 1.0];
+        std::fs::write(&path, serde_json::to_vec(&material).unwrap()).unwrap();
+        harness.app.poll_external_changes(true);
+        let Some(Popup::MaterialEditor {
+            material, dirty, ..
+        }) = harness.app.popup.as_mut()
+        else {
+            panic!()
+        };
+        assert_eq!(material.base_color, [0.0, 0.0, 1.0, 1.0]);
+        material.base_color = [1.0, 0.0, 0.0, 1.0];
+        *dirty = true;
+        std::fs::write(&path, b"{}").unwrap();
+        harness.app.poll_external_changes(true);
+        let Some(Popup::MaterialEditor {
+            material, dirty, ..
+        }) = &harness.app.popup
+        else {
+            panic!()
+        };
+        assert_eq!(material.base_color, [1.0, 0.0, 0.0, 1.0]);
+        assert!(*dirty);
+
+        let path = harness.app.project_root.join("test.neoanim");
+        let mut clip = AnimationClipAsset::default();
+        std::fs::write(&path, serde_json::to_vec(&clip).unwrap()).unwrap();
+        harness.app.open_animation_path(path.clone());
+        harness.app.poll_external_changes(true);
+        clip.duration = 3.0;
+        std::fs::write(&path, serde_json::to_vec(&clip).unwrap()).unwrap();
+        harness.app.poll_external_changes(true);
+        let Some(Popup::AnimationEditor { clip, .. }) = harness.app.popup.as_mut() else {
+            panic!()
+        };
+        assert_eq!(clip.duration, 3.0);
+        clip.duration = 5.0;
+        std::fs::write(&path, b"{\"duration\":7}").unwrap();
+        harness.app.poll_external_changes(true);
+        let Some(Popup::AnimationEditor { clip, .. }) = &harness.app.popup else {
+            panic!()
+        };
+        assert_eq!(clip.duration, 5.0);
     }
 
     #[test]
@@ -26343,7 +30946,7 @@ mod tests {
 
         let x = 900.0;
         let width = 300.0;
-        let field_x = x + LABEL_W + 4.0;
+        let field_x = x + EditorApp::inspector_label_column(width) + 4.0;
 
         let mut entity_value = VarValue::Entity(None);
         h.app.inspector_reference_drag = Some(InspectorReferenceDrag::Entity {
@@ -26558,7 +31161,7 @@ mod tests {
             .iter()
             .map(|item| item.label.as_str())
             .collect::<Vec<_>>();
-        assert!(labels.contains(&"Export Luau"));
+        assert!(labels.contains(&"Export Entry Point"));
         assert!(labels.contains(&"Build Project…"));
         assert!(labels.contains(&"Editor Settings…"));
     }
@@ -27071,6 +31674,223 @@ mod tests {
     }
 
     #[test]
+    fn hierarchy_shift_click_and_drag_reparent_selected_roots() {
+        let mut scene = Scene::default();
+        let root = scene.entities[0].id;
+        let nested = scene.add_entity("Nested", 18.0, -4.0).id;
+        scene.entity_mut(nested).unwrap().parent = Some(root);
+        let sibling = scene.add_entity("Sibling", -4.0, 15.0).id;
+        let target = scene.add_entity("Target", 120.0, 90.0).id;
+        let target_entity = scene.entity_mut(target).unwrap();
+        target_entity.rotation = 0.7;
+        target_entity.scale = 2.0;
+        let root_entity = scene.entity_mut(root).unwrap();
+        root_entity.anchor_x = 0.1;
+        root_entity.pivot_y = Some(0.5);
+        root_entity.rotation = 0.3;
+        let mut h = Harness::new(scene);
+        let ids = [root, nested, sibling];
+        let before = ids.map(|id| h.app.entity_world_transform(id).unwrap());
+        // Visible order is root, nested, sibling, target.
+        h.click(100.0, 114.0);
+        h.frame(FrameInput {
+            mouse_x: 100.0,
+            mouse_y: 114.0 + 2.0 * (ROW_H + 1.0),
+            mouse_pressed: true,
+            mouse_down: true,
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(h.app.selection_ids_ordered(), ids);
+        // Extend backwards from the same anchor.
+        h.frame(FrameInput::default());
+        h.frame(FrameInput {
+            mouse_x: 100.0,
+            mouse_y: 114.0 + (ROW_H + 1.0),
+            mouse_pressed: true,
+            mouse_down: true,
+            shift: true,
+            ..Default::default()
+        });
+        assert_eq!(h.app.selection_ids_ordered(), [root, nested]);
+        h.frame(FrameInput::default());
+        h.frame(FrameInput {
+            mouse_x: 100.0,
+            mouse_y: 114.0 + 2.0 * (ROW_H + 1.0),
+            mouse_pressed: true,
+            mouse_down: true,
+            shift: true,
+            ..Default::default()
+        });
+        h.frame(FrameInput::default());
+        h.frame(FrameInput {
+            mouse_x: 100.0,
+            mouse_y: 114.0 + (ROW_H + 1.0),
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        h.frame(FrameInput {
+            mouse_x: 100.0,
+            mouse_y: 114.0 + 3.0 * (ROW_H + 1.0),
+            ..Default::default()
+        });
+        assert_eq!(h.app.scene.entity(root).unwrap().parent, Some(target));
+        assert_eq!(h.app.scene.entity(nested).unwrap().parent, Some(root));
+        assert_eq!(h.app.scene.entity(sibling).unwrap().parent, Some(target));
+        for (id, before) in ids.into_iter().zip(before) {
+            let after = h.app.entity_world_transform(id).unwrap();
+            assert!((before.x - after.x).abs() < 0.001);
+            assert!((before.y - after.y).abs() < 0.001);
+        }
+        h.app.reparent_entities(vec![root, sibling], Some(nested));
+        assert_eq!(h.app.scene.entity(root).unwrap().parent, Some(target));
+        assert_eq!(h.app.scene.entity(sibling).unwrap().parent, Some(target));
+        h.app.unparent_selected();
+        assert_eq!(h.app.scene.entity(root).unwrap().parent, None);
+        assert_eq!(h.app.scene.entity(nested).unwrap().parent, Some(root));
+        assert_eq!(h.app.scene.entity(sibling).unwrap().parent, None);
+    }
+
+    #[test]
+    fn reparent_3d_preserves_position_and_nested_placement() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let parent = scene.add_entity("Parent", 3.0, 5.0).id;
+        let child = scene.add_entity("Child", -2.0, 6.0).id;
+        let grandchild = scene.add_entity("Nested", -1.0, 2.0).id;
+        scene.entity_mut(grandchild).unwrap().parent = Some(child);
+        scene.entity_mut(parent).unwrap().position_z = 10.0;
+        scene.entity_mut(parent).unwrap().rotation_y = 50.0;
+        scene.entity_mut(parent).unwrap().scale_x = 2.0;
+        scene.entity_mut(parent).unwrap().scale_y = 2.0;
+        scene.entity_mut(parent).unwrap().scale_z = 2.0;
+        let mut h = Harness::new(scene);
+        let before = [child, grandchild].map(|id| {
+            h.app
+                .entity_world_model_3d(id)
+                .unwrap()
+                .transform_point(Vec3::ZERO)
+        });
+        h.app
+            .reparent_entities(vec![child, grandchild], Some(parent));
+        assert_eq!(h.app.scene.entity(child).unwrap().parent, Some(parent));
+        assert_eq!(h.app.scene.entity(grandchild).unwrap().parent, Some(child));
+        for (id, origin) in [child, grandchild].into_iter().zip(before) {
+            let actual = h
+                .app
+                .entity_world_model_3d(id)
+                .unwrap()
+                .transform_point(Vec3::ZERO);
+            assert!(length_vec3(sub_vec3(actual, origin)) < 0.001);
+        }
+    }
+
+    #[test]
+    fn hierarchy_copy_pastes_full_subtree_and_remaps_references() {
+        let mut scene = Scene::default();
+        let original = scene.entities[0].id;
+        let child = scene.add_entity("Child", 8.0, 9.0).id;
+        scene.entity_mut(child).unwrap().parent = Some(original);
+        let nested = scene.add_entity("Nested", 1.0, 2.0).id;
+        scene.entity_mut(nested).unwrap().parent = Some(child);
+        scene
+            .entity_mut(original)
+            .unwrap()
+            .values
+            .push(crate::scene::AttachedValue {
+                name: "nested".into(),
+                value: VarValue::Entity(Some(nested)),
+            });
+        let mut h = Harness::new(scene);
+        h.click(100.0, 114.0);
+        h.frame(FrameInput {
+            copy: true,
+            ..Default::default()
+        });
+        h.frame(FrameInput {
+            paste: true,
+            ..Default::default()
+        });
+        let root = h.app.selected.unwrap();
+        assert_ne!(root, original);
+        let [copy_child] = h.app.scene.children_of(Some(root)).try_into().unwrap();
+        let [copy_nested] = h
+            .app
+            .scene
+            .children_of(Some(copy_child))
+            .try_into()
+            .unwrap();
+        assert_ne!(copy_child, child);
+        assert_ne!(copy_nested, nested);
+        assert_eq!(h.app.scene.entity(copy_child).unwrap().x, 8.0);
+        assert_eq!(
+            h.app.scene.entity(root).unwrap().values[0].value,
+            VarValue::Entity(Some(copy_nested))
+        );
+        assert_eq!(
+            h.app.scene.entity(original).unwrap().values[0].value,
+            VarValue::Entity(Some(nested))
+        );
+    }
+
+    #[test]
+    fn ctrl_resize_reuses_initial_aspect_and_keeps_rotated_opposite_corner_fixed() {
+        let mut scene = Scene::default();
+        let id = scene.entities[0].id;
+        let entity = scene.entity_mut(id).unwrap();
+        entity.x = 160.0;
+        entity.y = 200.0;
+        entity.size_x = 120.0;
+        entity.size_y = 60.0;
+        entity.rotation = 0.3;
+        entity.pivot_x = Some(0.5);
+        entity.pivot_y = Some(0.5);
+        entity.rotation_pivot_x = Some(0.5);
+        entity.rotation_pivot_y = Some(0.5);
+        let mut h = Harness::new(scene);
+        h.app.config.layout.snap = false;
+        h.app.config.layout.view_tool = ViewTool::Scale;
+        h.app.select_only(id);
+        let world = h.app.entity_world_transform(id).unwrap();
+        let corner = rotate_vector(120.0, 60.0, world.rotation);
+        let start = (
+            240.0 + world.x + corner.0 - 2.0,
+            40.0 + world.y + corner.1 + 2.0,
+        );
+        h.frame(FrameInput {
+            mouse_x: start.0,
+            mouse_y: start.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let target = (start.0 + 60.0, start.1 + 80.0);
+        h.frame(FrameInput {
+            mouse_x: target.0,
+            mouse_y: target.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        assert!(h.app.resizing.is_some());
+        let entity = h.app.scene.entity(id).unwrap();
+        assert!((entity.size_x / entity.size_y - 2.0).abs() > 0.1);
+        for _ in 0..3 {
+            h.frame(FrameInput {
+                mouse_x: target.0,
+                mouse_y: target.1,
+                mouse_down: true,
+                ctrl: true,
+                ..Default::default()
+            });
+        }
+        let entity = h.app.scene.entity(id).unwrap();
+        assert!((entity.size_x / entity.size_y - 2.0).abs() < 0.001);
+        let after = h.app.entity_world_transform(id).unwrap();
+        assert!((after.x - world.x).abs() < 0.001);
+        assert!((after.y - world.y).abs() < 0.001);
+    }
+
+    #[test]
     fn reparent_respects_cycles() {
         let mut scene = Scene::default();
         let a = scene.entities[0].id;
@@ -27195,9 +32015,7 @@ mod tests {
 
         let mut three_d = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
         let three_d_id = three_d.app.scene.entities[0].id;
-        three_d
-            .app
-            .open_add_component_menu(three_d_id, 10.0, 10.0);
+        three_d.app.open_add_component_menu(three_d_id, 10.0, 10.0);
         let Some(Popup::ComponentPicker { entries, .. }) = three_d.app.popup.as_ref() else {
             panic!("3D component picker should open");
         };
@@ -27248,6 +32066,156 @@ mod tests {
             variables[1].value,
             VarValue::Color([1, 2, 3, 255])
         ));
+    }
+
+    #[test]
+    fn dragged_items_show_under_the_pointer() {
+        let mut scene = Scene::new_starter(SceneKind::ThreeD);
+        let player = scene.add_entity("Player", 0.0, 0.0).id;
+        let entity = scene.entity_mut(player).unwrap();
+        entity.components.push(Component::core("MeshRenderer3D"));
+        entity.components.push(Component::core("CharacterController3D"));
+        let mut h = Harness::new(scene);
+        h.app.config.onboarding.completed = true;
+        let at = |x: f32, y: f32, down: bool, pressed: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: y,
+            mouse_down: down,
+            mouse_pressed: pressed,
+            ..Default::default()
+        };
+        let difference = |a: &[u32], b: &[u32], area: Rect| {
+            let mut count = 0;
+            for y in area.y as usize..area.bottom() as usize {
+                for x in area.x as usize..area.right() as usize {
+                    count += usize::from(a[y * 1280 + x] != b[y * 1280 + x]);
+                }
+            }
+            count
+        };
+        let x = 100.0;
+        let y = (100..400)
+            .step_by(8)
+            .map(|y| y as f32)
+            .find(|&y| {
+                h.frame(at(x, y, true, true));
+                let found = h.app.reparent_drag == Some(player);
+                if !found {
+                    h.frame(at(x, y, false, false));
+                }
+                found
+            })
+            .expect("the player's row");
+        h.frame(at(x + 1.0, y, true, false));
+        assert!(!h.app.is_dragging_item(), "a click is not a drag");
+        // Settle, then move the entity over the Scene View.
+        h.frame(at(700.0, 640.0, true, false));
+        assert!(h.app.is_dragging_item());
+        let first = h.buffer.clone();
+        h.frame(at(500.0, 640.0, true, false));
+        let there = Rect::new(505.0, 647.0, 60.0, 20.0);
+        assert!(difference(&first, &h.buffer, there) > 600, "the card follows the pointer");
+        assert!(difference(&first, &h.buffer, Rect::new(705.0, 647.0, 60.0, 20.0)) > 600);
+        // Near the window's corner it stays inside.
+        h.frame(at(1278.0, 758.0, true, false));
+        h.frame(at(1278.0, 758.0, false, false));
+        assert!(!h.app.is_dragging_item());
+        assert_eq!(h.app.scene.entity(player).unwrap().parent, None);
+
+        // A component, over the row of another entity.
+        h.app.inspector_reference_drag =
+            Some(InspectorReferenceDrag::Component(ComponentReference { entity: player, component: 1 }));
+        h.app.drag_card.moved = true;
+        h.frame(at(100.0, 300.0, true, false));
+        h.frame(at(100.0, 300.0, false, false));
+
+        // A script onto the part in the Scene View, twice.
+        let script = h.app.project_root.join("walk.luau");
+        std::fs::write(&script, "return { controller = Inspector(IComponent) }\n").unwrap();
+        h.app.frame_selected();
+        h.frame(at(0.0, 0.0, false, false));
+        let view = h.app.last_viewport;
+        let (cx, cy) = (view.x + view.w * 0.5, view.y + view.h * 0.5);
+        for copies in 1..=2 {
+            h.app.script_drag = Some(script.clone());
+            h.app.drag_card.moved = true;
+            h.frame(at(cx, cy, true, false));
+            h.frame(at(cx, cy, false, false));
+            assert!(h.app.script_drag.is_none());
+            let entity = h.app.scene.entity(player).unwrap();
+            assert_eq!(EditorApp::script_count(entity, "walk.luau"), copies);
+        }
+        assert!(h.app.status.contains("2 times"), "{}", h.app.status);
+        h.frame(at(0.0, 0.0, false, false));
+    }
+
+    #[test]
+    fn a_drag_belongs_to_the_window_it_started_in() {
+        let mut scene = Scene::default();
+        let id = scene.entities[0].id;
+        scene.add_entity("Target", 10.0, 10.0);
+        let mut h = Harness::new(scene);
+        h.app.config.layout.undock_hierarchy = true;
+        let panel = |h: &mut Harness, input: FrameInput| {
+            let mut buffer = vec![0u32; 420 * 620];
+            let painter = Painter::new(&mut buffer, 420, 620, h.fonts.clone());
+            let mut ui = Ui::new(painter, input, h.app.theme(), None, String::new(), 0, None, None);
+            h.app.frame_detached_widget(&mut ui, EditorWidget::Hierarchy);
+        };
+        let input = |y: f32, down: bool, pressed: bool| FrameInput {
+            mouse_x: 100.0,
+            mouse_y: y,
+            mouse_down: down,
+            mouse_pressed: pressed,
+            ..Default::default()
+        };
+        let row = (0..300)
+            .step_by(4)
+            .map(|y| y as f32)
+            .find(|&y| {
+                panel(&mut h, input(y, true, true));
+                h.app.reparent_drag == Some(id)
+            })
+            .expect("a row in the detached Hierarchy");
+        // The main window draws in between, with its pointer up.
+        h.frame(FrameInput::default());
+        assert_eq!(h.app.reparent_drag, Some(id), "the main window ended another window's drag");
+        let target = row + ROW_H + 5.0;
+        panel(&mut h, input(target, true, false));
+        h.frame(FrameInput::default());
+        panel(&mut h, input(target, false, false));
+        let parent = h.app.scene.entity(id).unwrap().parent;
+        assert_eq!(parent.and_then(|id| h.app.scene.entity(id)).map(|e| e.name.as_str()), Some("Target"));
+        assert!(h.app.reparent_drag.is_none() && h.app.drag_window.is_none());
+    }
+
+    #[test]
+    fn the_selection_outline_glides_between_parts() {
+        let mut scene = Scene::new_starter(SceneKind::ThreeD);
+        let mut part = |name: &str, x: f32| {
+            let id = scene.add_entity(name, x, 0.0).id;
+            scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+            id
+        };
+        let (left, right) = (part("Left", -3.0), part("Right", 3.0));
+        let mut h = Harness::new(scene);
+        h.app.config.onboarding.completed = true;
+        h.app.select_many(vec![left, right], false);
+        h.app.frame_selected();
+        h.app.select_only(left);
+        ui::motion::enable_for_test(true);
+        for _ in 0..12 {
+            h.frame(FrameInput::default());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.frame(FrameInput::default());
+        h.app.select_only(right);
+        h.frame(FrameInput::default());
+        std::thread::sleep(Duration::from_millis(45));
+        h.frame(FrameInput::default());
+        std::thread::sleep(Duration::from_millis(250));
+        h.frame(FrameInput::default());
+        ui::motion::enable_for_test(false);
     }
 
     #[test]
@@ -27593,7 +32561,7 @@ mod tests {
             target: AssetTarget::Prop {
                 entity: id,
                 component: 0,
-                prop: 13,
+                prop: 14,
             },
             kind: SequenceKind::Color,
             value: SequenceValue::Colors(vec![
@@ -27642,7 +32610,7 @@ mod tests {
             target: AssetTarget::Prop {
                 entity: id,
                 component: 0,
-                prop: 13,
+                prop: 14,
             },
             kind: SequenceKind::Color,
             value,
@@ -27681,7 +32649,7 @@ mod tests {
         else {
             panic!("particle component");
         };
-        let PropValue::ColorSequence(saved) = &props[13].value else {
+        let PropValue::ColorSequence(saved) = &props[14].value else {
             panic!("color sequence property");
         };
         assert!((saved[1].time - 0.75).abs() < 0.002);
@@ -27701,7 +32669,7 @@ mod tests {
             target: AssetTarget::Prop {
                 entity: id,
                 component: 0,
-                prop: 13,
+                prop: 14,
             },
             kind: SequenceKind::Color,
             value: SequenceValue::Colors(vec![
@@ -27754,7 +32722,7 @@ mod tests {
         else {
             panic!("particle component");
         };
-        let PropValue::ColorSequence(saved) = &props[13].value else {
+        let PropValue::ColorSequence(saved) = &props[14].value else {
             panic!("color sequence property");
         };
         assert_eq!(saved[0].color, keypoints[0].color);
@@ -27895,6 +32863,88 @@ mod tests {
             before + 1,
             "redo did not re-apply"
         );
+    }
+
+    #[test]
+    fn runtime_scene_preview_reuses_world_for_navigation_and_rebuilds_for_authored_edits() {
+        let mut scene = Scene::default();
+        let id = scene.entities[0].id;
+        scene
+            .entity_mut(id)
+            .unwrap()
+            .components
+            .push(Component::core("Shape2D"));
+        scene
+            .entity_mut(id)
+            .unwrap()
+            .components
+            .push(Component::Script {
+                path: "does-not-exist.luau".into(),
+                variables: Vec::new(),
+            });
+        let mut h = Harness::new(scene);
+        h.frame(FrameInput::default());
+        assert!(
+            !h.app.status.starts_with("Scene preview:"),
+            "{}",
+            h.app.status
+        );
+        let first = h.app.preview_runtime.as_ref().unwrap().render_state();
+        h.app.cam_x += 20.0;
+        h.frame(FrameInput::default());
+        let panned = h.app.preview_runtime.as_ref().unwrap().render_state();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &panned),
+            "navigation must reuse the runtime world"
+        );
+        h.app.scene.entity_mut(id).unwrap().x = 400.0;
+        h.app.mark_dirty();
+        h.frame(FrameInput::default());
+        let edited = h.app.preview_runtime.as_ref().unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &edited.render_state()));
+        let entity = edited
+            .snapshot_entities()
+            .into_iter()
+            .find(|entity| entity.name == "Entity")
+            .unwrap();
+        assert_eq!(entity.x, 400.0);
+    }
+
+    #[test]
+    fn undo_snapshots_only_follow_changes_and_coalesce_drags() {
+        let mut h = Harness::new(Scene::default());
+        h.frame(FrameInput::default());
+        assert!(!h.app.undo_pending);
+        assert!(h.app.undo_stack.is_empty());
+        let id = h.app.scene.entities[0].id;
+        for x in [10.0, 20.0, 30.0] {
+            h.app.scene.entity_mut(id).unwrap().x = x;
+            h.app.mark_dirty();
+            h.frame(FrameInput {
+                mouse_down: true,
+                ..Default::default()
+            });
+            assert!(h.app.undo_pending);
+            assert!(h.app.undo_stack.is_empty());
+        }
+        h.frame(FrameInput::default());
+        assert!(!h.app.undo_pending);
+        assert_eq!(h.app.undo_stack.len(), 1);
+        h.app.undo();
+        h.frame(FrameInput::default());
+        assert_eq!(h.app.redo_stack.len(), 1);
+        h.app.redo();
+        h.frame(FrameInput::default());
+        assert_eq!(h.app.scene.entity(id).unwrap().x, 30.0);
+        assert_eq!(h.app.undo_stack.len(), 1);
+        // An edit can remain pending across saving while a field has focus.
+        h.app.scene.entity_mut(id).unwrap().x = 40.0;
+        h.app.mark_dirty();
+        h.app.save();
+        h.frame(FrameInput::default());
+        assert_eq!(h.app.undo_stack.len(), 2);
+        h.app.undo();
+        assert_eq!(h.app.scene.entity(id).unwrap().x, 30.0);
     }
 
     #[test]
@@ -28201,113 +33251,6 @@ mod tests {
         }
         let world = scene_world_transform(&scene, child, (1280.0, 720.0)).expect("transform");
         assert!((world.rotation - 0.75).abs() < 1e-6);
-    }
-
-    #[test]
-    fn text_preview_request_uses_runtime_compatible_fields() {
-        let props = vec![
-            Prop {
-                name: "text".into(),
-                label: "Text".into(),
-                value: PropValue::Text("Hello".into()),
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "font".into(),
-                label: "Font".into(),
-                value: PropValue::Text("assets/game.ttf".into()),
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "alignX".into(),
-                label: "Align X".into(),
-                value: PropValue::Enum {
-                    value: "centre".into(),
-                    options: vec![],
-                },
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "verticalAlign".into(),
-                label: "Align Y".into(),
-                value: PropValue::Enum {
-                    value: "end".into(),
-                    options: vec![],
-                },
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "textScale".into(),
-                label: "Text Scale".into(),
-                value: PropValue::Enum {
-                    value: "fitwidth".into(),
-                    options: vec![],
-                },
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "wrap".into(),
-                label: "Wrap".into(),
-                value: PropValue::Enum {
-                    value: "characters".into(),
-                    options: vec![],
-                },
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "scale".into(),
-                label: "Scale".into(),
-                value: PropValue::Number(12.0),
-                advanced: false,
-                optional: false,
-            },
-            Prop {
-                name: "padding_x".into(),
-                label: "Padding X".into(),
-                value: PropValue::Number(3.0),
-                advanced: false,
-                optional: false,
-            },
-        ];
-        let defaults = TextPreviewDefaults {
-            default_scale: 32.0,
-            default_align_x: TextAlignX::Left,
-            default_align_y: TextAlignY::Top,
-            default_text_scale: TextScaleMode::None,
-            default_wrap: TextWrapMode::None,
-            default_size_mode_uses_entity: true,
-            color_names: &["color"],
-            fallback_color: [1, 2, 3, 255],
-        };
-
-        let request = text_preview_request(
-            Path::new("/tmp/neolove-test-project"),
-            &props,
-            Rect::new(10.0, 20.0, 100.0, 50.0),
-            2.0,
-            defaults,
-        )
-        .expect("text request");
-
-        assert_eq!(request.align_x, TextAlignX::Center);
-        assert_eq!(request.align_y, TextAlignY::Bottom);
-        assert_eq!(request.text_scale, TextScaleMode::FitWidth);
-        assert_eq!(request.wrap, TextWrapMode::Char);
-        assert_eq!(request.scale, 24.0);
-        assert_eq!(request.padding_x, 6.0);
-        match request.font {
-            FontHandle::Path(ref path) => assert!(
-                std::path::Path::new(path).ends_with("neolove-test-project/assets/game.ttf"),
-                "unexpected font path: {path}"
-            ),
-            _ => panic!("expected a Path font handle"),
-        }
     }
 
     #[test]
@@ -28766,6 +33709,42 @@ mod tests {
     }
 
     #[test]
+    fn play_offers_the_download_a_project_needs() {
+        use crate::language_tools::{LanguageTools, State, Tool};
+        let mut harness = Harness::new(Scene::default());
+        let folder = unique_test_path("play-download");
+        harness.app.language = crate::ProjectLanguage::Python;
+        harness.app.language_tools = LanguageTools::for_test(&folder, &[]);
+        harness.frame(FrameInput::default());
+        harness.app.run_scene_with_camera(None);
+        assert!(harness.app.run_rx.is_none(), "the game started without Python");
+        let Some(Popup::Confirm { message, action }) = harness.app.popup.take() else {
+            panic!("nothing was offered");
+        };
+        assert!(message.contains("Python") && message.contains("MB"), "{message}");
+        harness.app.perform_pending(action);
+        let downloading = harness.app.language_tools.state(crate::ProjectLanguage::Python);
+        assert!(matches!(downloading, State::Downloading(..)));
+        harness.app.language_tools.show_for_test(Tool::Python, State::Downloading(12, 33));
+        harness.frame(FrameInput::default());
+        harness.app.run_scene_with_camera(None);
+        assert!(harness.app.status.contains("12 of 33 MB"), "{}", harness.app.status);
+        if let Some(path) = std::env::var_os("NEOLOVE_LANGUAGE_CAPTURES") {
+            harness.frame(FrameInput::default());
+            let (width, height) = (1280, 760);
+            image::RgbImage::from_fn(width, height, |x, y| {
+                let [_, r, g, b] = harness.buffer[(y * width + x) as usize].to_be_bytes();
+                image::Rgb([r, g, b])
+            })
+            .save(PathBuf::from(path).join("editor.png"))
+            .unwrap();
+        }
+        harness.app.language_tools.show_for_test(Tool::Python, State::Ready);
+        harness.frame(FrameInput::default());
+        assert!(harness.app.status.contains("Python is ready"), "{}", harness.app.status);
+    }
+
+    #[test]
     fn update_refuses_to_close_with_unsaved_documents() {
         let mut harness = Harness::new(Scene::default());
         harness.app.scene_dirty = true;
@@ -28783,7 +33762,7 @@ mod tests {
         harness.app.config.settings.viewport_camera_speed = 20.0;
         harness.app.viewport_3d_last_frame = Instant::now() - std::time::Duration::from_millis(40);
         let start = harness.app.viewport_camera_3d.position;
-        let start_yaw = harness.app.viewport_camera_3d.euler.y;
+        let start_angles = harness.app.viewport_camera_3d.euler;
 
         harness.frame(FrameInput {
             mouse_x: 640.0,
@@ -28804,7 +33783,9 @@ mod tests {
             right_down: true,
             ..Default::default()
         });
-        assert!((harness.app.viewport_camera_3d.euler.y - start_yaw - 8.0).abs() < 0.01);
+        let end_angles = harness.app.viewport_camera_3d.euler;
+        assert!((end_angles.y - start_angles.y + 8.0).abs() < 0.01);
+        assert!(dot_vec3(camera_forward(end_angles), camera_right(start_angles)) > 0.0);
         harness.frame(FrameInput::default());
         assert!(harness.app.viewport_3d_look.is_none());
     }
@@ -28815,21 +33796,25 @@ mod tests {
             id: 1,
             points: [(10.0, 10.0), (90.0, 10.0), (50.0, 90.0)],
             bounds: Rect::new(10.0, 10.0, 80.0, 80.0),
-            depth: 0.8,
+            depths: [0.8; 3],
             world_points: [Vec3::ZERO; 3],
             world_normals: [Vec3::new(0.0, 1.0, 0.0); 3],
             world_tangents: [Vec3::new(1.0, 0.0, 0.0); 3],
             uvs: [[0.0; 2]; 3],
             clip_w: [1.0; 3],
             pickable: true,
+            collider: false,
         };
         let near = Viewport3DHit {
             id: 2,
-            depth: 0.2,
+            depths: [0.2; 3],
             ..far
         };
         assert_eq!(viewport_hit_3d(&[far, near], &[], 50.0, 40.0), Some(2));
         assert_eq!(viewport_hit_3d(&[far], &[], 5.0, 5.0), None);
+        let slanted = Viewport3DHit { id: 3, depths: [0.01, 0.95, 0.95], ..far };
+        assert_eq!(viewport_hit_3d(&[near, slanted], &[], 12.0, 12.0), Some(3));
+        assert_eq!(viewport_hit_3d(&[near, slanted], &[], 50.0, 70.0), Some(2));
     }
 
     #[test]
@@ -28838,16 +33823,17 @@ mod tests {
             id: 1,
             points: [(20.0, 20.0), (40.0, 20.0), (30.0, 40.0)],
             bounds: Rect::new(20.0, 20.0, 20.0, 20.0),
-            depth: 0.3,
+            depths: [0.3; 3],
             world_points: [Vec3::ZERO; 3],
             world_normals: [Vec3::new(0.0, 1.0, 0.0); 3],
             world_tangents: [Vec3::new(1.0, 0.0, 0.0); 3],
             uvs: [[0.0; 2]; 3],
             clip_w: [1.0; 3],
             pickable: true,
+            collider: false,
         };
         let duplicate_triangle = Viewport3DHit {
-            depth: 0.4,
+            depths: [0.4; 3],
             ..visible
         };
         let locked_surface = Viewport3DHit {
@@ -28894,7 +33880,7 @@ mod tests {
             id: 42,
             points: [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)],
             bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
-            depth: 0.25,
+            depths: [0.25; 3],
             world_points: [
                 Vec3::new(10.0, 20.0, 30.0),
                 Vec3::new(20.0, 20.0, 30.0),
@@ -28905,40 +33891,25 @@ mod tests {
             uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
             clip_w: [1.0; 3],
             pickable: false,
+            collider: false,
         };
         assert_eq!(viewport_hit_3d(&[locked], &[], 2.0, 3.0), None);
 
-        let surface = viewport_surface_hit_3d(
-            &[locked],
-            2.0,
-            3.0,
-            &HashSet::new(),
-            false,
-            1.0,
-        )
-        .expect("surface hit");
+        let surface = viewport_surface_hit_3d(&[locked], 2.0, 3.0, &HashSet::new(), false, 1.0)
+            .expect("surface hit");
         assert_eq!(surface.id, 42);
         assert!((surface.position.x - 12.0).abs() < 0.001);
         assert!((surface.position.y - 23.0).abs() < 0.001);
         assert!((surface.position.z - 30.0).abs() < 0.001);
         assert!(!surface.vertex);
 
-        let vertex = viewport_surface_hit_3d(
-            &[locked],
-            0.5,
-            0.5,
-            &HashSet::new(),
-            true,
-            1.0,
-        )
-        .expect("vertex hit");
+        let vertex = viewport_surface_hit_3d(&[locked], 0.5, 0.5, &HashSet::new(), true, 1.0)
+            .expect("vertex hit");
         assert_eq!(vertex.position, Vec3::new(10.0, 20.0, 30.0));
         assert!(vertex.vertex);
 
         let excluded = HashSet::from([42]);
-        assert!(
-            viewport_surface_hit_3d(&[locked], 2.0, 3.0, &excluded, false, 1.0).is_none()
-        );
+        assert!(viewport_surface_hit_3d(&[locked], 2.0, 3.0, &excluded, false, 1.0).is_none());
     }
 
     #[test]
@@ -28984,15 +33955,9 @@ mod tests {
             (target.points[0].0 + target.points[1].0 + target.points[2].0) / 3.0,
             (target.points[0].1 + target.points[1].1 + target.points[2].1) / 3.0,
         );
-        let snapped = viewport_surface_hit_3d(
-            &[target],
-            point.0,
-            point.1,
-            &HashSet::new(),
-            false,
-            1.0,
-        )
-        .expect("collider surface hit");
+        let snapped =
+            viewport_surface_hit_3d(&[target], point.0, point.1, &HashSet::new(), false, 1.0)
+                .expect("collider surface hit");
         assert_eq!(snapped.id, 77);
         assert!(dot_vec3(snapped.normal, target.world_normals[0]) > 0.999);
 
@@ -29007,20 +33972,16 @@ mod tests {
                 tint: Color::rgba(255, 255, 255, 255),
                 texture: None,
                 materials: Vec::new(),
+                surface_shader: Default::default(),
                 shader: None,
                 double_sided: true,
                 casts_shadows: false,
                 receives_shadows: false,
+                filter: None,
             };
             let projected = project_mesh(&command, &[]).expect("project collider primitive");
             let mut primitive_hits = Vec::new();
-            append_projected_collider_surface_hits_3d(
-                &mut primitive_hits,
-                88,
-                area,
-                projected,
-                32,
-            );
+            append_projected_collider_surface_hits_3d(&mut primitive_hits, 88, area, projected, 32);
             assert_eq!(primitive_hits.len(), 32, "{shape}");
             assert!(primitive_hits.iter().all(|hit| !hit.pickable));
             assert!(primitive_hits.iter().all(|hit| {
@@ -29057,10 +34018,14 @@ mod tests {
         let drag = Viewport3DDrag {
             start_mouse: (0.0, 0.0),
             start: starts,
+            pivot_world: None,
+            world_axes: Viewport3DAxis::ALL.map(Viewport3DAxis::vector),
             mode: Viewport3DDragMode::MoveAxis {
                 axis: Viewport3DAxis::X,
                 screen_axis: (1.0, 0.0),
             },
+            ray: None,
+            armed: true,
         };
         let before_first = harness
             .app
@@ -29099,10 +34064,12 @@ mod tests {
         let after_offset = sub_vec3(after_second, after_first);
         assert!(length_vec3(sub_vec3(before_offset, after_offset)) < 0.001);
 
-        let world_rotation = harness.app.entity_world_rotation_3d(first).expect("rotation");
-        let world_up = normalized_vec3(
-            world_rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0)),
-        );
+        let world_rotation = harness
+            .app
+            .entity_world_rotation_3d(first)
+            .expect("rotation");
+        let world_up =
+            normalized_vec3(world_rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0)));
         assert!(dot_vec3(world_up, normal) > 0.999);
     }
 
@@ -29288,11 +34255,1063 @@ mod tests {
 
     #[test]
     fn three_d_direct_drag_uses_a_camera_facing_plane() {
+        // The gizmo's centre handle keeps the classic camera-facing free move.
+        let (delta, forward) = three_d_direct_drag_delta(true);
+        assert!(length_vec3(delta) > 0.01);
+        assert!(
+            delta.z.abs() > 0.01,
+            "a camera-facing drag must not be silently constrained to XY"
+        );
+        assert!(
+            dot_vec3(delta, forward).abs() < 0.001,
+            "drag delta {delta:?} left the camera plane"
+        );
+    }
+
+    #[test]
+    fn three_d_direct_drag_slides_on_the_ground_plane_under_the_cursor() {
+        let (delta, _) = three_d_direct_drag_delta(false);
+        assert!(length_vec3(delta) > 0.01);
+        assert!(
+            delta.y.abs() < 1.0e-4,
+            "a plain body drag must keep the object's height: {delta:?}"
+        );
+    }
+
+    #[test]
+    fn three_d_starter_scene_has_a_solid_grid_baseplate_at_ground_level() {
+        let scene = Scene::new_starter(SceneKind::ThreeD);
+        let baseplate = scene
+            .entities
+            .iter()
+            .find(|entity| entity.name == "Baseplate")
+            .expect("starter baseplate");
+        assert_eq!((baseplate.y + 0.5, baseplate.scale_x), (0.0, 64.0));
+        let names: Vec<_> = baseplate.components.iter().map(Component::label).collect();
+        assert_eq!(names, ["MeshRenderer3D", "Collider3D"]);
+        let lua = scene.to_luau();
+        assert!(
+            lua.contains("assets.loadMaterial3D(\"builtin:grid\")"),
+            "{lua}"
+        );
+        // Plain new_for_kind stays empty for tests and scripted scenes.
+        assert!(
+            !Scene::new_for_kind(SceneKind::ThreeD)
+                .entities
+                .iter()
+                .any(|entity| entity.name == "Baseplate")
+        );
+        assert_eq!(Scene::new_starter(SceneKind::TwoD).entities.len(), 1);
+    }
+
+    #[test]
+    fn insert_part_rests_a_grid_block_on_the_ground_and_studio_shortcuts_pick_tools() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness.app.perform(Action::InsertPart3D(
+            "cube",
+            Some(Vec3::new(2.3, 0.0, -1.6)),
+        ));
+        let id = harness.app.selected.expect("inserted part is selected");
+        let part = harness.app.scene.entity(id).expect("part");
+        assert_eq!(part.name, "Block");
+        // Snapping is on by default: the 4 x 1 x 2 block's corner lands on
+        // a grid line, so its edges follow the grid.
+        assert_eq!((part.x, part.y, part.position_z), (2.0, 0.5, -2.0));
+        assert_eq!((part.scale_x, part.scale_y, part.scale_z), (4.0, 1.0, 2.0));
+        let mesh = part
+            .components
+            .iter()
+            .find_map(|component| match component {
+                Component::Core { name, props } if name == "MeshRenderer3D" => Some(props),
+                _ => None,
+            })
+            .expect("part mesh");
+        assert!(mesh.iter().any(|prop| prop.name == "material"
+            && prop.value == PropValue::Material("builtin:grid".into())));
+        assert!(
+            part.components
+                .iter()
+                .any(|component| component.label() == "Collider3D")
+        );
+
+        for (shortcut, tool) in [
+            (1, ViewTool::Select),
+            (2, ViewTool::Move),
+            (3, ViewTool::Scale),
+            (4, ViewTool::Rotate),
+        ] {
+            harness.frame(FrameInput {
+                ctrl: true,
+                tool_shortcut: shortcut,
+                ..Default::default()
+            });
+            assert_eq!(harness.app.config.layout.view_tool, tool);
+        }
+        let entity = harness.app.scene.add_entity("Mesh holder", 0.0, 0.0).id;
+        harness
+            .app
+            .perform(Action::AddComponent(entity, "MeshRenderer3D".into()));
+        assert!(harness.app.scene.entity(entity).is_some_and(|entity| {
+            entity.components.iter().any(|component| {
+                matches!(component,
+                Component::Core { props, .. } if props.iter().any(|prop|
+                    prop.value == PropValue::Material("builtin:grid".into())))
+            })
+        }));
+        assert_eq!(
+            harness
+                .app
+                .asset_paths(AssetKind::Material)
+                .first()
+                .map(String::as_str),
+            Some("builtin:grid")
+        );
+    }
+
+    #[test]
+    fn select_tool_drags_parts_onto_surfaces_and_r_turns_them() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let base = harness.app.selected.expect("base block");
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(8.0, 0.0, 0.0))));
+        let moving = harness.app.selected.expect("moving block");
+        harness.app.config.layout.view_tool = ViewTool::Select;
+        harness.app.viewport_camera_3d.position = Vec3::new(4.0, 12.0, 14.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-38.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let grab = project_world_point(projection, Vec3::new(8.0, 1.0, 0.0), area)
+            .expect("moving block top");
+        let drop = project_world_point(projection, Vec3::new(0.2, 1.0, 0.1), area)
+            .expect("base block top");
+        harness.frame(FrameInput {
+            mouse_x: grab.0,
+            mouse_y: grab.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            harness.frame(FrameInput {
+                mouse_x: grab.0 + (drop.0 - grab.0) * t,
+                mouse_y: grab.1 + (drop.1 - grab.1) * t,
+                mouse_down: true,
+                typed: if step == 2 { "r".into() } else { String::new() },
+                ..Default::default()
+            });
+        }
+        assert!(harness.app.studio.body_drag);
+        harness.frame(FrameInput {
+            mouse_x: drop.0,
+            mouse_y: drop.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: drop.0,
+            mouse_y: drop.1,
+            ..Default::default()
+        });
+        let part = harness.app.scene.entity(moving).expect("moved part");
+        assert_eq!(part.rotation_y.abs(), 90.0, "R turned the dragged part");
+        // Resting on the 1-stud-high base block, its centre is 1.5 up, and
+        // turned 90° it is 2 x 4 so its low edges snap to whole studs.
+        assert!((part.y - 1.5).abs() < 1.0e-3, "y = {}", part.y);
+        assert!((part.x - 0.0).abs() < 1.0e-3 && (part.position_z - 0.0).abs() < 1.0e-3,
+            "x = {}, z = {}", part.x, part.position_z);
+        assert!(harness.app.scene.entity(base).is_some_and(|base| base.y == 0.5));
+
+        // Ctrl+T tilts the selection about a horizontal axis.
+        harness.frame(FrameInput {
+            ctrl: true,
+            command_key: 't',
+            ..Default::default()
+        });
+        let part = harness.app.scene.entity(moving).expect("tilted part");
+        assert!(part.rotation_x.abs() > 1.0 || part.rotation_z.abs() > 1.0);
+    }
+
+    #[test]
+    fn color_picker_over_inspector_fields_takes_the_drag() {
+        // Environment3D's Top Color picker opens over the Intensity field.
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.app.config.layout.hsv_picker = true;
+        let env = harness
+            .app
+            .scene
+            .entities
+            .iter()
+            .find(|entity| entity.name == "Environment")
+            .map(|entity| entity.id)
+            .unwrap();
+        harness.app.select_many(vec![env], false);
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        let top_color = |app: &EditorApp| {
+            app.scene.entity(env).and_then(|entity| {
+                entity.components.iter().find_map(|component| match component {
+                    Component::Core { props, .. } => props
+                        .iter()
+                        .find(|prop| prop.name == "top_color")
+                        .map(|prop| prop.value.clone()),
+                    _ => None,
+                })
+            })
+        };
+        let before = top_color(&harness.app);
+        harness.click(1099.0, 487.0);
+        harness.frame(FrameInput::default());
+        assert!(matches!(harness.app.popup, Some(Popup::Color { .. })));
+        let at = |x: f32, y: f32, pressed: bool, down: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: y,
+            mouse_pressed: pressed,
+            mouse_down: down,
+            ..FrameInput::default()
+        };
+        // Press where the saturation square covers the Intensity field.
+        harness.frame(at(1150.0, 545.0, false, false));
+        harness.frame(at(1150.0, 545.0, true, true));
+        harness.frame(at(1180.0, 600.0, false, true));
+        assert_eq!(
+            harness.app.pointer_capture.as_deref(),
+            Some("color-picker-sv"),
+            "a field under the picker took the drag"
+        );
+        harness.frame(at(1180.0, 600.0, false, false));
+        assert!(matches!(harness.app.popup, Some(Popup::Color { .. })), "the picker closed");
+        assert_ne!(top_color(&harness.app), before, "the colour didn't change");
+        assert_ne!(harness.app.focus.as_deref(), Some("prop_intensity"));
+    }
+
+    #[test]
+    fn runtime_console_lines_select_and_copy() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::editor_ipc::LoggerState::default()));
+        for (level, message) in [("info", "alpha"), ("info", "beta"), ("error", "gamma")] {
+            state.lock().unwrap().logs.push_back(crate::window::RuntimeLogLine {
+                level: level.into(),
+                message: message.into(),
+                ..Default::default()
+            });
+        }
+        let mut panel = crate::editor::logger::LoggerWindow::new(state);
+        assert_eq!(panel.error_count(), 1);
+        let frame = |harness: &mut Harness, panel: &mut crate::editor::logger::LoggerWindow, input: FrameInput, keys| {
+            let painter = Painter::new(&mut harness.buffer, harness.w, harness.h, harness.fonts.clone());
+            let theme = harness.app.theme();
+            let mut ui = Ui::new(painter, input, theme, None, String::new(), 0, None, None);
+            panel.frame_in(&mut ui, Rect::new(0.0, 0.0, 800.0, 600.0), keys)
+        };
+        let keys = |copy: bool, select_all: bool| crate::editor::logger::PanelKeys { copy, select_all };
+        // Nothing selected: copying takes the whole console.
+        let all = frame(&mut harness, &mut panel, FrameInput::default(), keys(true, false));
+        assert_eq!(all.as_deref(), Some("alpha\nbeta\ngamma"));
+        // The console starts halfway down; lines are 16px from its body.
+        let line = |index: f32| 315.0 + 20.0 + 2.0 + 16.0 * index + 8.0;
+        let click = |y: f32, shift: bool| FrameInput {
+            mouse_x: 100.0,
+            mouse_y: y,
+            mouse_pressed: true,
+            mouse_down: true,
+            shift,
+            ..FrameInput::default()
+        };
+        frame(&mut harness, &mut panel, click(line(1.0), false), keys(false, false));
+        frame(&mut harness, &mut panel, FrameInput { mouse_x: 100.0, mouse_y: line(1.0), ..FrameInput::default() }, keys(false, false));
+        frame(&mut harness, &mut panel, click(line(2.0), true), keys(false, false));
+        let copied = frame(&mut harness, &mut panel, FrameInput::default(), keys(true, false));
+        assert_eq!(copied.as_deref(), Some("beta\ngamma"));
+        let copied = frame(&mut harness, &mut panel, FrameInput::default(), keys(true, true));
+        assert_eq!(copied.as_deref(), Some("alpha\nbeta\ngamma"));
+    }
+
+    #[test]
+    fn quarter_turns_ease_on_screen_but_land_exactly() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.scene.entity_mut(id).expect("part").scale_x = 3.0;
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let builds = harness.app.preview_builds;
+        harness.frame(FrameInput { ctrl: true, command_key: 'r', ..Default::default() });
+        // The scene holds the final rotation at once…
+        let part = harness.app.scene.entity(id).expect("part");
+        assert_eq!(part.rotation_y.abs(), 90.0);
+        // …while the screen is still easing towards it.
+        harness.frame(FrameInput::default());
+        let shown = harness.app.turn_display.get(&id).copied().expect("turning on screen");
+        assert!(shown.y.abs() < 90.0, "{shown:?}");
+        std::thread::sleep(std::time::Duration::from_secs_f32(TURN_ANIMATION_SECONDS + 0.05));
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        assert!(harness.app.turn_animations.is_empty() && harness.app.turn_display.is_empty());
+        assert_eq!(harness.app.preview_builds, builds, "turning rebuilt the preview");
+        // Settled, it draws exactly as a fresh preview of the turned part.
+        let settled = harness.buffer.clone();
+        harness.app.preview_runtime = None;
+        harness.frame(FrameInput::default());
+        let differing = settled.iter().zip(&harness.buffer).filter(|(a, b)| a != b).count();
+        assert!(differing < settled.len() / 500, "{differing} pixels differ from a rebuild");
+    }
+
+    #[test]
+    fn dragged_parts_draw_see_through_and_come_back_solid() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.config.layout.view_tool = ViewTool::Move;
+        harness.app.config.layout.transform_orientation_3d = TransformOrientation3D::World;
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo");
+        let handle = gizmo_axis(gizmo, Viewport3DAxis::X).expect("x").end;
+        let input = |x: f32, pressed: bool, down: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: handle.1,
+            mouse_pressed: pressed,
+            mouse_down: down,
+            ..Default::default()
+        };
+        harness.frame(input(handle.0, true, true));
+        for step in 1..=4 {
+            harness.frame(input(handle.0 + step as f32 * 40.0, false, true));
+        }
+        harness.frame(input(handle.0 + 160.0, false, true));
+        assert!(harness.app.preview_ghosts.contains(&id));
+        // A point on the part's front face, away from the gizmo and outline.
+        let part = harness.app.scene.entity(id).expect("part");
+        let face = Vec3::new(part.x - 0.25, part.y + 0.2, part.position_z + 0.5);
+        let point = project_world_point(projection, face, area).expect("face on screen");
+        let pixel = |harness: &Harness| harness.buffer[point.1 as usize * harness.w + point.0 as usize];
+        let ghosted = pixel(&harness);
+        harness.frame(input(handle.0 + 160.0, false, false));
+        harness.frame(FrameInput::default());
+        assert!(harness.app.preview_ghosts.is_empty());
+        let solid = pixel(&harness);
+        assert_ne!(ghosted, solid, "the dragged part was drawn opaque");
+        // Releasing restores the part exactly: same as a fresh preview.
+        let restored = harness.buffer.clone();
+        harness.app.preview_runtime = None;
+        harness.frame(FrameInput::default());
+        let differing = restored.iter().zip(&harness.buffer).filter(|(a, b)| a != b).count();
+        assert!(differing < restored.len() / 500, "{differing} pixels differ from a rebuild");
+        assert_eq!(pixel(&harness), solid);
+    }
+
+    #[test]
+    fn dragging_updates_the_live_preview_without_rebuilding_it() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.config.layout.view_tool = ViewTool::Move;
+        harness.app.config.layout.transform_orientation_3d = TransformOrientation3D::World;
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo");
+        let handle = gizmo_axis(gizmo, Viewport3DAxis::X).expect("x").end;
+        let held = |x: f32, pressed: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: handle.1,
+            mouse_pressed: pressed,
+            mouse_down: true,
+            ..Default::default()
+        };
+        harness.frame(held(handle.0, true));
+        for step in 1..=4 {
+            harness.frame(held(handle.0 + step as f32 * 40.0, false));
+        }
+        assert!(harness.app.scene.entity(id).expect("part").x > 1.0, "the part moved");
+        // The drag must not replace the live preview world.
+        let builds = harness.app.preview_builds;
+        harness.frame(held(handle.0 + 160.0, false));
+        let synced = harness.buffer.clone();
+        assert_eq!(harness.app.preview_builds, builds, "the drag rebuilt the preview world");
+        // A rebuilt preview draws the same frame.
+        harness.app.preview_runtime = None;
+        harness.frame(held(handle.0 + 160.0, false));
+        let differing = synced
+            .iter()
+            .zip(&harness.buffer)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(differing < synced.len() / 500, "{differing} pixels differ from a rebuilt preview");
+    }
+
+    #[test]
+    fn transform_edits_update_the_preview_in_place_and_others_rebuild_it() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let live = |app: &EditorApp| app.preview_builds;
+
+        // Like typing a new X and rotation in the Inspector.
+        let before = live(&harness.app);
+        {
+            let part = harness.app.scene.entity_mut(id).expect("part");
+            part.x = 3.0;
+            part.rotation_y = 30.0;
+        }
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        assert_eq!(live(&harness.app), before, "a transform edit rebuilt the preview");
+        let synced = harness.buffer.clone();
+        harness.app.preview_runtime = None;
+        harness.frame(FrameInput::default());
+        let differing = synced.iter().zip(&harness.buffer).filter(|(a, b)| a != b).count();
+        assert!(differing < synced.len() / 500, "{differing} pixels differ from a rebuild");
+
+        // Undoing and redoing that move syncs in place too.
+        let before = live(&harness.app);
+        harness.app.undo();
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.scene.entity(id).map(|part| part.x), Some(0.0));
+        assert_eq!(live(&harness.app), before, "undoing a move rebuilt the preview");
+        harness.app.redo();
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.scene.entity(id).map(|part| part.x), Some(3.0));
+        assert_eq!(live(&harness.app), before, "redoing a move rebuilt the preview");
+
+        // Renaming isn't a transform: rebuild.
+        let before = live(&harness.app);
+        harness.app.scene.entity_mut(id).expect("part").name = "Renamed".into();
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        assert_ne!(live(&harness.app), before, "a non-transform edit must rebuild");
+
+        // Nothing in the scene changed (e.g. an asset file did): rebuild.
+        let before = live(&harness.app);
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        assert_ne!(live(&harness.app), before, "an unexplained edit must rebuild");
+    }
+
+    #[test]
+    fn transform_sync_holds_for_rigidbodies() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.scene.entity_mut(id).expect("part").components.push(Component::core("Rigidbody3D"));
+        harness.app.mark_dirty();
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        let builds = harness.app.preview_builds;
+        harness.app.scene.entity_mut(id).expect("part").x = 3.0;
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.preview_builds, builds);
+        let synced = harness.buffer.clone();
+        harness.app.preview_runtime = None;
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        let differing = synced.iter().zip(&harness.buffer).filter(|(a, b)| a != b).count();
+        assert!(differing < synced.len() / 500, "{differing} pixels differ from a rebuild");
+    }
+
+    #[test]
+    fn view_gizmo_ends_pick_views_and_the_pill_swaps_projection() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.app.viewport_camera_3d.euler = Vec3::new(-25.0, 35.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let (center, radius) = harness.app.view_gizmo_rect_3d(area).expect("gizmo");
+        let end = |app: &EditorApp, direction: Vec3| {
+            let view = Mat4::view(Vec3::ZERO, app.viewport_camera_3d.euler);
+            let d = view.transform_direction(direction);
+            (center.0 + d.x * (radius - 9.0), center.1 - d.y * (radius - 9.0))
+        };
+        // Negative ends are clickable too: -X looks from the left.
+        let left = end(&harness.app, Vec3::new(-1.0, 0.0, 0.0));
+        harness.frame(FrameInput { mouse_x: left.0, mouse_y: left.1, ..FrameInput::default() });
+        harness.click(left.0, left.1);
+        assert_eq!(harness.app.viewport_camera_3d.euler, Vec3::new(0.0, -90.0, 0.0));
+        assert!(harness.app.config.layout.viewport_orthographic_3d);
+        let pill = (center.0, center.1 + radius + 17.0);
+        harness.frame(FrameInput { mouse_x: pill.0, mouse_y: pill.1, ..FrameInput::default() });
+        harness.click(pill.0, pill.1);
+        assert!(!harness.app.config.layout.viewport_orthographic_3d);
+
+        // Hidden from the view options, it no longer takes clicks.
+        harness.app.config.layout.show_view_gizmo_3d = false;
+        harness.frame(FrameInput::default());
+        assert!(harness.app.view_gizmo_rect_3d(area).is_none());
+        let before = harness.app.viewport_camera_3d.euler;
+        harness.click(left.0, left.1);
+        assert_eq!(harness.app.viewport_camera_3d.euler, before);
+    }
+
+    #[test]
+    fn scene_view_eye_menu_toggles_grid_gizmo_and_hint_bar() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        for (index, check) in [
+            (0usize, (|app: &EditorApp| app.config.layout.show_grid) as fn(&EditorApp) -> bool),
+            (1, |app: &EditorApp| app.config.layout.show_view_gizmo_3d),
+            (2, |app: &EditorApp| app.config.settings.show_transform_hud),
+        ] {
+            assert!(check(&harness.app));
+            // The eye sits left of the gizmo, or in the corner once it's hidden.
+            let right = harness
+                .app
+                .view_gizmo_rect_3d(area)
+                .map_or(area.right() - 8.0, |(center, radius)| center.0 - radius - 14.0);
+            let eye = (right - 13.0, area.y + 21.0);
+            harness.frame(FrameInput { mouse_x: eye.0, mouse_y: eye.1, ..FrameInput::default() });
+            harness.click(eye.0, eye.1);
+            let Some(Popup::Menu { x, y, items }) = harness.app.popup.as_ref() else {
+                panic!("the eye button should open the view options");
+            };
+            assert_eq!(items[index].glyph, icon::CHECK);
+            let (x, y) = (*x, *y);
+            // Menu rows are 26px tall below a 4px margin.
+            let row = (x + 40.0, y + 4.0 + 13.0 + index as f32 * 26.0);
+            harness.frame(FrameInput { mouse_x: row.0, mouse_y: row.1, ..FrameInput::default() });
+            harness.click(row.0, row.1);
+            assert!(!check(&harness.app), "menu row {index} did not toggle");
+            assert!(harness.app.popup.is_none());
+        }
+    }
+
+    #[test]
+    fn dragging_an_inspector_axis_letter_scrubs_the_value() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        let mut values = [1.0f32, 2.0, 3.0];
+        let row = |harness: &mut Harness, values: &mut [f32; 3], input: FrameInput| {
+            let painter = Painter::new(&mut harness.buffer, harness.w, harness.h, harness.fonts.clone());
+            let theme = harness.app.theme();
+            let mut ui = Ui::new(
+                painter,
+                input,
+                theme,
+                harness.app.take_focus(),
+                harness.app.take_edit_buffer(),
+                harness.app.take_edit_cursor(),
+                harness.app.take_edit_selection_anchor(),
+                harness.app.take_pointer_capture(),
+            );
+            let [a, b, c] = values;
+            let mut y = 0.0;
+            let dirty = harness.app.vec3_row(&mut ui, "t", "Position", [a, b, c], 0.05, 0.0, 300.0, &mut y);
+            let (f, e, cursor, anchor, capture) = ui.into_focus_state();
+            harness.app.set_focus(f, e, cursor, anchor, capture);
+            dirty
+        };
+        // The X letter sits just right of the label column.
+        let tag = (LABEL_W + 8.0, 10.0);
+        let at = |dx: f32, pressed: bool, down: bool, shift: bool| FrameInput {
+            mouse_x: tag.0 + dx,
+            mouse_y: tag.1,
+            mouse_pressed: pressed,
+            mouse_down: down,
+            shift,
+            ..FrameInput::default()
+        };
+        assert!(!row(&mut harness, &mut values, at(0.0, true, true, false)));
+        // 40px right is ten 4px steps of 0.05, even off the letter itself.
+        assert!(row(&mut harness, &mut values, at(40.0, false, true, false)));
+        assert!((values[0] - 1.5).abs() < 1e-5, "{values:?}");
+        assert_eq!(&values[1..], &[2.0, 3.0]);
+        // Back where it started restores the original value.
+        row(&mut harness, &mut values, at(0.0, false, true, false));
+        assert!((values[0] - 1.0).abs() < 1e-5, "{values:?}");
+        row(&mut harness, &mut values, at(0.0, false, false, false));
+        assert!(harness.app.inspector_scrub.is_none());
+        // Shift scrubs in tenth steps.
+        row(&mut harness, &mut values, at(0.0, true, true, true));
+        row(&mut harness, &mut values, at(40.0, false, true, true));
+        assert!((values[0] - 1.05).abs() < 1e-5, "{values:?}");
+        row(&mut harness, &mut values, at(40.0, false, false, true));
+    }
+
+    #[test]
+    fn scenes_with_hundreds_of_parts_still_preview() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        for index in 0..400 {
+            let position = Vec3::new((index % 20) as f32 * 3.0, 0.0, (index / 20) as f32 * 3.0);
+            harness.app.perform(Action::InsertPart3D("cube", Some(position)));
+        }
+        harness.frame(FrameInput::default());
+        let builds = harness.app.preview_builds;
+        harness.frame(FrameInput::default());
+        assert!(harness.app.preview_runtime.is_some(), "preview failed: {}", harness.app.status);
+        assert!(!harness.app.status.contains("Scene preview"), "{}", harness.app.status);
+        assert_eq!(harness.app.preview_builds, builds, "the preview is rebuilt every frame");
+    }
+
+    #[test]
+    fn clicking_a_part_selects_it_without_moving_it() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        // Off the grid, so any snapping would show.
+        harness.app.scene.entity_mut(id).expect("part").x = 0.37;
+        harness.app.config.layout.view_tool = ViewTool::Select;
+        harness.app.viewport_camera_3d.position = Vec3::new(0.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let top = project_world_point(projection, Vec3::new(0.9, 1.0, -0.5), area).expect("top");
+        let before = harness.app.scene.entity(id).map(|part| (part.x, part.y, part.position_z));
+        for (pressed, down, jitter) in [(true, true, 0.0), (false, true, 2.0), (false, false, 2.0)] {
+            harness.frame(FrameInput {
+                mouse_x: top.0 + jitter,
+                mouse_y: top.1,
+                mouse_pressed: pressed,
+                mouse_down: down,
+                ..Default::default()
+            });
+        }
+        let after = harness.app.scene.entity(id).map(|part| (part.x, part.y, part.position_z));
+        assert_eq!(before, after, "a click (with 2 px of jitter) moved the part");
+        assert_eq!(harness.app.selected, Some(id));
+    }
+
+    #[test]
+    fn smooth_dragging_eases_and_lands_exactly_on_release() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.app.config.settings.smooth_transform_drags = true;
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        harness.app.config.layout.view_tool = ViewTool::Move;
+        harness.app.config.layout.transform_orientation_3d = TransformOrientation3D::World;
+        harness.app.config.layout.snap = false;
+        harness.app.viewport_camera_3d.position = Vec3::new(2.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo");
+        let handle = gizmo_axis(gizmo, Viewport3DAxis::X).expect("x").end;
+        let start_x = harness.app.scene.entity(id).expect("part").x;
+        harness.frame(FrameInput {
+            mouse_x: handle.0,
+            mouse_y: handle.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let target = (handle.0 + 120.0, handle.1);
+        // Frames arrive instantly here, so the shown value lags the cursor.
+        harness.frame(FrameInput {
+            mouse_x: target.0,
+            mouse_y: target.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let target_x = harness
+            .app
+            .drag_smoothing
+            .as_ref()
+            .and_then(|state| state.parts.get(&id))
+            .map(|part| part.target_position.x)
+            .expect("smoothing target");
+        assert!(target_x > start_x + 0.5, "the drag has a target to the right");
+        let shown = harness.app.scene.entity(id).expect("part").x;
+        assert!(shown < target_x - 0.01, "easing lags: shown {shown}, target {target_x}");
+        // After ~60 ms of frames it has essentially arrived.
+        for _ in 0..4 {
+            harness.app.drag_smoothing.as_mut().expect("easing").last =
+                Instant::now() - Duration::from_millis(20);
+            harness.frame(FrameInput {
+                mouse_x: target.0,
+                mouse_y: target.1,
+                mouse_down: true,
+                ..Default::default()
+            });
+        }
+        let shown = harness.app.scene.entity(id).expect("part").x;
+        assert!((shown - target_x).abs() < 0.05, "caught up: {shown} vs {target_x}");
+        // Release lands exactly on the target.
+        harness.frame(FrameInput {
+            mouse_x: target.0,
+            mouse_y: target.1,
+            ..Default::default()
+        });
+        assert_eq!(harness.app.scene.entity(id).expect("part").x, target_x);
+    }
+
+    #[test]
+    fn camera_flies_and_looks_while_a_part_is_being_dragged() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let part = harness.app.selected.expect("part");
+        harness.app.config.layout.view_tool = ViewTool::Select;
+        harness.app.viewport_camera_3d.position = Vec3::new(0.0, 8.0, 12.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-35.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let grab = project_world_point(projection, Vec3::new(2.0, 1.0, -1.0), area).expect("top");
+        harness.frame(FrameInput {
+            mouse_x: grab.0,
+            mouse_y: grab.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: grab.0 + 30.0,
+            mouse_y: grab.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        assert!(harness.app.viewport_3d_drag.is_some(), "drag started");
+
+        // W flies forward with the left button still held, no RMB needed.
+        let before = harness.app.viewport_camera_3d.position;
+        for _ in 0..3 {
+            harness.app.viewport_3d_last_frame = Instant::now() - Duration::from_millis(50);
+            harness.frame(FrameInput {
+                mouse_x: grab.0 + 30.0,
+                mouse_y: grab.1,
+                mouse_down: true,
+                key_w: true,
+                ..Default::default()
+            });
+        }
+        let flown = harness.app.viewport_camera_3d.position;
+        assert!(flown.z < before.z - 0.1, "camera flew forward: {before:?} -> {flown:?}");
+        assert!(harness.app.viewport_3d_drag.is_some(), "flying kept the drag");
+
+        // RMB looks around and the drag keeps following the cursor.
+        let yaw = harness.app.viewport_camera_3d.euler.y;
+        let x_before = harness.app.scene.entity(part).expect("part").x;
+        harness.frame(FrameInput {
+            mouse_x: grab.0 + 30.0,
+            mouse_y: grab.1,
+            mouse_down: true,
+            right_pressed: true,
+            right_down: true,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: grab.0 + 150.0,
+            mouse_y: grab.1,
+            mouse_down: true,
+            right_down: true,
+            right_dragged: true,
+            ..Default::default()
+        });
+        assert!((harness.app.viewport_camera_3d.euler.y - yaw).abs() > 1.0, "RMB looked");
+        assert!(harness.app.viewport_3d_drag.is_some(), "looking kept the drag");
+        assert_ne!(harness.app.scene.entity(part).expect("part").x, x_before, "drag followed");
+        harness.frame(FrameInput {
+            mouse_x: grab.0 + 150.0,
+            mouse_y: grab.1,
+            mouse_down: true,
+            right_released: true,
+            ..Default::default()
+        });
+        assert!(harness.app.popup.is_none(), "releasing RMB mid-drag opens no menu");
+        harness.frame(FrameInput {
+            mouse_x: grab.0 + 150.0,
+            mouse_y: grab.1,
+            ..Default::default()
+        });
+        assert!(harness.app.viewport_3d_drag.is_none());
+    }
+
+    #[test]
+    fn mesh_edit_arrow_pulls_the_selected_face() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        harness.app.viewport_camera_3d.position = Vec3::new(0.0, 6.0, 9.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-30.0, 0.0, 0.0);
+        harness.app.toggle_mesh_edit();
+        let top = {
+            let edit = harness.app.studio.mesh_edit.as_mut().expect("editing");
+            let top = edit
+                .mesh
+                .faces
+                .iter()
+                .position(|face| edit.mesh.face_normal(face).y > 0.9)
+                .expect("top face");
+            edit.selected_faces.insert(top);
+            top
+        };
+        let top_y = |app: &EditorApp| {
+            let edit = app.studio.mesh_edit.as_ref().expect("editing");
+            edit.mesh.faces[top]
+                .iter()
+                .map(|&vertex| edit.mesh.positions[vertex].y)
+                .fold(f32::NEG_INFINITY, f32::max)
+        };
+        let before = top_y(&harness.app);
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        // Grab the arrow's shaft just above the face (the block's top is at y = 1).
+        let shaft = project_world_point(projection, Vec3::new(0.0, 1.25, 0.0), area).expect("shaft");
+        let above = project_world_point(projection, Vec3::new(0.0, 3.25, 0.0), area).expect("above");
+        harness.frame(FrameInput {
+            mouse_x: shaft.0,
+            mouse_y: shaft.1,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: shaft.0,
+            mouse_y: shaft.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            harness.frame(FrameInput {
+                mouse_x: shaft.0 + (above.0 - shaft.0) * t,
+                mouse_y: shaft.1 + (above.1 - shaft.1) * t,
+                mouse_down: true,
+                ..Default::default()
+            });
+        }
+        assert!(
+            harness.app.studio.mesh_edit.as_ref().is_some_and(|edit| edit.readout.is_some()),
+            "a drag readout is shown"
+        );
+        harness.frame(FrameInput {
+            mouse_x: above.0,
+            mouse_y: above.1,
+            ..Default::default()
+        });
+        let after = top_y(&harness.app);
+        assert!(after > before + 0.5, "top face pulled up: {before} -> {after}");
+    }
+
+    #[test]
+    fn mesh_edit_ctrl_drag_extrudes_the_top_face_into_an_obj() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("block");
+        harness.app.viewport_camera_3d.position = Vec3::new(0.0, 6.0, 9.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-30.0, 0.0, 0.0);
+        harness.app.toggle_mesh_edit();
+        assert!(harness.app.mesh_edit_active());
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let top = project_world_point(projection, Vec3::new(0.5, 1.0, 0.2), area).expect("top");
+        let above = project_world_point(projection, Vec3::new(0.5, 3.0, 0.2), area).expect("above");
+        harness.frame(FrameInput {
+            mouse_x: top.0,
+            mouse_y: top.1,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: top.0,
+            mouse_y: top.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ctrl: true,
+            ..Default::default()
+        });
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            harness.frame(FrameInput {
+                mouse_x: top.0 + (above.0 - top.0) * t,
+                mouse_y: top.1 + (above.1 - top.1) * t,
+                mouse_down: true,
+                ..Default::default()
+            });
+        }
+        harness.frame(FrameInput {
+            mouse_x: above.0,
+            mouse_y: above.1,
+            ..Default::default()
+        });
+        assert_eq!(harness.app.selected, Some(id), "mesh editing keeps the part selected");
+        let path = harness
+            .app
+            .scene
+            .entity(id)
+            .and_then(|entity| {
+                entity.components.iter().find_map(|component| match component {
+                    Component::Core { name, props } if name == "MeshRenderer3D" => {
+                        prop_string_like(props, &["mesh_path"])
+                    }
+                    _ => None,
+                })
+            })
+            .expect("mesh path");
+        assert!(path.starts_with(mesh_edit::EDITED_MESH_DIR), "{path}");
+        let text = std::fs::read_to_string(harness.app.project_root.join(&path)).expect("obj");
+        let mesh = mesh_edit::EditMesh::parse_obj(&text).expect("parse");
+        assert_eq!(mesh.faces.len(), 10, "top face extruded into 4 walls");
+        let top_y = mesh.positions.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        // Dragged 2 studs up on a 1-stud-tall part: local height grows by 2.
+        assert!((top_y - 2.5).abs() < 1.0e-3, "top at {top_y}");
+    }
+
+    #[test]
+    fn select_tool_drags_bodies_without_a_gizmo() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Draggable", 0.0, 0.0).id;
+        // Off the origin, where the starter Environment entity sits.
+        scene.entity_mut(id).expect("entity").position_z = 1.25;
+        let mut harness = Harness::new(scene);
+        harness.app.config.layout.snap = false;
+        harness.app.config.layout.view_tool = ViewTool::Select;
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo geometry");
+        let tip = gizmo_axis(gizmo, Viewport3DAxis::X).expect("x axis").end;
+        assert_eq!(
+            viewport_gizmo_hit_3d(gizmo, ViewTool::Select, tip.0, tip.1, 1.0),
+            None,
+            "the Select tool has no move handles"
+        );
+        assert!(viewport_gizmo_hit_3d(gizmo, ViewTool::Move, tip.0, tip.1, 1.0).is_some());
+        let point = project_world_point(projection, model.transform_point(Vec3::ZERO), area)
+            .expect("projected entity");
+        for (mouse_x, pressed, down) in [
+            (point.0, true, true),
+            (point.0 + 40.0, false, true),
+            (point.0 + 40.0, false, false),
+        ] {
+            harness.frame(FrameInput {
+                mouse_x,
+                mouse_y: point.1,
+                mouse_pressed: pressed,
+                mouse_down: down,
+                ..Default::default()
+            });
+        }
+        assert!(
+            harness
+                .app
+                .scene
+                .entity(id)
+                .is_some_and(|entity| entity.x > 0.01)
+        );
+    }
+
+    #[test]
+    fn three_d_axis_ray_drag_keeps_the_grabbed_point_under_the_cursor() {
+        let origin = Vec3::new(0.0, 0.0, 0.0);
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        let camera = Vec3::new(0.0, 4.0, 10.0);
+        let ray_to = |target: Vec3| (camera, normalized_vec3(sub_vec3(target, camera)));
+        let drag = viewport_ray_axis_drag_3d(ray_to(Vec3::new(0.5, 0.0, 0.0)), origin, axis)
+            .expect("axis drag");
+        let delta = viewport_ray_drag_delta_3d(drag, ray_to(Vec3::new(3.5, 0.0, 0.0)), None)
+            .expect("delta");
+        assert!((delta.x - 3.0).abs() < 1.0e-3, "{delta:?}");
+        let snapped = viewport_ray_drag_delta_3d(drag, ray_to(Vec3::new(3.2, 0.0, 0.0)), Some(1.0))
+            .expect("snapped delta");
+        assert!((snapped.x - 3.0).abs() < 1.0e-4, "{snapped:?}");
+        // Looking straight down the axis cannot pick a point and falls back.
+        assert!(
+            viewport_ray_axis_drag_3d((Vec3::new(-10.0, 0.0, 0.0), axis), origin, axis).is_none()
+        );
+    }
+
+    fn three_d_direct_drag_delta(grab_gizmo_centre: bool) -> (Vec3, Vec3) {
         let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
         let id = scene.add_entity("Draggable", 0.0, 0.0).id;
         scene.entity_mut(id).expect("entity").position_z = 1.25;
         let mut harness = Harness::new(scene);
         harness.app.config.layout.snap = false;
+        if grab_gizmo_centre {
+            harness.app.select_only(id);
+        }
         harness.frame(FrameInput::default());
         let area = harness.app.last_viewport;
         let projection = harness
@@ -29323,17 +35342,10 @@ mod tests {
             ..Default::default()
         });
         let entity = harness.app.scene.entity(id).expect("dragged entity");
-        let delta = Vec3::new(entity.x, entity.y, entity.position_z - 1.25);
-        assert!(length_vec3(delta) > 0.01);
-        assert!(
-            delta.z.abs() > 0.01,
-            "a camera-facing drag must not be silently constrained to XY"
-        );
-        let forward = camera_forward(harness.app.viewport_camera_3d.euler);
-        assert!(
-            dot_vec3(delta, forward).abs() < 0.001,
-            "drag delta {delta:?} left the camera plane"
-        );
+        (
+            Vec3::new(entity.x, entity.y, entity.position_z - 1.25),
+            camera_forward(harness.app.viewport_camera_3d.euler),
+        )
     }
 
     #[test]
@@ -29417,6 +35429,48 @@ mod tests {
             assert!(reconstructed.y.abs() < 0.001);
             assert!(reconstructed.z.abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn three_d_center_rotation_and_scale_move_roots_once_across_parents() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let a = scene.add_entity("A", -2.0, 0.0).id;
+        let child = scene.add_entity("Child", 1.0, 0.0).id;
+        scene.entity_mut(child).unwrap().parent = Some(a);
+        let parent = scene.add_entity("Parent", 0.0, 0.0).id;
+        scene.entity_mut(parent).unwrap().scale_x = 2.0;
+        let b = scene.add_entity("B", 1.0, 0.0).id;
+        scene.entity_mut(b).unwrap().parent = Some(parent);
+        let mut harness = Harness::new(scene);
+        harness.app.select_many(vec![a, child, b], false);
+        harness.app.config.layout.center_pivot_3d = true;
+        let pivot = harness.app.viewport_group_center_3d().unwrap();
+        assert_eq!(pivot, Vec3::ZERO);
+        let starts = harness
+            .app
+            .viewport_transform_starts_3d(Viewport3DAxis::ALL.map(Viewport3DAxis::vector));
+        assert_eq!(starts.len(), 2);
+        for start in &starts {
+            let entity = harness.app.scene.entity_mut(start.id).unwrap();
+            assert!(apply_rotation_drag_3d(
+                entity,
+                start,
+                Vec3::new(0.0, 1.0, 0.0),
+                90.0,
+                Some(pivot)
+            ));
+        }
+        assert!((harness.app.scene.entity(a).unwrap().position_z - 2.0).abs() < 0.001);
+        assert!((harness.app.scene.entity(b).unwrap().position_z + 2.0).abs() < 0.001);
+        assert_eq!(harness.app.scene.entity(child).unwrap().x, 1.0);
+        for start in &starts {
+            let entity = harness.app.scene.entity_mut(start.id).unwrap();
+            assert!(apply_group_scale_position_3d(
+                entity, start, pivot, None, 2.0
+            ));
+        }
+        assert!((harness.app.scene.entity(a).unwrap().x + 4.0).abs() < 0.001);
+        assert!((harness.app.scene.entity(b).unwrap().x - 2.0).abs() < 0.001);
     }
 
     #[test]
@@ -29570,15 +35624,7 @@ mod tests {
         });
         harness.frame(FrameInput::default());
         assert_eq!(harness.app.scene.entity(original).expect("original").x, 0.0);
-        assert!(
-            harness
-                .app
-                .scene
-                .entity(duplicate)
-                .expect("duplicate")
-                .x
-                > 0.1
-        );
+        assert!(harness.app.scene.entity(duplicate).expect("duplicate").x > 0.1);
 
         harness.app.undo();
         assert_eq!(harness.app.scene.entities.len(), original_count);
@@ -29612,12 +35658,9 @@ mod tests {
                 .flatten()
                 .find(|plane| plane.plane == expected)
                 .expect("plane handle");
-            let center = plane
-                .points
-                .into_iter()
-                .fold((0.0, 0.0), |sum, point| {
-                    (sum.0 + point.0 * 0.25, sum.1 + point.1 * 0.25)
-                });
+            let center = plane.points.into_iter().fold((0.0, 0.0), |sum, point| {
+                (sum.0 + point.0 * 0.25, sum.1 + point.1 * 0.25)
+            });
             assert_eq!(
                 viewport_gizmo_hit_3d(gizmo, ViewTool::Move, center.0, center.1, 1.0),
                 Some(Viewport3DGizmoHit::MovePlane(expected))
@@ -29651,12 +35694,9 @@ mod tests {
             .flatten()
             .find(|plane| plane.plane == Viewport3DPlane::Xz)
             .expect("XZ plane");
-        let center = plane
-            .points
-            .into_iter()
-            .fold((0.0, 0.0), |sum, point| {
-                (sum.0 + point.0 * 0.25, sum.1 + point.1 * 0.25)
-            });
+        let center = plane.points.into_iter().fold((0.0, 0.0), |sum, point| {
+            (sum.0 + point.0 * 0.25, sum.1 + point.1 * 0.25)
+        });
         harness.frame(FrameInput {
             mouse_x: center.0,
             mouse_y: center.1,
@@ -29681,6 +35721,140 @@ mod tests {
         let entity = harness.app.scene.entity(id).expect("moved entity");
         assert!(entity.x.abs() > 0.01 || entity.position_z.abs() > 0.01);
         assert!((entity.y - 2.0).abs() < 0.0001);
+    }
+
+    #[test]
+    fn scale_handle_moves_the_face_exactly_with_the_cursor_on_big_parts() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        {
+            let part = harness.app.scene.entity_mut(id).expect("part");
+            part.x = 0.0;
+            part.position_z = 0.0;
+            part.scale_x = 20.0;
+            part.scale_z = 6.0;
+        }
+        harness.app.config.layout.view_tool = ViewTool::Scale;
+        harness.app.config.layout.transform_orientation_3d = TransformOrientation3D::World;
+        harness.app.config.layout.snap = false;
+        harness.app.viewport_camera_3d.position = Vec3::new(4.0, 14.0, 22.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-32.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo");
+        let handle = gizmo_axis(gizmo, Viewport3DAxis::X).expect("x handle").end;
+        let camera = harness.app.viewport_camera_3d;
+        let origin = Vec3::new(0.0, 0.5, 0.0);
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        let grab = viewport_ray_axis_param_3d(
+            viewport_mouse_ray_3d(camera, area, handle.0, handle.1),
+            origin,
+            axis,
+        )
+        .expect("grab on the axis");
+        let target = project_world_point(projection, Vec3::new(grab + 3.0, 0.5, 0.0), area)
+            .expect("target");
+        harness.frame(FrameInput {
+            mouse_x: handle.0,
+            mouse_y: handle.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: target.0,
+            mouse_y: target.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let part = harness.app.scene.entity(id).expect("part");
+        // The +X face moved 3 units with the cursor and the -X face stayed.
+        assert!((part.scale_x - 23.0).abs() < 0.05, "scale_x = {}", part.scale_x);
+        assert!((part.x - 1.5).abs() < 0.05, "x = {}", part.x);
+        assert!((part.x - part.scale_x * 0.5 - -10.0).abs() < 0.05, "-X face stayed");
+    }
+
+    #[test]
+    fn negative_scale_handle_moves_the_opposite_face() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("cube", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selected.expect("part");
+        {
+            let part = harness.app.scene.entity_mut(id).expect("part");
+            part.x = 0.0;
+            part.position_z = 0.0;
+            part.scale_x = 20.0;
+            part.scale_z = 6.0;
+        }
+        harness.app.config.layout.view_tool = ViewTool::Scale;
+        harness.app.config.layout.transform_orientation_3d = TransformOrientation3D::World;
+        harness.app.config.layout.snap = false;
+        harness.app.viewport_camera_3d.position = Vec3::new(-4.0, 14.0, 22.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-32.0, 0.0, 0.0);
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let projection = harness
+            .app
+            .viewport_camera_3d
+            .view_projection(area.w / area.h.max(1.0));
+        let model = harness.app.entity_world_model_3d(id).expect("model");
+        let gizmo = harness
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .expect("gizmo");
+        let handle = gizmo.negative_axes[Viewport3DAxis::X as usize]
+            .expect("negative x handle")
+            .end;
+        assert_eq!(
+            viewport_gizmo_hit_3d(gizmo, ViewTool::Scale, handle.0, handle.1, 1.0),
+            Some(Viewport3DGizmoHit::ScaleAxisNegative(Viewport3DAxis::X))
+        );
+        let camera = harness.app.viewport_camera_3d;
+        let origin = Vec3::new(0.0, 0.5, 0.0);
+        let axis = Vec3::new(1.0, 0.0, 0.0);
+        let grab = viewport_ray_axis_param_3d(
+            viewport_mouse_ray_3d(camera, area, handle.0, handle.1),
+            origin,
+            axis,
+        )
+        .expect("grab on the axis");
+        let target = project_world_point(projection, Vec3::new(grab - 3.0, 0.5, 0.0), area)
+            .expect("target");
+        harness.frame(FrameInput {
+            mouse_x: handle.0,
+            mouse_y: handle.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ..Default::default()
+        });
+        harness.frame(FrameInput {
+            mouse_x: target.0,
+            mouse_y: target.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let part = harness.app.scene.entity(id).expect("part");
+        // The -X face moved 3 units outwards and the +X face stayed at 10.
+        assert!((part.scale_x - 23.0).abs() < 0.05, "scale_x = {}", part.scale_x);
+        assert!((part.x - -1.5).abs() < 0.05, "x = {}", part.x);
+        assert!((part.x + part.scale_x * 0.5 - 10.0).abs() < 0.05, "+X face stayed");
     }
 
     #[test]
@@ -29806,6 +35980,65 @@ mod tests {
         assert!(entity.scale_x.is_finite() && entity.scale_x <= 32.0);
         assert_eq!(entity.scale_y, 1.0);
         assert_eq!(entity.scale_z, 1.0);
+    }
+
+    #[test]
+    fn three_d_ctrl_scale_keeps_proportions_without_duplicating_the_entity() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Scaler", 0.0, 0.0).id;
+        let entity = scene.entity_mut(id).unwrap();
+        entity.scale_x = 1.0;
+        entity.scale_y = 2.0;
+        entity.scale_z = -3.0;
+        let count = scene.entities.len();
+        let mut h = Harness::new(scene);
+        h.app.config.layout.view_tool = ViewTool::Scale;
+        h.app.config.layout.snap = true;
+        h.app.select_only(id);
+        h.frame(FrameInput::default());
+        let area = h.app.last_viewport;
+        let projection = h.app.viewport_camera_3d.view_projection(area.w / area.h);
+        let model = h.app.entity_world_model_3d(id).unwrap();
+        let gizmo = h
+            .app
+            .transform_gizmo_3d(area, projection, id, model)
+            .unwrap();
+        let axis = gizmo_axis(gizmo, Viewport3DAxis::X).unwrap();
+        let direction = normalized_vec2((axis.end.0 - gizmo.origin.0, axis.end.1 - gizmo.origin.1));
+        h.frame(FrameInput {
+            mouse_x: axis.end.0,
+            mouse_y: axis.end.1,
+            mouse_pressed: true,
+            mouse_down: true,
+            ctrl: true,
+            ..Default::default()
+        });
+        assert_eq!(h.app.scene.entities.len(), count);
+        let mouse = (
+            axis.end.0 + direction.0 * 49.0,
+            axis.end.1 + direction.1 * 49.0,
+        );
+        h.frame(FrameInput {
+            mouse_x: mouse.0,
+            mouse_y: mouse.1,
+            mouse_down: true,
+            ctrl: true,
+            ..Default::default()
+        });
+        let entity = h.app.scene.entity(id).unwrap();
+        assert!(entity.scale_x > 1.0);
+        assert!((entity.scale_y / entity.scale_x - 2.0).abs() < 1.0e-5);
+        assert!((entity.scale_z / entity.scale_x + 3.0).abs() < 1.0e-5);
+        h.frame(FrameInput {
+            mouse_x: mouse.0,
+            mouse_y: mouse.1,
+            mouse_down: true,
+            ..Default::default()
+        });
+        let entity = h.app.scene.entity(id).unwrap();
+        assert!(entity.scale_x > 1.0);
+        assert_eq!(entity.scale_y, 2.0);
+        assert_eq!(entity.scale_z, -3.0);
     }
 
     fn rotation_ring_test_target(
@@ -29958,6 +36191,20 @@ mod tests {
             .app
             .transform_gizmo_3d(area, projection, id, model)
             .expect("gizmo");
+        let axis = gizmo_axis(gizmo, Viewport3DAxis::X).unwrap();
+        let shaft = |tool| viewport_gizmo_hit_3d(
+            gizmo, tool, (axis.end.0 + gizmo.origin.0) * 0.5,
+            (axis.end.1 + gizmo.origin.1) * 0.5, 1.0,
+        );
+        assert_eq!(shaft(ViewTool::Scale), Some(Viewport3DGizmoHit::ScaleAxis(axis.axis)));
+        assert!((3..8).any(|step| {
+            let t = step as f32 * 0.1;
+            viewport_gizmo_hit_3d(
+                gizmo, ViewTool::Transform,
+                gizmo.origin.0 + (axis.end.0 - gizmo.origin.0) * t,
+                gizmo.origin.1 + (axis.end.1 - gizmo.origin.1) * t, 1.0,
+            ) == Some(Viewport3DGizmoHit::MoveAxis(axis.axis))
+        }));
         assert_eq!(
             viewport_gizmo_hit_3d(
                 gizmo,
@@ -30042,6 +36289,26 @@ mod tests {
     }
 
     #[test]
+    fn three_d_plane_offsets_match_projected_pixels() {
+        let area = Rect::new(40.0, 70.0, 1200.0, 600.0);
+        let mut camera = default_editor_camera_3d(70.0);
+        for projection in [Projection3D::Perspective, Projection3D::Orthographic] {
+            camera.projection = projection;
+            let center = add_vec3(camera.position, scale_vec3(camera_forward(camera.euler), 8.0));
+            let height = match projection {
+                Projection3D::Perspective => 8.0 * (camera.fov.to_radians() * 0.5).tan(),
+                Projection3D::Orthographic => camera.orthographic_size,
+            };
+            let offset = viewport_plane_offset(camera, area, 110.0, -47.0, height);
+            let matrix = camera.view_projection(area.w / area.h);
+            let start = project_world_point(matrix, center, area).unwrap();
+            let end = project_world_point(matrix, add_vec3(center, offset), area).unwrap();
+            assert!((end.0 - start.0 - 110.0).abs() < 0.01);
+            assert!((end.1 - start.1 + 47.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
     fn three_d_orthographic_grid_density_tracks_visible_world_size() {
         let area = Rect::new(0.0, 0.0, 1200.0, 600.0);
         let mut camera = default_editor_camera_3d(60.0);
@@ -30063,8 +36330,11 @@ mod tests {
         let id = scene.add_entity("Material cube", 0.0, 0.0).id;
         let mut component = Component::core("MeshRenderer3D");
         if let Component::Core { props, .. } = &mut component {
-            props.iter_mut().find(|prop| prop.name == "material").unwrap().value =
-                PropValue::Material("test.neomaterial".into());
+            props
+                .iter_mut()
+                .find(|prop| prop.name == "material")
+                .unwrap()
+                .value = PropValue::Material("test.neomaterial".into());
         }
         scene.entity_mut(id).unwrap().components.push(component);
         let mut harness = Harness::new(scene);
@@ -30076,9 +36346,20 @@ mod tests {
         };
         std::fs::write(&path, serde_json::to_vec(&material).unwrap()).unwrap();
         harness.frame(FrameInput::default());
-        let pixels = harness.app.viewport_3d_renderer.as_ref().expect("shared scene renderer").pixels();
-        assert!(pixels.chunks_exact(4).filter(|p| p[0] > 80 && p[1] < 30 && p[2] < 30 && p[3] == 255).count() > 20,
-            "Scene View must show the authored red material, not a flat white preview");
+        let pixels = harness
+            .app
+            .viewport_3d_renderer
+            .as_ref()
+            .expect("shared scene renderer")
+            .pixels();
+        assert!(
+            pixels
+                .chunks_exact(4)
+                .filter(|p| p[0] > 80 && p[1] < 30 && p[2] < 30 && p[3] == 255)
+                .count()
+                > 20,
+            "Scene View must show the authored red material, not a flat white preview"
+        );
     }
 
     #[test]
@@ -30088,24 +36369,43 @@ mod tests {
         let cube = scene.add_entity("Reflective cube", 0.0, 0.0).id;
         let mut mesh = Component::core("MeshRenderer3D");
         if let Component::Core { props, .. } = &mut mesh {
-            props.iter_mut().find(|prop| prop.name == "material").unwrap().value =
-                PropValue::Material("mirror.neomaterial".into());
+            props
+                .iter_mut()
+                .find(|prop| prop.name == "material")
+                .unwrap()
+                .value = PropValue::Material("mirror.neomaterial".into());
         }
         scene.entity_mut(cube).unwrap().components.push(mesh);
         let probe_id = scene.add_entity("Local reflections", 0.0, 0.0).id;
-        scene.entity_mut(probe_id).unwrap().components.push(Component::core("ReflectionProbe3D"));
+        scene
+            .entity_mut(probe_id)
+            .unwrap()
+            .components
+            .push(Component::core("ReflectionProbe3D"));
         let mut harness = Harness::new(scene);
-        for (name, color) in [("red.png", [255, 0, 0, 255]), ("blue.png", [0, 0, 255, 255])] {
+        for (name, color) in [
+            ("red.png", [255, 0, 0, 255]),
+            ("blue.png", [0, 0, 255, 255]),
+        ] {
             image::RgbaImage::from_pixel(8, 8, image::Rgba(color))
-                .save(harness.app.project_root.join(name)).unwrap();
+                .save(harness.app.project_root.join(name))
+                .unwrap();
         }
-        std::fs::write(harness.app.project_root.join("mirror.neomaterial"),
+        std::fs::write(
+            harness.app.project_root.join("mirror.neomaterial"),
             serde_json::to_vec(&Material3DFile {
-                metallic: 1.0, roughness: 0.4, ..Default::default()
-            }).unwrap()).unwrap();
+                metallic: 1.0,
+                roughness: 0.4,
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
         let mut sums = Vec::new();
         for path in ["red.png", "blue.png"] {
-            if let Component::Core { props, .. } = &mut harness.app.scene.entity_mut(probe_id).unwrap().components[0] {
+            if let Component::Core { props, .. } =
+                &mut harness.app.scene.entity_mut(probe_id).unwrap().components[0]
+            {
                 for prop in props {
                     if crate::assets::CUBEMAP_FACE_NAMES.contains(&prop.name.as_str()) {
                         prop.value = PropValue::Image(path.into());
@@ -30114,44 +36414,140 @@ mod tests {
                     }
                 }
             }
+            harness.app.mark_dirty();
             harness.frame(FrameInput::default());
             let scene_renderer = harness.app.viewport_3d_renderer.as_ref().unwrap();
             let pixels = scene_renderer.pixels();
             if let Some(directory) = std::env::var_os("NEOLOVE_TEST_RENDER_DIR") {
                 let directory = PathBuf::from(directory);
                 std::fs::create_dir_all(&directory).unwrap();
-                image::save_buffer(directory.join(format!("probe-{path}")), pixels,
+                image::save_buffer(
+                    directory.join(format!("probe-{path}")),
+                    pixels,
                     harness.app.last_viewport.w.round().max(1.0) as u32,
                     harness.app.last_viewport.h.round().max(1.0) as u32,
-                    image::ColorType::Rgba8).unwrap();
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
             }
             sums.push(pixels.chunks_exact(4).fold([0u64; 3], |mut sum, pixel| {
-                for channel in 0..3 { sum[channel] += pixel[channel] as u64; }
+                for channel in 0..3 {
+                    sum[channel] += pixel[channel] as u64;
+                }
                 sum
             }));
         }
-        assert!(sums[0][0] > sums[0][2] + 1000, "red probe must light the mesh: {sums:?}");
-        assert!(sums[1][2] > sums[1][0] + 1000, "changing probe assets must change reflections: {sums:?}");
+        assert!(
+            sums[0][0] > sums[0][2] + 1000,
+            "red probe must light the mesh: {sums:?}"
+        );
+        assert!(
+            sums[1][2] > sums[1][0] + 1000,
+            "changing probe assets must change reflections: {sums:?}"
+        );
 
         let mut environment = Component::core("Environment3D");
         if let Component::Core { props, .. } = &mut environment {
             for prop in props {
                 if prop.name == "mode" {
-                    if let PropValue::Enum { value, .. } = &mut prop.value { *value = "cubemap".into(); }
+                    if let PropValue::Enum { value, .. } = &mut prop.value {
+                        *value = "cubemap".into();
+                    }
                 } else if crate::assets::CUBEMAP_FACE_NAMES.contains(&prop.name.as_str()) {
                     prop.value = PropValue::Image("red.png".into());
                 }
             }
         }
-        harness.app.scene.entity_mut(probe_id).unwrap().components.push(environment);
-        let environment = harness.app.viewport_environment_3d().expect("authored environment");
+        harness
+            .app
+            .scene
+            .entity_mut(probe_id)
+            .unwrap()
+            .components
+            .push(environment);
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        let environment = harness
+            .app
+            .preview_runtime
+            .as_ref()
+            .unwrap()
+            .render_state()
+            .lock()
+            .unwrap()
+            .environment_3d();
         assert!(environment.cubemap.is_some());
         let mut renderer = renderer::SoftwareRenderer::new(32, 24);
-        renderer.draw_environment_background(&environment, harness.app.viewport_camera_3d, Color::rgba(0, 0, 0, 255));
-        assert!(renderer.pixels().chunks_exact(4).all(|p| p[0] > 100 && p[1] == 0 && p[2] == 0));
+        renderer.draw_environment_background(
+            &environment,
+            harness.app.viewport_camera_3d,
+            Color::rgba(0, 0, 0, 255),
+        );
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|p| p[0] > 100 && p[1] == 0 && p[2] == 0)
+        );
         harness.app.hidden_ids.insert(probe_id);
-        assert!(harness.app.viewport_environment_3d().is_none());
-        assert!(harness.app.gather_viewport_reflection_probes_3d().is_empty());
+        harness.frame(FrameInput::default());
+        assert!(
+            harness
+                .app
+                .preview_runtime
+                .as_ref()
+                .unwrap()
+                .render_state()
+                .lock()
+                .unwrap()
+                .last_frame_reflection_probes_3d()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn three_d_custom_fragment_executes_in_scene_view() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("GLSL", 0.0, 0.0).id;
+        let mut mesh = Component::core("MeshRenderer3D");
+        if let Component::Core { props, .. } = &mut mesh {
+            props.iter_mut().find(|p| p.name == "shader").unwrap().value =
+                PropValue::Shader("sample.frag".into());
+        }
+        scene.entity_mut(id).unwrap().components.push(mesh);
+        let mut harness = Harness::new(scene);
+        std::fs::write(harness.app.project_root.join("sample.frag"),
+            "void main() { gl_FragColor = vec4(uv.x, 0.0, 1.0, 1.0); }").unwrap();
+        harness.app.mark_dirty();
+        harness.frame(FrameInput::default());
+        let pixels = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels();
+        assert!(pixels.chunks_exact(4).any(|p| p[0] > 50 && p[0] < 200 && p[1] == 0 && p[2] == 255),
+            "custom fragment should receive mesh UVs: {}", harness.app.status);
+    }
+
+    #[test]
+    fn three_d_surface_shaders_round_trip_and_change_preview_pixels() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Shader sample", 0.0, 0.0).id;
+        scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+        let mut harness = Harness::new(scene);
+        let mut frames = Vec::new();
+        for mode in ["pbr", "toon", "rim", "unlit"] {
+            let Component::Core { props, .. } =
+                &mut harness.app.scene.entity_mut(id).unwrap().components[0]
+            else { unreachable!() };
+            let prop = props.iter_mut().find(|p| p.name == "surface_shader").unwrap();
+            let PropValue::Enum { value, options } = &mut prop.value else { unreachable!() };
+            assert!(options.iter().any(|option| option == mode));
+            *value = mode.into();
+            let restored = Scene::from_json(&harness.app.scene.to_json().unwrap()).unwrap();
+            assert!(restored.to_luau_runtime().contains(&format!(".surface_shader = \"{mode}\"")));
+            harness.app.mark_dirty();
+            harness.frame(FrameInput::default());
+            let frame = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().to_vec();
+            assert!(!frames.contains(&frame), "{mode} must visibly change the preview");
+            frames.push(frame);
+        }
     }
 
     #[test]
@@ -30172,21 +36568,48 @@ mod tests {
         scene.entity_mut(id).unwrap().components.push(mesh);
         let mut harness = Harness::new(scene);
         image::RgbaImage::from_pixel(4, 4, image::Rgba([128, 128, 255, 255]))
-            .save(harness.app.project_root.join("normal.png")).unwrap();
+            .save(harness.app.project_root.join("normal.png"))
+            .unwrap();
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
-        assert!(harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().chunks_exact(4).any(|p| p[3] > 0));
+        assert!(
+            harness
+                .app
+                .viewport_3d_renderer
+                .as_ref()
+                .unwrap()
+                .pixels()
+                .chunks_exact(4)
+                .any(|p| p[3] > 0)
+        );
         assert!(!harness.app.status.starts_with("Scene material:"));
         assert!(!harness.app.status.starts_with("Scene normal map:"));
-        let first = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().to_vec();
-        if let Component::Core { props, .. } = &mut harness.app.scene.entity_mut(id).unwrap().components[0] {
+        let first = harness
+            .app
+            .viewport_3d_renderer
+            .as_ref()
+            .unwrap()
+            .pixels()
+            .to_vec();
+        if let Component::Core { props, .. } =
+            &mut harness.app.scene.entity_mut(id).unwrap().components[0]
+        {
             for prop in props {
-                if prop.name == "metallic" { prop.value = PropValue::Number(0.0); }
-                if prop.name == "roughness" { prop.value = PropValue::Number(1.0); }
+                if prop.name == "metallic" {
+                    prop.value = PropValue::Number(0.0);
+                }
+                if prop.name == "roughness" {
+                    prop.value = PropValue::Number(1.0);
+                }
             }
         }
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
-        assert_ne!(first, harness.app.viewport_3d_renderer.as_ref().unwrap().pixels(),
-            "changing fallback PBR settings must change Scene View pixels");
+        assert_ne!(
+            first,
+            harness.app.viewport_3d_renderer.as_ref().unwrap().pixels(),
+            "changing fallback PBR settings must change Scene View pixels"
+        );
     }
 
     #[test]
@@ -30197,10 +36620,15 @@ mod tests {
         let cursor = (area.x + area.w * 0.7, area.y + area.h * 0.65);
         harness.app.viewport_3d_cursor = Some(cursor);
         harness.app.viewport_3d_triangle_hits.clear();
-        let expected = viewport_drop_position_3d(harness.app.viewport_camera_3d, area, cursor.0, cursor.1);
+        let expected =
+            viewport_drop_position_3d(harness.app.viewport_camera_3d, area, cursor.0, cursor.1);
         harness.app.add_entity(None);
         let id = harness.app.selected.expect("new entity");
-        let actual = harness.app.entity_world_model_3d(id).unwrap().transform_point(Vec3::ZERO);
+        let actual = harness
+            .app
+            .entity_world_model_3d(id)
+            .unwrap()
+            .transform_point(Vec3::ZERO);
         assert!(length_vec3(sub_vec3(actual, expected)) < 0.001);
         let parent = harness.app.scene.add_entity("Parent", 5.0, 3.0).id;
         let entity = harness.app.scene.entity_mut(parent).unwrap();
@@ -30209,10 +36637,20 @@ mod tests {
         entity.scale_x = 2.0;
         harness.app.add_entity_at_3d(Some(parent), expected);
         let id = harness.app.selected.unwrap();
-        let actual = harness.app.entity_world_model_3d(id).unwrap().transform_point(Vec3::ZERO);
+        let actual = harness
+            .app
+            .entity_world_model_3d(id)
+            .unwrap()
+            .transform_point(Vec3::ZERO);
         assert!(length_vec3(sub_vec3(actual, expected)) < 0.001);
-        harness.app.perform(Action::AddEntityAt3D(Vec3::new(1.0, 2.0, 7.0)));
-        let entity = harness.app.scene.entity(harness.app.selected.unwrap()).unwrap();
+        harness
+            .app
+            .perform(Action::AddEntityAt3D(Vec3::new(1.0, 2.0, 7.0)));
+        let entity = harness
+            .app
+            .scene
+            .entity(harness.app.selected.unwrap())
+            .unwrap();
         assert_eq!((entity.x, entity.y, entity.position_z), (1.0, 2.0, 7.0));
     }
 
@@ -30254,6 +36692,7 @@ mod tests {
                 display_scale,
                 ..Default::default()
             });
+            assert!(length_vec3(sub_vec3(harness.app.viewport_camera_3d.position, start)) < 0.001);
             harness.frame(FrameInput {
                 mouse_x: area.x + area.w * 0.5 + drag_x,
                 mouse_y: area.y + area.h * 0.5 + 8.0 * display_scale,
@@ -30281,6 +36720,32 @@ mod tests {
     }
 
     #[test]
+    fn three_d_perspective_zoom_keeps_cursor_ray_fixed() {
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        let area = harness.app.last_viewport;
+        let camera = harness.app.viewport_camera_3d;
+        let point = add_vec3(camera.position, add_vec3(
+            scale_vec3(camera_forward(camera.euler), 5.0),
+            scale_vec3(camera_right(camera.euler), 1.0),
+        ));
+        let project = |cam: RenderCamera3D| {
+            project_world_point(cam.view_projection(area.w / area.h), point, area).unwrap()
+        };
+        let start = project(camera);
+        harness.frame(FrameInput {
+            mouse_x: start.0,
+            mouse_y: start.1,
+            scroll: 1.0,
+            ..Default::default()
+        });
+        let after = harness.app.viewport_camera_3d;
+        let end = project(after);
+        assert!(length_vec3(sub_vec3(point, after.position)) < length_vec3(sub_vec3(point, camera.position)));
+        assert!((start.0 - end.0).abs() < 0.01 && (start.1 - end.1).abs() < 0.01);
+    }
+
+    #[test]
     fn three_d_projection_views_widget_and_scroll_are_persistent() {
         let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
         harness.app.config.layout.viewport_orthographic_3d = true;
@@ -30299,8 +36764,8 @@ mod tests {
         assert!(harness.app.config.layout.viewport_orthographic_size_3d < 8.0);
 
         let area = harness.app.last_viewport;
-        let widget_center = (area.right() - 46.0, area.y + 46.0);
-        harness.click(widget_center.0, widget_center.1 + 32.0);
+        let (center, radius) = harness.app.view_gizmo_rect_3d(area).expect("view gizmo");
+        harness.click(center.0, center.1 + radius + 17.0);
         assert!(!harness.app.config.layout.viewport_orthographic_3d);
         assert_eq!(
             harness.app.viewport_camera_3d.projection,
@@ -30373,9 +36838,8 @@ mod tests {
     fn three_d_diagnostics_are_persisted_editor_only_switches() {
         let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
         let authored_before = harness.app.scene.to_json().expect("scene json");
-        let initial = ViewportDiagnostic3D::ALL.map(|diagnostic| {
-            harness.app.viewport_diagnostic_enabled_3d(diagnostic)
-        });
+        let initial = ViewportDiagnostic3D::ALL
+            .map(|diagnostic| harness.app.viewport_diagnostic_enabled_3d(diagnostic));
         for diagnostic in ViewportDiagnostic3D::ALL {
             harness.app.toggle_viewport_diagnostic_3d(diagnostic);
         }
@@ -30386,7 +36850,11 @@ mod tests {
             );
         }
         assert_eq!(
-            harness.app.scene.to_json().expect("scene json after toggles"),
+            harness
+                .app
+                .scene
+                .to_json()
+                .expect("scene json after toggles"),
             authored_before,
             "diagnostic overlays must never mutate runtime scene data"
         );
@@ -30481,7 +36949,10 @@ mod tests {
         harness.app.config.layout.show_statistics_3d = true;
         let authored_before = harness.app.scene.to_json().expect("scene json");
         harness.frame(FrameInput::default());
-        assert_eq!(harness.app.scene.to_json().expect("scene json"), authored_before);
+        assert_eq!(
+            harness.app.scene.to_json().expect("scene json"),
+            authored_before
+        );
         assert!(harness.buffer.iter().any(|pixel| *pixel != 0));
         let tangent_pixels = harness
             .buffer
@@ -30493,7 +36964,10 @@ mod tests {
                 red > 170 && green < 145 && blue > 135
             })
             .count();
-        assert!(tangent_pixels > 0, "expected magenta tangent overlay pixels");
+        assert!(
+            tangent_pixels > 0,
+            "expected magenta tangent overlay pixels"
+        );
         let controller_pixels = harness
             .buffer
             .iter()
@@ -30534,8 +37008,8 @@ mod tests {
         visible.app.config.layout.show_light_ranges_3d = false;
         let camera_position = visible.app.viewport_camera_3d.position;
         let entity = visible.app.scene.entity(mesh_id).expect("LOD preview");
-        let state = viewport_lod_state_3d(entity, Vec3::ZERO, camera_position)
-            .expect("authored LOD state");
+        let state =
+            viewport_lod_state_3d(entity, Vec3::ZERO, camera_position).expect("authored LOD state");
         assert_eq!(state.requested_level, Some(0));
         let authored_visible = visible.app.scene.to_json().expect("visible scene JSON");
         visible.frame(FrameInput::default());
@@ -30577,12 +37051,9 @@ mod tests {
         culled.app.config.layout.show_camera_frustums_3d = false;
         culled.app.config.layout.show_light_ranges_3d = false;
         let entity = culled.app.scene.entity(mesh_id).expect("LOD preview");
-        let state = viewport_lod_state_3d(
-            entity,
-            Vec3::ZERO,
-            culled.app.viewport_camera_3d.position,
-        )
-        .expect("authored LOD state");
+        let state =
+            viewport_lod_state_3d(entity, Vec3::ZERO, culled.app.viewport_camera_3d.position)
+                .expect("authored LOD state");
         assert_eq!(state.requested_level, None);
         let authored_culled = culled.app.scene.to_json().expect("culled scene JSON");
         culled.frame(FrameInput::default());
@@ -30615,15 +37086,11 @@ mod tests {
             .expect("parent")
             .components
             .push(Component::core("Visibility3D"));
-        scene
-            .entity_mut(child)
-            .expect("child")
-            .components
-            .extend([
-                Component::core("MeshRenderer3D"),
-                Component::core("Visibility3D"),
-                Component::core("RenderLayer3D"),
-            ]);
+        scene.entity_mut(child).expect("child").components.extend([
+            Component::core("MeshRenderer3D"),
+            Component::core("Visibility3D"),
+            Component::core("RenderLayer3D"),
+        ]);
         let parent_visibility = scene
             .entity_mut(parent)
             .expect("parent")
@@ -30658,6 +37125,7 @@ mod tests {
         harness.app.config.layout.show_camera_frustums_3d = false;
         harness.app.config.layout.show_light_ranges_3d = false;
         let authored = harness.app.scene.to_json().expect("authored hidden scene");
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
         assert_eq!(harness.app.scene.to_json().expect("hidden scene"), authored);
         let inherited_hidden = harness.buffer.clone();
@@ -30680,15 +37148,21 @@ mod tests {
             .expect("inherit property")
             .value = PropValue::Bool(false);
         let authored = harness.app.scene.to_json().expect("authored visible scene");
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
-        assert_eq!(harness.app.scene.to_json().expect("visible scene"), authored);
+        assert_eq!(
+            harness.app.scene.to_json().expect("visible scene"),
+            authored
+        );
         let visible = harness.buffer.clone();
-        assert!(visible
-            .iter()
-            .zip(&inherited_hidden)
-            .filter(|(left, right)| left != right)
-            .count()
-            > 100);
+        assert!(
+            visible
+                .iter()
+                .zip(&inherited_hidden)
+                .filter(|(left, right)| left != right)
+                .count()
+                > 100
+        );
 
         harness.app.viewport_camera_3d.render_mask = 0b0010;
         let blocked = viewport_render_policy_3d(
@@ -30698,15 +37172,21 @@ mod tests {
         );
         assert!(!blocked.layer_match);
         let authored = harness.app.scene.to_json().expect("authored blocked scene");
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
-        assert_eq!(harness.app.scene.to_json().expect("blocked scene"), authored);
+        assert_eq!(
+            harness.app.scene.to_json().expect("blocked scene"),
+            authored
+        );
         let masked_out = harness.buffer.clone();
-        assert!(visible
-            .iter()
-            .zip(&masked_out)
-            .filter(|(left, right)| left != right)
-            .count()
-            > 100);
+        assert!(
+            visible
+                .iter()
+                .zip(&masked_out)
+                .filter(|(left, right)| left != right)
+                .count()
+                > 100
+        );
 
         let render_layer = harness
             .app
@@ -30731,14 +37211,17 @@ mod tests {
             harness.app.viewport_camera_3d.render_mask,
         );
         assert!(matching.layer_match);
+        harness.app.mark_dirty();
         harness.frame(FrameInput::default());
-        assert!(harness
-            .buffer
-            .iter()
-            .zip(&masked_out)
-            .filter(|(left, right)| left != right)
-            .count()
-            > 100);
+        assert!(
+            harness
+                .buffer
+                .iter()
+                .zip(&masked_out)
+                .filter(|(left, right)| left != right)
+                .count()
+                > 100
+        );
     }
 
     #[test]
@@ -30811,8 +37294,7 @@ mod tests {
             .extend([body, collider, particles, raycast]);
 
         let authored_before = scene.to_json().expect("scene json");
-        let render =
-            |rigid_bodies: bool, triggers: bool, raycasts: bool, particle_bounds: bool| {
+        let render = |rigid_bodies: bool, triggers: bool, raycasts: bool, particle_bounds: bool| {
             let mut harness = Harness::new(scene.clone());
             harness.app.viewport_camera_3d = RenderCamera3D::default();
             harness.app.config.layout.show_pivots_3d = false;
@@ -30842,7 +37324,10 @@ mod tests {
                 .zip(output.iter())
                 .filter(|(before, after)| before != after)
                 .count();
-            assert!(changed > 8, "expected {label} overlay pixels, got {changed}");
+            assert!(
+                changed > 8,
+                "expected {label} overlay pixels, got {changed}"
+            );
         }
     }
 
@@ -30854,20 +37339,27 @@ mod tests {
         let (backward, backward_reversed) = quantized_world_edge(right, left);
         assert_eq!(forward, backward);
         assert_ne!(forward_reversed, backward_reversed);
-        assert!(!uv_edge_differs([[0.0, 0.2], [0.1, 0.2]], [[0.0, 0.2], [0.1, 0.2]]));
-        assert!(uv_edge_differs([[0.0, 0.2], [0.1, 0.2]], [[1.0, 0.2], [0.9, 0.2]]));
+        assert!(!uv_edge_differs(
+            [[0.0, 0.2], [0.1, 0.2]],
+            [[0.0, 0.2], [0.1, 0.2]]
+        ));
+        assert!(uv_edge_differs(
+            [[0.0, 0.2], [0.1, 0.2]],
+            [[1.0, 0.2], [0.9, 0.2]]
+        ));
 
         let first = Viewport3DHit {
             id: 1,
             points: [(10.0, 10.0), (30.0, 10.0), (20.0, 30.0)],
             bounds: Rect::new(10.0, 10.0, 20.0, 20.0),
-            depth: 0.2,
+            depths: [0.2; 3],
             world_points: [left, right, Vec3::new(0.0, 1.5, 2.0)],
             world_normals: [Vec3::new(0.0, 0.0, 1.0); 3],
             world_tangents: [Vec3::new(1.0, 0.0, 0.0); 3],
             uvs: [[0.0, 0.2], [0.1, 0.2], [0.05, 1.0]],
             clip_w: [1.0; 3],
             pickable: true,
+            collider: false,
         };
         let second = Viewport3DHit {
             points: [(30.0, 10.0), (10.0, 10.0), (20.0, -10.0)],
@@ -30954,7 +37446,10 @@ mod tests {
                 red > 180 && green > 150 && blue < 150
             })
             .count();
-        assert!(yellow > 100, "expected visible light range, got {yellow} pixels");
+        assert!(
+            yellow > 100,
+            "expected visible light range, got {yellow} pixels"
+        );
     }
 
     #[test]
@@ -31033,7 +37528,7 @@ mod tests {
         });
         let inverted_delta = inverted.app.viewport_camera_3d.euler.x - inverted_start;
         assert!((normal_delta + inverted_delta).abs() < 0.001);
-        assert!(normal_delta > 0.0 && inverted_delta < 0.0);
+        assert!(normal_delta < 0.0 && inverted_delta > 0.0);
     }
 
     #[test]
@@ -31060,8 +37555,667 @@ mod tests {
 
         let normal = yaw_delta(false);
         let inverted = yaw_delta(true);
-        assert!(normal > 0.0 && inverted < 0.0);
+        assert!(normal < 0.0 && inverted > 0.0);
         assert!((normal + inverted).abs() < 0.001);
+    }
+
+    #[test]
+    fn capsule_parts_are_two_tall_with_a_matching_collider() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("capsule", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selection_ids_ordered()[0];
+        let entity = harness.app.scene.entity(id).expect("capsule");
+        assert_eq!((entity.scale_x, entity.scale_y, entity.scale_z), (1.0, 1.0, 1.0));
+        assert!((entity.y - 1.0).abs() < 1e-4, "rests on the ground: {}", entity.y);
+        let number = |component: &str, name: &str| {
+            entity.components.iter().find_map(|c| match c {
+                Component::Core { name: n, props } if n == component => {
+                    prop_number(props, &[name])
+                }
+                _ => None,
+            })
+        };
+        let mesh_height = number("MeshRenderer3D", "primitive_height").unwrap();
+        let mesh_radius = number("MeshRenderer3D", "primitive_radius").unwrap();
+        let radius = number("Collider3D", "radius").unwrap();
+        let middle = number("Collider3D", "height").unwrap();
+        assert_eq!(mesh_height, 2.0);
+        assert!(mesh_height > mesh_radius * 2.0, "a capsule, not a sphere");
+        assert_eq!(radius, mesh_radius);
+        assert_eq!(middle + radius * 2.0, mesh_height, "collider spans the mesh");
+    }
+
+    #[test]
+    fn new_parts_pop_in_and_land_at_full_size() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("sphere", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selection_ids_ordered()[0];
+        harness.frame(FrameInput::default());
+        harness.app.pop_animations.insert(id, Instant::now() - Duration::from_millis(30));
+        harness.frame(FrameInput::default());
+        let shown = harness.app.pop_display.get(&id).copied().expect("popping");
+        assert!(shown < 1.0 && shown >= 0.8, "starts small: {shown}");
+        let model = harness.app.entity_world_model_3d(id).unwrap();
+        let width = length_vec3(model.transform_direction(Vec3::new(1.0, 0.0, 0.0)));
+        assert!((width - shown).abs() < 1e-4, "drawn at the popped size");
+        harness.app.pop_animations.insert(id, Instant::now() - Duration::from_secs(1));
+        harness.frame(FrameInput::default());
+        assert!(harness.app.pop_animations.is_empty() && harness.app.pop_display.is_empty());
+        assert_eq!(harness.app.scene.entity(id).unwrap().scale_x, 1.0);
+        // Mid-way the ease overshoots a little, then settles exactly.
+        assert!((0..=20).map(|step| pop_scale(step as f32 / 20.0)).any(|v| v > 1.0));
+        assert_eq!(pop_scale(1.0), 1.0);
+    }
+
+    #[test]
+    fn camera_glides_to_new_views_and_input_takes_over() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        let from = harness.app.viewport_camera_3d;
+        harness.app.set_orthographic_view_3d(OrthographicView3D::Top);
+        let target = harness.app.viewport_camera_3d;
+        assert_eq!(target.euler, Vec3::new(-90.0, 0.0, 0.0), "the camera is already there");
+        harness.app.camera_glide = Some(CameraGlide3D {
+            from_position: from.position,
+            from_euler: from.euler,
+            started: Instant::now() - Duration::from_millis(60),
+        });
+        let shown = harness.app.glided_camera_3d().expect("mid-glide");
+        assert!(shown.euler.x > -90.0 && shown.euler.x < from.euler.x.max(-89.0) + 90.0);
+        assert!(length_vec3(sub_vec3(shown.position, target.position)) > 0.01);
+        // Drawing a frame keeps the logical camera on target.
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.viewport_camera_3d.euler, target.euler);
+        // Grabbing the camera mid-glide continues from what is on screen.
+        harness.app.camera_glide = Some(CameraGlide3D {
+            from_position: from.position,
+            from_euler: from.euler,
+            started: Instant::now() - Duration::from_millis(60),
+        });
+        let area = harness.app.last_viewport;
+        let (mx, my) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
+        harness.app.viewport_3d_last_frame = Instant::now() - Duration::from_millis(50);
+        harness.frame(FrameInput { mouse_x: mx, mouse_y: my, right_pressed: true, right_down: true, key_w: true, ..Default::default() });
+        assert!(harness.app.camera_glide.is_none(), "input ends the glide");
+        assert_ne!(harness.app.viewport_camera_3d.euler, target.euler, "kept the shown view");
+        // Finished glides draw the real camera.
+        harness.app.camera_glide = Some(CameraGlide3D {
+            from_position: from.position,
+            from_euler: from.euler,
+            started: Instant::now() - Duration::from_secs(1),
+        });
+        assert!(harness.app.glided_camera_3d().is_none());
+    }
+
+    #[test]
+    fn capsule_colliders_fit_and_scale_like_the_capsule_mesh() {
+        // A sphere part switched to a capsule mesh and capsule collider, then
+        // stretched to Y 2.1 (the Inspector route people take).
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness
+            .app
+            .perform(Action::InsertPart3D("sphere", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selection_ids_ordered()[0];
+        harness.app.scene.entity_mut(id).unwrap().scale_y = 2.1;
+        let find = |app: &EditorApp, label: &str, key: &str| {
+            let entity = app.scene.entity(id).unwrap();
+            entity.components.iter().enumerate().find_map(|(index, component)| match component {
+                Component::Core { name, props } if name == label => props
+                    .iter()
+                    .position(|prop| prop.name == key)
+                    .map(|prop| (index, prop)),
+                _ => None,
+            })
+        };
+        let (mesh, primitive) = find(&harness.app, "MeshRenderer3D", "primitive").unwrap();
+        harness.app.perform(Action::SetPropEnum { entity: id, component: mesh, prop: primitive, value: "capsule".into() });
+        let (collider, shape) = find(&harness.app, "Collider3D", "shape").unwrap();
+        harness.app.perform(Action::SetPropEnum { entity: id, component: collider, prop: shape, value: "capsule".into() });
+        let entity = harness.app.scene.entity(id).unwrap();
+        let Component::Core { props, .. } = &entity.components[collider] else { unreachable!() };
+        let radius = prop_number(props, &["radius"]).unwrap();
+        let middle = prop_number(props, &["height"]).unwrap();
+        assert_eq!((radius, middle), (0.5, 0.0), "fitted to the 1-tall default mesh");
+        // In the world: 2.1 tall overall with round 0.5 ends, like the mesh.
+        let model = harness.app.entity_world_model_3d(id).unwrap();
+        let (_, world_radius, world_half) = world_capsule_3d(model, Vec3::ZERO, radius, middle * 0.5);
+        assert!((world_radius - 0.5).abs() < 1e-4);
+        assert!(((world_half + world_radius) * 2.0 - 2.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn colliders_fit_their_mesh_until_sized_by_hand() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness.app.perform(Action::InsertPart3D("capsule", Some(Vec3::new(0.0, 0.0, 0.0))));
+        let id = harness.app.selection_ids_ordered()[0];
+        harness.frame(FrameInput::default());
+        let set = |app: &mut EditorApp, label: &str, key: &str, value: f32| {
+            let entity = app.scene.entity_mut(id).unwrap();
+            let component = entity.components.iter_mut()
+                .find(|c| matches!(c, Component::Core { name, .. } if name == label)).unwrap();
+            component.set_core_number(key, value);
+        };
+        let collider = |app: &EditorApp, key: &str| {
+            let entity = app.scene.entity(id).unwrap();
+            entity.components.iter().find_map(|c| match c {
+                Component::Core { name, props } if name == "Collider3D" => prop_number(props, &[key]),
+                _ => None,
+            }).unwrap()
+        };
+        // A scene saved with an oversized capsule collider (the editor
+        // never saw it fit) is fitted when it loads.
+        set(&mut harness.app, "Collider3D", "radius", 1.0);
+        harness.app.collider_fit_keys.clear();
+        harness.frame(FrameInput::default());
+        assert_eq!((collider(&harness.app, "radius"), collider(&harness.app, "height")), (0.5, 1.0));
+        // Taller mesh: the fitted collider grows with it.
+        set(&mut harness.app, "MeshRenderer3D", "primitive_height", 3.0);
+        harness.frame(FrameInput::default());
+        assert_eq!((collider(&harness.app, "radius"), collider(&harness.app, "height")), (0.5, 2.0));
+        // Typing a collider size turns Fit to Mesh off, and the hand-sized
+        // collider stays as it was through mesh edits.
+        set(&mut harness.app, "Collider3D", "radius", 1.0);
+        harness.frame(FrameInput::default());
+        let fit_on = |app: &EditorApp| collider_fit_enabled_3d(app.scene.entity(id).unwrap());
+        assert!(!fit_on(&harness.app));
+        set(&mut harness.app, "MeshRenderer3D", "primitive_height", 2.0);
+        harness.frame(FrameInput::default());
+        assert_eq!(collider(&harness.app, "radius"), 1.0);
+        // Fit Collider to Mesh brings it back.
+        harness.app.perform(Action::FitCollider3D(id));
+        assert_eq!((collider(&harness.app, "radius"), collider(&harness.app, "height")), (0.5, 1.0));
+        assert!(fit_on(&harness.app), "and turns Fit to Mesh back on");
+        // Picking a box collider sizes the box to the mesh.
+        let entity = harness.app.scene.entity_mut(id).unwrap();
+        for c in entity.components.iter_mut() {
+            if let Component::Core { name, props } = c
+                && name == "Collider3D"
+                && let Some(PropValue::Enum { value, .. }) = props.iter_mut().find(|p| p.name == "shape").map(|p| &mut p.value)
+            {
+                *value = "box".into();
+            }
+        }
+        harness.frame(FrameInput::default());
+        assert_eq!(
+            (collider(&harness.app, "size_x"), collider(&harness.app, "size_y"), collider(&harness.app, "size_z")),
+            (1.0, 2.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn camera_model_draws_its_nearest_surface_last() {
+        // No depth buffer: from any direction, the last face drawn over a point
+        // must be the nearest one there.
+        let hit = |face: &ProxyFace3D, eye: Vec3, direction: Vec3| {
+            let facing = dot_vec3(face.normal, direction);
+            let distance = dot_vec3(face.normal, sub_vec3(face.points[0], eye)) / facing;
+            if facing.abs() < 1.0e-6 || distance <= 0.0 {
+                return None;
+            }
+            let at = add_vec3(eye, scale_vec3(direction, distance));
+            let mut sides = (0..face.points.len()).map(|index| {
+                let (from, to) = (face.points[index], face.points[(index + 1) % face.points.len()]);
+                dot_vec3(cross_vec3(sub_vec3(to, from), sub_vec3(at, from)), face.normal)
+            });
+            let first = sides.next()?;
+            sides.all(|side| side * first > 0.0).then_some(distance)
+        };
+        let accent = [90, 140, 250, 255];
+        let mut checked = 0;
+        for ring in -4..=4 {
+            for step in 0..24 {
+                let (pitch, yaw) = (ring as f32 * 0.36, step as f32 * std::f32::consts::TAU / 24.0 + 0.05);
+                let eye = Vec3::new(pitch.cos() * yaw.sin() * 2.5, pitch.sin() * 2.5, pitch.cos() * yaw.cos() * 2.5);
+                let faces = camera_proxy_faces(ProxyEye3D([eye.x, eye.y, eye.z, 1.0]), accent);
+                for index in 0..400 {
+                    let target = Vec3::new(
+                        (index % 9) as f32 * 0.04 - 0.16,
+                        (index / 9 % 9) as f32 * 0.07 - 0.17,
+                        (index / 81) as f32 * 0.17 - 0.38,
+                    );
+                    let direction = normalized_vec3(sub_vec3(target, eye));
+                    let hits: Vec<f32> = faces.iter().filter_map(|face| hit(face, eye, direction)).collect();
+                    let Some(last) = hits.last() else { continue };
+                    let nearest = hits.iter().copied().fold(f32::INFINITY, f32::min);
+                    // Decals lie in the plane of the face below them.
+                    assert!(last - nearest < 2.0e-3, "from {eye:?} towards {target:?}: {hits:?}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10_000, "{checked}");
+    }
+
+    #[test]
+    fn an_unchanged_scene_view_reuses_its_picture_until_something_changes() {
+        for kind in [SceneKind::TwoD, SceneKind::ThreeD] {
+            let mut scene = Scene::new_for_kind(kind);
+            let three_d = kind == SceneKind::ThreeD;
+            let id = scene.add_entity("Part", if three_d { 0.0 } else { 100.0 }, if three_d { 0.0 } else { 80.0 }).id;
+            let component = if three_d { "MeshRenderer3D" } else { "Rect2D" };
+            scene.entity_mut(id).unwrap().components.push(Component::core(component));
+            let mut h = Harness::new(scene);
+            for _ in 0..PREVIEW_SETTLE_FRAMES + 3 {
+                h.frame(FrameInput::default());
+            }
+            h.app.preview_frame.updated = Instant::now();
+            let (serial, picture) = (h.app.preview_frame.serial, h.buffer.clone());
+            for _ in 0..3 {
+                // Frames of a debug build can outlast the refresh.
+                h.app.preview_frame.updated = Instant::now();
+                h.frame(FrameInput::default());
+            }
+            assert_eq!(h.app.preview_frame.serial, serial, "the picture is reused");
+            assert!(picture == h.buffer, "and looks the same");
+            // Every kind of change shows on the very next frame.
+            if three_d {
+                h.app.viewport_camera_3d.position.x += 1.0;
+            } else {
+                h.app.cam_x += 30.0;
+            }
+            h.frame(FrameInput::default());
+            assert_eq!(h.app.preview_frame.serial, serial + 1);
+            assert!(picture != h.buffer);
+            for _ in 0..PREVIEW_SETTLE_FRAMES + 3 {
+                h.frame(FrameInput::default());
+            }
+            h.app.preview_frame.updated = Instant::now();
+            let (serial, picture) = (h.app.preview_frame.serial, h.buffer.clone());
+            h.app.scene.entity_mut(id).unwrap().x += if three_d { 1.0 } else { 40.0 };
+            h.app.mark_dirty();
+            h.frame(FrameInput::default());
+            assert!(h.app.preview_frame.serial > serial, "an edit draws again");
+            assert!(picture != h.buffer);
+            // And so does time, in case something finished loading.
+            for _ in 0..PREVIEW_SETTLE_FRAMES + 3 {
+                h.frame(FrameInput::default());
+            }
+            let serial = h.app.preview_frame.serial;
+            h.app.preview_frame.updated = Instant::now() - PREVIEW_REFRESH;
+            h.frame(FrameInput::default());
+            assert_eq!(h.app.preview_frame.serial, serial + 1);
+        }
+    }
+
+    #[test]
+    fn closed_popups_fade_and_hierarchy_rows_glide() {
+        let mut scene = Scene::new_for_kind(SceneKind::TwoD);
+        let first = scene.add_entity("First", 0.0, 0.0).id;
+        scene.add_entity("Second", 0.0, 0.0);
+        let mut harness = Harness::new(scene);
+        harness.frame(FrameInput::default());
+        ui::motion::enable_for_test(true);
+        for _ in 0..3 {
+            harness.frame(FrameInput::default());
+        }
+        // Closing: still drawn for a moment, without being open or in the way.
+        harness.app.open_confirm("Discard unsaved changes and quit?", Pending::Quit);
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput { escape: true, ..FrameInput::default() });
+        assert!(harness.app.popup.is_none() && harness.app.closing_popup.is_some());
+        harness.frame(FrameInput::default());
+        assert!(harness.app.popup.is_none(), "fading away doesn't open it again");
+        std::thread::sleep(Duration::from_millis(120));
+        harness.frame(FrameInput::default());
+        assert!(harness.app.closing_popup.is_none());
+        // A new entity is pointed out; those already there are not.
+        assert!(harness.app.new_entities.is_empty());
+        let added = harness.app.scene.add_entity("Third", 0.0, 0.0).id;
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.new_entities.keys().copied().collect::<Vec<_>>(), [added]);
+        // Rows below a deleted one move up over a few frames.
+        harness.app.new_entities.clear();
+        for _ in 0..3 {
+            harness.frame(FrameInput::default());
+        }
+        let settled = harness.buffer.clone();
+        harness.app.scene.remove_entity(first);
+        harness.frame(FrameInput::default());
+        let moving = harness.buffer.clone();
+        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..12 {
+            harness.frame(FrameInput::default());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        harness.frame(FrameInput::default());
+        assert_ne!(settled, moving);
+        assert_ne!(moving, harness.buffer, "the rows had not arrived yet");
+        ui::motion::enable_for_test(false);
+    }
+
+    #[test]
+    fn dialogs_fade_in_and_panels_slide_open() {
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        harness.frame(FrameInput::default());
+        ui::motion::enable_for_test(true);
+        let pixel = |h: &Harness, x: usize, y: usize| h.buffer[y * h.w + x];
+        // Dialogs: the first frame is transparent, then it settles in.
+        let before = harness.buffer.clone();
+        harness.app.open_confirm("Discard unsaved changes and quit?", Pending::Quit);
+        harness.frame(FrameInput::default());
+        assert!(harness.app.popup_appear.is_some());
+        let centre = (harness.w / 2, harness.h / 2);
+        let opening = pixel(&harness, centre.0, centre.1);
+        harness.app.popup_appear = harness.app.popup_appear.map(|(key, _)| (key, Instant::now() - Duration::from_secs(1)));
+        harness.frame(FrameInput::default());
+        let open = pixel(&harness, centre.0, centre.1);
+        assert_ne!(open, before[centre.1 * harness.w + centre.0], "the dialog is drawn");
+        assert_ne!(opening, open, "it was still fading in");
+        harness.app.popup = None;
+        harness.frame(FrameInput::default());
+        // Panels: leaving the maximised view slides the columns open.
+        let settled = harness.app.last_viewport;
+        harness.app.maximize_view = true;
+        harness.frame(FrameInput::default());
+        harness.app.maximize_view = false;
+        harness.frame(FrameInput::default());
+        assert!(harness.app.panel_reveal[0].is_some(), "the left column slides in");
+        assert!(harness.app.last_viewport.x < settled.x, "and starts narrower");
+        harness.app.panel_reveal = [Some(Instant::now() - Duration::from_secs(1)); 3];
+        harness.frame(FrameInput::default());
+        assert_eq!(harness.app.last_viewport, settled);
+        ui::motion::enable_for_test(false);
+    }
+
+    #[test]
+    fn children_start_at_their_parent_and_empties_get_scene_icons() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness.app.perform(Action::AddEntityAt3D(Vec3::new(3.0, 1.0, -2.0)));
+        let parent = harness.app.selection_ids_ordered()[0];
+        harness.app.perform(Action::AddEntity(Some(parent)));
+        let child = harness.app.selection_ids_ordered()[0];
+        let entity = harness.app.scene.entity(child).unwrap();
+        assert_eq!((entity.parent, entity.x, entity.y, entity.position_z), (Some(parent), 0.0, 0.0, 0.0));
+        let world = harness.app.entity_world_model_3d(child).unwrap().transform_point(Vec3::ZERO);
+        assert!(length_vec3(sub_vec3(world, Vec3::new(3.0, 1.0, -2.0))) < 1e-4, "{world:?}");
+        // Empties get an automatic icon; parts don't, unless one is chosen.
+        let icon = |app: &EditorApp, id| entity_icon_3d(app.scene.entity(id).unwrap());
+        assert_eq!(icon(&harness.app, child), entity_icon_preset_3d("empty").map(EntityIcon3D::Glyph));
+        harness.app.perform(Action::InsertPart3D("cube", Some(Vec3::ZERO)));
+        let part = harness.app.selection_ids_ordered()[0];
+        assert_eq!(icon(&harness.app, part), None);
+        harness.app.perform(Action::SetEntityIcon(part, "preset:spawn".into()));
+        assert_eq!(icon(&harness.app, part), entity_icon_preset_3d("spawn").map(EntityIcon3D::Glyph));
+        harness.app.perform(Action::SetEntityIcon(child, "none".into()));
+        assert_eq!(icon(&harness.app, child), None);
+        harness.app.perform(Action::SetEntityIcon(child, "assets/flag.png".into()));
+        assert_eq!(icon(&harness.app, child), Some(EntityIcon3D::Image("assets/flag.png".into())));
+        // The icon survives a save and reload.
+        let bytes = harness.app.scene.to_bytes().unwrap();
+        let reloaded = Scene::from_bytes(&bytes).unwrap();
+        assert_eq!(reloaded.entity(part).unwrap().editor_icon, "preset:spawn");
+    }
+
+    #[test]
+    fn camera_gizmos_ignore_parent_stretch() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        harness.frame(FrameInput::default());
+        harness.app.perform(Action::InsertPart3D("capsule", Some(Vec3::ZERO)));
+        let parent = harness.app.selection_ids_ordered()[0];
+        harness.app.scene.entity_mut(parent).unwrap().scale_y = 2.1;
+        harness.app.scene.entity_mut(parent).unwrap().rotation_y = 30.0;
+        let camera = harness.app.scene.entities.iter().find(|e| e.name == "Camera").unwrap().id;
+        harness.app.scene.entity_mut(camera).unwrap().parent = Some(parent);
+        let model = harness.app.entity_world_model_3d(camera).unwrap();
+        let frame = unscaled_model_3d(model);
+        let scale = model_axis_scale_3d(frame);
+        assert!(scale.iter().all(|axis| (axis - 1.0).abs() < 1e-4), "{scale:?}");
+        // Same place and the parent's turn.
+        assert!(length_vec3(sub_vec3(frame.transform_point(Vec3::ZERO), model.transform_point(Vec3::ZERO))) < 1e-4);
+        let forward = normalized_vec3(frame.transform_direction(Vec3::new(0.0, 0.0, -1.0)));
+        let expected = normalized_vec3(model.transform_direction(Vec3::new(0.0, 0.0, -1.0)));
+        assert!(dot_vec3(forward, expected) > 0.999);
+    }
+
+    #[test]
+    fn e_and_q_fly_along_the_view_up() {
+        let mut h = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        h.frame(FrameInput::default());
+        let area = h.app.last_viewport;
+        let (mouse_x, mouse_y) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
+        // Looking steeply down: the view's up leans towards the horizon.
+        h.app.viewport_camera_3d.euler = Vec3::new(-60.0, 0.0, 0.0);
+        let up = camera_up(h.app.viewport_camera_3d.euler);
+        h.frame(FrameInput { mouse_x, mouse_y, right_pressed: true, right_down: true, ..Default::default() });
+        h.app.viewport_camera_3d.euler = Vec3::new(-60.0, 0.0, 0.0);
+        let before = h.app.viewport_camera_3d.position;
+        h.app.viewport_3d_last_frame = Instant::now() - Duration::from_millis(50);
+        h.frame(FrameInput { mouse_x, mouse_y, right_down: true, key_e: true, ..Default::default() });
+        let moved = sub_vec3(h.app.viewport_camera_3d.position, before);
+        assert!(length_vec3(moved) > 0.01, "E flew");
+        let along = dot_vec3(normalized_vec3(moved), up);
+        assert!(along > 0.99, "E follows the view's up: {moved:?} vs {up:?}");
+        assert!(moved.z < -0.01, "tilted down, up leans forward");
+        let before = h.app.viewport_camera_3d.position;
+        h.app.viewport_3d_last_frame = Instant::now() - Duration::from_millis(50);
+        h.frame(FrameInput { mouse_x, mouse_y, right_down: true, key_q: true, ..Default::default() });
+        let moved = sub_vec3(h.app.viewport_camera_3d.position, before);
+        assert!(dot_vec3(normalized_vec3(moved), up) < -0.99, "Q goes the other way");
+    }
+
+    #[test]
+    fn selection_outline_follows_the_mesh_not_its_collider() {
+        let fonts = load_fonts().expect("fonts");
+        let area = Rect::new(0.0, 0.0, 200.0, 200.0);
+        let tri = |points: [(f32, f32); 3], world: [Vec3; 3], collider: bool| Viewport3DHit {
+            id: 7,
+            points,
+            bounds: triangle_screen_bounds(points),
+            depths: [0.5; 3],
+            world_points: world,
+            world_normals: [Vec3::new(0.0, 0.0, 1.0); 3],
+            world_tangents: [Vec3::ZERO; 3],
+            uvs: [[0.0; 2]; 3],
+            clip_w: [1.0; 3],
+            pickable: !collider,
+            collider,
+        };
+        // A mesh square and a smaller collider square inside it.
+        let square = |half: f32, collider: bool| {
+            let p = |x: f32, y: f32| ((100.0 + x * half, 100.0 - y * half), Vec3::new(x * half, y * half, 0.0));
+            let (a, b, c, d) = (p(-1.0, -1.0), p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0));
+            [
+                tri([a.0, b.0, c.0], [a.1, b.1, c.1], collider),
+                tri([a.0, c.0, d.0], [a.1, c.1, d.1], collider),
+            ]
+        };
+        let render = |hits: &[Viewport3DHit]| {
+            let mut buffer = vec![0u32; 200 * 200];
+            let mut painter = Painter::new(&mut buffer, 200, 200, fonts.clone());
+            let ids: HashSet<u64> = [7].into_iter().collect();
+            let edges = silhouette_edges_3d(hits, &ids);
+            draw_outline_3d(&mut painter, area, &edges, 3.0, 1.0, [255, 170, 40, 255], false);
+            drop(painter);
+            buffer
+        };
+        let mesh_only = render(&square(60.0, false));
+        let mut both = square(60.0, false).to_vec();
+        both.extend(square(30.0, true));
+        assert!(mesh_only.iter().any(|pixel| *pixel != 0), "the mesh is outlined");
+        assert_eq!(render(&both), mesh_only, "the collider adds no outline");
+        // With no mesh at all, the collider itself is outlined.
+        assert!(render(&square(30.0, true)).iter().any(|pixel| *pixel != 0));
+    }
+
+    #[test]
+    fn three_d_tool_keys_and_fly_speed_stay_in_viewport() {
+        let mut h = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        h.frame(FrameInput::default());
+        let area = h.app.last_viewport;
+        let mouse_x = area.x + area.w * 0.5;
+        let mouse_y = area.y + area.h * 0.5;
+        for (key, tool) in [("3", ViewTool::Scale), ("4", ViewTool::Rotate),
+            ("5", ViewTool::Transform), ("2", ViewTool::Move), ("1", ViewTool::Select)] {
+            h.frame(FrameInput { mouse_x, mouse_y, typed: key.into(), ..Default::default() });
+            assert_eq!(h.app.config.layout.view_tool, tool);
+        }
+        let speed = h.app.config.settings.viewport_camera_speed;
+        let snap = h.app.config.layout.snap;
+        h.frame(FrameInput {
+            mouse_x, mouse_y, right_pressed: true, right_down: true, scroll: 1.0,
+            key_s: true, shift: true, toggle_snap: true, ..Default::default()
+        });
+        assert!(h.app.config.settings.viewport_camera_speed > speed);
+        assert_eq!(h.app.config.layout.snap, snap);
+        h.frame(FrameInput { mouse_x, mouse_y, right_released: true, ..Default::default() });
+        assert!(h.app.popup.is_none());
+    }
+
+    #[test]
+    fn displacement_brush_ray_hits_uvs_and_respects_world_radius() {
+        // 20 x 10 flat terrain (anisotropic UV scale) seen from above.
+        let terrain = crate::mesh::terrain_mesh(&crate::mesh::TerrainOptions {
+            width: 20.0,
+            depth: 10.0,
+            resolution_x: 8,
+            resolution_z: 8,
+            height: 1.0,
+            midlevel: 0.0,
+            source: crate::mesh::TerrainSource::Heightmap(
+                crate::mesh::HeightField::from_values(1, 1, vec![0.0]).unwrap(),
+            ),
+        })
+        .unwrap();
+        let snapshot = terrain.snapshot().unwrap();
+        let hit = raycast_displacement_mesh(
+            &snapshot.mesh,
+            Mat4::identity(),
+            Vec3::new(5.0, 10.0, 2.5),
+            Vec3::new(0.0, -1.0, 0.0),
+        )
+        .expect("ray should hit the terrain");
+        // uv.x = x / width + 0.5; uv.y = 0.5 - z / depth.
+        assert!((hit.uv[0] - 0.75).abs() < 1e-4 && (hit.uv[1] - 0.25).abs() < 1e-4, "{:?}", hit.uv);
+        assert!(hit.normal.y > 0.99);
+        assert!((length_vec3(hit.d_du) - 20.0).abs() < 1e-3 && (length_vec3(hit.d_dv) - 10.0).abs() < 1e-3);
+        assert!(raycast_displacement_mesh(
+            &snapshot.mesh,
+            Mat4::identity(),
+            Vec3::new(50.0, 10.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        )
+        .is_none());
+
+        let mut canvas = DisplacementCanvas {
+            full_path: PathBuf::from("unused.png"),
+            width: 101,
+            height: 101,
+            values: vec![0.5; 101 * 101],
+            revision: 0,
+        };
+        let at = |canvas: &DisplacementCanvas, x: usize, y: usize| canvas.values[y * 101 + x];
+        assert!(apply_displacement_brush(&mut canvas, &hit, DisplacementBrushMode::Raise, 2.0, 0.1, 0.0));
+        assert_eq!(canvas.revision, 1);
+        // Center pixel (75, 25) gets the full amount; 2 world units is 0.1 of
+        // U (10 px) but 0.2 of V (20 px), so the footprint is an ellipse.
+        assert!((at(&canvas, 75, 25) - 0.6).abs() < 1e-5);
+        assert!(at(&canvas, 75 + 9, 25) > 0.5 && at(&canvas, 75 + 11, 25) == 0.5);
+        assert!(at(&canvas, 75, 25 + 19) > 0.5 && at(&canvas, 75, 25 + 21) == 0.5);
+        assert!(at(&canvas, 75 + 5, 25) < at(&canvas, 75, 25), "falloff toward the edge");
+
+        apply_displacement_brush(&mut canvas, &hit, DisplacementBrushMode::Lower, 2.0, 1.0, 0.0);
+        assert_eq!(at(&canvas, 75, 25), 0.0, "heights clamp at 0");
+        apply_displacement_brush(&mut canvas, &hit, DisplacementBrushMode::Flatten, 2.0, 1.0, 0.3);
+        assert!((at(&canvas, 75, 25) - 0.3).abs() < 1e-5, "flatten reaches its level at the center");
+        let spike_before = at(&canvas, 75, 25);
+        canvas.values[25 * 101 + 75] = 1.0;
+        apply_displacement_brush(&mut canvas, &hit, DisplacementBrushMode::Smooth, 2.0, 1.0, 0.0);
+        assert!(at(&canvas, 75, 25) < 1.0 && at(&canvas, 75, 25) > spike_before, "smooth softens spikes");
+        let quantized = canvas.height_field().unwrap();
+        assert!((quantized.sample(0.0, 0.0) - 0.5).abs() < 1.0 / 255.0);
+    }
+
+    #[test]
+    fn displacement_paint_sculpts_terrain_from_the_scene_view_and_undoes() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let entity = scene.add_entity("Hills", 0.0, 0.0);
+        let id = entity.id;
+        let mut renderer = Component::core("MeshRenderer3D");
+        if let Component::Core { props, .. } = &mut renderer {
+            for prop in props.iter_mut() {
+                prop.value = match prop.name.as_str() {
+                    "primitive" => PropValue::Enum {
+                        value: "terrain".into(),
+                        options: match &prop.value {
+                            PropValue::Enum { options, .. } => options.clone(),
+                            _ => Vec::new(),
+                        },
+                    },
+                    "terrain_resolution" => PropValue::Int(32),
+                    "terrain_size_x" | "terrain_size_z" => PropValue::Number(20.0),
+                    "terrain_height" => PropValue::Number(5.0),
+                    _ => continue,
+                };
+            }
+        }
+        scene.entity_mut(id).unwrap().components.push(renderer);
+        let mut harness = Harness::new(scene);
+        harness.frame(FrameInput::default());
+        harness.app.viewport_camera_3d.position = Vec3::new(0.0, 40.0, 0.0);
+        harness.app.viewport_camera_3d.euler = Vec3::new(-89.0, 0.0, 0.0);
+        harness.app.clear_selection();
+        let props = harness.app.displacement_paint_props(id, 0).expect("renderer props");
+        let before_mesh = harness.app.viewport_terrain_mesh(&props).expect("noise terrain");
+
+        harness.app.start_displacement_paint(id, 0);
+        let area = harness.app.last_viewport;
+        let (mx, my) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
+        harness.frame(FrameInput { mouse_x: mx, mouse_y: my, mouse_pressed: true, mouse_down: true, ..Default::default() });
+        for _ in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            harness.frame(FrameInput { mouse_x: mx, mouse_y: my, mouse_down: true, ..Default::default() });
+        }
+        harness.frame(FrameInput { mouse_x: mx, mouse_y: my, ..Default::default() });
+
+        assert!(harness.app.selected.is_none(), "painting must not select or drag");
+        let props = harness.app.displacement_paint_props(id, 0).unwrap();
+        let path = prop_string_like(&props, &["terrain_heightmap"]).expect("heightmap assigned");
+        assert!(path.starts_with("assets/heightmaps/hills_"), "{path}");
+        let full = harness.app.project_root.join(&path);
+        let saved = image::open(&full).expect("heightmap saved").to_luma8();
+
+        let paint = harness.app.displacement_paint.as_ref().expect("still painting");
+        let canvas = paint.canvas.as_ref().expect("canvas");
+        assert_eq!(paint.undo.len(), 1, "one stroke recorded");
+        let center = (canvas.height / 2) * canvas.width + canvas.width / 2;
+        assert!(canvas.values[center] > paint.undo[0][center] + 0.01, "the stroke raised the center");
+        let px = saved.get_pixel((canvas.width / 2) as u32, (canvas.height / 2) as u32).0[0];
+        assert_eq!(px, (canvas.values[center].clamp(0.0, 1.0) * 255.0).round() as u8, "file matches canvas");
+
+        // The baked noise reproduces the original hills away from the stroke.
+        let baked = crate::mesh::HeightField::from_values(
+            canvas.width, canvas.height, paint.undo[0].clone(),
+        ).unwrap();
+        let original = before_mesh.snapshot().unwrap();
+        for vertex in original.mesh.vertices.iter().step_by(7) {
+            let expected = baked.sample(vertex.uv[0], vertex.uv[1]) * 5.0;
+            assert!((vertex.position[1] - expected).abs() < 0.05, "bake drifted at {:?}", vertex.uv);
+        }
+        let painted = harness.app.viewport_terrain_mesh(&props).expect("painted terrain");
+        assert!(painted.snapshot().unwrap().mesh.bounds.max[1] >= original.mesh.bounds.max[1] - 0.05);
+
+        let pre_stroke = harness.app.displacement_paint.as_ref().unwrap().undo[0].clone();
+        let scene_undo = harness.app.undo_stack.len();
+        harness.app.undo();
+        let paint = harness.app.displacement_paint.as_ref().unwrap();
+        let canvas = paint.canvas.as_ref().unwrap();
+        assert_eq!(canvas.values, pre_stroke, "undo restores the pre-stroke heights");
+        assert!(paint.undo.is_empty(), "undo consumed the stroke");
+        assert_eq!(harness.app.undo_stack.len(), scene_undo, "scene history untouched");
+        let restored = image::open(&full).unwrap().to_luma8();
+        assert_ne!(restored.get_pixel((canvas.width / 2) as u32, (canvas.height / 2) as u32).0[0], px);
+
+        harness.app.finish_displacement_paint();
+        assert!(harness.app.displacement_paint.is_none());
     }
 
     #[test]
@@ -31069,8 +38223,7 @@ mod tests {
         let mut harness = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
         harness.frame(FrameInput::default());
         harness.app.config.settings.viewport_fly_without_mouse_hold = true;
-        harness.app.viewport_3d_last_frame =
-            Instant::now() - std::time::Duration::from_millis(40);
+        harness.app.viewport_3d_last_frame = Instant::now() - std::time::Duration::from_millis(40);
         let start = harness.app.viewport_camera_3d.position;
         let area = harness.app.last_viewport;
         harness.frame(FrameInput {
@@ -31093,7 +38246,10 @@ mod tests {
         click.frame(FrameInput::default());
         let area = click.app.last_viewport;
         click.click(area.right() - 80.0, area.y + 16.0);
-        assert!(!click.app.maximize_view, "visible restore button did not exit");
+        assert!(
+            !click.app.maximize_view,
+            "visible restore button did not exit"
+        );
 
         let mut escape = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
         escape.app.maximize_view = true;
@@ -31104,7 +38260,10 @@ mod tests {
             ..Default::default()
         });
         assert!(!escape.app.maximize_view, "Escape did not restore panels");
-        assert!(!escape.app.game_view_focused, "runtime input focus was not released");
+        assert!(
+            !escape.app.game_view_focused,
+            "runtime input focus was not released"
+        );
     }
 
     #[test]
@@ -31184,6 +38343,45 @@ mod tests {
         assert!(drag.app.popup.is_none());
     }
 
+    /// `NEOLOVE_CAMERA_SHEET=/path.png cargo test --bin neolove camera_proxy_contact_sheet -- --ignored`
+    #[test]
+    #[ignore = "writes a contact sheet of the camera model for visual review"]
+    fn camera_proxy_contact_sheet() {
+        let Ok(path) = std::env::var("NEOLOVE_CAMERA_SHEET") else { return };
+        let fonts = load_fonts().expect("fonts");
+        let (columns, rows, cell) = (4usize, 2usize, 420usize);
+        let (width, height) = (columns * cell, rows * cell);
+        let mut buffer = vec![0u32; width * height];
+        let mut painter = Painter::new(&mut buffer, width, height, fonts);
+        painter.clear([46, 49, 56, 255]);
+        let views = [(20.0, 35.0), (20.0, 145.0), (20.0, -145.0), (20.0, -35.0), (0.0, 0.0), (0.0, 90.0), (75.0, 30.0), (-35.0, 200.0)];
+        for (index, (pitch, yaw)) in views.into_iter().enumerate() {
+            let area = Rect::new(((index % columns) * cell) as f32, ((index / columns) * cell) as f32, cell as f32, cell as f32);
+            let (pitch, yaw) = (f32::to_radians(pitch), f32::to_radians(yaw));
+            let distance = if index < 4 { 2.6 } else { 1.7 };
+            let position = Vec3::new(yaw.sin() * pitch.cos() * distance, pitch.sin() * distance, yaw.cos() * pitch.cos() * distance);
+            let camera = RenderCamera3D {
+                position,
+                euler: Vec3::new(-pitch.to_degrees(), yaw.to_degrees(), 0.0),
+                ..RenderCamera3D::default()
+            };
+            let clip = painter.push_clip(area);
+            let highlight = match index {
+                1 => ProxyHighlight3D::Hovered,
+                2 => ProxyHighlight3D::Selected([255, 150, 40, 255]),
+                _ => ProxyHighlight3D::None,
+            };
+            draw_camera_proxy_3d(&mut painter, area, camera.view_projection(1.0), Mat4::identity(), 60.0, 16.0 / 9.0, [90, 205, 235, 235], highlight, 1.0, true);
+            painter.set_clip_raw(clip);
+        }
+        drop(painter);
+        let mut image = image::RgbaImage::new(width as u32, height as u32);
+        for (pixel, value) in image.pixels_mut().zip(&buffer) {
+            *pixel = image::Rgba([(value >> 16) as u8, (value >> 8) as u8, *value as u8, 255]);
+        }
+        image.save(path).expect("save contact sheet");
+    }
+
     #[test]
     fn camera_proxy_draws_body_lens_viewfinder_and_frustum_at_hidpi() {
         let fonts = load_fonts().expect("fonts");
@@ -31201,8 +38399,11 @@ mod tests {
             camera.view_projection(1.0),
             Mat4::identity(),
             60.0,
+            16.0 / 9.0,
             [90, 205, 235, 255],
+            ProxyHighlight3D::None,
             2.0,
+            true,
         );
         drop(painter);
         let cyan = buffer
@@ -31237,10 +38438,9 @@ mod tests {
 
         let path = root.join("brushed_steel.neomaterial");
         assert!(path.is_file());
-        let document: Material3DFile = serde_json::from_slice(
-            &std::fs::read(&path).expect("created material bytes"),
-        )
-        .expect("created material JSON");
+        let document: Material3DFile =
+            serde_json::from_slice(&std::fs::read(&path).expect("created material bytes"))
+                .expect("created material JSON");
         assert_eq!(document.version, 1);
         assert_eq!(document.name, "brushed_steel");
         assert!(matches!(app.popup, Some(Popup::MaterialEditor { .. })));
@@ -31312,9 +38512,11 @@ mod tests {
         );
         two_d.bin_dir = two_d_root.clone();
         two_d.create_physics_material("must_not_exist");
-        assert!(!two_d_root
-            .join("must_not_exist.neophysicsmaterial")
-            .exists());
+        assert!(
+            !two_d_root
+                .join("must_not_exist.neophysicsmaterial")
+                .exists()
+        );
     }
 
     #[test]
@@ -31324,12 +38526,16 @@ mod tests {
         let Some(Popup::Menu { items, .. }) = &two_d.app.popup else {
             panic!("project menu");
         };
-        assert!(!items
-            .iter()
-            .any(|item| matches!(item.action, Action::NewMaterial)));
-        assert!(!items
-            .iter()
-            .any(|item| matches!(item.action, Action::NewPhysicsMaterial)));
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item.action, Action::NewMaterial))
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|item| matches!(item.action, Action::NewPhysicsMaterial))
+        );
 
         let mut scene = Scene::default();
         scene.kind = SceneKind::ThreeD;
@@ -31338,12 +38544,16 @@ mod tests {
         let Some(Popup::Menu { items, .. }) = &three_d.app.popup else {
             panic!("3D project menu");
         };
-        assert!(items
-            .iter()
-            .any(|item| matches!(item.action, Action::NewMaterial)));
-        assert!(items
-            .iter()
-            .any(|item| matches!(item.action, Action::NewPhysicsMaterial)));
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item.action, Action::NewMaterial))
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| matches!(item.action, Action::NewPhysicsMaterial))
+        );
     }
 
     #[test]
@@ -31513,23 +38723,23 @@ mod tests {
                 image::ColorType::Rgba8,
             )
             .expect("frame PNG");
-        let state = std::sync::Arc::new(std::sync::Mutex::new(
-            crate::editor_ipc::LoggerState {
-                latest_frame: Some(crate::editor_ipc::RuntimeFrame {
-                    serial: 42,
-                    width: 2,
-                    height: 1,
-                    png_base64: base64::engine::general_purpose::STANDARD.encode(png),
-                    backend: "software-embedded".into(),
-                    fps: 60.0,
-                    update_ms: 1.25,
-                    render_ms: 2.5,
-                    draw_calls: 3,
-                    triangles: 12,
-                }),
-                ..Default::default()
-            },
-        ));
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::editor_ipc::LoggerState {
+            latest_frame: Some(crate::editor_ipc::RuntimeFrame {
+                serial: 42,
+                width: 2,
+                height: 1,
+                png_base64: base64::engine::general_purpose::STANDARD.encode(png),
+                pixels_path: None,
+                pixels: None,
+                backend: "software-embedded".into(),
+                fps: 60.0,
+                update_ms: 1.25,
+                render_ms: 2.5,
+                draw_calls: 3,
+                triangles: 12,
+            }),
+            ..Default::default()
+        }));
         let mut scene = Scene::default();
         scene.kind = SceneKind::ThreeD;
         let mut harness = Harness::with_size(scene, 760, 560);
@@ -31579,13 +38789,11 @@ mod tests {
             ],
             components: Vec::new(),
         };
-        let state = std::sync::Arc::new(std::sync::Mutex::new(
-            crate::editor_ipc::LoggerState {
-                entities: vec![initial.clone()],
-                initial_entities: Some(vec![initial]),
-                ..Default::default()
-            },
-        ));
+        let state = std::sync::Arc::new(std::sync::Mutex::new(crate::editor_ipc::LoggerState {
+            entities: vec![initial.clone()],
+            initial_entities: Some(vec![initial]),
+            ..Default::default()
+        }));
         let mut harness = Harness::with_size(scene, 900, 620);
         harness.app.runtime_state = Some(state);
         harness.app.run_runtime_parity_validation();
@@ -31666,7 +38874,11 @@ mod tests {
             .project_root
             .join(".neolove")
             .join("visual-regression");
-        assert!(artifact_dir.join(format!("{stem}-latest-report.json")).exists());
+        assert!(
+            artifact_dir
+                .join(format!("{stem}-latest-report.json"))
+                .exists()
+        );
         let _ = std::fs::remove_file(baseline_path);
         let _ = std::fs::remove_file(harness.app.visual_baseline_metadata_path(8, 8));
         let _ = std::fs::remove_file(artifact_dir.join(format!("{stem}-latest-report.json")));

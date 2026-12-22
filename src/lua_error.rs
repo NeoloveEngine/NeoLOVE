@@ -96,12 +96,21 @@ pub fn protect_lua_call<F>(context: &str, call: F) -> mlua::Result<()>
 where
     F: FnOnce() -> mlua::Result<()>,
 {
+    protect_lua_call_with(|| context, call)
+}
+
+pub(crate) fn protect_lua_call_with<F, C>(context: impl FnOnce() -> C, call: F) -> mlua::Result<()>
+where
+    F: FnOnce() -> mlua::Result<()>,
+    C: std::fmt::Display,
+{
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(result) => result.map_err(|error| {
-            mlua::Error::external(format!("{context}\n{}", describe_lua_error(&error)))
+            mlua::Error::external(format!("{}\n{}", context(), describe_lua_error(&error)))
         }),
         Err(payload) => Err(mlua::Error::external(format!(
-            "Rust panic while {context}\nPanic: {}",
+            "Rust panic while {}\nPanic: {}",
+            context(),
             describe_panic(payload.as_ref())
         ))),
     }

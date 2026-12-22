@@ -1,0 +1,451 @@
+# Native apps
+
+A **Native** project is a desktop application, not a game. You lay out windows
+in a WinForms-style visual designer and the app runs with each operating
+system's own controls:
+
+| OS | Toolkit |
+| --- | --- |
+| Linux | Qt 6 Widgets (Qt 5 also works), with the desktop's own theme (Breeze, Fusion, ...) |
+| Windows | Win32 common controls with visual styles, the controls WinForms wraps |
+| macOS | AppKit (`NSButton`, `NSTextField`, `NSPopUpButton`, `NSTableView`, ...) |
+
+Native apps support every NeoLOVE language and build **for desktop only**:
+`neolove build --webasm`, `--android` and `--ios` refuse Native projects.
+
+## Create a Native project
+
+In the Hub, choose **Native** (next to 2D and 3D), pick a language and create
+the project. From the command line:
+
+```sh
+neolove new --native --language python my-app
+```
+
+A Native project contains:
+
+| Path | Purpose |
+| --- | --- |
+| `neolove.toml` | `[project] kind = "native"` and the language |
+| `forms/main.form.json` | The main window, edited by the designer |
+| `forms/<name>.form.json` | Optional dialog windows (see [Dialogs](#dialogs-more-windows)) |
+| the language's entry file | Your code: `main.luau`, `main.py`, `main.cs`, `main.js`, `main.ts`, or `native/src/game.rs`/`.c`/`.cpp` |
+
+On Linux the engine is built against Qt when its development files are found
+with `pkg-config` (`qt6-base` on Arch, `qt6-base-dev` on Debian/Ubuntu). People
+running a Linux Native app need the Qt Widgets runtime (`qt6-base` or
+`libqt6widgets6`). The engine itself never links Qt: the Qt backend is loaded
+only when a Native project runs.
+
+## The designer
+
+`neolove editor` (or opening the project from the Hub) opens the **Native
+Designer** instead of the scene editor.
+
+- **Toolbox** (left): click a control and then click the form, or drag it onto
+  the form. **Forms** lists the main window and dialogs (**+** adds a dialog).
+  **Controls** lists everything on the form, indented under the panel or
+  group box it is in; click a row to select it.
+- **Form**: drag controls to move them (they snap to a 4-pixel grid), drag the
+  white handles to resize, and drag the form's bottom-right grip to resize the
+  window. Arrow keys nudge the selection by one pixel (Shift: eight).
+- **Zoom and move the view**: `Ctrl` + mouse wheel zooms around the
+  pointer (25% to 600%), as do `Ctrl+=` / `Ctrl+-`; `Ctrl+0` returns to 100%.
+  The wheel scrolls (`Shift` for sideways). Drag empty space around the
+  window, or drag with the middle button, to move it around. The buttons in
+  the bottom-right corner zoom out, show the zoom (click it for 100%), zoom in
+  and **Fit** the whole window.
+- **Project** (bottom): the project's files, one folder at a time.
+  Double-click a folder to open it (the arrow or `Backspace` goes up), a form
+  to edit it, or any other file to open it in its default app (scripts in your
+  code editor). The header buttons add a source file (C++, C and Rust files go
+  in `native/src`, where every file is compiled), add a folder, import files,
+  rename (`F2`), delete (`Delete`, after asking) and show the folder in the
+  file manager. Drag a picture onto the form to add an Image showing it (or
+  onto an Image to change its picture), drag files onto a folder to move them
+  (Image controls follow), and drop files from the OS onto the window to copy
+  them in. The arrow at its left folds it away.
+- **Properties** (right): the selected control's name, text, position, size,
+  enabled/visible state and kind-specific values. With nothing selected it
+  edits the form: title, size, resizable and Unify UI.
+- **Double-click a control** (or use **Edit click/change handler**) to add an
+  event handler for it to your script, in your project's language, and open
+  the script, like WinForms' code-behind.
+- **Save** (`Ctrl+S`), **Run** (saves, then runs the app and shows its output),
+  **Build** (desktop executable for this OS, Windows or Linux) and **Script**
+  (opens the entry file). `Ctrl+Z`/`Ctrl+Y` undo and redo, `Ctrl+C`/`Ctrl+V`
+  and `Ctrl+D` copy and duplicate, `Delete` removes the selection.
+
+### OS previews and Unify UI
+
+The **Preview** buttons switch between Windows, macOS and Linux (Qt).
+
+Every tab is a fast approximation of that platform's default look, drawn
+by the designer itself. The running app always uses the OS's real controls
+and theme, so press **Run** to see exactly how it looks. (MCP's
+`take_screenshot` still captures the real toolkit for Native projects.)
+
+**Unify UI** gives the app one look on every OS, based on the system you are
+designing on. It stores `"unify": { "enabled": true, "base": "<os>" }` in the
+form. At runtime every backend then uses that base look's palette and font.
+Qt also switches to its Fusion style. Win32 and AppKit apply the colors and
+font to their native controls; control shapes stay native there.
+
+## Controls
+
+| Control | Linux / Windows / macOS widget | Events | Properties beyond the common ones |
+| --- | --- | --- | --- |
+| Label | QLabel / STATIC / NSTextField label | none | `text` |
+| Button | QPushButton / BUTTON / NSButton | `click` | `text` |
+| Text Box | QLineEdit / EDIT / NSTextField | `change` | `text` |
+| Text Area | QPlainTextEdit / multi-line EDIT / NSTextView | `change` | `text` |
+| Check Box | QCheckBox / BS_AUTOCHECKBOX / NSButton checkbox | `click`, `change` | `text`, `checked` |
+| Radio Button | QRadioButton / BS_RADIOBUTTON / NSButton radio | `click`, `change` | `text`, `checked`, form `group` |
+| Combo Box | QComboBox / COMBOBOX / NSPopUpButton | `change` | `items`, `selectedIndex`, `selectedItem` |
+| List Box | QListWidget / LISTBOX / NSTableView | `change` | `items`, `selectedIndex`, `selectedItem` |
+| Progress Bar | QProgressBar / msctls_progress32 / NSProgressIndicator | none | `value`, `min`, `max` |
+| Slider | QSlider / trackbar / NSSlider | `change` | `value`, `min`, `max` |
+| Number Box | QSpinBox / EDIT + up-down / NSTextField + NSStepper | `change` | `value`, `min`, `max` (whole numbers) |
+| Group Box | QGroupBox / BS_GROUPBOX / NSBox | none | `text` (the title); holds controls |
+| Panel | QFrame / STATIC (etched frame) / NSBox or NSView | none | `border`; holds controls |
+| Scroll Box | QScrollArea / scrolling child window / NSScrollView | none | `border`, `scrollX`, `scrollY`; holds controls and scrolls them |
+| File Picker | QLineEdit + QPushButton / EDIT + BUTTON / NSTextField + NSButton | `change` | `text` (the path), `mode`, `filter` |
+| Image | a picture view drawn by NeoLOVE in each toolkit | `click`, `mousedown`, `mouseup` (with x, y) | `image`, `fit` |
+| Canvas | a picture view drawn by NeoLOVE in each toolkit | `click`, `mousedown`, `mousemove`, `mouseup` (with x, y) | drawn with `forms.canvas` |
+
+Every control also has `enabled`, `visible`, `x`, `y`, `width` and `height`.
+Radio buttons with the same **Group** are mutually exclusive. Panels, group
+boxes and scroll boxes are containers: controls dropped on them are inside them
+(the Controls list shows the hierarchy), and their `x`/`y` are relative to the
+container. `selectedIndex` is 0-based and `-1` means nothing is selected.
+
+### Scroll boxes
+
+A **Scroll Box** shows scroll bars when its contents go past its edges, so it
+can hold more than fits: put controls in it in the designer, or create them in
+it from scripts with `parent`. Its scrollable area grows to fit what is inside.
+In the designer, the mouse wheel over a scroll box scrolls it.
+
+```lua
+for i, name in ipairs(mods) do
+	forms.create({ kind = "checkbox", name = "mod" .. i, parent = "modList",
+		x = 8, y = (i - 1) * 30 + 8, width = 260, height = 24, text = name })
+end
+forms.set("modList", "scrollY", 0) -- back to the top
+```
+
+### File pickers
+
+A **File Picker** is a path box with a **Browse...** button that opens the OS
+file dialog and puts the chosen path in the box. **Dialog** (`mode`) picks
+which dialog: `open` (an existing file), `save` (a new file name) or `folder`.
+**File types** (`filter`) lists what the dialog offers, as
+`"Images: png jpg | All files: *"`; leave it empty for any file. It fires
+`change` when a path is picked or typed; read it with `forms.get(name, "text")`.
+In headless tests, queue the path with an `answer` step and `click` the picker.
+
+## The `forms` API
+
+Scripts drive the window through the `forms` global. It is the same in every
+language and is available only in Native projects.
+
+| Member | Description |
+| --- | --- |
+| `forms.on(control, event, callback)` | Run `callback(controlName)` when the user clicks (`"click"`) or changes (`"change"`) the control. Image and Canvas controls also raise `"mousedown"`, `"mousemove"` (Canvas only) and `"mouseup"`, and their callbacks get the mouse position: `callback(name, x, y)`. `forms.on("settings", "close", fn)` runs when the user closes the `settings` dialog. |
+| `forms.get(control, property)` | Read a property: `text`, `checked`, `value`, `min`, `max`, `selectedIndex`, `selectedItem`, `items`, `enabled`, `visible`, `x`, `y`, `width`, `height`, `image`, `fit`, `group`, `parent`, `kind`. |
+| `forms.set(control, property, value)` | Change a property (all of the above except `parent` and `kind`). Script changes do not raise events. |
+| `forms.click(control)` | Click a button, check box or radio button as the user would (raises its events). |
+| `forms.controls(form?)` | The names of the controls on a form (default `main`). |
+| `forms.create(spec)` | Add a control while the app runs and return its name. `spec` is a table with `kind` and any of `name`, `form`, `parent`, `x`, `y`, `width`, `height`, `text`, `items`, `value`, `min`, `max`, `selectedIndex`, `checked`, `enabled`, `visible`, `border`, `group`, `image`, `fit`. |
+| `forms.destroy(control)` | Remove a control. Destroying a panel, group box or scroll box removes everything in it. |
+| `forms.exists(control)` | Whether a control exists. |
+| `forms.canvas(control)` | Drawing functions for a Canvas control (see [Canvas](#canvas)). |
+| `forms.forms()` | The names of every form: `main` first, then dialogs. |
+| `forms.open(form, modal?)` / `forms.close(form)` | Show or hide a dialog form. `modal` defaults to the form's **Modal** setting. Closing `main` ends the app. |
+| `forms.isOpen(form)` | Whether a form's window is showing. |
+| `forms.messageBox(text, title?)` | Show a native message box. |
+| `forms.openFile(options?)` / `forms.openFiles(options?)` | The OS open dialog: one path, or a list of paths. See [Dialogs for files, folders and colors](#dialogs-for-files-folders-and-colors). |
+| `forms.saveFile(options?)` | The OS save dialog: the chosen path. |
+| `forms.pickFolder(options?)` | The OS folder picker: the chosen folder. |
+| `forms.confirm(text, title?)` | A Yes/No question box: `true` for Yes. |
+| `forms.pickColor(initial?, title?)` | The OS color picker: `"#rrggbb"`. |
+| `forms.setTitle(title, form?)` | Change a window's title (default `main`). |
+| `forms.every(seconds, callback)` / `forms.after(seconds, callback)` | Repeating / one-shot timers; both return an id. |
+| `forms.cancel(id)` | Stop a timer. |
+| `forms.quit()` | Close the window and end the app. |
+| `forms.platform` | `"windows"`, `"macos"` or `"linux"`. |
+| `forms.unified` | Whether the form uses Unify UI. |
+
+The `fs`, `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
+modules are also available. Game modules (`ecs`, `graphics`, `input`, ...) are
+not: there is no game window.
+
+## Hiding, disabling and pages
+
+Every control has `visible` and `enabled`, as checkboxes in the designer and
+as properties in scripts:
+
+```lua
+forms.set("volume", "enabled", false) -- greyed out; the user cannot move it
+forms.set("volume", "visible", false) -- gone until shown again
+```
+
+A **Panel** is an invisible (or framed) container. Drop controls on it in the
+designer to put them inside: they move with it, and hiding or disabling the
+panel hides or disables everything in it. Stack panels at the same spot to
+make pages ("scenes") and show one at a time:
+
+```lua
+local function showPage(name)
+	for _, page in { "page1", "page2", "page3" } do
+		forms.set(page, "visible", page == name)
+	end
+end
+```
+
+`forms.get(name, "visible")` returns the control's own setting; a control can
+be hidden because its panel is. In the designer, hidden panels are drawn as a
+dashed outline; select a hidden panel (or a control in it) in the **Controls**
+list to see and edit its contents.
+
+## Dialogs (more windows)
+
+Every `forms/<name>.form.json` is a window. `main` is the app's window; the
+others are dialogs, created hidden. In the designer, the **Forms** list under
+the toolbox switches between them, and **+** adds one. A dialog's properties
+include its **Name**, **Modal** (blocks the main window while shown), **Edit
+close handler** and **Delete form**.
+
+Scripts address a dialog's controls as `form.control`:
+
+```lua
+forms.on("settingsButton", "click", function() forms.open("settings") end)
+forms.on("settings.ok", "click", function()
+	local dark = forms.get("settings.darkMode", "checked")
+	forms.close("settings")
+end)
+forms.on("settings", "close", function() print("closed with the X button") end)
+```
+
+The user closing a dialog hides it (it can be opened again) and raises its
+`close` event. Closing `main` ends the app. A plain name (`"ok"`) looks on
+`main` first, then on the dialogs.
+
+## Dialogs for files, folders and colors
+
+These show the operating system's own dialogs and wait for the user. They
+return `nil` (an empty list for `openFiles`, `false` for `confirm`) when the
+user cancels.
+
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| Files and folders | Qt file dialog (the desktop's own, e.g. KDE's) | Explorer-style common item dialog | `NSOpenPanel` / `NSSavePanel` |
+| `confirm` | `QMessageBox` | `MessageBox` (Yes/No) | `NSAlert` |
+| `pickColor` | `QColorDialog` | `ChooseColor` | `NSColorPanel` |
+
+```lua
+local path = forms.openFile({
+	title = "Open a picture",
+	folder = "assets",            -- start here (relative to the project, or absolute)
+	filters = { {"Images", "png", "jpg"}, {"All files", "*"} },
+})
+if path then forms.set("photo", "image", path) end
+
+for _, file in forms.openFiles({ filters = { {"Text", "txt", "md"} } }) do print(file) end
+
+local target = forms.saveFile({ title = "Save drawing", name = "drawing.png",
+	filters = { {"PNG image", "png"} } })
+if target and forms.confirm("Overwrite " .. target .. "?") then
+	forms.canvas("pad"):save(target)
+end
+
+local folder = forms.pickFolder({ title = "Choose an export folder" })
+local color = forms.pickColor("#2563eb", "Pen color") -- "#rrggbb" or nil
+```
+
+Filters are a list of `{description, extension, ...}`; `"*"` means any file.
+Returned paths are absolute. The macOS color panel has no Cancel button, so
+closing it returns the color it shows.
+
+In headless tests (`run_native_test`), dialogs are not shown: queue the
+user's answer with an `answer` step before the step that opens the dialog
+(`{"action": "answer", "value": "assets/cat.png"}`; a list of paths for
+`openFiles`, `true`/`false` for `confirm`, a color for `pickColor`, `null` to
+cancel), and check with `expect_dialog`. A dialog with no queued answer is
+cancelled.
+
+## Images
+
+An **Image** control shows a picture file from the project (PNG, JPEG, GIF,
+BMP, WebP, ICO, TGA). In the designer, **Browse...** picks one; a file from
+outside the project is copied into `assets/`. **Fit** is `contain` (whole
+picture, letterboxed), `cover` (fills, cropping), `stretch` or `center`
+(original size). Scripts can change both:
+
+```lua
+forms.set("photo", "image", "assets/cat.png")
+forms.set("photo", "fit", "cover")
+forms.on("photo", "click", function(name, x, y) print("clicked at", x, y) end)
+```
+
+## Canvas
+
+A **Canvas** is a white surface scripts draw on. Drawings stay until cleared
+and are shown at the end of each event, timer tick or script start.
+Coordinates are in form pixels from the canvas's top-left corner. Colors are
+`"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"`, names such as `"red"`, or
+`{r = 255, g = 0, b = 0, a = 255}`.
+
+```lua
+local pad = forms.canvas("pad")
+pad:clear("white")
+pad:fillRect(10, 10, 80, 40, "#2563eb")
+pad:strokeRect(10, 60, 80, 40, "black", 2)
+pad:line(0, 0, 100, 100, "red", 3)
+pad:polyline({ 0, 0, 50, 20, 100, 0 }, "green", 2)
+pad:fillPolygon({ 120, 10, 160, 60, 80, 60 }, "orange")
+pad:fillCircle(200, 50, 20, "purple")
+pad:strokeCircle(200, 50, 30, "black", 1)
+pad:text("Score: 10", 10, 120, "black", 16)
+pad:image("assets/icon.png", 250, 10, 32, 32)
+pad:setPixel(5, 5, "red")
+print(pad:getPixel(5, 5), pad:width(), pad:height())
+pad:save("drawing.png")
+```
+
+In JavaScript, TypeScript, Python and C# call the same methods with `.`
+(`pad.fillRect(...)`). A simple paint program:
+
+```lua
+local drawing, lastX, lastY = false, 0, 0
+forms.on("pad", "mousedown", function(_, x, y) drawing, lastX, lastY = true, x, y end)
+forms.on("pad", "mousemove", function(_, x, y)
+	if drawing then pad:line(lastX, lastY, x, y, "black", 3); lastX, lastY = x, y end
+end)
+forms.on("pad", "mouseup", function() drawing = false end)
+```
+
+## Creating and destroying controls
+
+```lua
+local name = forms.create({ kind = "button", parent = "page2", x = 10, y = 80,
+	width = 160, height = 30, text = "Remove me" })
+forms.on(name, "click", function() forms.destroy(name) end)
+```
+
+Without a `name`, one is generated (`button1`, ...). `x`/`y` are relative to
+`parent` when given. Positions and sizes of existing controls can be changed
+with `forms.set(name, "x", 40)` and so on.
+
+::: tabs
+== Luau
+```lua
+forms.on("helloButton", "click", function()
+	local name = forms.get("nameBox", "text")
+	forms.set("output", "text", "Hello, " .. (name ~= "" and name or "world") .. "!")
+end)
+```
+== Python
+```python
+from neolove import forms
+
+def helloButton_click(control):
+    forms.set("output", "text", f"Hello, {forms.get('nameBox', 'text') or 'world'}!")
+
+forms.on("helloButton", "click", helloButton_click)
+```
+== C#
+```csharp
+using System;
+using NeoLOVE;
+
+public class Game : IGame
+{
+    public void Start(GameContext game)
+    {
+        var forms = game.forms;
+        forms.on("helloButton", "click", (Action<string>)(control =>
+        {
+            string name = forms.get("nameBox", "text");
+            forms.set("output", "text", $"Hello, {(name == "" ? "world" : name)}!");
+        }));
+    }
+}
+```
+== JavaScript
+```js
+forms.on("helloButton", "click", () => {
+    const name = forms.get("nameBox", "text") || "world";
+    forms.set("output", "text", `Hello, ${name}!`);
+});
+```
+== Rust
+```rust
+use neolove::{function, global, Value};
+
+pub fn start() -> neolove::Result<()> {
+    global("forms")?.invoke("on", ("helloButton", "click", function(|_| {
+        let forms = global("forms")?;
+        let name = forms.invoke("get", ("nameBox", "text"))?;
+        let name = name.as_str().filter(|name| !name.is_empty()).unwrap_or("world").to_string();
+        forms.invoke("set", ("output", "text", format!("Hello, {name}!")))?;
+        Ok(Value::Nil)
+    })))?;
+    Ok(())
+}
+```
+== C++
+```cpp
+#include "neolove.hpp"
+
+extern "C" void game_start(void *) {
+    neo::global("forms").invoke("on", "helloButton", "click", neo::function([](neo::Args) {
+        neo::Value forms = neo::global("forms");
+        std::string name = forms.invoke("get", "nameBox", "text").string();
+        forms.invoke("set", "output", "text", "Hello, " + (name.empty() ? std::string("world") : name) + "!");
+    }));
+}
+```
+:::
+
+Generated scripts contain a `@neolove-handlers` comment; the designer inserts
+new handlers directly above it. C scripts have a second marker,
+`@neolove-handler-functions`, for the handler functions themselves. If you
+delete the marker, Luau, Python, JavaScript and TypeScript handlers are
+appended to the end of the script instead.
+
+## Form file
+
+`forms/main.form.json` is plain JSON, so it diffs well and can be edited by hand:
+
+```json
+{
+  "title": "My App",
+  "width": 640,
+  "height": 420,
+  "resizable": true,
+  "unify": { "enabled": false, "base": "linux" },
+  "controls": [
+    { "name": "helloButton", "kind": "button", "x": 296, "y": 53,
+      "width": 110, "height": 30, "text": "Say hello" }
+  ]
+}
+```
+
+Control `kind` values: `label`, `button`, `textbox`, `textarea`, `checkbox`,
+`radiobutton`, `combobox`, `listbox`, `progressbar`, `slider`, `numberbox`,
+`groupbox`, `panel`, `scrollbox`, `filepicker`, `image`, `canvas`. Other
+fields (`enabled`, `visible`, `checked`, `value`, `min`, `max`, `items`,
+`selected`, `group`, `parent`, `image`, `fit`, `border`, `mode`, `filter`) are
+optional. A control with `parent` sits inside
+that panel, group box or scroll box, and its `x`/`y` are relative to it. Dialog forms
+(`forms/settings.form.json`, ...) use the same format plus `"modal": true`. Names must start with a
+letter or `_`, contain only letters, digits and `_`, and be unique.
+
+## Building
+
+`neolove build` (or **Build** in the designer) produces a desktop executable in
+`dist/`, exactly like a game. `--windows` and `--linux` cross-build as usual;
+build macOS apps on a Mac. The executable embeds the form and scripts.
+Python, C# and JavaScript/TypeScript apps still need their runtime installed,
+and Linux apps need the Qt Widgets runtime.

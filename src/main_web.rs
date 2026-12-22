@@ -1,14 +1,20 @@
+mod project_language;
 mod assets;
 mod android_module;
 mod animation;
 mod audio_system;
 mod commands;
+mod discord;
 mod core;
 mod pathfinding;
 mod environment3d;
 mod fs_module;
+mod entity_placement;
+mod physics2d_fields;
+mod generation_cache;
 pub mod hierarchy;
 mod http;
+mod websocket;
 mod lighting;
 mod lua_error;
 mod rng;
@@ -16,8 +22,13 @@ mod mobile_emulation;
 mod mobile_module;
 mod media;
 mod mesh;
+mod native_module;
+mod native_runtime;
+mod particles2d;
 mod particles3d;
 mod physics3d;
+#[cfg(not(neolove_2d))]
+mod physics3d_fields;
 mod platform;
 mod post_process;
 mod prefabs;
@@ -26,6 +37,8 @@ mod renderer;
 #[allow(dead_code)]
 #[path = "editor/scene.rs"]
 mod scene;
+mod script_handles;
+mod script_values;
 mod servers;
 mod shader;
 mod tweening;
@@ -59,10 +72,9 @@ unsafe extern "C" {
     fn neolove_web_canvas_height() -> i32;
     fn neolove_web_mouse_x() -> f64;
     fn neolove_web_mouse_y() -> f64;
-    fn neolove_web_mouse_button_state(index: i32, kind: i32) -> i32;
     fn neolove_web_wheel_x() -> f64;
     fn neolove_web_wheel_y() -> f64;
-    fn neolove_web_key_state(name: *const c_char, kind: i32) -> i32;
+    fn neolove_web_read_buttons(key_names: *const c_char, states: *mut u8);
     fn neolove_web_take_last_key(buffer: *mut c_char, capacity: i32) -> i32;
     fn neolove_web_take_char(buffer: *mut c_char, capacity: i32) -> i32;
     fn neolove_web_begin_frame();
@@ -70,6 +82,7 @@ unsafe extern "C" {
     fn neolove_web_capture_rgba(pixels: *mut u8, width: i32, height: i32) -> i32;
     fn neolove_web_present_rgba(pixels: *const u8, width: i32, height: i32);
     fn neolove_web_composite_rgba(pixels: *const u8, width: i32, height: i32, x: i32, y: i32);
+    fn neolove_web_draw_shapes(shapes: *const WebShape, count: usize);
     fn neolove_web_draw_image(
         image_id: usize,
         revision: f64,
@@ -87,23 +100,31 @@ unsafe extern "C" {
         rotation: f32,
         pivot_x: f32,
         pivot_y: f32,
-        alpha: f32,
+        tint: u32,
         linear_filter: i32,
     );
     fn neolove_web_draw_shader(
+        program_id: u32,
         fragment_source: *const c_char,
-        uniforms_json: *const c_char,
+        bindings_json: *const c_char,
+        uniforms: *const f32,
         vertices: *const f32,
         vertex_count: i32,
-        texture_id: usize,
-        texture_revision: f64,
-        texture_pixels: *const u8,
-        texture_width: i32,
-        texture_height: i32,
-        linear_filter: i32,
+        textures: *const WebShaderTexture,
         antialiasing_mode: i32,
         depth_test: i32,
+        half_resolution: i32,
+    ) -> i32;
+    fn neolove_web_queue_shader(
+        program_id: u32,
+        fragment_source: *const c_char,
+        antialiasing_mode: i32,
+        depth_test: i32,
+        half_resolution: i32,
     );
+    fn neolove_web_can_draw_opaque_meshes(antialiasing_mode: i32) -> i32;
+    fn neolove_web_flush_shaders();
+    fn neolove_web_set_clip(clipped: i32, x: f32, y: f32, w: f32, h: f32);
     fn neolove_web_draw_text(
         text: *const c_char,
         x: f32,
@@ -136,80 +157,26 @@ unsafe extern "C" {
     fn neolove_web_mark_ready();
 }
 
-struct WebKey {
-    name: &'static str,
-    c_name: &'static [u8],
+macro_rules! web_keys {
+    ($($name:literal),+ $(,)?) => {
+        const WEB_KEYS: &[&str] = &[$($name),+];
+        const WEB_KEY_NAMES: &str = concat!($($name, " ",)+ "\0");
+    };
 }
 
-const WEB_KEYS: &[WebKey] = &[
-    WebKey { name: "a", c_name: b"a\0" },
-    WebKey { name: "b", c_name: b"b\0" },
-    WebKey { name: "c", c_name: b"c\0" },
-    WebKey { name: "d", c_name: b"d\0" },
-    WebKey { name: "e", c_name: b"e\0" },
-    WebKey { name: "f", c_name: b"f\0" },
-    WebKey { name: "g", c_name: b"g\0" },
-    WebKey { name: "h", c_name: b"h\0" },
-    WebKey { name: "i", c_name: b"i\0" },
-    WebKey { name: "j", c_name: b"j\0" },
-    WebKey { name: "k", c_name: b"k\0" },
-    WebKey { name: "l", c_name: b"l\0" },
-    WebKey { name: "m", c_name: b"m\0" },
-    WebKey { name: "n", c_name: b"n\0" },
-    WebKey { name: "o", c_name: b"o\0" },
-    WebKey { name: "p", c_name: b"p\0" },
-    WebKey { name: "q", c_name: b"q\0" },
-    WebKey { name: "r", c_name: b"r\0" },
-    WebKey { name: "s", c_name: b"s\0" },
-    WebKey { name: "t", c_name: b"t\0" },
-    WebKey { name: "u", c_name: b"u\0" },
-    WebKey { name: "v", c_name: b"v\0" },
-    WebKey { name: "w", c_name: b"w\0" },
-    WebKey { name: "x", c_name: b"x\0" },
-    WebKey { name: "y", c_name: b"y\0" },
-    WebKey { name: "z", c_name: b"z\0" },
-    WebKey { name: "0", c_name: b"0\0" },
-    WebKey { name: "1", c_name: b"1\0" },
-    WebKey { name: "2", c_name: b"2\0" },
-    WebKey { name: "3", c_name: b"3\0" },
-    WebKey { name: "4", c_name: b"4\0" },
-    WebKey { name: "5", c_name: b"5\0" },
-    WebKey { name: "6", c_name: b"6\0" },
-    WebKey { name: "7", c_name: b"7\0" },
-    WebKey { name: "8", c_name: b"8\0" },
-    WebKey { name: "9", c_name: b"9\0" },
-    WebKey { name: "space", c_name: b"space\0" },
-    WebKey { name: "escape", c_name: b"escape\0" },
-    WebKey { name: "enter", c_name: b"enter\0" },
-    WebKey { name: "tab", c_name: b"tab\0" },
-    WebKey { name: "backspace", c_name: b"backspace\0" },
-    WebKey { name: "left", c_name: b"left\0" },
-    WebKey { name: "right", c_name: b"right\0" },
-    WebKey { name: "up", c_name: b"up\0" },
-    WebKey { name: "down", c_name: b"down\0" },
-    WebKey { name: "leftshift", c_name: b"leftshift\0" },
-    WebKey { name: "rightshift", c_name: b"rightshift\0" },
-    WebKey { name: "leftcontrol", c_name: b"leftcontrol\0" },
-    WebKey { name: "rightcontrol", c_name: b"rightcontrol\0" },
-    WebKey { name: "leftalt", c_name: b"leftalt\0" },
-    WebKey { name: "rightalt", c_name: b"rightalt\0" },
-    WebKey { name: "leftsuper", c_name: b"leftsuper\0" },
-    WebKey { name: "rightsuper", c_name: b"rightsuper\0" },
-    WebKey { name: "f1", c_name: b"f1\0" },
-    WebKey { name: "f2", c_name: b"f2\0" },
-    WebKey { name: "f3", c_name: b"f3\0" },
-    WebKey { name: "f4", c_name: b"f4\0" },
-    WebKey { name: "f5", c_name: b"f5\0" },
-    WebKey { name: "f6", c_name: b"f6\0" },
-    WebKey { name: "f7", c_name: b"f7\0" },
-    WebKey { name: "f8", c_name: b"f8\0" },
-    WebKey { name: "f9", c_name: b"f9\0" },
-    WebKey { name: "f10", c_name: b"f10\0" },
-    WebKey { name: "f11", c_name: b"f11\0" },
-    WebKey { name: "f12", c_name: b"f12\0" },
+web_keys![
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "space", "escape", "enter", "tab", "backspace", "left", "right", "up", "down",
+    "leftshift", "rightshift", "leftcontrol", "rightcontrol", "leftalt", "rightalt",
+    "leftsuper", "rightsuper", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+    "f8", "f9", "f10", "f11", "f12",
 ];
 
-const WEB_MOUSE_BUTTONS: &[(&str, i32)] = &[("left", 0), ("middle", 1), ("right", 2), ("other", 3)];
+const WEB_MOUSE_BUTTONS: &[&str] = &["left", "middle", "right", "other"];
+const WEB_BUTTON_COUNT: usize = WEB_KEYS.len() + WEB_MOUSE_BUTTONS.len();
+
 // Rust-side `format!` logging is useful during early startup, but leaving it on for
 // hundreds of frames in the wasm build is expensive and can destabilize the debug path.
 const WEB_DEBUG_TICK_LIMIT: u32 = 0;
@@ -220,8 +187,12 @@ struct WebApp {
     platform_state: SharedPlatformState,
     render_state: crate::renderer::SharedRenderState,
     renderer: SoftwareRenderer,
+    chunk_renderer: SoftwareRenderer,
+    shapes: Vec<WebShape>,
+    shader_vertices: Vec<f32>,
     last_frame_time: f64,
-    frame_interval: f64,
+    frame_deadline: Option<f64>,
+    target_interval: f64,
     ready_sent: bool,
     debug_frames_logged: u32,
     debug_stage_logs: u32,
@@ -265,9 +236,13 @@ impl WebApp {
             runtime,
             platform_state,
             render_state,
-            renderer: SoftwareRenderer::new(width, height),
+            renderer: SoftwareRenderer::new(1, 1),
+            chunk_renderer: SoftwareRenderer::new(1, 1),
+            shapes: Vec::new(),
+            shader_vertices: Vec::new(),
             last_frame_time: unsafe { neolove_web_now_seconds() },
-            frame_interval: 0.0,
+            frame_deadline: None,
+            target_interval: 0.0,
             ready_sent: false,
             debug_frames_logged: 0,
             debug_stage_logs: 0,
@@ -279,32 +254,7 @@ impl WebApp {
         if tick_index <= WEB_DEBUG_TICK_LIMIT {
             debug_log(&format!("tick stage {tick_index}: begin"));
         }
-        let width = unsafe { neolove_web_canvas_width() }.max(1) as u32;
-        let height = unsafe { neolove_web_canvas_height() }.max(1) as u32;
-        self.runtime
-            .set_platform_window_state(width as f32, height as f32);
-        self.runtime.set_platform_mouse_state(
-            unsafe { neolove_web_mouse_x() } as f32,
-            unsafe { neolove_web_mouse_y() } as f32,
-        );
-        self.renderer.resize(width, height);
-
-        if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            debug_log(&format!(
-                "tick stage {tick_index}: before sync_input {width}x{height}"
-            ));
-        }
-        self.sync_input()?;
-        if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            debug_log(&format!("tick stage {tick_index}: after sync_input"));
-        }
-
         let now = unsafe { neolove_web_now_seconds() };
-        let mut dt = now - self.last_frame_time;
-        self.last_frame_time = now;
-        if !dt.is_finite() || dt <= 0.0 {
-            dt = 1.0 / 60.0;
-        }
         let target_interval = self
             .runtime
             .max_fps()
@@ -318,14 +268,46 @@ impl WebApp {
             ));
         }
 
-        if self.ready_sent && target_interval > 0.0 {
-            if self.frame_interval + dt < target_interval {
-                self.frame_interval += dt;
+        if target_interval != self.target_interval {
+            self.target_interval = target_interval;
+            self.frame_deadline = None;
+        }
+        if target_interval > 0.0 {
+            let deadline = self.frame_deadline.unwrap_or(now);
+            // Allow for timer jitter and preserve the cadence across refreshes.
+            // Drop missed slots after a stall instead of rendering catch-up frames.
+            let frame_time = now + (target_interval * 0.05).min(0.001);
+            if frame_time < deadline {
                 return Ok(());
             }
-            dt += self.frame_interval;
-            self.frame_interval = 0.0;
+            let slots = ((frame_time - deadline) / target_interval).floor() + 1.0;
+            self.frame_deadline = Some(deadline + slots * target_interval);
         }
+        let mut dt = now - self.last_frame_time;
+        self.last_frame_time = now;
+        if !dt.is_finite() || dt <= 0.0 {
+            dt = 1.0 / 60.0;
+        }
+
+        let width = unsafe { neolove_web_canvas_width() }.max(1) as u32;
+        let height = unsafe { neolove_web_canvas_height() }.max(1) as u32;
+        self.runtime
+            .set_platform_window_state(width as f32, height as f32);
+        self.runtime.set_platform_mouse_state(
+            unsafe { neolove_web_mouse_x() } as f32,
+            unsafe { neolove_web_mouse_y() } as f32,
+        );
+
+        if tick_index <= WEB_DEBUG_TICK_LIMIT {
+            debug_log(&format!(
+                "tick stage {tick_index}: before sync_input {width}x{height}"
+            ));
+        }
+        self.sync_input()?;
+        if tick_index <= WEB_DEBUG_TICK_LIMIT {
+            debug_log(&format!("tick stage {tick_index}: after sync_input"));
+        }
+
         let clamped_dt = dt.clamp(0.0, 0.25) as f32;
 
         if tick_index <= WEB_DEBUG_TICK_LIMIT {
@@ -368,6 +350,7 @@ impl WebApp {
             environment_3d,
             camera_3d,
             postprocess_active,
+            hud_start,
         ) = {
             let mut state = self
                 .render_state
@@ -390,29 +373,32 @@ impl WebApp {
                 environment_3d,
                 camera_3d,
                 postprocess_active,
+                state.hud_start(),
             )
         };
-        let (pixel_commands, text_commands) = split_text_commands(commands.as_ref());
         if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            let (rects, triangles, circles, images) = summarize_pixel_commands(&pixel_commands);
+            let (rects, triangles, circles, images) = summarize_pixel_commands(commands.as_ref());
+            let text = commands.iter().filter(|command| matches!(command, DrawCommand::Text(_))).count();
             debug_log(&format!(
-                "tick stage {tick_index}: drained commands pixel={} text={} rect={} triangle={} circle={} image={}",
-                pixel_commands.len(),
-                text_commands.len(),
-                rects,
-                triangles,
-                circles,
-                images
+                "tick stage {tick_index}: drained commands text={text} rect={rects} triangle={triangles} circle={circles} image={images}"
             ));
         }
+        let full_frame_pass = lighting.enabled || postprocess_active;
+        let (scene, hud) = crate::renderer::split_hud_commands(
+            commands.as_ref(), if full_frame_pass { hud_start } else { None });
         render_web_commands_in_order(
             &mut self.renderer,
+            &mut self.chunk_renderer,
+            &mut self.shapes,
+            &mut self.shader_vertices,
+            (width, height),
             &self.platform_state,
-            &pixel_commands,
+            scene,
             &lights_3d,
             &reflection_probes_3d,
             &environment_3d,
             camera_3d,
+            true,
         )
         .map_err(|error| format!("web renderer failed: {error}"))?;
 
@@ -420,11 +406,8 @@ impl WebApp {
         // text all meet on the visible canvas. Only read that canvas back when
         // a full-frame pass is actually enabled; ordinary frames retain the
         // direct GPU/Canvas path with no synchronization cost.
-        let full_frame_pass = lighting.enabled || postprocess_active;
-        let mut text_drawn = false;
         if full_frame_pass {
-            draw_web_text_commands(&text_commands);
-            text_drawn = true;
+            self.renderer.resize(width, height);
             let captured = unsafe {
                 neolove_web_capture_rgba(
                     self.renderer.pixels_mut().as_mut_ptr(),
@@ -452,6 +435,13 @@ impl WebApp {
                     "full-frame canvas capture failed; keeping the directly rendered web frame",
                 );
             }
+        }
+        if !hud.is_empty() {
+            render_web_commands_in_order(
+                &mut self.renderer, &mut self.chunk_renderer, &mut self.shapes,
+                &mut self.shader_vertices, (width, height), &self.platform_state,
+                hud, &[], &[], &Default::default(), Default::default(), false,
+            ).map_err(|error| format!("web HUD renderer failed: {error}"))?;
         }
         if tick_index <= WEB_DEBUG_TICK_LIMIT {
             let clear = lock_platform_state(&self.platform_state).clear_color();
@@ -499,26 +489,6 @@ impl WebApp {
             self.debug_frames_logged += 1;
         }
 
-        if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            debug_log(&format!(
-                "tick stage {tick_index}: before present_rgba bytes={}",
-                self.renderer.pixels().len()
-            ));
-        }
-        // Frame pixels were already composited by render_web_commands_in_order.
-        if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            debug_log(&format!("tick stage {tick_index}: after present_rgba"));
-            debug_log(&format!(
-                "tick stage {tick_index}: before draw_web_text_commands count={}",
-                text_commands.len()
-            ));
-        }
-        if !text_drawn {
-            draw_web_text_commands(&text_commands);
-        }
-        if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            debug_log(&format!("tick stage {tick_index}: after draw_web_text_commands"));
-        }
         if !self.ready_sent && width > 1 && height > 1 {
             unsafe { neolove_web_mark_ready() };
             self.ready_sent = true;
@@ -561,44 +531,26 @@ impl WebApp {
         let last_key = take_bridge_string(neolove_web_take_last_key)?;
         let char_pressed = take_bridge_string(neolove_web_take_char)?;
 
+        let mut buttons = [0u8; WEB_BUTTON_COUNT];
+        unsafe { neolove_web_read_buttons(WEB_KEY_NAMES.as_ptr().cast(), buttons.as_mut_ptr()) };
+
         let mut platform = lock_platform_state(&self.platform_state);
         let input = platform.input_mut();
-        input.keys_down.clear();
-        input.keys_pressed.clear();
-        input.keys_released.clear();
-
-        for key in WEB_KEYS {
-            let c_name = key.c_name.as_ptr() as *const c_char;
-
-            if unsafe { neolove_web_key_state(c_name, 0) } != 0 {
-                input.keys_down.insert(key.name.to_string());
-            }
-
-            if unsafe { neolove_web_key_state(c_name, 1) } != 0 {
-                input.keys_pressed.insert(key.name.to_string());
-            }
-
-            if unsafe { neolove_web_key_state(c_name, 2) } != 0 {
-                input.keys_released.insert(key.name.to_string());
-            }
-        }
-
-        input.mouse_down.clear();
-        input.mouse_pressed.clear();
-        input.mouse_released.clear();
-        for (name, index) in WEB_MOUSE_BUTTONS {
-            if unsafe { neolove_web_mouse_button_state(*index, 0) } != 0 {
-                input.mouse_down.insert((*name).to_string());
-            }
-
-            if unsafe { neolove_web_mouse_button_state(*index, 1) } != 0 {
-                input.mouse_pressed.insert((*name).to_string());
-            }
-
-            if unsafe { neolove_web_mouse_button_state(*index, 2) } != 0 {
-                input.mouse_released.insert((*name).to_string());
-            }
-        }
+        let (keys, mouse) = buttons.split_at(WEB_KEYS.len());
+        sync_web_buttons(
+            WEB_KEYS,
+            keys,
+            &mut input.keys_down,
+            &mut input.keys_pressed,
+            &mut input.keys_released,
+        );
+        sync_web_buttons(
+            WEB_MOUSE_BUTTONS,
+            mouse,
+            &mut input.mouse_down,
+            &mut input.mouse_pressed,
+            &mut input.mouse_released,
+        );
 
         input.wheel_x += wheel_x;
         input.wheel_y += wheel_y;
@@ -613,31 +565,62 @@ impl WebApp {
     }
 }
 
+fn sync_web_buttons(
+    names: &[&str],
+    states: &[u8],
+    down: &mut std::collections::BTreeSet<String>,
+    pressed: &mut std::collections::BTreeSet<String>,
+    released: &mut std::collections::BTreeSet<String>,
+) {
+    pressed.clear();
+    released.clear();
+    for (&name, &state) in names.iter().zip(states) {
+        if state & 1 != 0 {
+            if !down.contains(name) {
+                down.insert(name.to_owned());
+            }
+        } else if !down.is_empty() {
+            down.remove(name);
+        }
+        if state & 2 != 0 {
+            pressed.insert(name.to_owned());
+        }
+        if state & 4 != 0 {
+            released.insert(name.to_owned());
+        }
+    }
+}
+
 fn render_web_commands_in_order(
+    frame_renderer: &mut SoftwareRenderer,
     renderer: &mut SoftwareRenderer,
+    shapes: &mut Vec<WebShape>,
+    shader_vertices: &mut Vec<f32>,
+    viewport: (u32, u32),
     platform: &SharedPlatformState,
-    commands: &[&DrawCommand],
+    commands: &[DrawCommand],
     lights_3d: &[crate::render3d::Light3D],
     reflection_probes_3d: &[crate::render3d::ReflectionProbe3D],
     environment: &crate::environment3d::Environment3D,
     camera: crate::render3d::Camera3D,
+    clear_background: bool,
 ) -> Result<(), String> {
     let (clear, antialiasing) = {
         let state = lock_platform_state(platform);
         (state.clear_color(), state.antialiasing())
     };
     renderer.set_antialiasing(antialiasing);
-    let viewport = renderer.dimensions();
-    if environment.enabled {
-        renderer.draw_environment_background(environment, camera, clear);
+    if clear_background && environment.enabled {
+        frame_renderer.resize(viewport.0, viewport.1);
+        frame_renderer.draw_environment_background(environment, camera, clear);
         unsafe {
             neolove_web_present_rgba(
-                renderer.pixels().as_ptr(),
+                frame_renderer.pixels().as_ptr(),
                 viewport.0 as i32,
                 viewport.1 as i32,
             );
         }
-    } else {
+    } else if clear_background {
         unsafe {
             neolove_web_clear_canvas(
                 clear.r as i32,
@@ -651,14 +634,57 @@ fn render_web_commands_in_order(
     let ambient_occlusion = (environment.enabled && environment.ambient_occlusion.enabled)
         .then(|| environment.ambient_occlusion.sanitized());
     let ambient_occluders = ambient_occlusion
-        .map(|_| crate::render3d::gather_ambient_occluders_3d(commands.iter().copied()))
+        .map(|_| crate::render3d::gather_ambient_occluders_3d(commands.iter()))
         .unwrap_or_default();
+    // Leave mixed 3D software batches intact to keep their shared depth buffer.
+    let native_shapes = !matches!(antialiasing, crate::platform::Antialiasing::Off)
+        && !commands.iter().any(|command| matches!(command, DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)));
     let mut pending = Vec::new();
-    for (source_index, &command) in commands.iter().enumerate() {
+    let mut shader_pending = false;
+    let mut queued_shader_links = false;
+    set_web_clip(None);
+    for (source_index, command) in commands.iter().enumerate() {
+        if let DrawCommand::Clip(clip) = command {
+            // Whatever is still queued belongs to the previous clip.
+            flush_web_shapes(shapes);
+            flush_web_shaders(&mut shader_pending);
+            flush_software_chunk(
+                renderer, viewport, &pending, lights_3d, reflection_probes_3d, environment, camera,
+            )?;
+            pending.clear();
+            set_web_clip(*clip);
+            continue;
+        }
         if !crate::renderer::command_intersects_viewport(command, viewport.0, viewport.1) {
             continue;
         }
-        if is_web_native_image(command) {
+        if native_shapes && let Some(shape) = web_native_shape(command) {
+            if shapes.is_empty() {
+                flush_web_shaders(&mut shader_pending);
+                flush_software_chunk(
+                    renderer, viewport, &pending, lights_3d, reflection_probes_3d, environment, camera,
+                )?;
+                pending.clear();
+            }
+            shapes.push(shape);
+            continue;
+        }
+        flush_web_shapes(shapes);
+        if matches!(command, DrawCommand::Text(_)) || is_web_native_image(command) {
+            flush_web_shaders(&mut shader_pending);
+            flush_software_chunk(
+                renderer, viewport, &pending, lights_3d, reflection_probes_3d, environment, camera,
+            )?;
+            pending.clear();
+            match command {
+                DrawCommand::Text(request) => draw_web_text(request),
+                _ => draw_web_image(command)?,
+            }
+        } else if renderer::command_uses_custom_shader(command) {
+            if !queued_shader_links {
+                queue_web_shader_links(&commands[source_index..], viewport, antialiasing);
+                queued_shader_links = true;
+            }
             flush_software_chunk(
                 renderer,
                 viewport,
@@ -666,53 +692,147 @@ fn render_web_commands_in_order(
                 lights_3d,
                 reflection_probes_3d,
                 environment,
+                camera,
             )?;
             pending.clear();
-            draw_web_image(command)?;
-        } else if command_has_shader(command) {
-            flush_software_chunk(
-                renderer,
-                viewport,
-                &pending,
-                lights_3d,
-                reflection_probes_3d,
-                environment,
-            )?;
-            pending.clear();
-            draw_web_shader_command(
-                command,
-                lights_3d,
-                environment,
-                ambient_occlusion,
-                &ambient_occluders,
-                source_index,
-                viewport,
-                antialiasing,
-            )?;
+            if let Some(shaded) = renderer::Shaded2D::from_command(command)? {
+                let half_resolution = shaded.shader.web_half_resolution;
+                if half_resolution {
+                    flush_web_shaders(&mut shader_pending);
+                }
+                shaded.write_vertices(shader_vertices);
+                if present_web_shader(shaded.shader, shader_vertices, shaded.texture, antialiasing, false)? {
+                    shader_pending = true;
+                    if half_resolution {
+                        flush_web_shaders(&mut shader_pending);
+                    }
+                } else {
+                    flush_web_shaders(&mut shader_pending);
+                    draw_web_software_shader(renderer, command, viewport)?;
+                }
+            } else {
+                flush_web_shaders(&mut shader_pending);
+                draw_web_mesh_shader_command(
+                    command,
+                    lights_3d,
+                    environment,
+                    ambient_occlusion,
+                    &ambient_occluders,
+                    source_index,
+                    viewport,
+                    antialiasing,
+                )?;
+            }
         } else {
+            flush_web_shaders(&mut shader_pending);
             pending.push(command);
         }
     }
-    let result = flush_software_chunk(
+    flush_web_shapes(shapes);
+    flush_web_shaders(&mut shader_pending);
+    flush_software_chunk(
         renderer,
         viewport,
         &pending,
         lights_3d,
         reflection_probes_3d,
         environment,
-    );
-    renderer.resize(viewport.0, viewport.1);
-    result
+        camera,
+    )
+}
+
+fn queue_web_shader_links(
+    commands: &[DrawCommand],
+    viewport: (u32, u32),
+    antialiasing: crate::platform::Antialiasing,
+) {
+    // Give the driver the visible shaders together before waiting for the
+    // first link. Cap speculative work when a scene has many distinct shaders.
+    const MAX_QUEUED_LINKS: usize = 64;
+    let mut queued = 0;
+    let aa = web_antialiasing_code(antialiasing);
+    for command in commands {
+        let (shader, depth_test) = match command {
+            DrawCommand::Rect { shader, .. }
+            | DrawCommand::Triangle { shader, .. }
+            | DrawCommand::Circle { shader, .. }
+            | DrawCommand::Image { shader, .. } => (shader, false),
+            DrawCommand::Mesh3D(command) => (&command.shader, true),
+            _ => continue,
+        };
+        let Some(shader) = shader else { continue };
+        let half_resolution = !depth_test && shader.web_half_resolution;
+        if let Some(program) = shader.queue_web_program(aa, depth_test, || {
+            renderer::command_intersects_viewport(command, viewport.0, viewport.1)
+        }) {
+            unsafe {
+                neolove_web_queue_shader(
+                    program.id,
+                    program.source.as_ptr(),
+                    aa,
+                    i32::from(depth_test),
+                    i32::from(half_resolution),
+                );
+            }
+            queued += 1;
+            if queued == MAX_QUEUED_LINKS {
+                break;
+            }
+        }
+    }
+}
+
+fn set_web_clip(clip: Option<renderer::Rect>) {
+    let rect = clip.unwrap_or_default();
+    unsafe {
+        neolove_web_set_clip(clip.is_some() as i32, rect.x, rect.y, rect.w, rect.h);
+    }
+}
+
+fn flush_web_shaders(pending: &mut bool) {
+    if std::mem::take(pending) {
+        unsafe { neolove_web_flush_shaders(); }
+    }
+}
+
+// The Canvas bridge reads each record as ten consecutive 32-bit words.
+#[repr(C)]
+struct WebShape {
+    kind: u32,
+    color: u32,
+    geometry: [f32; 8],
+}
+
+fn flush_web_shapes(shapes: &mut Vec<WebShape>) {
+    if !shapes.is_empty() {
+        unsafe { neolove_web_draw_shapes(shapes.as_ptr(), shapes.len()) };
+        shapes.clear();
+    }
+}
+
+fn web_native_shape(command: &DrawCommand) -> Option<WebShape> {
+    let (kind, geometry, color) = match command {
+        DrawCommand::Rect { x, y, w, h, rotation, offset, color, shader: None } =>
+            (0, [*x, *y, *w, *h, 0.0, *rotation, x + w * offset.x, y + h * offset.y], color),
+        DrawCommand::RoundedRect { bounds, pivot, rotation, color, radius } =>
+            (0, [bounds.x, bounds.y, bounds.w, bounds.h, *radius, *rotation, pivot.x, pivot.y], color),
+        DrawCommand::Triangle { a, b, c, color, shader: None } =>
+            (1, [a.x, a.y, b.x, b.y, c.x, c.y, 0.0, 0.0], color),
+        DrawCommand::Circle { center, radius, color, shader: None } =>
+            (2, [center.x, center.y, *radius, 0.0, 0.0, 0.0, 0.0, 0.0], color),
+        _ => return None,
+    };
+    Some(WebShape {
+        kind,
+        color: u32::from_le_bytes([color.r, color.g, color.b, color.a]),
+        geometry,
+    })
 }
 
 fn is_web_native_image(command: &DrawCommand) -> bool {
     matches!(
         command,
-        DrawCommand::Image {
-            tint,
-            shader: None,
-            ..
-        } if tint.r == 255 && tint.g == 255 && tint.b == 255
+        DrawCommand::Image { shader: None, .. }
     )
 }
 
@@ -731,40 +851,43 @@ fn draw_web_image(command: &DrawCommand) -> Result<(), String> {
         return Err("internal web renderer error: expected an unshaded image command".to_string());
     };
 
-    let revision = image.revision().map_err(|error| error.to_string())?;
-    let image_id = image.id().map_err(|error| error.to_string())?;
-    image
-        .with_image(|pixels| {
-            let source = source.unwrap_or(crate::renderer::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: pixels.width() as f32,
-                h: pixels.height() as f32,
-            });
-            unsafe {
-                neolove_web_draw_image(
-                    image_id,
-                    revision as f64,
-                    pixels.as_raw().as_ptr(),
-                    pixels.width() as i32,
-                    pixels.height() as i32,
-                    source.x,
-                    source.y,
-                    source.w,
-                    source.h,
-                    dest.x,
-                    dest.y,
-                    dest.w,
-                    dest.h,
-                    *rotation,
-                    pivot.x,
-                    pivot.y,
-                    tint.a as f32 / 255.0,
-                    i32::from(matches!(filter, crate::renderer::TextureFilter::Linear)),
-                );
-            }
-        })
-        .map_err(|error| error.to_string())
+    let (image_id, revision, pixels) = image
+        .snapshot()
+        .map_err(|error| error.to_string())?
+        .into_parts();
+    let source = source.unwrap_or(crate::renderer::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: pixels.width() as f32,
+        h: pixels.height() as f32,
+    });
+    unsafe {
+        neolove_web_draw_image(
+            image_id,
+            revision as f64,
+            pixels.as_raw().as_ptr(),
+            pixels.width() as i32,
+            pixels.height() as i32,
+            source.x,
+            source.y,
+            source.w,
+            source.h,
+            dest.x,
+            dest.y,
+            dest.w,
+            dest.h,
+            *rotation,
+            pivot.x,
+            pivot.y,
+            u32::from_le_bytes([tint.r, tint.g, tint.b, tint.a]),
+            match filter {
+                crate::renderer::TextureFilter::Nearest => 0,
+                crate::renderer::TextureFilter::Linear => 1,
+                crate::renderer::TextureFilter::Smooth => 2,
+            },
+        );
+    }
+    Ok(())
 }
 
 fn flush_software_chunk(
@@ -774,19 +897,24 @@ fn flush_software_chunk(
     lights_3d: &[crate::render3d::Light3D],
     reflection_probes_3d: &[crate::render3d::ReflectionProbe3D],
     environment: &crate::environment3d::Environment3D,
+    camera: crate::render3d::Camera3D,
 ) -> Result<(), String> {
     if commands.is_empty() {
         return Ok(());
     }
-    let bounds = if commands
-        .iter()
-        .any(|command| {
-            matches!(
-                command,
-                DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
-            )
-        })
+    if !environment.enabled
+        && reflection_probes_3d.is_empty()
+        && lights_3d.is_empty()
+        && try_draw_opaque_web_meshes(commands, lights_3d, renderer.antialiasing())?
     {
+        return Ok(());
+    }
+    let bounds = if commands.iter().any(|command| {
+        matches!(
+            command,
+            DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
+        )
+    }) {
         crate::renderer::DirtyBounds {
             x: 0,
             y: 0,
@@ -803,22 +931,33 @@ fn flush_software_chunk(
     };
     renderer.resize(bounds.w, bounds.h);
     renderer.clear_transparent();
-    let translated: Vec<_> = commands
-        .iter()
-        .map(|&command| {
-            crate::renderer::translate_command(
-                command.clone(),
-                -(bounds.x as f32),
-                -(bounds.y as f32),
-            )
-        })
-        .collect();
-    renderer.draw_commands_with_3d_scene(
-        &translated,
-        lights_3d,
-        reflection_probes_3d,
-        Some(environment),
-    )?;
+    if bounds.x == 0 && bounds.y == 0 {
+        renderer.draw_command_iter_with_lights(
+            commands.iter().copied(),
+            lights_3d,
+            reflection_probes_3d,
+            Some(environment),
+            camera,
+        )?;
+    } else {
+        let translated: Vec<_> = commands
+            .iter()
+            .map(|&command| {
+                crate::renderer::translate_command(
+                    command.clone(),
+                    -(bounds.x as f32),
+                    -(bounds.y as f32),
+                )
+            })
+            .collect();
+        renderer.draw_commands_with_3d_scene(
+            &translated,
+            lights_3d,
+            reflection_probes_3d,
+            Some(environment),
+            camera,
+        )?;
+    }
     unsafe {
         neolove_web_composite_rgba(
             renderer.pixels().as_ptr(),
@@ -831,19 +970,105 @@ fn flush_software_chunk(
     Ok(())
 }
 
-fn command_has_shader(command: &DrawCommand) -> bool {
-    match command {
-        DrawCommand::Rect { shader, .. }
-        | DrawCommand::Triangle { shader, .. }
-        | DrawCommand::Circle { shader, .. }
-        | DrawCommand::Image { shader, .. } => shader.is_some(),
-        DrawCommand::Mesh3D(command) => command.shader.is_some(),
-        DrawCommand::Particles3D(_) => false,
-        DrawCommand::Text(_) => false,
+// Keep the whole opaque batch in one depth buffer. Flat PBR triangles in
+// headlight-only scenes can share a single evaluation of the software shader.
+fn try_draw_opaque_web_meshes(
+    commands: &[&DrawCommand],
+    lights: &[crate::render3d::Light3D],
+    antialiasing: crate::platform::Antialiasing,
+) -> Result<bool, String> {
+    let aa = web_antialiasing_code(antialiasing);
+    if !commands.iter().all(|command| {
+        matches!(command, DrawCommand::Mesh3D(mesh)
+            if mesh.surface_shader == crate::render3d::SurfaceShader::Pbr
+                && mesh.tint.a == 255 && mesh.texture.is_none() && mesh.shader.is_none())
+    }) || unsafe { neolove_web_can_draw_opaque_meshes(aa) } == 0
+    {
+        return Ok(false);
     }
+
+    let mut vertices = Vec::new();
+    // LEQUAL includes the far clip plane. Reversing the submission order
+    // preserves the first-wins ordering of equal depths in the software path.
+    for command in commands.iter().rev() {
+        let DrawCommand::Mesh3D(mesh) = command else { unreachable!() };
+        let materials = mesh.resolved_materials()?;
+        if materials.iter().flatten().any(|material| {
+            !lights.is_empty()
+                || material.alpha_mode != crate::mesh::AlphaMode::Opaque
+                || material.base_color_texture.is_some()
+                || material.normal_texture.is_some()
+                || material.metallic_roughness_texture.is_some()
+                || material.emissive_texture.is_some()
+        }) {
+            return Ok(false);
+        }
+        let tint = [mesh.tint.r, mesh.tint.g, mesh.tint.b, mesh.tint.a]
+            .map(|channel| channel as f32 / 255.0);
+        for triangle in crate::render3d::project_mesh(mesh, lights)?.into_iter().rev() {
+            let material = triangle.material
+                .and_then(|index| materials.get(index))
+                .and_then(Option::as_deref);
+            let flat_color = if let Some(material) = material {
+                let Some(color) = crate::render3d::flat_headlight_color(&triangle, material, tint) else {
+                    return Ok(false);
+                };
+                Some(color)
+            } else {
+                None
+            };
+            for vertex in triangle.vertices {
+                let [x, y, z, w] = vertex.clip_position;
+                vertices.extend_from_slice(&[x, y, z * 2.0 - w, w]);
+                vertices.extend_from_slice(&flat_color.unwrap_or(vertex.color));
+            }
+        }
+    }
+    let result = unsafe {
+        neolove_web_draw_shader(
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            vertices.as_ptr(),
+            (vertices.len() / 8) as i32,
+            std::ptr::null(),
+            aa,
+            1,
+            0,
+        )
+    };
+    if result != 0 {
+        unsafe { neolove_web_flush_shaders() };
+    }
+    Ok(result != 0)
 }
 
-fn draw_web_shader_command(
+fn draw_web_software_shader(
+    renderer: &mut SoftwareRenderer,
+    command: &DrawCommand,
+    viewport: (u32, u32),
+) -> Result<(), String> {
+    let Some(bounds) = renderer::commands_dirty_bounds([command], viewport) else {
+        return Ok(());
+    };
+    let translated = renderer::translate_command(command.clone(), -(bounds.x as f32), -(bounds.y as f32));
+    let shaded = renderer::Shaded2D::from_command(&translated)?
+        .ok_or("internal web renderer error: expected a 2D shader command")?;
+    renderer.resize(bounds.w, bounds.h);
+    renderer.clear_transparent();
+    renderer.draw_shaded_2d(shaded, (bounds.x, bounds.y), viewport.1)?;
+    unsafe {
+        neolove_web_composite_rgba(
+            renderer.pixels().as_ptr(),
+            bounds.w as i32, bounds.h as i32,
+            bounds.x as i32, bounds.y as i32,
+        );
+    }
+    Ok(())
+}
+
+fn draw_web_mesh_shader_command(
     command: &DrawCommand,
     lights_3d: &[crate::render3d::Light3D],
     environment: &crate::environment3d::Environment3D,
@@ -853,126 +1078,9 @@ fn draw_web_shader_command(
     viewport: (u32, u32),
     antialiasing: crate::platform::Antialiasing,
 ) -> Result<(), String> {
-    let (shader, vertices, texture, depth_test) = match command {
-        DrawCommand::Rect {
-            x,
-            y,
-            w,
-            h,
-            rotation,
-            offset,
-            color,
-            shader: Some(shader),
-        } => {
-            let pivot = (*x + *w * offset.x, *y + *h * offset.y);
-            let corners = [
-                rotate_web_point(*x, *y, pivot.0, pivot.1, *rotation),
-                rotate_web_point(*x + *w, *y, pivot.0, pivot.1, *rotation),
-                rotate_web_point(*x + *w, *y + *h, pivot.0, pivot.1, *rotation),
-                rotate_web_point(*x, *y + *h, pivot.0, pivot.1, *rotation),
-            ];
-            (
-                shader,
-                web_quad_vertices(
-                    corners,
-                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                    *color,
-                ),
-                None,
-                false,
-            )
-        }
-        DrawCommand::Triangle {
-            a,
-            b,
-            c,
-            color,
-            shader: Some(shader),
-        } => (
-            shader,
-            web_vertices(
-                &[(*a, [0.0, 0.0]), (*b, [1.0, 0.0]), (*c, [0.5, 1.0])],
-                *color,
-            ),
-            None,
-            false,
-        ),
-        DrawCommand::Circle {
-            center,
-            radius,
-            color,
-            shader: Some(shader),
-        } => {
-            let segments =
-                ((*radius * std::f32::consts::TAU / 4.0).ceil() as usize).clamp(24, 128);
-            let mut points = Vec::with_capacity(segments * 3);
-            for index in 0..segments {
-                let a0 = index as f32 / segments as f32 * std::f32::consts::TAU;
-                let a1 = (index + 1) as f32 / segments as f32 * std::f32::consts::TAU;
-                points.push((*center, [0.5, 0.5]));
-                points.push((
-                    crate::renderer::Vec2 {
-                        x: center.x + a0.cos() * *radius,
-                        y: center.y + a0.sin() * *radius,
-                    },
-                    [1.0, 0.0],
-                ));
-                points.push((
-                    crate::renderer::Vec2 {
-                        x: center.x + a1.cos() * *radius,
-                        y: center.y + a1.sin() * *radius,
-                    },
-                    [0.0, 1.0],
-                ));
-            }
-            (shader, web_vertices(&points, *color), None, false)
-        }
-        DrawCommand::Image {
-            image,
-            dest,
-            source,
-            rotation,
-            pivot,
-            tint,
-            filter,
-            shader: Some(shader),
-        } => {
-            let (image_width, image_height) =
-                image.dimensions().map_err(|error| error.to_string())?;
-            let source = source.unwrap_or(crate::renderer::Rect {
-                x: 0.0,
-                y: 0.0,
-                w: image_width as f32,
-                h: image_height as f32,
-            });
-            let u0 = source.x / image_width.max(1) as f32;
-            let v0 = source.y / image_height.max(1) as f32;
-            let u1 = (source.x + source.w) / image_width.max(1) as f32;
-            let v1 = (source.y + source.h) / image_height.max(1) as f32;
-            let corners = [
-                rotate_web_point(dest.x, dest.y, pivot.x, pivot.y, *rotation),
-                rotate_web_point(dest.x + dest.w, dest.y, pivot.x, pivot.y, *rotation),
-                rotate_web_point(
-                    dest.x + dest.w,
-                    dest.y + dest.h,
-                    pivot.x,
-                    pivot.y,
-                    *rotation,
-                ),
-                rotate_web_point(dest.x, dest.y + dest.h, pivot.x, pivot.y, *rotation),
-            ];
-            (
-                shader,
-                web_quad_vertices(corners, [[u0, v0], [u1, v0], [u1, v1], [u0, v1]], *tint),
-                Some((image, *filter)),
-                false,
-            )
-        }
-        DrawCommand::Mesh3D(command) if command.shader.is_some() => {
-            let shader = command
-                .shader
-                .as_ref()
-                .ok_or_else(|| "mesh shader disappeared during rendering".to_string())?;
+    if let DrawCommand::Mesh3D(command) = command
+        && let Some(shader) = command.shader.as_ref()
+    {
             let mut triangles = crate::render3d::project_mesh(command, lights_3d)?;
             if command.receives_shadows
                 && let Some(settings) = ambient_occlusion
@@ -982,6 +1090,7 @@ fn draw_web_shader_command(
                     source_index,
                     receiver,
                     ambient_occluders,
+                    settings.radius,
                 );
                 crate::render3d::apply_ambient_occlusion_to_projected_triangles(
                     &mut triangles,
@@ -1013,157 +1122,96 @@ fn draw_web_shader_command(
                     ]);
                 }
             }
-            (
-                shader,
-                vertices,
-                command
-                    .texture
-                    .as_ref()
-                    .map(|image| (image, crate::renderer::TextureFilter::Linear)),
-                true,
-            )
+        let texture = command.texture.as_ref()
+            .map(|image| (image, crate::renderer::TextureFilter::Linear));
+        if present_web_shader(shader, &vertices, texture, antialiasing, true)? {
+            unsafe { neolove_web_flush_shaders(); }
+            return Ok(());
         }
-        other => return flush_unexpected_unshaded(other),
-    };
+        return Err("3D fragment shaders require a working browser WebGL program".into());
+    }
+    Err("internal web renderer error: expected a shader command".into())
+}
 
+#[repr(C)]
+struct WebShaderTexture {
+    revision: f64,
+    pixels: *const u8,
+    identity: usize,
+    width: u32,
+    height: u32,
+    linear_filter: i32,
+}
+
+fn present_web_shader(
+    shader: &crate::shader::ShaderHandle,
+    vertices: &[f32],
+    base: Option<(&crate::assets::ImageHandle, crate::renderer::TextureFilter)>,
+    antialiasing: crate::platform::Antialiasing,
+    depth_test: bool,
+) -> Result<bool, String> {
     let snapshot = shader.snapshot_for_web()?;
-    let fragment_source = CString::new(snapshot.fragment_source.replace('\0', " "))
-        .map_err(|error| format!("invalid shader source for web: {error}"))?;
-    let uniforms_json = CString::new(snapshot.uniforms_json.replace('\0', " "))
-        .map_err(|error| format!("invalid shader uniforms for web: {error}"))?;
-    let antialiasing_mode = match antialiasing {
+    let sources = std::iter::once(base)
+        .chain(snapshot.textures.iter().map(|image| {
+            image.as_ref().map(|image| (image, crate::renderer::TextureFilter::Linear))
+        }));
+    const TEXTURE_COUNT: usize = 1 + crate::shader::MAX_SHADER_TEXTURE_UNIFORMS;
+    let mut descriptors: [WebShaderTexture; TEXTURE_COUNT] = std::array::from_fn(|_| WebShaderTexture {
+        revision: 0.0, pixels: std::ptr::null(), identity: 0, width: 0, height: 0, linear_filter: 0,
+    });
+    let mut keep_alive: [_; TEXTURE_COUNT] = std::array::from_fn(|_| None);
+    for ((descriptor, retained), binding) in descriptors.iter_mut().zip(&mut keep_alive).zip(sources) {
+        if let Some((image, filter)) = binding {
+            let (identity, revision, pixels) = image.snapshot().map_err(|err| err.to_string())?.into_parts();
+            *descriptor = WebShaderTexture {
+                revision: revision as f64,
+                pixels: pixels.as_raw().as_ptr(),
+                identity,
+                width: pixels.width(),
+                height: pixels.height(),
+                linear_filter: i32::from(!matches!(filter, crate::renderer::TextureFilter::Nearest)),
+            };
+            *retained = Some(pixels);
+        }
+    }
+    let result = unsafe {
+        neolove_web_draw_shader(
+            snapshot.program.id,
+            snapshot.program.source.as_ptr(),
+            snapshot.program.bindings.as_ptr(),
+            snapshot.uniform_slots.as_flattened().as_ptr(),
+            vertices.as_ptr(),
+            (vertices.len() / 9) as i32,
+            descriptors.as_ptr(),
+            web_antialiasing_code(antialiasing),
+            i32::from(depth_test),
+            i32::from(!depth_test && shader.web_half_resolution),
+        )
+    };
+    Ok(result != 0)
+}
+
+fn web_antialiasing_code(antialiasing: crate::platform::Antialiasing) -> i32 {
+    match antialiasing {
         crate::platform::Antialiasing::Off => 0,
         crate::platform::Antialiasing::Standard => 1,
-        crate::platform::Antialiasing::High => 2,
-    };
-
-    if let Some((image, filter)) = texture {
-        let revision = image.revision().map_err(|error| error.to_string())?;
-        let image_id = image.id().map_err(|error| error.to_string())?;
-        image
-            .with_image(|pixels| unsafe {
-                neolove_web_draw_shader(
-                    fragment_source.as_ptr(),
-                    uniforms_json.as_ptr(),
-                    vertices.as_ptr(),
-                    (vertices.len() / 9) as i32,
-                    image_id,
-                    revision as f64,
-                    pixels.as_raw().as_ptr(),
-                    pixels.width() as i32,
-                    pixels.height() as i32,
-                    i32::from(matches!(filter, crate::renderer::TextureFilter::Linear)),
-                    antialiasing_mode,
-                    i32::from(depth_test),
-                );
-            })
-            .map_err(|error| error.to_string())
-    } else {
-        unsafe {
-            neolove_web_draw_shader(
-                fragment_source.as_ptr(),
-                uniforms_json.as_ptr(),
-                vertices.as_ptr(),
-                (vertices.len() / 9) as i32,
-                0,
-                0.0,
-                std::ptr::null(),
-                0,
-                0,
-                0,
-                antialiasing_mode,
-                i32::from(depth_test),
-            );
-        }
-        Ok(())
+        crate::platform::Antialiasing::High | crate::platform::Antialiasing::Ultra => 2,
     }
 }
 
-fn rotate_web_point(
-    x: f32,
-    y: f32,
-    pivot_x: f32,
-    pivot_y: f32,
-    rotation: f32,
-) -> crate::renderer::Vec2 {
-    let dx = x - pivot_x;
-    let dy = y - pivot_y;
-    let cos_r = rotation.cos();
-    let sin_r = rotation.sin();
-    crate::renderer::Vec2 {
-        x: pivot_x + dx * cos_r - dy * sin_r,
-        y: pivot_y + dx * sin_r + dy * cos_r,
-    }
-}
-
-fn web_quad_vertices(
-    corners: [crate::renderer::Vec2; 4],
-    uv: [[f32; 2]; 4],
-    color: crate::platform::Color,
-) -> Vec<f32> {
-    web_vertices(
-        &[
-            (corners[0], uv[0]),
-            (corners[1], uv[1]),
-            (corners[2], uv[2]),
-            (corners[0], uv[0]),
-            (corners[2], uv[2]),
-            (corners[3], uv[3]),
-        ],
-        color,
-    )
-}
-
-fn web_vertices(
-    points: &[(crate::renderer::Vec2, [f32; 2])],
-    color: crate::platform::Color,
-) -> Vec<f32> {
-    let rgba = [
-        color.r as f32 / 255.0,
-        color.g as f32 / 255.0,
-        color.b as f32 / 255.0,
-        color.a as f32 / 255.0,
-    ];
-    let mut vertices = Vec::with_capacity(points.len() * 9);
-    for (point, uv) in points {
-        vertices.extend_from_slice(&[
-            point.x, point.y, 0.0, uv[0], uv[1], rgba[0], rgba[1], rgba[2], rgba[3],
-        ]);
-    }
-    vertices
-}
-
-fn flush_unexpected_unshaded(_command: &DrawCommand) -> Result<(), String> {
-    Err("internal web renderer error: expected a shader command".to_string())
-}
-
-fn split_text_commands(
-    commands: &[DrawCommand],
-) -> (Vec<&DrawCommand>, Vec<&TextRenderRequest>) {
-    let mut pixel_commands = Vec::with_capacity(commands.len());
-    let mut text_commands = Vec::new();
-    for command in commands {
-        match command {
-            DrawCommand::Text(request) => text_commands.push(request),
-            other => pixel_commands.push(other),
-        }
-    }
-    (pixel_commands, text_commands)
-}
-
-fn summarize_pixel_commands(commands: &[&DrawCommand]) -> (usize, usize, usize, usize) {
+fn summarize_pixel_commands(commands: &[DrawCommand]) -> (usize, usize, usize, usize) {
     let mut rects = 0usize;
     let mut triangles = 0usize;
     let mut circles = 0usize;
     let mut images = 0usize;
     for command in commands {
         match command {
-            DrawCommand::Rect { .. } => rects += 1,
+            DrawCommand::Rect { .. } | DrawCommand::RoundedRect { .. } => rects += 1,
             DrawCommand::Triangle { .. } => triangles += 1,
             DrawCommand::Circle { .. } => circles += 1,
             DrawCommand::Image { .. } => images += 1,
             DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) => triangles += 1,
-            DrawCommand::Text(_) => {}
+            DrawCommand::Text(_) | DrawCommand::Clip(_) => {}
         }
     }
     (rects, triangles, circles, images)
@@ -1216,48 +1264,46 @@ fn font_path_cstring(value: &FontHandle) -> Option<CString> {
     }
 }
 
-fn draw_web_text_commands(commands: &[&TextRenderRequest]) {
-    for &request in commands {
-        if request.text.is_empty() || request.color.a == 0 {
-            continue;
-        }
-        let sanitized = request.text.replace('\0', " ");
-        let Ok(text) = CString::new(sanitized) else {
-            continue;
-        };
-        let font_path = font_path_cstring(&request.font);
-        let font_path_ptr = font_path
-            .as_ref()
-            .map(|value| value.as_ptr())
-            .unwrap_or(std::ptr::null());
-        unsafe {
-            neolove_web_draw_text(
-                text.as_ptr(),
-                request.bounds.x,
-                request.bounds.y,
-                request.bounds.w,
-                request.bounds.h,
-                request.rotation,
-                request.pivot.x,
-                request.pivot.y,
-                request.color.r as i32,
-                request.color.g as i32,
-                request.color.b as i32,
-                request.color.a as i32,
-                request.scale,
-                request.min_scale,
-                text_align_x_code(request.align_x),
-                text_align_y_code(request.align_y),
-                text_scale_code(request.text_scale),
-                text_wrap_code(request.wrap),
-                request.padding_x,
-                request.padding_y,
-                request.line_spacing,
-                request.letter_spacing,
-                font_kind_code(&request.font),
-                font_path_ptr,
-            );
-        }
+fn draw_web_text(request: &TextRenderRequest) {
+    if request.text.is_empty() || request.color.a == 0 {
+        return;
+    }
+    let sanitized = request.text.replace('\0', " ");
+    let Ok(text) = CString::new(sanitized) else {
+        return;
+    };
+    let font_path = font_path_cstring(&request.font);
+    let font_path_ptr = font_path
+        .as_ref()
+        .map(|value| value.as_ptr())
+        .unwrap_or(std::ptr::null());
+    unsafe {
+        neolove_web_draw_text(
+            text.as_ptr(),
+            request.bounds.x,
+            request.bounds.y,
+            request.bounds.w,
+            request.bounds.h,
+            request.rotation,
+            request.pivot.x,
+            request.pivot.y,
+            request.color.r as i32,
+            request.color.g as i32,
+            request.color.b as i32,
+            request.color.a as i32,
+            request.scale,
+            request.min_scale,
+            text_align_x_code(request.align_x),
+            text_align_y_code(request.align_y),
+            text_scale_code(request.text_scale),
+            text_wrap_code(request.wrap),
+            request.padding_x,
+            request.padding_y,
+            request.line_spacing,
+            request.letter_spacing,
+            font_kind_code(&request.font),
+            font_path_ptr,
+        );
     }
 }
 

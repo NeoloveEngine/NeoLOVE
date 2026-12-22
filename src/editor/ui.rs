@@ -1,13 +1,5 @@
-//! A tiny immediate-mode UI toolkit rendered into a software framebuffer.
-//!
-//! The toolkit is intentionally minimal: it draws (optionally rounded)
-//! rectangles, outlines and text into a `u32` buffer (the `0x00RRGGBB` format
-//! softbuffer expects) and tracks just enough mouse and keyboard state to drive
-//! buttons, checkboxes and editable text fields. It carries a [`Theme`] so the
-//! whole editor can be recolored from a config file, and supports a clip
-//! rectangle so panels can scroll their contents without bleeding over one
-//! another. It has no external GUI dependency, keeping the editor self-contained
-//! within the engine crate.
+//! Immediate-mode editor controls. GPU windows record batched draw commands
+//! for the game renderer; the pixel painter is the compatibility/test path.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -99,6 +91,16 @@ pub mod icon {
     pub const FULLSCREEN_EXIT: char = '\u{e5d1}';
     pub const SELECT_ALL: char = '\u{e162}';
     pub const ZOOM_OUT_MAP: char = '\u{e56b}';
+    pub const NEAR_ME: char = '\u{e569}';
+    pub const TEXTURE: char = '\u{e421}';
+    pub const ANCHOR: char = '\u{f1cd}';
+    pub const WORKSPACES: char = '\u{e1a0}';
+    pub const LIGHTBULB: char = '\u{e0f0}';
+    pub const KEYBOARD: char = '\u{e312}';
+    pub const SETTINGS: char = '\u{e8b8}';
+    pub const POLYLINE: char = '\u{ebbb}';
+    pub const CLOUD_DOWNLOAD: char = '\u{e2c0}';
+    pub const GRID_4X4: char = '\u{e05f}';
     pub const OPEN_WITH: char = '\u{e89f}';
     pub const ASPECT_RATIO: char = '\u{e85b}';
     pub const ROTATE_RIGHT: char = '\u{e419}';
@@ -107,6 +109,13 @@ pub mod icon {
     pub const VIDEOCAM: char = '\u{e04b}';
     pub const SCREEN_ROTATION: char = '\u{e1c1}';
     pub const CLOSE: char = '\u{e5cd}';
+    /// Rates a language's relative runtime speed in the Hub.
+    pub const BOLT: char = '\u{ea0b}';
+    /// A language whose runtime has to be downloaded first.
+    pub const DOWNLOAD: char = '\u{f090}';
+    pub const ERROR: char = '\u{e000}';
+    /// A pair of dice: the Hub's "surprise me" language pick.
+    pub const CASINO: char = '\u{eb40}';
 }
 
 /// An RGBA color in `[r, g, b, a]` byte order.
@@ -147,6 +156,17 @@ impl Rect {
         self.y + self.h
     }
 }
+
+/// Corner radius for panels, cards and modal dialogs. Controls inside them use
+/// [`Theme::corner_radius`]; these are the containers.
+pub const PANEL_RADIUS: f32 = 6.0;
+
+/// Corner radius for recessed strips and rows drawn inside a panel, such as a
+/// path preview or a list row.
+pub const INSET_RADIUS: f32 = 3.0;
+
+/// Dim drawn over the app behind a modal dialog.
+pub const SCRIM: Rgba = [0, 0, 0, 120];
 
 /// The editor color palette. Serializable so it can be loaded from and written
 /// to `editor_theme.json`; the [`Default`] is a Visual Studio Code "Dark+"
@@ -225,11 +245,13 @@ impl Default for Theme {
 }
 
 /// Pack an RGBA color into the `0x00RRGGBB` word softbuffer presents.
+#[inline]
 fn pack(color: Rgba) -> u32 {
     (color[2] as u32) | ((color[1] as u32) << 8) | ((color[0] as u32) << 16)
 }
 
 /// Alpha-blend `src` over an existing packed `dst` pixel.
+#[inline]
 fn blend(dst: u32, src: Rgba) -> u32 {
     let a = src[3] as u32;
     if a == 0 {
@@ -269,6 +291,26 @@ fn round_rect_sdf(rect: Rect, radius: f32, cx: f32, cy: f32) -> f32 {
     (ax * ax + ay * ay).sqrt() + dx.max(dy).min(0.0) - r
 }
 
+/// A conservative span strictly inside the antialiased edge. The middle rows
+/// can extend almost to the sides; corner rows retain only the central strip.
+/// Leave a whole pixel of margin so fractional bounds keep the scalar SDF's
+/// coverage and rounding exactly at the boundary.
+fn round_rect_inner_span(rect: Rect, radius: f32, y: i64) -> Option<(i64, i64)> {
+    let r = radius.min(rect.w * 0.5).min(rect.h * 0.5).max(0.0);
+    let cy = y as f32 + 0.5;
+    if cy < rect.y + 1.0 || cy > rect.bottom() - 1.0 {
+        return None;
+    }
+    let inset = if cy >= rect.y + r + 1.0 && cy <= rect.bottom() - r - 1.0 {
+        1.0
+    } else {
+        r + 1.0
+    };
+    let left = (rect.x + inset).ceil() as i64;
+    let right = (rect.right() - inset).floor() as i64;
+    (left < right).then_some((left, right))
+}
+
 /// A pair of fonts (UI text + Material Icons), loaded once and shared cheaply.
 #[derive(Clone)]
 pub struct Fonts {
@@ -291,9 +333,9 @@ struct GlyphCacheKey {
 }
 
 #[derive(Debug)]
-struct CachedGlyph {
-    metrics: Metrics,
-    bitmap: Box<[u8]>,
+pub(super) struct CachedGlyph {
+    pub(super) metrics: Metrics,
+    pub(super) bitmap: Box<[u8]>,
 }
 
 #[derive(Debug)]
@@ -407,15 +449,16 @@ impl Fonts {
 /// (encoded as `sin`/`cos`) about the screen-space pivot `(px, py)`.
 #[derive(Clone, Copy)]
 pub struct RotXform {
-    px: f32,
-    py: f32,
-    sin: f32,
-    cos: f32,
+    pub(super) px: f32,
+    pub(super) py: f32,
+    pub(super) sin: f32,
+    pub(super) cos: f32,
 }
 
 /// Draws shapes and text into a borrowed framebuffer with an optional clip.
 pub struct Painter<'a> {
     buffer: &'a mut [u32],
+    canvas: Option<&'a mut super::canvas::Canvas>,
     width: usize,
     height: usize,
     font: Arc<Font>,
@@ -425,18 +468,72 @@ pub struct Painter<'a> {
     /// When set, fills and images are rasterized rotated about a pivot so the
     /// editor preview can mirror the runtime's per-entity rotation.
     rot: Option<RotXform>,
+    /// Opacity applied to everything drawn (1 = as given), for fades.
+    fade: f32,
 }
 
 impl<'a> Painter<'a> {
     pub fn new(buffer: &'a mut [u32], width: usize, height: usize, fonts: Fonts) -> Self {
         Self {
             buffer,
+            canvas: None,
             width,
             height,
             font: Arc::clone(&fonts.text),
             fonts,
             clip: [0, 0, width as i64, height as i64],
             rot: None,
+            fade: 1.0,
+        }
+    }
+
+    pub(super) fn recording(
+        canvas: &'a mut super::canvas::Canvas,
+        width: usize,
+        height: usize,
+        fonts: Fonts,
+    ) -> Self {
+        Self {
+            buffer: &mut [],
+            canvas: Some(canvas),
+            width,
+            height,
+            font: Arc::clone(&fonts.text),
+            fonts,
+            clip: [0, 0, width as i64, height as i64],
+            rot: None,
+            fade: 1.0,
+        }
+    }
+
+    #[cfg(all(test, feature = "vulkan"))]
+    pub fn uses_game_renderer(&self) -> bool {
+        self.canvas.is_some()
+    }
+
+    /// Draw the scene frame `serial` again. False if it is no longer there.
+    pub fn reuse_game_scene(&mut self, serial: u64, area: Rect) -> bool {
+        let clip = self.clip;
+        self.canvas.as_deref_mut().is_some_and(|canvas| canvas.reuse_scene(serial, area, clip))
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.canvas.is_some()
+    }
+
+    pub fn game_scene(
+        &mut self,
+        serial: u64,
+        platform: crate::platform::SharedPlatformState,
+        state: crate::renderer::SharedRenderState,
+        area: Rect,
+        logical: [u32; 2],
+    ) -> bool {
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.scene(serial, platform, state, area, logical, self.clip);
+            true
+        } else {
+            false
         }
     }
 
@@ -461,6 +558,37 @@ impl<'a> Painter<'a> {
 
     pub fn set_rotation_raw(&mut self, rot: Option<RotXform>) {
         self.rot = rot;
+    }
+
+    /// Scale subsequent drawing by `scale` about the screen point `(px, py)`
+    /// (opening dialogs grow into place). Returns the previous transform for
+    /// [`Self::set_rotation_raw`].
+    pub fn push_scale(&mut self, px: f32, py: f32, scale: f32) -> Option<RotXform> {
+        let prev = self.rot;
+        if (scale - 1.0).abs() > 1e-4 && scale > 0.0 {
+            // A rotation by 0 whose "cosine" is the scale: every transform
+            // site (software and recorded) scales about the pivot.
+            self.rot = Some(RotXform { px, py, sin: 0.0, cos: scale });
+        }
+        prev
+    }
+
+    /// Multiply the opacity of subsequent drawing by `fade` (0..1). Returns
+    /// the previous fade to restore.
+    pub fn set_fade(&mut self, fade: f32) -> f32 {
+        std::mem::replace(&mut self.fade, fade.clamp(0.0, 1.0))
+    }
+
+    pub fn fade(&self) -> f32 {
+        self.fade
+    }
+
+    fn faded(&self, color: Rgba) -> Rgba {
+        if self.fade >= 1.0 {
+            color
+        } else {
+            [color[0], color[1], color[2], (color[3] as f32 * self.fade).round() as u8]
+        }
     }
 
     /// Axis-aligned screen bounds of `rect` after the active rotation, or
@@ -508,10 +636,12 @@ impl<'a> Painter<'a> {
         let y0 = (bounds.y.floor() as i64).max(self.clip[1]);
         let x1 = (bounds.right().ceil() as i64).min(self.clip[2]);
         let y1 = (bounds.bottom().ceil() as i64).min(self.clip[3]);
+        // A scaled transform (see push_scale) divides back out by scale².
+        let inverse_scale = (rot.cos * rot.cos + rot.sin * rot.sin).max(1e-6).recip();
         for py in y0..y1 {
             for px in x0..x1 {
-                let dx = px as f32 + 0.5 - rot.px;
-                let dy = py as f32 + 0.5 - rot.py;
+                let dx = (px as f32 + 0.5 - rot.px) * inverse_scale;
+                let dy = (py as f32 + 0.5 - rot.py) * inverse_scale;
                 // Inverse rotation (by -angle) back into unrotated space.
                 let lx = rot.px + dx * rot.cos + dy * rot.sin;
                 let ly = rot.py - dx * rot.sin + dy * rot.cos;
@@ -546,6 +676,20 @@ impl<'a> Painter<'a> {
 
     /// Fill an antialiased circle centred on `(cx, cy)`.
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            let pad = radius + 1.0;
+            canvas.shape(
+                Rect::new(cx - pad, cy - pad, pad * 2.0, pad * 2.0),
+                radius,
+                2.0,
+                color,
+                self.clip,
+                self.rot,
+                [0.0; 4],
+            );
+            return;
+        }
         if color[3] == 0 || radius <= 0.0 {
             return;
         }
@@ -575,6 +719,11 @@ impl<'a> Painter<'a> {
         mut p2: (f32, f32),
         color: Rgba,
     ) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.triangle([p0, p1, p2], color, self.clip, self.rot);
+            return;
+        }
         if color[3] == 0
             || ![p0.0, p0.1, p1.0, p1.1, p2.0, p2.1]
                 .iter()
@@ -653,6 +802,7 @@ impl<'a> Painter<'a> {
     /// as the 3D renderers. `depth_buffer` is framebuffer-sized and is shared by
     /// every triangle in one Scene View pass, so intersecting/adjacent faces are
     /// resolved per pixel instead of by an unreliable average triangle depth.
+    #[cfg(test)]
     pub fn fill_triangle_depth_tested(
         &mut self,
         points: [(f32, f32); 3],
@@ -660,6 +810,11 @@ impl<'a> Painter<'a> {
         color: Rgba,
         depth_buffer: &mut [f32],
     ) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.triangle(points, color, self.clip, self.rot);
+            return;
+        }
         if color[3] == 0
             || depth_buffer.len() != self.width.saturating_mul(self.height)
             || points
@@ -707,11 +862,7 @@ impl<'a> Painter<'a> {
             let mut w2 = row_w2 + y_step2 * row_delta;
             for x in x0..x1 {
                 if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                    let barycentric = [
-                        w0 * inverse_area,
-                        w1 * inverse_area,
-                        w2 * inverse_area,
-                    ];
+                    let barycentric = [w0 * inverse_area, w1 * inverse_area, w2 * inverse_area];
                     let depth = depths[0] * barycentric[0]
                         + depths[1] * barycentric[1]
                         + depths[2] * barycentric[2];
@@ -735,6 +886,11 @@ impl<'a> Painter<'a> {
 
     /// Stroke an antialiased one-pixel line segment.
     pub fn stroke_line(&mut self, mut x0: f32, mut y0: f32, mut x1: f32, mut y1: f32, color: Rgba) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.line((x0, y0), (x1, y1), color, self.clip, self.rot);
+            return;
+        }
         if color[3] == 0 || ![x0, y0, x1, y1].iter().all(|value| value.is_finite()) {
             return;
         }
@@ -760,7 +916,7 @@ impl<'a> Painter<'a> {
         let len_sq = dx * dx + dy * dy;
         if len_sq <= 1e-6 {
             let previous = self.rot.take();
-            self.fill_circle(x0, y0, 0.75, color);
+            { let fade = self.set_fade(1.0); self.fill_circle(x0, y0, 0.75, color); self.fade = fade; }
             self.rot = previous;
             return;
         }
@@ -771,6 +927,42 @@ impl<'a> Painter<'a> {
         // path is O(max(width, height)) while retaining the same exact
         // distance-to-segment antialiasing at each candidate pixel.
         let clip = self.clip;
+        let steep = dy.abs() > dx.abs();
+        // Along the line, `a` is the axis it runs along and `b` the other one.
+        let (a0, b0, a1, da, db) =
+            if steep { (y0, x0, y1, dy, dx) } else { (x0, y0, x1, dx, dy) };
+        let (clip_a, clip_b) = if steep {
+            ([clip[1], clip[3]], [clip[0], clip[2]])
+        } else {
+            ([clip[0], clip[2]], [clip[1], clip[3]])
+        };
+        let slope = db / da;
+        // Away from its ends, a pixel's distance to the line is its offset
+        // across times this.
+        let across = da.abs() / len_sq.sqrt();
+        let start = ((a0.min(a1) + 1.0).ceil() as i64).max(clip_a[0]);
+        let end = ((a0.max(a1) - 1.0).floor() as i64 - 1).min(clip_a[1] - 1);
+        let middle = start..=end;
+        let width = self.width;
+        for a in middle.clone() {
+            let line = b0 + (a as f32 + 0.5 - a0) * slope;
+            // Truncation rounds down here: the offset keeps it positive.
+            let centre = (line - 0.5 + 65536.0) as i64 - 65536;
+            for b in (centre - 1).max(clip_b[0])..(centre + 3).min(clip_b[1]) {
+                let coverage = 1.0 - (b as f32 + 0.5 - line).abs() * across;
+                let alpha = (color[3] as f32 * coverage) as u8;
+                if coverage > 0.0 && alpha != 0 {
+                    let index = if steep {
+                        a as usize * width + b as usize
+                    } else {
+                        b as usize * width + a as usize
+                    };
+                    let pixel = &mut self.buffer[index];
+                    *pixel = blend(*pixel, [color[0], color[1], color[2], alpha]);
+                }
+            }
+        }
+        // Its rounded ends measure the distance to the end point.
         let mut plot = |x: i64, y: i64| {
             if x < clip[0] || x >= clip[2] || y < clip[1] || y >= clip[3] {
                 return;
@@ -799,20 +991,22 @@ impl<'a> Painter<'a> {
         if dx.abs() >= dy.abs() {
             let start = ((x0.min(x1) - 1.0).floor() as i64).max(clip[0]);
             let end = ((x0.max(x1) + 1.0).ceil() as i64).min(clip[2] - 1);
-            for x in start..=end {
+            let ends = (start..=end).filter(|x| !middle.contains(x));
+            for x in ends {
                 let t = ((x as f32 + 0.5 - x0) / dx).clamp(0.0, 1.0);
                 let centre = (y0 + dy * t - 0.5).floor() as i64;
-                for y in centre - 1..=centre + 1 {
+                for y in centre - 1..=centre + 2 {
                     plot(x, y);
                 }
             }
         } else {
             let start = ((y0.min(y1) - 1.0).floor() as i64).max(clip[1]);
             let end = ((y0.max(y1) + 1.0).ceil() as i64).min(clip[3] - 1);
-            for y in start..=end {
+            let ends = (start..=end).filter(|y| !middle.contains(y));
+            for y in ends {
                 let t = ((y as f32 + 0.5 - y0) / dy).clamp(0.0, 1.0);
                 let centre = (x0 + dx * t - 0.5).floor() as i64;
-                for x in centre - 1..=centre + 1 {
+                for x in centre - 1..=centre + 2 {
                     plot(x, y);
                 }
             }
@@ -854,12 +1048,18 @@ impl<'a> Painter<'a> {
 
     /// Fill the entire framebuffer with a solid color (ignores clip).
     pub fn clear(&mut self, color: Rgba) {
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.clear = color;
+            canvas.commands.clear();
+            return;
+        }
         let packed = pack(color);
         for pixel in self.buffer.iter_mut() {
             *pixel = packed;
         }
     }
 
+    #[inline]
     fn put(&mut self, x: i64, y: i64, color: Rgba) {
         if color[3] == 0 || !self.in_clip(x, y) {
             return;
@@ -868,109 +1068,48 @@ impl<'a> Painter<'a> {
         self.buffer[idx] = blend(self.buffer[idx], color);
     }
 
-    /// Plot a single pixel (used by gradient widgets like the color picker).
-    pub fn pixel(&mut self, x: f32, y: f32, color: Rgba) {
-        self.put(x.floor() as i64, y.floor() as i64, color);
-    }
-
-    /// Multiply the scene already rasterized within `rect` by a per-pixel light
-    /// color, mirroring the runtime's deferred light composite: `scene × light`
-    /// (`light` already scaled by exposure), plus bloom on over-bright light,
-    /// clamped to `[0, 1]`. `sample` receives pixel centres in screen space and
-    /// returns the light multiplier `(r, g, b)`. The editor's lighting preview
-    /// uses this so lights reveal the scene's true colors — background, gradients
-    /// across objects, and occluder shadows alike — exactly as the game will,
-    /// rather than laying a flat tint on each object.
-    ///
-    /// The composite covers every viewport pixel regardless of light count, so
-    /// it is split across worker threads (like the runtime's own composite) to
-    /// keep pans and zooms responsive.
-    pub fn composite_light(
-        &mut self,
-        rect: Rect,
-        bloom: f32,
-        sample: impl Fn(f32, f32) -> (f32, f32, f32) + Sync,
-    ) {
-        let width = self.width;
-        let height = self.height;
-        let x0 = (rect.x.floor() as i64).max(self.clip[0]).max(0);
-        let y0 = (rect.y.floor() as i64).max(self.clip[1]).max(0);
-        let x1 = (rect.right().ceil() as i64)
-            .min(self.clip[2])
-            .min(width as i64);
-        let y1 = (rect.bottom().ceil() as i64)
-            .min(self.clip[3])
-            .min(height as i64);
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
-
-        let sample = &sample;
-        // Composite one band of framebuffer rows (`row_start` is the global row
-        // index of the band's first row). Rows/columns outside the lit rect are
-        // skipped so only the viewport is touched.
-        let composite_band = move |chunk: &mut [u32], row_start: usize| {
-            let rows = chunk.len() / width;
-            for local in 0..rows {
-                let py = row_start + local;
-                if py < y0 || py >= y1 {
-                    continue;
-                }
-                let base = local * width;
-                for px in x0..x1 {
-                    let (lr, lg, lb) = sample(px as f32 + 0.5, py as f32 + 0.5);
-                    let idx = base + px;
-                    let dst = chunk[idx];
-                    let sr = ((dst >> 16) & 0xff) as f32 / 255.0;
-                    let sg = ((dst >> 8) & 0xff) as f32 / 255.0;
-                    let sb = (dst & 0xff) as f32 / 255.0;
-                    let mut or = sr * lr;
-                    let mut og = sg * lg;
-                    let mut ob = sb * lb;
-                    if bloom > 0.0 {
-                        or += (lr - 1.0).max(0.0) * bloom * sr;
-                        og += (lg - 1.0).max(0.0) * bloom * sg;
-                        ob += (lb - 1.0).max(0.0) * bloom * sb;
-                    }
-                    let r = (or.clamp(0.0, 1.0) * 255.0).round() as u32;
-                    let g = (og.clamp(0.0, 1.0) * 255.0).round() as u32;
-                    let b = (ob.clamp(0.0, 1.0) * 255.0).round() as u32;
-                    chunk[idx] = b | (g << 8) | (r << 16);
-                }
-            }
-        };
-
-        let buffer: &mut [u32] = &mut *self.buffer;
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-            .clamp(1, 16)
-            .min((y1 - y0).max(1));
-        if workers <= 1 || (x1 - x0) * (y1 - y0) < 16_384 {
-            composite_band(buffer, 0);
-        } else {
-            let rows_per = height.div_ceil(workers).max(1);
-            let band = rows_per * width;
-            let composite_band = &composite_band;
-            std::thread::scope(|scope| {
-                for (index, chunk) in buffer.chunks_mut(band).enumerate() {
-                    scope.spawn(move || composite_band(chunk, index * rows_per));
-                }
-            });
-        }
-    }
 
     /// Draw an image into `dest`, sampling the optional `src` sub-rectangle
     /// (in image pixels) with nearest-neighbour, multiplied by `tint`. Clipped
     /// and alpha-blended. Used for accurate sprite/9-slice/tile previews.
+    /// Draw frame `revision` of a live image (a video-like stream such as the
+    /// Game View). The GPU canvas reuses one texture per `stream`.
+    pub fn draw_stream_image(
+        &mut self,
+        stream: u64,
+        revision: u64,
+        img: &image::RgbaImage,
+        dest: Rect,
+        tint: Rgba,
+    ) {
+        let faded = self.faded(tint);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.stream_image(stream, revision, img, dest, None, faded, self.clip, self.rot);
+            return;
+        }
+        self.draw_image(img, dest, None, tint);
+    }
+
     pub fn draw_image(
         &mut self,
-        img: &image::RgbaImage,
+        img: &image::ImageBuffer<image::Rgba<u8>, impl std::ops::Deref<Target = [u8]>>,
         dest: Rect,
         src: Option<Rect>,
         tint: Rgba,
     ) {
+        let tint = self.faded(tint);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.image(
+                img.as_raw(),
+                [img.width(), img.height()],
+                dest,
+                src,
+                tint,
+                self.clip,
+                self.rot,
+            );
+            return;
+        }
         let (iw, ih) = (img.width() as f32, img.height() as f32);
         if iw <= 0.0 || ih <= 0.0 || dest.w <= 0.0 || dest.h <= 0.0 {
             return;
@@ -1007,6 +1146,48 @@ impl<'a> Painter<'a> {
         let y0 = (dest.y.floor() as i64).max(self.clip[1]);
         let x1 = (dest.right().ceil() as i64).min(self.clip[2]);
         let y1 = (dest.bottom().ceil() as i64).min(self.clip[3]);
+        // Scene and Game View frames already match the logical viewport. Copy
+        // those rows directly, retaining alpha for overlays, rather than
+        // resampling and multiplying four white tint channels for every pixel.
+        if tint == [255; 4]
+            && dest.w == iw
+            && dest.h == ih
+            && dest.x.fract() == 0.0
+            && dest.y.fract() == 0.0
+            && src.x == 0.0
+            && src.y == 0.0
+            && src.w == iw
+            && src.h == ih
+            && x0 < x1
+            && y0 < y1
+        {
+            let stride = img.width() as usize * 4;
+            let source_x = (x0 - dest.x as i64) as usize * 4;
+            let count = (x1 - x0) as usize;
+            for y in y0..y1 {
+                let source_y = (y - dest.y as i64) as usize;
+                let start = source_y * stride + source_x;
+                let source = &img.as_raw()[start..start + count * 4];
+                let row = y as usize * self.width + x0 as usize;
+                let destination = &mut self.buffer[row..row + count];
+                // Opaque rows need no blending, which lets the copy vectorize.
+                if source.chunks_exact(4).fold(255, |all, rgba| all & rgba[3]) == 255 {
+                    for (pixel, rgba) in destination.iter_mut().zip(source.chunks_exact(4)) {
+                        *pixel = u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]);
+                    }
+                    continue;
+                }
+                for (pixel, rgba) in destination.iter_mut().zip(source.chunks_exact(4)) {
+                    let color = [rgba[0], rgba[1], rgba[2], rgba[3]];
+                    if color[3] == 255 {
+                        *pixel = pack(color);
+                    } else if color[3] != 0 {
+                        *pixel = blend(*pixel, color);
+                    }
+                }
+            }
+            return;
+        }
         for py in y0..y1 {
             let v = (py as f32 + 0.5 - dest.y) / dest.h;
             let sy = (src.y + v * src.h).clamp(0.0, ih - 1.0) as u32;
@@ -1035,6 +1216,28 @@ impl<'a> Painter<'a> {
 
     /// Fill a rectangle, clipped and alpha-blended.
     pub fn fill_rect(&mut self, rect: Rect, color: Rgba) {
+        let color = self.faded(color);
+        // Screen-covering fills (dialog scrims) ignore a scale transform, so
+        // a dialog growing into place never uncovers the screen's edges.
+        if self.rot.is_some_and(|rot| rot.sin == 0.0)
+            && rect.x <= 0.0
+            && rect.y <= 0.0
+            && rect.right() >= self.width as f32
+            && rect.bottom() >= self.height as f32
+        {
+            let rot = self.rot.take();
+            self.fill_rect_faded(rect, color);
+            self.rot = rot;
+            return;
+        }
+        self.fill_rect_faded(rect, color);
+    }
+
+    fn fill_rect_faded(&mut self, rect: Rect, color: Rgba) {
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.rect(rect, color, self.clip, self.rot);
+            return;
+        }
         if color[3] == 0 {
             return;
         }
@@ -1079,8 +1282,13 @@ impl<'a> Painter<'a> {
 
     /// Fill a rounded rectangle with antialiased corners.
     pub fn fill_round_rect(&mut self, rect: Rect, radius: f32, color: Rgba) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.shape(rect, radius, 0.0, color, self.clip, self.rot, [0.0; 4]);
+            return;
+        }
         if radius <= 0.5 {
-            self.fill_rect(rect, color);
+            self.fill_rect_faded(rect, color);
             return;
         }
         if color[3] == 0 {
@@ -1107,8 +1315,24 @@ impl<'a> Painter<'a> {
         let y0 = (rect.y.floor() as i64).max(self.clip[1]);
         let x1 = (rect.right().ceil() as i64).min(self.clip[2]);
         let y1 = (rect.bottom().ceil() as i64).min(self.clip[3]);
+        let packed = pack(color);
         for y in y0..y1 {
-            for x in x0..x1 {
+            let inner = round_rect_inner_span(rect, radius, y)
+                .map(|(left, right)| (left.max(x0), right.min(x1)))
+                .filter(|(left, right)| left < right);
+            if let Some((left, right)) = inner {
+                let row = y as usize * self.width;
+                let span = &mut self.buffer[row + left as usize..row + right as usize];
+                if color[3] == 255 {
+                    span.fill(packed);
+                } else {
+                    for pixel in span {
+                        *pixel = blend(*pixel, color);
+                    }
+                }
+            }
+            let (left_end, right_start) = inner.unwrap_or((x1, x1));
+            for x in (x0..left_end).chain(right_start..x1) {
                 let sdf = round_rect_sdf(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
                 let coverage = (0.5 - sdf).clamp(0.0, 1.0);
                 if coverage <= 0.0 {
@@ -1130,8 +1354,13 @@ impl<'a> Painter<'a> {
 
     /// Stroke an antialiased rounded rectangle outline.
     pub fn stroke_round_rect(&mut self, rect: Rect, radius: f32, color: Rgba) {
+        let color = self.faded(color);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            canvas.shape(rect, radius, 1.0, color, self.clip, self.rot, [0.0; 4]);
+            return;
+        }
         if radius <= 0.5 {
-            self.stroke_rect(rect, color);
+            { let fade = self.set_fade(1.0); self.stroke_rect(rect, color); self.fade = fade; }
             return;
         }
         if self.rot.is_some() {
@@ -1159,7 +1388,11 @@ impl<'a> Painter<'a> {
         let x1 = ((rect.right() + 1.0).ceil() as i64).min(self.clip[2]);
         let y1 = ((rect.bottom() + 1.0).ceil() as i64).min(self.clip[3]);
         for y in y0..y1 {
-            for x in x0..x1 {
+            let inner = round_rect_inner_span(rect, radius, y)
+                .map(|(left, right)| (left.max(x0), right.min(x1)))
+                .filter(|(left, right)| left < right);
+            let (left_end, right_start) = inner.unwrap_or((x1, x1));
+            for x in (x0..left_end).chain(right_start..x1) {
                 let sdf = round_rect_sdf(rect, radius, x as f32 + 0.5, y as f32 + 0.5);
                 let coverage = (1.0 - sdf.abs()).clamp(0.0, 1.0);
                 if coverage <= 0.0 {
@@ -1169,6 +1402,10 @@ impl<'a> Painter<'a> {
                 self.put(x, y, [color[0], color[1], color[2], alpha]);
             }
         }
+    }
+
+    pub(super) fn font_identity(&self) -> usize {
+        Arc::as_ptr(&self.font) as usize
     }
 
     /// Measure the advance width of a string at the given pixel size.
@@ -1182,17 +1419,45 @@ impl<'a> Painter<'a> {
 
     /// Draw left-aligned text with `x`/`y` marking the top-left of the line.
     pub fn text(&mut self, x: f32, y: f32, text: &str, size: f32, color: Rgba) {
-        let line = self.font.horizontal_line_metrics(size);
-        let ascent = line.map(|m| m.ascent).unwrap_or(size);
+        let color = self.faded(color);
+        let ascent = self
+            .font
+            .horizontal_line_metrics(size)
+            .map(|m| m.ascent)
+            .unwrap_or(size);
         let baseline = y + ascent;
+        let scale = self
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.font_scale())
+            .unwrap_or(1.0);
         let mut pen = x;
         for ch in text.chars() {
-            let glyph = self.fonts.rasterize_cached(FontFace::Text, ch, size);
+            let glyph = self
+                .fonts
+                .rasterize_cached(FontFace::Text, ch, size * scale);
             let metrics = glyph.metrics;
-            let gx = pen + metrics.xmin as f32;
-            let gy = baseline - (metrics.height as f32 + metrics.ymin as f32);
-            self.blit_coverage(gx, gy, metrics.width, metrics.height, &glyph.bitmap, color);
-            pen += metrics.advance_width;
+            let gx = pen + metrics.xmin as f32 / scale;
+            let gy = baseline - (metrics.height as f32 + metrics.ymin as f32) / scale;
+            if let Some(canvas) = self.canvas.as_deref_mut() {
+                if metrics.width > 0 && metrics.height > 0 {
+                    canvas.glyph(
+                        glyph.clone(),
+                        Rect::new(
+                            (gx * scale).round() / scale,
+                            (gy * scale).round() / scale,
+                            metrics.width as f32 / scale,
+                            metrics.height as f32 / scale,
+                        ),
+                        color,
+                        self.clip,
+                        self.rot,
+                    );
+                }
+            } else {
+                self.blit_coverage(gx, gy, metrics.width, metrics.height, &glyph.bitmap, color);
+            }
+            pen += metrics.advance_width / scale;
         }
     }
 
@@ -1280,11 +1545,36 @@ impl<'a> Painter<'a> {
 
     /// Draw a Material Icons glyph, with its box centered on `(cx, cy)`.
     pub fn icon_centered(&mut self, cx: f32, cy: f32, glyph: char, size: f32, color: Rgba) {
-        let glyph = self.fonts.rasterize_cached(FontFace::Icons, glyph, size);
+        let color = self.faded(color);
+        let scale = self
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.font_scale())
+            .unwrap_or(1.0);
+        let glyph = self
+            .fonts
+            .rasterize_cached(FontFace::Icons, glyph, size * scale);
         let metrics = glyph.metrics;
-        let gx = cx - metrics.width as f32 / 2.0;
-        let gy = cy - metrics.height as f32 / 2.0;
-        self.blit_coverage(gx, gy, metrics.width, metrics.height, &glyph.bitmap, color);
+        let gx = cx - metrics.width as f32 / (2.0 * scale);
+        let gy = cy - metrics.height as f32 / (2.0 * scale);
+        if let Some(canvas) = self.canvas.as_deref_mut() {
+            if metrics.width > 0 && metrics.height > 0 {
+                canvas.glyph(
+                    glyph.clone(),
+                    Rect::new(
+                        (gx * scale).round() / scale,
+                        (gy * scale).round() / scale,
+                        metrics.width as f32 / scale,
+                        metrics.height as f32 / scale,
+                    ),
+                    color,
+                    self.clip,
+                    self.rot,
+                );
+            }
+        } else {
+            self.blit_coverage(gx, gy, metrics.width, metrics.height, &glyph.bitmap, color);
+        }
     }
 
     fn blit_coverage(&mut self, x: f32, y: f32, w: usize, h: usize, bitmap: &[u8], color: Rgba) {
@@ -1348,36 +1638,37 @@ fn wrap_text_lines(painter: &Painter<'_>, text: &str, size: f32, max_width: f32)
         }
 
         let mut current = String::new();
+        let mut width = 0.0;
         for word in paragraph.split_whitespace() {
-            let candidate = if current.is_empty() {
-                word.to_string()
-            } else {
-                format!("{current} {word}")
-            };
-            if painter.text_width(&candidate, size) <= max_width {
-                current = candidate;
-                continue;
-            }
-
             if !current.is_empty() {
+                // Add advances in display order to preserve rounding at line breaks.
+                let mut candidate = width + painter.font.metrics(' ', size).advance_width;
+                for ch in word.chars() {
+                    candidate += painter.font.metrics(ch, size).advance_width;
+                    if candidate > max_width {
+                        break;
+                    }
+                }
+                if candidate <= max_width {
+                    current.push(' ');
+                    current.push_str(word);
+                    width = candidate;
+                    continue;
+                }
                 lines.push(std::mem::take(&mut current));
-            }
-            if painter.text_width(word, size) <= max_width {
-                current.push_str(word);
-                continue;
+                width = 0.0;
             }
 
-            // Hard-break a path, identifier, or other unspaced token.
-            let mut part = String::new();
-            for character in word.chars() {
-                let mut next = part.clone();
-                next.push(character);
-                if !part.is_empty() && painter.text_width(&next, size) > max_width {
-                    lines.push(std::mem::take(&mut part));
+            // Hard-break long paths without copying and measuring each prefix.
+            for ch in word.chars() {
+                let advance = painter.font.metrics(ch, size).advance_width;
+                if !current.is_empty() && width + advance > max_width {
+                    lines.push(std::mem::take(&mut current));
+                    width = 0.0;
                 }
-                part.push(character);
+                current.push(ch);
+                width += advance;
             }
-            current = part;
         }
         if !current.is_empty() {
             lines.push(current);
@@ -1387,6 +1678,230 @@ fn wrap_text_lines(painter: &Painter<'_>, text: &str, size: f32, max_width: f32)
         lines.push(String::new());
     }
     lines
+}
+
+/// Editor micro-animation clock. Immediate-mode widgets have no retained
+/// objects, so eased values live here keyed by a stable hash of the widget
+/// (kind, label and position). Every value carries its own timestamp, which
+/// keeps animations correct when several editor windows draw at different
+/// cadences. Tests and `NEOLOVE_REDUCE_MOTION=1` snap straight to targets.
+pub(crate) mod motion {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    /// Exponential approach rate: ~95% of the way in 140 ms.
+    pub const RATE: f32 = 21.0;
+    const MAX_ENTRIES: usize = 4096;
+
+    struct Entry {
+        value: f32,
+        updated: Instant,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Change {
+        content: u64,
+        started: Option<Instant>,
+        seen: Instant,
+    }
+
+    thread_local! {
+        static CHANGES: RefCell<HashMap<u64, Change>> = RefCell::new(HashMap::new());
+        static VALUES: RefCell<HashMap<u64, Entry>> = RefCell::new(HashMap::new());
+        static TOOLTIP: RefCell<Option<(u64, Instant, Instant)>> = const { RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static TEST_MOTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Let this test thread see animations (tests run with reduced motion).
+    #[cfg(test)]
+    pub fn enable_for_test(enabled: bool) {
+        TEST_MOTION.with(|motion| motion.set(enabled));
+    }
+
+    pub fn reduced() -> bool {
+        static REDUCED: OnceLock<bool> = OnceLock::new();
+        #[cfg(test)]
+        if TEST_MOTION.with(|motion| motion.get()) {
+            return false;
+        }
+        cfg!(test)
+            || *REDUCED.get_or_init(|| {
+                std::env::var("NEOLOVE_REDUCE_MOTION")
+                    .is_ok_and(|value| !value.is_empty() && value != "0")
+            })
+    }
+
+    pub fn key(kind: &str, label: &str, x: f32, y: f32) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        kind.hash(&mut hasher);
+        label.hash(&mut hasher);
+        (x.round() as i32).hash(&mut hasher);
+        (y.round() as i32).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Ease the value stored under `key` toward `target`. A widget seen for
+    /// the first time starts at `initial`. Returns the value and whether it is
+    /// still moving.
+    pub fn approach(key: u64, target: f32, initial: f32, rate: f32) -> (f32, bool) {
+        if reduced() {
+            return (target, false);
+        }
+        let now = Instant::now();
+        VALUES.with(|values| {
+            let mut values = values.borrow_mut();
+            if values.len() > MAX_ENTRIES {
+                values.retain(|_, entry| now.duration_since(entry.updated).as_secs_f32() < 2.0);
+            }
+            let entry = values.entry(key).or_insert(Entry {
+                value: initial,
+                updated: now,
+            });
+            let dt = now.duration_since(entry.updated).as_secs_f32().min(0.1);
+            entry.updated = now;
+            entry.value += (target - entry.value) * (1.0 - (-rate * dt).exp());
+            if (target - entry.value).abs() < 0.004 {
+                entry.value = target;
+            }
+            (entry.value, entry.value != target)
+        })
+    }
+
+    /// Set the value stored under `key` without easing.
+    pub fn jump(key: u64, value: f32) {
+        if !reduced() {
+            VALUES.with(|values| {
+                values.borrow_mut().insert(key, Entry { value, updated: Instant::now() });
+            });
+        }
+    }
+
+    /// Progress from 0 to 1 since `content` last changed in the place `slot`.
+    /// What a place shows first doesn't count as a change, unless `appears`,
+    /// which also starts over after the place was gone for a moment.
+    pub fn since_change(slot: u64, content: u64, seconds: f32, appears: bool) -> f32 {
+        if reduced() {
+            return 1.0;
+        }
+        let now = Instant::now();
+        CHANGES.with(|changes| {
+            let mut changes = changes.borrow_mut();
+            if changes.len() > MAX_ENTRIES {
+                changes.retain(|_, change| now.duration_since(change.seen).as_secs_f32() < 2.0);
+            }
+            let known = changes.get(&slot).copied();
+            let gone = appears && known.is_none_or(|change| now.duration_since(change.seen).as_secs_f32() > 0.25);
+            let started = match known {
+                Some(change) if change.content == content && !gone => change.started,
+                Some(_) => Some(now),
+                None => gone.then_some(now),
+            };
+            changes.insert(slot, Change { content, started, seen: now });
+            started.map_or(1.0, |started| {
+                ease_out_cubic(now.duration_since(started).as_secs_f32() / seconds)
+            })
+        })
+    }
+
+    /// Fade-in progress for the tooltip `key`; restarts when the tooltip
+    /// changes or was hidden for a moment.
+    pub fn tooltip_progress(key: u64) -> (f32, bool) {
+        if reduced() {
+            return (1.0, false);
+        }
+        let now = Instant::now();
+        TOOLTIP.with(|state| {
+            let mut state = state.borrow_mut();
+            let started = match *state {
+                Some((current, started, seen))
+                    if current == key && now.duration_since(seen).as_secs_f32() < 0.25 =>
+                {
+                    started
+                }
+                _ => now,
+            };
+            *state = Some((key, started, now));
+            let t = (now.duration_since(started).as_secs_f32() / 0.14).clamp(0.0, 1.0);
+            (ease_out_cubic(t), t < 1.0)
+        })
+    }
+
+    pub fn ease_out_cubic(t: f32) -> f32 {
+        let inverse = 1.0 - t.clamp(0.0, 1.0);
+        1.0 - inverse * inverse * inverse
+    }
+}
+
+/// Mouse wheel steps, handed to widgets over a few frames so that everything
+/// that scrolls or zooms glides. Touchpads report small movements already.
+#[derive(Default)]
+pub(crate) struct Wheel {
+    /// Movement widgets haven't seen yet.
+    pending: f32,
+    /// Movement since the last frame.
+    fresh: f32,
+    last: Option<std::time::Instant>,
+}
+
+impl Wheel {
+    /// Share of the remaining movement covered per second, as a rate.
+    const RATE: f32 = 20.0;
+
+    pub fn turn(&mut self, steps: f32) {
+        // Turning back stops the glide instead of fighting it.
+        if self.pending * steps < 0.0 {
+            self.pending = 0.0;
+        }
+        self.pending += steps;
+        self.fresh += steps;
+    }
+
+    /// Movement for this frame, and the steps turned since the last one.
+    pub fn take(&mut self) -> (f32, f32) {
+        let fresh = std::mem::take(&mut self.fresh);
+        let now = std::time::Instant::now();
+        let elapsed = self.last.map_or(1.0 / 60.0, |last| now.duration_since(last).as_secs_f32());
+        let step = if motion::reduced() || self.pending.abs() < 0.02 {
+            self.pending
+        } else {
+            self.pending * (1.0 - (-Self::RATE * elapsed.min(0.05)).exp())
+        };
+        self.pending -= step;
+        self.last = self.gliding().then_some(now);
+        (step, fresh)
+    }
+
+    pub fn gliding(&self) -> bool {
+        self.pending != 0.0
+    }
+}
+
+/// Mix two colours; `t = 0` gives `from`.
+pub(crate) fn mix_rgba(from: Rgba, to: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    [
+        channel(from[0], to[0]),
+        channel(from[1], to[1]),
+        channel(from[2], to[2]),
+        channel(from[3], to[3]),
+    ]
+}
+
+pub(crate) fn with_alpha_scaled(color: Rgba, factor: f32) -> Rgba {
+    [
+        color[0],
+        color[1],
+        color[2],
+        (color[3] as f32 * factor.clamp(0.0, 1.0)).round() as u8,
+    ]
 }
 
 /// Per-frame input gathered from winit events before the UI runs.
@@ -1422,6 +1937,11 @@ pub struct FrameInput {
     pub forward_pressed: bool,
     /// Accumulated vertical scroll for this frame (positive = scroll up).
     pub scroll: f32,
+    /// Wheel steps turned since the last frame, before [`Wheel`] spreads them
+    /// out. Games being played get these.
+    pub wheel: f32,
+    /// More scrolling follows without further input.
+    pub scroll_gliding: bool,
     /// Printable characters typed this frame.
     pub typed: String,
     pub backspace: bool,
@@ -1453,6 +1973,12 @@ pub struct FrameInput {
     pub maximize_view: bool,
     pub toggle_grid: bool,
     pub toggle_snap: bool,
+    /// Ctrl+1..4 tool shortcuts (Select, Move, Scale, Rotate), the layout
+    /// Roblox Studio users know. 0 when none was pressed.
+    pub tool_shortcut: u8,
+    /// A Ctrl+letter editor command (`r` rotate, `t` tilt, `l` local/world,
+    /// `e` extrude) or `?` (F1) for the hotkey help; `\0` when none.
+    pub command_key: char,
     /// Modifier keys held during this frame.
     pub ctrl: bool,
     pub shift: bool,
@@ -1508,10 +2034,22 @@ pub struct Ui<'a> {
     /// When set, pointer interactions only register inside this rectangle. Used
     /// so widgets scrolled out of a clipped panel cannot be clicked.
     input_clip: Option<Rect>,
+    /// An open popup's area: widgets drawn beneath it must not react to the
+    /// pointer there (nor capture a drag meant for the popup).
+    pub(crate) input_block: Option<Rect>,
     /// Tooltip text to display this frame (set by hovering a tipped widget).
     pending_tooltip: Option<String>,
     /// Set when something wants continuous redraws (editing, dragging).
     pub wants_redraw: bool,
+}
+
+/// A section being drawn; see [`Ui::begin_section`].
+pub(crate) struct Section {
+    key: u64,
+    y: f32,
+    shown: f32,
+    /// Clips to restore, while the section is sliding.
+    clips: Option<([i64; 4], Option<Rect>)>,
 }
 
 impl<'a> Ui<'a> {
@@ -1530,6 +2068,7 @@ impl<'a> Ui<'a> {
         } else {
             None
         };
+        let wants_redraw = input.scroll_gliding;
         Self {
             painter,
             input,
@@ -1540,8 +2079,9 @@ impl<'a> Ui<'a> {
             edit_selection_anchor,
             pointer_capture,
             input_clip: None,
+            input_block: None,
             pending_tooltip: None,
-            wants_redraw: false,
+            wants_redraw,
         }
     }
 
@@ -1587,6 +2127,11 @@ impl<'a> Ui<'a> {
         &self.edit_buffer
     }
 
+    /// The text field `id` has keyboard focus.
+    pub fn is_focused(&self, id: &str) -> bool {
+        self.focus.as_deref() == Some(id)
+    }
+
     /// Restrict pointer interaction to `rect` until [`Ui::reset_input_clip`].
     pub fn set_input_clip(&mut self, rect: Rect) {
         self.input_clip = Some(rect);
@@ -1596,13 +2141,185 @@ impl<'a> Ui<'a> {
         self.input_clip = None;
     }
 
-    fn hovered(&self, rect: Rect) -> bool {
+    pub(crate) fn hovered(&self, rect: Rect) -> bool {
+        if self
+            .input_block
+            .is_some_and(|block| block.contains(self.input.mouse_x, self.input.mouse_y))
+        {
+            return false;
+        }
         if let Some(clip) = self.input_clip {
             if !clip.contains(self.input.mouse_x, self.input.mouse_y) {
                 return false;
             }
         }
         rect.contains(self.input.mouse_x, self.input.mouse_y)
+    }
+
+    /// Eased value for one widget property (hover, press, open...).
+    pub(crate) fn animate(&mut self, key: u64, target: f32, initial: f32) -> f32 {
+        let (value, moving) = motion::approach(key, target, initial, motion::RATE);
+        if moving {
+            self.wants_redraw = true;
+        }
+        value
+    }
+
+    /// Progress from 0 to 1 since a place started showing something else.
+    pub(crate) fn since_change(&mut self, slot: u64, content: u64, seconds: f32) -> f32 {
+        let progress = motion::since_change(slot, content, seconds, false);
+        self.wants_redraw |= progress < 1.0;
+        progress
+    }
+
+    /// Fill `rect` as the pointer reaches it or it is chosen. Returns how far
+    /// that has got.
+    pub(crate) fn highlight(
+        &mut self,
+        kind: &str,
+        label: &str,
+        rect: Rect,
+        radius: f32,
+        color: Rgba,
+        lit: bool,
+    ) -> f32 {
+        let target = if lit { 1.0 } else { 0.0 };
+        let shown = self.animate(motion::key(kind, label, rect.x, rect.y), target, 0.0);
+        if shown > 0.01 {
+            self.painter.fill_round_rect(rect, radius, with_alpha_scaled(color, shown));
+        }
+        shown
+    }
+
+    /// Fade in and grow what is drawn until [`Self::end_appear`], from the
+    /// point `(x, y)`, each time `key` is drawn again after being gone.
+    pub(crate) fn begin_appear(&mut self, key: u64, x: f32, y: f32) -> Option<(Option<RotXform>, f32)> {
+        let shown = motion::since_change(key, 0, 0.13, true);
+        (shown < 1.0).then(|| {
+            self.wants_redraw = true;
+            let fade = self.painter.fade() * shown;
+            (self.painter.push_scale(x, y, 0.95 + 0.05 * shown), self.painter.set_fade(fade))
+        })
+    }
+
+    pub(crate) fn end_appear(&mut self, previous: Option<(Option<RotXform>, f32)>) {
+        if let Some((transform, fade)) = previous {
+            self.painter.set_rotation_raw(transform);
+            self.painter.set_fade(fade);
+        }
+    }
+
+    /// Start a section that slides open and shut below `y`. `None` while it is
+    /// shut; otherwise draw it and pass where it ends to
+    /// [`Self::end_section`].
+    pub(crate) fn begin_section(&mut self, id: &str, open: bool, y: f32) -> Option<Section> {
+        let key = motion::key("section", id, 0.0, 0.0);
+        let target = if open { 1.0 } else { 0.0 };
+        let shown = self.animate(key, target, target);
+        if shown <= 0.0 {
+            return None;
+        }
+        let mut section = Section { key, y, shown, clips: None };
+        if shown < 1.0 {
+            // As tall as in the last frame; nothing on the first one.
+            let height = motion::approach(key ^ 1, 0.0, 0.0, 0.0).0 * shown;
+            let clip = Rect::new(0.0, y, self.painter.width(), height);
+            section.clips = Some((self.painter.push_clip(clip), self.input_clip));
+            let outer = self.input_clip.unwrap_or(clip);
+            let bottom = clip.bottom().min(outer.bottom());
+            let top = clip.y.max(outer.y);
+            self.input_clip = Some(Rect::new(outer.x, top, outer.w, (bottom - top).max(0.0)));
+        }
+        Some(section)
+    }
+
+    /// Finish a section whose content ends at `y`. Returns where it ends while
+    /// sliding.
+    pub(crate) fn end_section(&mut self, section: Section, y: f32) -> f32 {
+        let height = y - section.y;
+        motion::jump(section.key ^ 1, height);
+        match section.clips {
+            Some((clip, input_clip)) => {
+                self.painter.set_clip_raw(clip);
+                self.input_clip = input_clip;
+                section.y + height * section.shown
+            }
+            None => y,
+        }
+    }
+
+    /// The handle at the right edge of a scrolled `view`. It lights up while
+    /// scrolling and widens under the pointer.
+    pub(crate) fn scroll_thumb(&mut self, view: Rect, content_height: f32, scroll: f32) {
+        let hidden = content_height - view.h;
+        if hidden <= 0.0 || view.h <= 0.0 {
+            return;
+        }
+        let key = motion::key("scroll_thumb", "", view.x, view.y);
+        let near = self.hovered(Rect::new(view.right() - 12.0, view.y, 12.0, view.h));
+        let wide = self.animate(key, if near { 1.0 } else { 0.0 }, 0.0);
+        let still = self.since_change(key, scroll.to_bits() as u64, 0.6);
+        let height = (view.h * view.h / content_height).max(20.0).min(view.h);
+        let y = view.y + (scroll / hidden).clamp(0.0, 1.0) * (view.h - height);
+        let width = 4.0 + 2.0 * wide;
+        let color = mix_rgba(self.theme.text_dim, self.theme.text, (1.0 - still).max(wide) * 0.7);
+        self.painter.fill_round_rect(
+            Rect::new(view.right() - 2.0 - width, y, width, height),
+            width * 0.5,
+            color,
+        );
+    }
+
+    /// The colour of a label that fades in when its text changes in place.
+    fn new_label(&mut self, rect: Rect, label: &str, color: Rgba) -> Rgba {
+        let slot = motion::key("label", "", rect.x, rect.y);
+        let shown = self.since_change(slot, motion::key(label, "", 0.0, 0.0), 0.18);
+        with_alpha_scaled(color, 0.25 + 0.75 * shown)
+    }
+
+    /// The triangle of something that folds: pointing right when shut, turning
+    /// down as `open` goes to 1.
+    pub(crate) fn fold_triangle(&mut self, cx: f32, cy: f32, open: f32, color: Rgba) {
+        let (sin, cos) = (open * std::f32::consts::FRAC_PI_2).sin_cos();
+        let rotate = |x: f32, y: f32| (cx + x * cos - y * sin, cy + x * sin + y * cos);
+        self.painter.fill_triangle(rotate(-2.5, -4.5), rotate(3.5, 0.0), rotate(-2.5, 4.5), color);
+    }
+
+    /// Hover and press progress for a button-like widget.
+    fn button_motion(&mut self, kind: &str, rect: Rect, label: &str, hovered: bool) -> (f32, f32) {
+        let key = motion::key(kind, label, rect.x, rect.y);
+        let hover = self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let pressed = hovered && self.input.mouse_down;
+        if hovered && self.input.mouse_pressed {
+            // Even the shortest click shows.
+            motion::jump(key ^ 0x9e37_79b9, 1.0);
+        }
+        let press = self.animate(key ^ 0x9e37_79b9, if pressed { 1.0 } else { 0.0 }, 0.0);
+        (hover, press)
+    }
+
+    /// Shared face for buttons: eased hover tint, a press dip, a hairline top
+    /// highlight and a soft accent edge while hovered.
+    fn draw_button_face(&mut self, rect: Rect, base: Rgba, hover: f32, press: f32) -> Rgba {
+        let radius = self.theme.corner_radius;
+        let bg = mix_rgba(base, lighten(base, 0.12), hover);
+        let bg = mix_rgba(bg, [0, 0, 0, bg[3]], press * 0.14);
+        let face = rect.shrink(press * 0.6);
+        self.painter.fill_round_rect(face, radius, bg);
+        if face.w > 2.0 * radius && face.h > 6.0 {
+            self.painter.fill_rect(
+                Rect::new(face.x + radius, face.y + 0.5, face.w - radius * 2.0, 1.0),
+                [255, 255, 255, (10.0 + 10.0 * hover) as u8],
+            );
+        }
+        if hover > 0.01 {
+            self.painter.stroke_round_rect(
+                face,
+                radius,
+                with_alpha_scaled(self.theme.accent, hover * 0.45),
+            );
+        }
+        bg
     }
 
     /// Capture a pointer drag that began inside `rect`. Once captured, the
@@ -1644,10 +2361,10 @@ impl<'a> Ui<'a> {
         text_color: Rgba,
     ) -> bool {
         let hovered = self.hovered(rect);
-        let bg = if hovered { lighten(base, 0.12) } else { base };
+        let (hover, press) = self.button_motion("button", rect, label, hovered);
+        let bg = self.draw_button_face(rect, base, hover, press);
         let text_color = readable_text_color(bg, text_color);
-        let radius = self.theme.corner_radius;
-        self.painter.fill_round_rect(rect, radius, bg);
+        let text_color = self.new_label(rect, label, text_color);
         let size = 14.0;
         let tw = self.painter.text_width(label, size);
         let tx = rect.x + (rect.w - tw) / 2.0;
@@ -1666,26 +2383,23 @@ impl<'a> Ui<'a> {
     /// A field-like button with a dropdown chevron.
     pub fn dropdown_button(&mut self, rect: Rect, label: &str) -> bool {
         let hovered = self.hovered(rect);
-        let bg = if hovered {
-            lighten(self.theme.button, 0.12)
-        } else {
-            self.theme.button
-        };
+        let (hover, press) = self.button_motion("dropdown", rect, label, hovered);
+        let bg = self.draw_button_face(rect, self.theme.button, hover, press);
         let text_color = readable_text_color(bg, self.theme.text);
-        self.painter
-            .fill_round_rect(rect, self.theme.corner_radius, bg);
+        let label_color = self.new_label(rect, label, text_color);
         let icon_w = 22.0_f32.min(rect.w.max(0.0));
         self.painter.text_clipped(
             rect.x + 8.0,
             rect.y + (rect.h - 14.0) / 2.0,
             label,
             14.0,
-            text_color,
+            label_color,
             (rect.w - icon_w - 12.0).max(0.0),
         );
+        // The chevron dips slightly on hover, hinting that the field opens.
         self.painter.icon_centered(
             rect.right() - icon_w * 0.5,
-            rect.y + rect.h * 0.5,
+            rect.y + rect.h * 0.5 + hover * 1.5,
             icon::EXPAND_MORE,
             16.0,
             text_color,
@@ -1697,11 +2411,10 @@ impl<'a> Ui<'a> {
     pub fn icon_button(&mut self, rect: Rect, glyph: char, label: &str) -> bool {
         let hovered = self.hovered(rect);
         let base = self.theme.button;
-        let bg = if hovered { lighten(base, 0.12) } else { base };
-        self.painter
-            .fill_round_rect(rect, self.theme.corner_radius, bg);
+        let (hover, press) = self.button_motion("icon_button", rect, label, hovered);
+        let bg = self.draw_button_face(rect, base, hover, press);
         let text_color = readable_text_color(bg, self.theme.text);
-        let icon_size = 16.0;
+        let icon_size = 16.0 + hover * 1.0 - press * 1.0;
         let cy = rect.y + rect.h / 2.0;
         let label_w = self.painter.text_width(label, 14.0);
         // Center the icon+label group as a unit.
@@ -1731,29 +2444,65 @@ impl<'a> Ui<'a> {
         tooltip_color: Rgba,
     ) -> bool {
         let hovered = self.hovered(rect);
-        let base = if active {
-            self.theme.accent
-        } else {
-            self.theme.button
-        };
-        let bg = if hovered { lighten(base, 0.12) } else { base };
-        self.painter
-            .fill_round_rect(rect, self.theme.corner_radius, bg);
-        let color = readable_text_color(
-            bg,
-            if active {
-                [255, 255, 255, 255]
-            } else {
-                tooltip_color
-            },
-        );
+        let label = glyph.to_string();
+        let key = motion::key("icon_toggle_on", &label, rect.x, rect.y);
+        let target = if active { 1.0 } else { 0.0 };
+        let on = self.animate(key, target, target);
+        let base = mix_rgba(self.theme.button, self.theme.accent, on);
+        let (hover, press) = self.button_motion("icon_toggle", rect, &label, hovered);
+        let bg = self.draw_button_face(rect, base, hover, press);
+        let color = readable_text_color(bg, mix_rgba(tooltip_color, [255, 255, 255, 255], on));
         self.painter.icon_centered(
             rect.x + rect.w / 2.0,
             rect.y + rect.h / 2.0,
             glyph,
-            17.0,
+            17.0 + hover * 1.0 - press * 1.5,
             color,
         );
+        hovered && self.input.mouse_pressed
+    }
+
+    /// A tool-strip button in the editor's standard button style: an icon,
+    /// then a label when there is room for it. Active buttons take the accent
+    /// colour. The label is clipped, so a narrowing button hides it smoothly.
+    pub fn strip_pill(&mut self, rect: Rect, glyph: char, label: &str, active: bool) -> bool {
+        let hovered = self.hovered(rect);
+        let id = format!("{label}{glyph}");
+        let key = motion::key("strip_on", &id, rect.y, 0.0);
+        let target = if active { 1.0 } else { 0.0 };
+        let on = self.animate(key, target, target);
+        let base = mix_rgba(self.theme.button, self.theme.accent, on);
+        let (hover, press) = self.button_motion("strip", rect, &id, hovered);
+        let bg = self.draw_button_face(rect, base, hover, press);
+        let color = readable_text_color(bg, mix_rgba(self.theme.text, [255, 255, 255, 255], on));
+        let icon_w = rect.h.min(rect.w);
+        self.painter.icon_centered(
+            rect.x + icon_w * 0.5,
+            rect.y + rect.h * 0.5,
+            glyph,
+            17.0 + hover * 1.0 - press * 1.5,
+            color,
+        );
+        let room = rect.w - icon_w - 2.0;
+        if !label.is_empty() && room > 4.0 {
+            self.painter.text_clipped(
+                rect.x + icon_w - 3.0,
+                rect.y + (rect.h - 14.0) * 0.5,
+                label,
+                14.0,
+                with_alpha_scaled(color, (room / 24.0).clamp(0.0, 1.0)),
+                room,
+            );
+        }
+        hovered && self.input.mouse_pressed
+    }
+
+    /// A standard button face with nothing on it, for callers that draw
+    /// their own content (colour and material swatches).
+    pub fn blank_button(&mut self, rect: Rect, id: &str) -> bool {
+        let hovered = self.hovered(rect);
+        let (hover, press) = self.button_motion("blank", rect, id, hovered);
+        self.draw_button_face(rect, self.theme.button, hover, press);
         hovered && self.input.mouse_pressed
     }
 
@@ -1766,26 +2515,21 @@ impl<'a> Ui<'a> {
     /// expanded state (toggles when clicked).
     pub fn collapsing_header(&mut self, rect: Rect, label: &str, expanded: bool) -> bool {
         let hovered = self.hovered(rect);
-        let bg = if hovered {
-            self.theme.panel_alt
-        } else {
-            self.theme.header
-        };
+        let key = motion::key("collapsing", label, rect.x, rect.y);
+        let hover = self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let open_target = if expanded { 1.0 } else { 0.0 };
+        let open = self.animate(key ^ 0x51ed_270b, open_target, open_target);
+        let bg = mix_rgba(self.theme.header, self.theme.panel_alt, hover);
         self.painter.fill_round_rect(rect, 3.0, bg);
-        let tri = if expanded {
-            icon::EXPAND_MORE
-        } else {
-            icon::CHEVRON_RIGHT
-        };
-        self.painter.icon_centered(
-            rect.x + 12.0,
-            rect.y + rect.h / 2.0,
-            tri,
-            16.0,
+        // A vector disclosure triangle rotates smoothly between closed and open.
+        let arrow = mix_rgba(
+            with_alpha_scaled(self.theme.text, 0.7),
             self.theme.text,
+            hover.max(open),
         );
+        self.fold_triangle(rect.x + 12.0, rect.y + rect.h / 2.0, open, arrow);
         self.painter.text_clipped(
-            rect.x + 24.0,
+            rect.x + 24.0 + hover * 1.5,
             rect.y + (rect.h - 14.0) / 2.0,
             label,
             14.0,
@@ -1803,19 +2547,48 @@ impl<'a> Ui<'a> {
     /// optional (pass `'\0'` to omit).
     pub fn menu_item(&mut self, rect: Rect, glyph: char, label: &str, danger: bool) -> bool {
         let hovered = self.hovered(rect);
-        if hovered {
-            self.painter.fill_rect(rect, self.theme.button_active);
-        }
+        let hover = {
+            let key = motion::key("menu_item", label, rect.x, rect.y);
+            self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0)
+        };
         let color = if danger {
             self.theme.danger
         } else {
             self.theme.text
         };
-        let mut tx = rect.x + 10.0;
+        if hover > 0.01 {
+            self.painter.fill_round_rect(
+                rect.shrink(1.0),
+                3.0,
+                with_alpha_scaled(self.theme.button_active, hover),
+            );
+            // An accent tab grows from the row's centre.
+            let bar_h = (rect.h - 8.0).max(0.0) * hover;
+            self.painter.fill_round_rect(
+                Rect::new(rect.x + 2.0, rect.y + (rect.h - bar_h) / 2.0, 2.0, bar_h),
+                1.0,
+                if danger {
+                    self.theme.danger
+                } else {
+                    self.theme.accent
+                },
+            );
+        }
+        let shift = hover * 2.0;
+        let mut tx = rect.x + 10.0 + shift;
+        // A space keeps the icon column without drawing anything, so
+        // checkable items line up whether or not they are ticked.
         if glyph != '\0' {
-            self.painter
-                .icon_centered(rect.x + 14.0, rect.y + rect.h / 2.0, glyph, 15.0, color);
-            tx = rect.x + 28.0;
+            if glyph != ' ' {
+                self.painter.icon_centered(
+                    rect.x + 14.0 + shift,
+                    rect.y + rect.h / 2.0,
+                    glyph,
+                    15.0,
+                    color,
+                );
+            }
+            tx = rect.x + 28.0 + shift;
         }
         self.painter.text_clipped(
             tx,
@@ -1837,23 +2610,45 @@ impl<'a> Ui<'a> {
         } else {
             ((value - min) / (max - min)).clamp(0.0, 1.0)
         };
-        let knob_x = rect.x + t * rect.w;
-        self.painter.fill_round_rect(
-            Rect::new(rect.x, rect.y + rect.h / 2.0 - 2.0, t * rect.w, 4.0),
-            2.0,
-            self.theme.accent,
-        );
-        self.painter.fill_round_rect(
-            Rect::new(knob_x - 5.0, rect.y + rect.h / 2.0 - 6.0, 10.0, 12.0),
-            5.0,
-            self.theme.text,
-        );
         let drag_id = format!(
             "slider:{:08x}:{:08x}:{:08x}:{:08x}",
             rect.x.to_bits(),
             rect.y.to_bits(),
             rect.w.to_bits(),
             rect.h.to_bits()
+        );
+        let dragging = self.pointer_capture.as_deref() == Some(drag_id.as_str());
+        // The knob follows the pointer, but glides when something else changes
+        // the value.
+        let glide = motion::key("slider_value", "", rect.x, rect.y);
+        if dragging {
+            motion::jump(glide, t);
+        }
+        let t = self.animate(glide, t, t);
+        let knob_x = rect.x + t * rect.w;
+        self.painter.fill_round_rect(
+            Rect::new(rect.x, rect.y + rect.h / 2.0 - 2.0, t * rect.w, 4.0),
+            2.0,
+            self.theme.accent,
+        );
+        let key = motion::key("slider", "", rect.x, rect.y);
+        let hovered = self.hovered(rect);
+        let hover = self.animate(key, if hovered || dragging { 1.0 } else { 0.0 }, 0.0);
+        let grab = self.animate(key ^ 0x2545_f491, if dragging { 1.0 } else { 0.0 }, 0.0);
+        let cy = rect.y + rect.h / 2.0;
+        if hover > 0.01 {
+            self.painter.fill_circle(
+                knob_x,
+                cy,
+                6.0 + 5.0 * hover + 2.0 * grab,
+                with_alpha_scaled(self.theme.accent, 0.22 * hover + 0.12 * grab),
+            );
+        }
+        self.painter.fill_circle(
+            knob_x,
+            cy,
+            5.5 + 1.0 * hover,
+            mix_rgba(self.theme.text, [255, 255, 255, 255], hover),
         );
         if self.pointer_drag(&drag_id, rect) {
             let nt = ((self.input.mouse_x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
@@ -1891,12 +2686,18 @@ impl<'a> Ui<'a> {
         }
         self.painter.set_clip_raw(prev);
         self.painter.fill_round_rect(rect, 3.0, color);
-        let border = if self.hovered(rect) {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
+        let hovered = self.hovered(rect);
+        let key = motion::key("swatch", "", rect.x, rect.y);
+        let hover = self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let border = mix_rgba(self.theme.border, self.theme.accent, hover);
         self.painter.stroke_round_rect(rect, 3.0, border);
+        if hover > 0.01 {
+            self.painter.stroke_round_rect(
+                Rect::new(rect.x - 1.0, rect.y - 1.0, rect.w + 2.0, rect.h + 2.0),
+                4.0,
+                with_alpha_scaled(self.theme.accent, hover * 0.35),
+            );
+        }
         self.hovered(rect) && self.input.mouse_pressed
     }
 
@@ -1946,33 +2747,54 @@ impl<'a> Ui<'a> {
         }
         x = x.max(2.0);
         y = y.clamp(2.0, (viewport_h - h - 2.0).max(2.0));
+        let (appear, moving) = motion::tooltip_progress(motion::key("tooltip", &text, 0.0, 0.0));
+        if moving {
+            self.wants_redraw = true;
+        }
+        let y = y + (1.0 - appear) * 4.0;
         let rect = Rect::new(x, y, w, h);
-        self.painter.fill_round_rect(rect, 4.0, [20, 20, 22, 240]);
-        self.painter.stroke_round_rect(rect, 4.0, self.theme.accent);
+        // Soft drop shadow, then the body; everything fades in together.
+        self.painter.fill_round_rect(
+            Rect::new(x + 1.0, y + 3.0, w, h),
+            6.0,
+            [0, 0, 0, (70.0 * appear) as u8],
+        );
+        self.painter
+            .fill_round_rect(rect, 5.0, [20, 20, 22, (240.0 * appear) as u8]);
+        self.painter.stroke_round_rect(
+            rect,
+            5.0,
+            with_alpha_scaled(self.theme.accent, appear * 0.8),
+        );
         self.painter.text_wrapped(
             Rect::new(x + pad, y + pad, w - pad * 2.0, h - pad * 2.0),
             &text,
             size,
             line_height,
-            self.theme.text,
+            with_alpha_scaled(self.theme.text, appear),
         );
     }
 
     /// A selectable list row. Returns true when clicked.
     pub fn list_row(&mut self, rect: Rect, label: &str, selected: bool, indent: f32) -> bool {
         let hovered = self.hovered(rect);
-        let bg = if selected {
-            self.theme.button_active
-        } else if hovered {
-            self.theme.panel_alt
-        } else {
-            self.theme.panel
-        };
+        let key = motion::key("list_row", label, rect.x, rect.y);
+        let hover = self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let selected_target = if selected { 1.0 } else { 0.0 };
+        let chosen = self.animate(key ^ 0x7f4a_7c15, selected_target, selected_target);
+        let bg = mix_rgba(
+            mix_rgba(self.theme.panel, self.theme.panel_alt, hover),
+            self.theme.button_active,
+            chosen,
+        );
         self.painter.fill_rect(rect, bg);
-        if selected {
-            // Accent strip on the active row, VSCode style.
-            self.painter
-                .fill_rect(Rect::new(rect.x, rect.y, 2.0, rect.h), self.theme.accent);
+        if chosen > 0.01 {
+            // Accent strip on the active row, growing from its centre.
+            let strip_h = rect.h * chosen;
+            self.painter.fill_rect(
+                Rect::new(rect.x, rect.y + (rect.h - strip_h) / 2.0, 2.0, strip_h),
+                self.theme.accent,
+            );
         }
         let text_color = readable_text_color(
             bg,
@@ -2002,22 +2824,27 @@ impl<'a> Ui<'a> {
     pub fn checkbox(&mut self, rect: Rect, value: bool) -> Option<bool> {
         let hovered = self.hovered(rect);
         let radius = (self.theme.corner_radius - 1.0).max(0.0);
-        let base = if value {
-            self.theme.accent
-        } else {
-            self.theme.field
-        };
-        let bg = if hovered { lighten(base, 0.1) } else { base };
+        let key = motion::key("checkbox", "", rect.x, rect.y);
+        let target = if value { 1.0 } else { 0.0 };
+        let on = self.animate(key, target, target);
+        let hover = self.animate(key ^ 0x3c6e_f372, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let base = mix_rgba(self.theme.field, self.theme.accent, on);
+        let bg = mix_rgba(base, lighten(base, 0.1), hover);
         self.painter.fill_round_rect(rect, radius, bg);
-        self.painter
-            .stroke_round_rect(rect, radius, self.theme.border);
-        if value {
+        self.painter.stroke_round_rect(
+            rect,
+            radius,
+            mix_rgba(self.theme.border, self.theme.accent, hover.max(on)),
+        );
+        if on > 0.05 {
+            // The tick pops in slightly oversized, then settles.
+            let pop = 1.0 + 0.18 * (on * std::f32::consts::PI).sin();
             self.painter.icon_centered(
                 rect.x + rect.w * 0.5,
                 rect.y + rect.h * 0.5,
                 icon::CHECK,
-                rect.w.min(rect.h) * 0.72,
-                [255, 255, 255, 255],
+                rect.w.min(rect.h) * 0.72 * on.clamp(0.4, 1.0) * pop,
+                [255, 255, 255, (255.0 * on) as u8],
             );
         }
         if hovered && self.input.mouse_pressed {
@@ -2214,17 +3041,22 @@ impl<'a> Ui<'a> {
         };
 
         let radius = (self.theme.corner_radius - 1.0).max(0.0);
-        let bg = if focused {
-            self.theme.field_focus
-        } else {
-            self.theme.field
-        };
+        let key = motion::key("text_field", id, 0.0, 0.0);
+        let focus_target = if focused { 1.0 } else { 0.0 };
+        let focus = self.animate(key, focus_target, focus_target);
+        let hover = self.animate(key ^ 0x1b87_3593, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let bg = mix_rgba(self.theme.field, self.theme.field_focus, focus);
+        if focus > 0.01 {
+            // Focus glow eases out around the field.
+            self.painter.stroke_round_rect(
+                Rect::new(rect.x - 1.5, rect.y - 1.5, rect.w + 3.0, rect.h + 3.0),
+                radius + 1.5,
+                with_alpha_scaled(self.theme.accent, 0.35 * focus),
+            );
+        }
         self.painter.fill_round_rect(rect, radius, bg);
-        let border = if focused {
-            self.theme.accent
-        } else {
-            self.theme.border
-        };
+        let idle_border = mix_rgba(self.theme.border, lighten(self.theme.border, 0.25), hover);
+        let border = mix_rgba(idle_border, self.theme.accent, focus);
         self.painter.stroke_round_rect(rect, radius, border);
 
         let ty = rect.y + (rect.h - size) / 2.0;
@@ -2259,13 +3091,33 @@ impl<'a> Ui<'a> {
                 );
             }
             self.painter.text(text_x, ty, &display, size, text_color);
-            let caret_x = (text_x
+            let caret_target = (text_x
                 + text_prefix_width(&self.painter, &display, size, self.edit_cursor))
             .min(rect.right() - 4.0)
             .max(rect.x + 4.0);
+            // The caret glides between positions instead of teleporting.
+            let caret_x = {
+                let (value, moving) =
+                    motion::approach(key ^ 0x6a09_e667, caret_target, caret_target, 38.0);
+                if moving {
+                    self.wants_redraw = true;
+                }
+                value
+            };
+            let caret_alpha = if motion::reduced() {
+                1.0
+            } else {
+                // Soft blink: a smooth fade rather than a hard on/off toggle.
+                let time = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|elapsed| elapsed.as_secs_f32() % 1.06)
+                    .unwrap_or(0.0);
+                self.wants_redraw = true;
+                0.55 + 0.45 * (time / 1.06 * std::f32::consts::TAU).cos()
+            };
             self.painter.fill_rect(
                 Rect::new(caret_x, rect.y + 4.0, 1.0, rect.h - 8.0),
-                text_color,
+                with_alpha_scaled(text_color, caret_alpha),
             );
             self.painter.set_clip_raw(previous_clip);
         } else {
@@ -2383,7 +3235,7 @@ fn cursor_index_at_x(painter: &Painter<'_>, text: &str, size: f32, start_x: f32,
     }
     let mut pen = start_x;
     for (index, ch) in text.chars().enumerate() {
-        let width = painter.text_width(&ch.to_string(), size);
+        let width = painter.font.metrics(ch, size).advance_width;
         if x < pen + width * 0.5 {
             return index;
         }
@@ -2475,7 +3327,7 @@ fn write_native_clipboard(_text: &str) -> bool {
     false
 }
 
-fn write_clipboard_with_helper(text: &str) -> bool {
+pub(super) fn write_clipboard_with_helper(text: &str) -> bool {
     write_clipboard_with_platform_helper(text)
 }
 
@@ -2549,7 +3401,7 @@ fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
     (lighter + 0.05) / (darker + 0.05)
 }
 
-fn readable_text_color(background: Rgba, preferred: Rgba) -> Rgba {
+pub(super) fn readable_text_color(background: Rgba, preferred: Rgba) -> Rgba {
     if contrast_ratio(background, preferred) >= 4.5 {
         return preferred;
     }
@@ -2616,6 +3468,88 @@ mod tests {
     #[test]
     fn pack_orders_channels_for_softbuffer() {
         assert_eq!(pack([0x12, 0x34, 0x56, 0xff]), 0x123456);
+    }
+
+    #[test]
+    fn rounded_rect_spans_match_scalar_coverage() {
+        let fonts = load_fonts().expect("fonts");
+        let (width, height) = (96, 64);
+        for i in 0..96 {
+            let rect = Rect::new(
+                (i % 9) as f32 - 4.25,
+                (i % 7) as f32 - 2.75,
+                0.25 + (i * 17 % 100) as f32,
+                0.75 + (i * 11 % 70) as f32,
+            );
+            let radius = [0.6, 2.0, 6.5, 15.0, 100.0][i % 5];
+            let color = [73, 159, 231, [0, 1, 127, 254, 255][i % 5]];
+            for stroke in [false, true] {
+                let mut expected = vec![0x345678; width * height];
+                let mut actual = expected.clone();
+                let clip = Rect::new(3.25, 2.75, 88.0, 57.0);
+                let mut reference = Painter::new(&mut expected, width, height, fonts.clone());
+                reference.push_clip(clip);
+                let pad = if stroke { 1.0 } else { 0.0 };
+                let bounds = Rect::new(
+                    rect.x - pad,
+                    rect.y - pad,
+                    rect.w + pad * 2.0,
+                    rect.h + pad * 2.0,
+                );
+                reference.rasterize_shape(bounds, |x, y| {
+                    let sdf = round_rect_sdf(rect, radius, x, y);
+                    let coverage = if stroke { 1.0 - sdf.abs() } else { 0.5 - sdf }.clamp(0.0, 1.0);
+                    (coverage > 0.0).then_some([
+                        color[0],
+                        color[1],
+                        color[2],
+                        (color[3] as f32 * coverage) as u8,
+                    ])
+                });
+                let mut painter = Painter::new(&mut actual, width, height, fonts.clone());
+                painter.push_clip(clip);
+                if stroke {
+                    painter.stroke_round_rect(rect, radius, color);
+                } else {
+                    painter.fill_round_rect(rect, radius, color);
+                }
+                assert_eq!(actual, expected, "case {i}, stroke={stroke}");
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_frame_blit_matches_image_sampling_with_clipping_and_alpha() {
+        let fonts = load_fonts().expect("fonts");
+        let image = image::RgbaImage::from_fn(17, 13, |x, y| {
+            image::Rgba([
+                (x * 13) as u8,
+                (y * 19) as u8,
+                73,
+                [0, 1, 127, 254, 255][(x + y) as usize % 5],
+            ])
+        });
+        // Exercise both owned image assets and borrowed renderer framebuffers.
+        let borrowed =
+            image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(17, 13, image.as_raw().as_slice())
+                .unwrap();
+        for (x, y) in [(-4.0, -3.0), (0.0, 0.0), (7.0, 9.0), (30.0, 25.0)] {
+            let dest = Rect::new(x, y, 17.0, 13.0);
+            let mut expected = vec![0x345678; 32 * 32];
+            let mut actual = expected.clone();
+            let clip = Rect::new(2.0, 3.0, 27.0, 25.0);
+            let mut reference = Painter::new(&mut expected, 32, 32, fonts.clone());
+            reference.push_clip(clip);
+            reference.rasterize_shape(dest, |px, py| {
+                let sx = ((px - x) / dest.w * 17.0).clamp(0.0, 16.0) as u32;
+                let sy = ((py - y) / dest.h * 13.0).clamp(0.0, 12.0) as u32;
+                Some(image.get_pixel(sx, sy).0)
+            });
+            let mut painter = Painter::new(&mut actual, 32, 32, fonts.clone());
+            painter.push_clip(clip);
+            painter.draw_image(&borrowed, dest, None, [255; 4]);
+            assert_eq!(actual, expected, "destination {dest:?}");
+        }
     }
 
     #[test]
@@ -2774,28 +3708,6 @@ mod tests {
         assert_eq!(buf, original);
     }
 
-    #[test]
-    fn composite_light_multiplies_scene_by_light() {
-        let mut buf = vec![0u32; 4 * 4];
-        let fonts = load_fonts().expect("load fonts");
-        let mut painter = Painter::new(&mut buf, 4, 4, fonts);
-        // Fill mid-gray, then light: left half fully dark, right half over-bright.
-        painter.fill_rect(Rect::new(0.0, 0.0, 4.0, 4.0), [128, 128, 128, 255]);
-        painter.composite_light(Rect::new(0.0, 0.0, 4.0, 4.0), 0.0, |px, _py| {
-            if px < 2.0 {
-                (0.0, 0.0, 0.0)
-            } else {
-                (4.0, 4.0, 4.0)
-            }
-        });
-        // Dark side is multiplied to black; bright side clamps to full white.
-        assert_eq!(
-            buf[0] & 0xff,
-            0,
-            "unlit background is darkened, not left bright"
-        );
-        assert_eq!(buf[3] & 0xff, 0xff, "over-bright light clamps to full");
-    }
 
     #[test]
     fn rotation_moves_painted_pixels() {
@@ -2962,6 +3874,101 @@ mod tests {
         assert_eq!(ui.slider(rect, 1.0, 0.0, 1.0), None);
         let (_, _, _, _, capture) = ui.into_focus_state();
         assert!(capture.is_none());
+    }
+
+    #[test]
+    fn fast_lines_match_the_distance_to_the_segment() {
+        let fonts = load_fonts().expect("editor fonts");
+        let (w, h) = (64usize, 48usize);
+        for (x0, y0, x1, y1) in [
+            (3.2, 5.7, 58.4, 40.1),
+            (58.4, 40.1, 3.2, 5.7),
+            (10.0, 44.0, 14.5, 2.25),
+            (5.0, 20.5, 60.0, 20.5),
+            (20.0, 3.0, 20.0, 45.0),
+            (-30.0, -20.0, 90.0, 70.0),
+            (30.0, 20.0, 31.2, 20.9),
+            (4.0, 4.0, 40.0, 40.0),
+        ] {
+            let mut pixels = vec![0u32; w * h];
+            Painter::new(&mut pixels, w, h, fonts.clone()).stroke_line(x0, y0, x1, y1, [255, 255, 255, 200]);
+            let (dx, dy) = (x1 - x0, y1 - y0);
+            for (index, pixel) in pixels.iter().enumerate() {
+                let (x, y) = ((index % w) as f32 + 0.5, (index / w) as f32 + 0.5);
+                let t = (((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let distance = (x - x0 - dx * t).hypot(y - y0 - dy * t);
+                let expected = 200.0 * (1.0 - distance).clamp(0.0, 1.0);
+                let shown = (pixel & 0xff) as f32;
+                assert!((shown - expected).abs() <= 1.5, "({x0},{y0})-({x1},{y1}) at {x},{y}: {shown} {expected}");
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_steps_glide_without_losing_any() {
+        motion::enable_for_test(true);
+        let mut wheel = Wheel::default();
+        wheel.turn(3.0);
+        let (first, fresh) = wheel.take();
+        assert_eq!(fresh, 3.0, "games get the steps at once");
+        assert!(first > 0.0 && first < 2.0 && wheel.gliding(), "{first}");
+        let mut total = first;
+        let mut frames = 1;
+        while wheel.gliding() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let (step, fresh) = wheel.take();
+            assert_eq!(fresh, 0.0);
+            total += step;
+            frames += 1;
+            assert!(frames < 500);
+        }
+        assert!((total - 3.0).abs() < 1e-4, "{total}");
+        // Turning the other way starts moving that way immediately.
+        wheel.turn(5.0);
+        wheel.take();
+        wheel.turn(-1.0);
+        assert!(wheel.take().0 < 0.0);
+        motion::enable_for_test(false);
+        let mut wheel = Wheel::default();
+        wheel.turn(2.0);
+        assert_eq!(wheel.take(), (2.0, 2.0), "all at once with reduced motion");
+        assert!(!wheel.gliding());
+    }
+
+    #[test]
+    fn sections_slide_and_clip_input_while_they_do() {
+        let fonts = load_fonts().expect("editor fonts");
+        let mut pixels = vec![0; 100 * 100];
+        let mut section = |open: bool| {
+            let mut ui = Ui::new(
+                Painter::new(&mut pixels, 100, 100, fonts.clone()),
+                FrameInput { mouse_x: 50.0, mouse_y: 55.0, ..FrameInput::default() },
+                Theme::default(),
+                None,
+                String::new(),
+                0,
+                None,
+                None,
+            );
+            let section = ui.begin_section("test", open, 20.0)?;
+            let hovered = ui.hovered(Rect::new(0.0, 50.0, 100.0, 10.0));
+            let end = ui.end_section(section, 60.0);
+            assert!(ui.input_clip.is_none(), "the clip is restored");
+            Some((end, hovered))
+        };
+        assert_eq!(section(true), Some((60.0, true)), "a section that starts open doesn't slide");
+        assert_eq!(section(false), None, "reduced motion shuts it at once");
+        motion::enable_for_test(true);
+        assert_eq!(section(true), Some((60.0, true)));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let (end, hovered) = section(false).expect("still sliding shut");
+        assert!(end > 20.0 && end < 55.0 && !hovered, "{end} {hovered}");
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            section(false);
+        }
+        assert_eq!(section(false), None);
+        motion::enable_for_test(false);
     }
 
     #[test]

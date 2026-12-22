@@ -1,0 +1,48 @@
+{
+  "binary_sha256": "369ad072cbc46fb3953936f292b42bbcf9df047ce982f19b9393371b6f52af44",
+  "debug_suite": {
+    "passed": 683,
+    "failed": 0,
+    "ignored": 24
+  },
+  "baseline": {
+    "transform_regressions_failed": 6,
+    "additional_socket_orientation_regression_failed": 1
+  },
+  "fixed": [
+    "Numeric pivot axis defaults agree between rendered and simulated transforms.",
+    "Collider offsets inherit full hierarchy scale; editor previews use the same local units.",
+    "Dynamic local angles remain continuous through parent/child full rotations.",
+    "Bolt target offsets inherit target scale and rotation.",
+    "Bolt/rope endpoints resolve nested sockets through their nearest ancestor body.",
+    "Fixed socket joints constrain both socket positions and orientations.",
+    "Rope length and constraints use actual socket anchor positions."
+  ],
+  "release_fixture": {
+    "path": "target/physics-parent-rotation/release-fixture/main.luau",
+    "frames": 301,
+    "passed": true,
+    "logs": [
+      {
+        "asset": null,
+        "component": null,
+        "component_index": null,
+        "entity_id": null,
+        "level": "info",
+        "line": null,
+        "message": "parent rotation release checks passed",
+        "property": null,
+        "script": null
+      }
+    ],
+    "image": "target/physics-parent-rotation/release-check.png",
+    "visually_checked": true
+  },
+  "previous_four_release_regressions": "passed again",
+  "source_sha256": {
+    "src/window.rs": "b395e09ef801387e2c7b6e32f4868eb3c35785003fa59827e6b3a6e0693c52b3",
+    "src/physics2d_tests.rs": "ff32e2963aa2bea8cc34c36f594673a7c24473f6027bcd1462554ae9d1a3fae5",
+    "src/editor/app.rs": "f6188f20e75dc915f263e78c75cf23f335d0a2df5d218516f9299c1dffe5196c"
+  },
+  "mcp_connected": true
+}

@@ -634,11 +634,67 @@ pub enum Component {
 }
 
 impl Component {
+    /// Set a core property from text, keeping its kind: enums keep their
+    /// option list, asset and text fields take the string. Returns whether
+    /// the property exists.
+    pub fn set_core_text(&mut self, name: &str, text: &str) -> bool {
+        let Component::Core { props, .. } = self else {
+            return false;
+        };
+        let Some(prop) = props.iter_mut().find(|prop| prop.name == name) else {
+            return false;
+        };
+        match &mut prop.value {
+            PropValue::Enum { value, .. }
+            | PropValue::Text(value)
+            | PropValue::Image(value)
+            | PropValue::Font(value)
+            | PropValue::Sound(value)
+            | PropValue::Mesh(value)
+            | PropValue::Material(value)
+            | PropValue::PhysicsMaterial(value)
+            | PropValue::Shader(value)
+            | PropValue::Animation(value) => {
+                *value = text.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Set a core colour property. Returns whether the property exists.
+    pub fn set_core_color(&mut self, name: &str, color: [u8; 4]) -> bool {
+        let Component::Core { props, .. } = self else {
+            return false;
+        };
+        match props.iter_mut().find(|prop| prop.name == name) {
+            Some(prop) if matches!(prop.value, PropValue::Color(_)) => {
+                prop.value = PropValue::Color(color);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A short label for the inspector header.
     pub fn label(&self) -> &str {
         match self {
             Component::Core { name, .. } => name,
             Component::Script { .. } => "Script",
+        }
+    }
+
+    /// Set a core number property. Returns whether the property exists.
+    pub fn set_core_number(&mut self, name: &str, number: f32) -> bool {
+        let Component::Core { props, .. } = self else {
+            return false;
+        };
+        match props.iter_mut().find(|prop| prop.name == name) {
+            Some(prop) if matches!(prop.value, PropValue::Number(_)) => {
+                prop.value = PropValue::Number(number);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -666,7 +722,13 @@ fn normalize_core_component(component: &mut Component) {
     // Upgrade them in place so existing projects get the picker too.
     if matches!(
         name.as_str(),
-        "TextBox" | "TextLabel" | "RudimentaryTextLabel"
+        "TextBox"
+            | "TextLabel"
+            | "RudimentaryTextLabel"
+            | "Button"
+            | "TextInput"
+            | "Dropdown"
+            | "ScrollList"
     ) {
         for prop in props.iter_mut() {
             if prop.name == "font" {
@@ -810,6 +872,7 @@ fn normalize_core_component(component: &mut Component) {
             | "RenderLayer3D"
             | "AudioSource3D"
             | "AudioListener3D"
+            | "MouseLook3D"
             | "Tag"
             | "Layer"
             | "Tag3D"
@@ -820,6 +883,7 @@ fn normalize_core_component(component: &mut Component) {
             | "Slider"
             | "Dropdown"
             | "TextInput"
+            | "ScrollList"
     ) {
         let mut existing = std::mem::take(props);
         let mut normalized = Vec::new();
@@ -856,6 +920,7 @@ pub const CORE_COMPONENTS: &[&str] = &[
     "SpriteSheet2D",
     "Image2D",
     "Viewport2D",
+    "ScreenSpace",
     "NineSliceSprite2D",
     "Tilemap2D",
     "TileTexture2D",
@@ -874,6 +939,7 @@ pub const CORE_COMPONENTS: &[&str] = &[
     "ParticleSystem3D",
     "AudioSource3D",
     "AudioListener3D",
+    "MouseLook3D",
     "Rigidbody3D",
     "Collider3D",
     "Trigger3D",
@@ -899,6 +965,18 @@ pub const ADVANCED_COMPONENTS: &[&str] = &[
 /// Default editable properties for each core component, grounded in the engine
 /// API. Read-only/computed fields are intentionally omitted; rarely-touched
 /// fields are marked `advanced` so the inspector can collapse them.
+/// Per-component texture filter override. "inherit" follows the scene's
+/// sprite scaling setting (or the engine default for 3D meshes).
+fn texture_filter_prop(default: &str) -> Prop {
+    Prop::enumv(
+        "filter",
+        "Scaling",
+        default,
+        &["inherit", "nearest", "linear", "smooth"],
+        false,
+    )
+}
+
 pub fn core_component_props(name: &str) -> Vec<Prop> {
     let drawable = || {
         vec![
@@ -916,14 +994,23 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
                 "Primitive",
                 "cube",
                 &[
-                    "none", "cube", "sphere", "plane", "cylinder", "capsule", "cone",
+                    "none", "cube", "sphere", "plane", "quad", "cylinder", "capsule", "cone",
+                    "terrain",
                 ],
                 false,
             ),
             Prop::mesh("mesh_path", "Mesh", ""),
             Prop::material("material", "Material", ""),
+            Prop::enumv(
+                "surface_shader",
+                "Surface Shader",
+                "pbr",
+                &["pbr", "toon", "rim", "unlit"],
+                false,
+            ),
             Prop::image("texture", "Texture", ""),
             Prop::image("normal_texture", "Fallback Normal Map", ""),
+            texture_filter_prop("inherit"),
             Prop::color("color", "Tint", [255, 255, 255, 255]),
             Prop::num_adv("metallic", "Fallback Metallic", 0.0),
             Prop::num_adv("roughness", "Fallback Roughness", 1.0),
@@ -938,11 +1025,46 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("primitive_height", "Primitive Height", 1.0),
             Prop::int("primitive_segments", "Primitive Segments", 24),
             Prop::int("primitive_rings", "Primitive Rings", 12),
+            Prop::enumv(
+                "csg_operation",
+                "CSG Operation",
+                "none",
+                &["none", "union", "difference", "intersection"],
+                false,
+            ),
+            Prop::enumv(
+                "csg_primitive",
+                "Brush Shape",
+                "cube",
+                &["cube", "sphere", "cylinder", "capsule", "cone"],
+                false,
+            ),
+            Prop::num("csg_position_x", "Brush X", 0.0),
+            Prop::num("csg_position_y", "Brush Y", 0.0),
+            Prop::num("csg_position_z", "Brush Z", 0.0),
+            Prop::num_adv("csg_rotation_x", "Brush Rotation X", 0.0),
+            Prop::num_adv("csg_rotation_y", "Brush Rotation Y", 0.0),
+            Prop::num_adv("csg_rotation_z", "Brush Rotation Z", 0.0),
+            Prop::num("csg_scale_x", "Brush Scale X", 1.0),
+            Prop::num("csg_scale_y", "Brush Scale Y", 1.0),
+            Prop::num("csg_scale_z", "Brush Scale Z", 1.0),
+            Prop::num("terrain_size_x", "Terrain Width", 64.0),
+            Prop::num("terrain_size_z", "Terrain Depth", 64.0),
+            Prop::num("terrain_height", "Terrain Height", 8.0),
+            Prop::int("terrain_resolution", "Terrain Resolution", 128),
+            Prop::image("terrain_heightmap", "Terrain Heightmap", ""),
+            Prop::int("terrain_seed", "Terrain Seed", 1),
+            Prop::num_adv("terrain_frequency", "Terrain Noise Frequency", 0.05),
+            Prop::num_adv("terrain_octaves", "Terrain Octaves", 5.0),
+            Prop::image("displacement_map", "Displacement Map", ""),
+            Prop::num("displacement_strength", "Displacement Strength", 0.0),
+            Prop::num_adv("displacement_midlevel", "Displacement Midlevel", 0.0),
             Prop::text("animation", "Animation Clip", ""),
             Prop::boolean("animation_autoplay", "Animation Autoplay", true),
             Prop::boolean("animation_looping", "Animation Loop", true),
             Prop::boolean("animation_playing", "Animation Playing", true),
             Prop::num("animation_speed", "Animation Speed", 1.0),
+            Prop::num("animation_blend_time", "Animation Blend (s)", 0.0),
             Prop::shader("shader", "Shader"),
         ],
         "Camera3D" => vec![
@@ -971,10 +1093,17 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::color("color", "Color", [255, 255, 255, 255]),
             Prop::num("intensity", "Intensity", 1.0),
             Prop::num("range", "Range", 10.0),
+            Prop::num("falloff", "Falloff", 2.0),
+            Prop::num("specular_strength", "Specular Strength", 1.0),
             Prop::num("spot_angle", "Spot Angle °", 45.0),
             Prop::num_adv("spot_softness", "Spot Softness", 0.15),
+            Prop::num("spot_inner_angle", "Inner Spot Angle °", -1.0),
+            Prop::num_adv("shadow_near_clip", "Shadow Near Clip", 0.0),
             Prop::boolean("casts_shadows", "Casts Shadows", true),
-            Prop::num_adv("shadow_bias", "Shadow Bias", 0.005),
+            Prop::num_adv("shadow_bias", "Shadow Bias", 0.0005),
+            Prop::num("shadow_strength", "Shadow Strength", 1.0),
+            Prop::num("shadow_softness", "Shadow Softness", 1.0),
+            Prop::num_adv("shadow_distance", "Shadow Distance", 100.0),
             Prop::boolean("visible", "Enabled", true),
         ],
         "Environment3D" | "Skybox3D" => vec![
@@ -998,6 +1127,9 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::image("negative_z", "Cubemap -Z", ""),
             Prop::num("rotation", "Rotation °", 0.0),
             Prop::num("intensity", "Intensity", 1.0),
+            Prop::num("ambient_intensity", "Ambient Intensity", 0.0),
+            Prop::color("ambient_sky", "Ambient Sky", [190, 210, 255, 255]),
+            Prop::color("ambient_ground", "Ambient Ground", [130, 110, 90, 255]),
             Prop::boolean("fog_enabled", "Fog", false),
             Prop::enumv(
                 "fog_mode",
@@ -1010,10 +1142,12 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("fog_start", "Fog Start", 10.0),
             Prop::num_adv("fog_end", "Fog End", 100.0),
             Prop::num_adv("fog_density", "Fog Density", 0.02),
-            Prop::boolean("ao_enabled", "Ambient Occlusion", false),
+            Prop::boolean("ao_enabled", "Ambient Occlusion", true),
             Prop::num("ao_radius", "AO Radius", 2.5),
             Prop::num("ao_intensity", "AO Intensity", 0.65),
             Prop::num_adv("ao_bias", "AO Bias", 0.025),
+            Prop::color("ao_color", "AO Color", [0, 0, 0, 255]),
+            Prop::color("shadow_color", "Shadow Color", [0, 0, 0, 255]),
         ],
         "ReflectionProbe3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
@@ -1074,13 +1208,21 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("start_rotation", "Start Rotation °", 0.0),
             Prop::num_adv("angular_velocity", "Angular Velocity", 0.0),
             Prop::image("texture", "Particle Texture", ""),
+            texture_filter_prop("inherit"),
             Prop::int("seed", "Seed", 0x6d2b_79f5),
         ],
         "Rigidbody3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
             Prop::boolean("is_static", "Static", false),
+            Prop::boolean("is_kinematic", "Kinematic", false),
             Prop::num("mass", "Mass", 1.0),
             Prop::num("gravity_scale", "Gravity Scale", 1.0),
+            Prop::num_adv("gravity_x", "Gravity X", 0.0),
+            Prop::num_adv("gravity_y", "Gravity Y", -9.81),
+            Prop::num_adv("gravity_z", "Gravity Z", 0.0),
+            Prop::num_adv("angular_inertia", "Angular Inertia", 1.0),
+            Prop::num_adv("max_linear_speed", "Max Speed", 0.0),
+            Prop::num_adv("max_angular_speed", "Max Angular Speed", 0.0),
             Prop::num("linear_damping", "Lin Damping", 0.0),
             Prop::num("angular_damping", "Ang Damping", 0.0),
             Prop::boolean_adv("freeze_x", "Freeze X", false),
@@ -1105,6 +1247,9 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             ),
             Prop::mesh("mesh_path", "Mesh", ""),
             Prop::boolean_adv("convex", "Convex Mesh", false),
+            // Editor: size the collider to the MeshRenderer3D primitive and
+            // follow its edits. Typing a size turns it off.
+            Prop::boolean("fit_to_mesh", "Fit to Mesh", true),
             Prop::num("size_x", "Size X", 1.0),
             Prop::num("size_y", "Size Y", 1.0),
             Prop::num("size_z", "Size Z", 1.0),
@@ -1258,6 +1403,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
         }
         "ParticleSystem2D" => vec![
             Prop::image("image", "Particle Image", ""),
+            texture_filter_prop("inherit"),
             Prop::boolean("playing", "Playing", true),
             Prop::boolean("looping", "Looping", true),
             Prop::boolean("visible", "Visible", true),
@@ -1377,6 +1523,13 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
                 Prop::color("color", "Tint", [255, 255, 255, 255]),
                 Prop::boolean("visible", "Visible", true),
                 Prop::shader("shader", "Shader"),
+                Prop::enumv(
+                    "filter",
+                    "Scaling",
+                    "inherit",
+                    &["inherit", "nearest", "linear", "smooth"],
+                    false,
+                ),
             ];
             p.push(Prop::num_adv("source_x", "Source X", 0.0));
             p.push(Prop::num_adv("source_y", "Source Y", 0.0));
@@ -1389,6 +1542,13 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::color("color", "Tint", [255, 255, 255, 255]),
             Prop::boolean("visible", "Visible", true),
             Prop::shader("shader", "Shader"),
+            Prop::enumv(
+                "filter",
+                "Scaling",
+                "inherit",
+                &["inherit", "nearest", "linear", "smooth"],
+                false,
+            ),
             Prop::num("frame_width", "Frame W", 32.0),
             Prop::num("frame_height", "Frame H", 32.0),
             Prop::int("frame", "Frame", 0),
@@ -1406,6 +1566,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::boolean("paused", "Paused", false),
             Prop::num("resolution_x", "Resolution W", 320.0),
             Prop::num("resolution_y", "Resolution H", 180.0),
+            texture_filter_prop("nearest"),
             Prop::boolean("input_enabled", "Enable Input", false),
             Prop::boolean("mouse_input", "Mouse Input", true),
             Prop::boolean("keyboard_input", "Keyboard Input", true),
@@ -1418,6 +1579,13 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
                 Prop::color("color", "Tint", [255, 255, 255, 255]),
                 Prop::boolean("visible", "Visible", true),
                 Prop::shader("shader", "Shader"),
+                Prop::enumv(
+                    "filter",
+                    "Scaling",
+                    "inherit",
+                    &["inherit", "nearest", "linear", "smooth"],
+                    false,
+                ),
                 Prop::num("slice_left", "Slice L", 8.0),
                 Prop::num("slice_right", "Slice R", 8.0),
                 Prop::num("slice_top", "Slice T", 8.0),
@@ -1432,6 +1600,13 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::color("color", "Tint", [255, 255, 255, 255]),
             Prop::boolean("visible", "Visible", true),
             Prop::shader("shader", "Shader"),
+            Prop::enumv(
+                "filter",
+                "Scaling",
+                "inherit",
+                &["inherit", "nearest", "linear", "smooth"],
+                false,
+            ),
             Prop::num("tile_width", "Tile W", 32.0),
             Prop::num("tile_height", "Tile H", 32.0),
             Prop::num_adv("offset_x", "Offset X", 0.0),
@@ -1458,11 +1633,28 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::boolean("enabled", "Enabled", true),
             Prop::num_adv("ear_distance", "Ear Distance", 0.2),
         ],
+        "MouseLook3D" => vec![
+            Prop::boolean("enabled", "Enabled", true),
+            Prop::num("sensitivity", "Sensitivity", 0.15),
+            Prop::boolean("invert_x", "Invert Horizontal", false),
+            Prop::boolean("invert_y", "Invert Vertical", false),
+            Prop::enumv("axes", "Axes", "both", &["both", "yaw", "pitch"], false),
+            Prop::boolean("lock_cursor", "Lock Cursor", true),
+            Prop::num_adv("min_pitch", "Min Pitch", -89.0),
+            Prop::num_adv("max_pitch", "Max Pitch", 89.0),
+        ],
         "Tilemap2D" => vec![
             Prop::image("image", "Tileset", "assets/tiles.png"),
             Prop::color("color", "Tint", [255, 255, 255, 255]),
             Prop::boolean("visible", "Visible", true),
             Prop::shader("shader", "Shader"),
+            Prop::enumv(
+                "filter",
+                "Scaling",
+                "inherit",
+                &["inherit", "nearest", "linear", "smooth"],
+                false,
+            ),
             Prop::int("map_width", "Columns", 10),
             Prop::int("map_height", "Rows", 10),
             Prop::num("tile_width", "Tile W", 32.0),
@@ -1490,19 +1682,22 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
                 "shape",
                 "Shape",
                 "box",
-                &["box", "circle", "triangle"],
+                &["box", "circle", "capsule", "triangle"],
                 false,
             ),
             Prop::num("size_x", "Size X", 0.0),
             Prop::num("size_y", "Size Y", 0.0),
             Prop::num_adv("offset_x", "Offset X", 0.0),
             Prop::num_adv("offset_y", "Offset Y", 0.0),
-            Prop::num_adv("restitution", "Restitution", 0.0),
-            Prop::num_adv("friction", "Friction", 0.5),
+            Prop::num_adv("restitution", "Restitution (-1 = Use Body)", -1.0),
+            Prop::num_adv("friction", "Friction (-1 = Use Body)", -1.0),
             Prop::boolean_adv("non_physics", "Non Physics", false),
+            Prop::num_adv("collision_layer", "Collision Layer", 1.0),
+            Prop::num_adv("collision_mask", "Collision Mask (-1 = All)", -1.0),
         ],
         "Rigidbody2D" => vec![
             Prop::boolean("is_static", "Static", false),
+            Prop::boolean("is_kinematic", "Kinematic (Position)", false),
             Prop::num("mass", "Mass", 1.0),
             Prop::num("gravity_scale", "Gravity Scale", 1.0),
             Prop::num("linear_damping", "Lin Damping", 0.0),
@@ -1513,6 +1708,11 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("restitution", "Restitution", 0.0),
             Prop::num_adv("friction", "Friction", 0.5),
             Prop::num_adv("max_speed", "Max Speed", 0.0),
+            Prop::num_adv("max_angular_speed", "Max Angular Speed", 0.0),
+            Prop::num_adv("inertia", "Inertia (0 = Auto)", 0.0),
+            Prop::boolean_adv("continuous_collision", "Continuous Collision", true),
+            Prop::boolean_adv("can_sleep", "Allow Sleep", true),
+            Prop::num_adv("sleep_epsilon", "Sleep Speed", 1.0),
         ],
         "SpatialSound2D" => vec![
             Prop::sound("sound", "Sound", ""),
@@ -1545,6 +1745,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::num("corner_radius", "Corner", 4.0),
             Prop::num_adv("border_width", "Border", 1.0),
             Prop::image("background_image", "Background Image", ""),
+            texture_filter_prop("inherit"),
             Prop::num_adv("slice_left", "Slice L", 0.0),
             Prop::num_adv("slice_right", "Slice R", 0.0),
             Prop::num_adv("slice_top", "Slice T", 0.0),
@@ -1587,6 +1788,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             Prop::color("color", "Color", [255, 255, 255, 255]),
             Prop::boolean("visible", "Visible", true),
             Prop::num("scale", "Scale", 18.0),
+            Prop::font("font", "Font", ""),
             Prop::enumv(
                 "align_x",
                 "Align X",
@@ -1692,6 +1894,7 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
             ),
             Prop::boolean("visible", "Visible", true),
             Prop::num("scale", "Scale", 18.0),
+            Prop::font("font", "Font", ""),
             Prop::num("item_height", "Item H", 32.0),
             Prop::int("max_visible_items", "Max Items", 8),
             Prop::num("corner_radius", "Corner", 2.0),
@@ -1725,6 +1928,8 @@ pub fn core_component_props(name: &str) -> Vec<Prop> {
         "ScrollList" => vec![
             Prop::color("color", "Color", [255, 255, 255, 255]),
             Prop::boolean("visible", "Visible", true),
+            Prop::num("scale", "Scale", 18.0),
+            Prop::font("font", "Font", ""),
             Prop::num("item_height", "Item H", 32.0),
             Prop::num("item_spacing", "Item Gap", 4.0),
             Prop::boolean("show_scrollbar", "Scrollbar", true),
@@ -1810,6 +2015,12 @@ pub struct Entity {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<AttachedValue>,
     pub components: Vec<Component>,
+    /// Editor-only marker drawn at the entity in the 3D Scene View: empty
+    /// picks one automatically (entities without a renderer), `none` hides
+    /// it, `preset:<name>` is a built-in icon, anything else is a
+    /// project-relative image path.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub editor_icon: String,
 }
 
 fn one() -> f32 {
@@ -1821,6 +2032,15 @@ fn tru() -> bool {
 }
 
 impl Entity {
+    pub fn is_screen_space_root(&self) -> bool {
+        self.components
+            .iter()
+            .any(|component| component.label() == "ScreenSpace")
+            || self.values.iter().any(|value| {
+                value.name == "screen_space" && matches!(value.value, VarValue::Bool(true))
+            })
+    }
+
     pub fn new(id: u64, name: impl Into<String>, x: f32, y: f32) -> Self {
         Self {
             id,
@@ -1852,6 +2072,7 @@ impl Entity {
             enabled: true,
             values: Vec::new(),
             components: Vec::new(),
+            editor_icon: String::new(),
         }
     }
 }
@@ -1881,6 +2102,11 @@ pub struct Scene {
     /// a smoother look. Exported as `app.nearestNeighborScaling`.
     #[serde(default = "default_nearest_neighbor")]
     pub nearest_neighbor_scaling: bool,
+    /// Sprite scaling filter: "nearest", "linear" or "smooth" (mipmapped,
+    /// halo-free). Empty in scenes saved before the option existed, in which
+    /// case `nearest_neighbor_scaling` decides. Exported as `app.textureFilter`.
+    #[serde(default)]
+    pub texture_filter: String,
     /// Geometry and default text anti-aliasing quality: off, standard, or high.
     #[serde(default = "default_antialiasing")]
     pub antialiasing: String,
@@ -1994,6 +2220,23 @@ fn default_antialiasing() -> String {
     "high".to_string()
 }
 
+impl Scene {
+    /// The sprite scaling filter to use, resolving scenes saved before
+    /// `texture_filter` existed.
+    pub fn effective_texture_filter(&self) -> &str {
+        match self.texture_filter.as_str() {
+            filter @ ("nearest" | "linear" | "smooth") => filter,
+            _ if self.nearest_neighbor_scaling => "nearest",
+            _ => "linear",
+        }
+    }
+
+    pub fn set_texture_filter(&mut self, filter: &str) {
+        self.texture_filter = filter.to_string();
+        self.nearest_neighbor_scaling = filter == "nearest";
+    }
+}
+
 impl Default for Scene {
     fn default() -> Self {
         Self::new_for_kind(SceneKind::TwoD)
@@ -2014,6 +2257,7 @@ impl Scene {
             kind,
             background: DEFAULT_SCENE_BACKGROUND,
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -2066,7 +2310,67 @@ impl Scene {
         }
         scene
     }
+
+    /// Starter content for a scene the user creates. 3D scenes get a solid
+    /// grid baseplate so new parts have something to stand on and the scale
+    /// of the world is obvious; 2D scenes match [`Scene::new_for_kind`].
+    pub fn new_starter(kind: SceneKind) -> Self {
+        let mut scene = Self::new_for_kind(kind);
+        if kind == SceneKind::ThreeD {
+            scene.brighten_starter_sky();
+            scene.add_baseplate();
+        }
+        scene
+    }
+
+    /// A daytime look for new 3D scenes: blue sky gradient, sky-tinted
+    /// ambient light, a warm sun. Scenes created by older versions and
+    /// `new_for_kind` keep the darker defaults.
+    fn brighten_starter_sky(&mut self) {
+        for entity in &mut self.entities {
+            for component in &mut entity.components {
+                match component.label() {
+                    "Environment3D" => {
+                        component.set_core_color("top_color", [86, 148, 230, 255]);
+                        component.set_core_color("bottom_color", [206, 226, 244, 255]);
+                        component.set_core_number("ambient_intensity", 0.55);
+                        component.set_core_color("ambient_sky", [200, 222, 255, 255]);
+                        component.set_core_color("ambient_ground", [150, 140, 124, 255]);
+                    }
+                    "Light3D" => {
+                        component.set_core_color("color", [255, 246, 230, 255]);
+                        component.set_core_number("intensity", 1.6);
+                        component.set_core_number("shadow_strength", 0.7);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Add a 64 x 1 x 64 baseplate whose top face is the y = 0 ground plane,
+    /// using the built-in grid material and a static box collider.
+    pub fn add_baseplate(&mut self) -> u64 {
+        let id = self.add_entity("Baseplate", 0.0, -0.5).id;
+        let entity = self
+            .entity_mut(id)
+            .expect("a newly-added baseplate must exist");
+        entity.scale_x = BASEPLATE_SIZE;
+        entity.scale_z = BASEPLATE_SIZE;
+        let mut renderer = Component::core("MeshRenderer3D");
+        renderer.set_core_text("primitive", "cube");
+        renderer.set_core_text("material", crate::mesh::MeshMaterial::BUILTIN_GRID_PATH);
+        renderer.set_core_color("color", BASEPLATE_TINT);
+        entity.components.push(renderer);
+        entity.components.push(Component::core("Collider3D"));
+        id
+    }
 }
+
+/// Width and depth of the starter baseplate in world units.
+pub const BASEPLATE_SIZE: f32 = 64.0;
+/// A darker grey than new parts so they stand out against the floor.
+const BASEPLATE_TINT: [u8; 4] = [150, 152, 158, 255];
 
 /// How a generated scene should obtain its shared image cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2093,6 +2397,7 @@ impl Scene {
             kind: SceneKind::TwoD,
             background: DEFAULT_SCENE_BACKGROUND,
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -2108,17 +2413,6 @@ impl Scene {
         entity
     }
 
-    /// Insert a fully-formed entity (used by paste/duplicate), assigning a new id.
-    pub fn insert_entity(&mut self, mut entity: Entity) -> u64 {
-        let id = self.allocate_id();
-        entity.id = id;
-        for component in &mut entity.components {
-            normalize_core_component(component);
-        }
-        self.entities.push(entity);
-        id
-    }
-
     fn allocate_id(&mut self) -> u64 {
         let highest = self.entities.iter().map(|e| e.id).max().unwrap_or(0);
         if self.next_id <= highest {
@@ -2131,6 +2425,22 @@ impl Scene {
 
     pub fn entity(&self, id: u64) -> Option<&Entity> {
         self.entities.iter().find(|e| e.id == id)
+    }
+
+    /// A HUD root and its descendants are authored with the 2D transform.
+    pub fn entity_screen_space(&self, id: u64) -> bool {
+        let mut current = Some(id);
+        // Bound traversal for malformed scenes containing a hierarchy cycle.
+        for _ in 0..self.entities.len() {
+            let Some(entity) = current.and_then(|id| self.entity(id)) else {
+                break;
+            };
+            if entity.is_screen_space_root() {
+                return true;
+            }
+            current = entity.parent;
+        }
+        false
     }
 
     pub fn entity_mut(&mut self, id: u64) -> Option<&mut Entity> {
@@ -2467,10 +2777,11 @@ impl Scene {
             let enabled = pass.enabled;
             match &pass.effect {
                 Effect::Bloom(config) => out.push_str(&format!(
-                    "postprocess.add(\"bloom\", {{ enabled = {enabled}, threshold = {}, intensity = {}, radius = {} }})\n",
+                    "postprocess.add(\"bloom\", {{ enabled = {enabled}, threshold = {}, intensity = {}, radius = {}, soft = {} }})\n",
                     fmt_num(config.threshold),
                     fmt_num(config.intensity),
                     config.radius,
+                    config.soft,
                 )),
                 Effect::Pixelate(config) => out.push_str(&format!(
                     "postprocess.add(\"pixelate\", {{ enabled = {enabled}, block_size = {} }})\n",
@@ -2531,6 +2842,10 @@ impl Scene {
         let mut out = String::new();
         out.push_str("-- Generated by the NeoLOVE visual editor. Edits may be overwritten.\n");
         out.push_str(&format!("-- Scene: {}\n\n", self.name));
+        // Entities, components and script modules live in this table rather
+        // than in locals: Luau allows only 200 locals per function, which a
+        // scene with more than a few dozen parts would exceed.
+        out.push_str("local __scene = {}\n");
 
         // Require code modules at the top of main.luau. Images remain in their
         // own generated cache module because loading/retaining image handles is
@@ -2556,12 +2871,34 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(index, path)| {
-                let variable = format!("ScriptModule_{index}");
-                out.push_str(&format!(
-                    "local {variable} = require(\"{}\")\n",
-                    escape_luau(path)
-                ));
-                (path.clone(), variable)
+                let variable = format!("__scene.ScriptModule_{index}");
+                let require = if path.ends_with(".cs") {
+                    "requireCSharp"
+                } else if path.ends_with(".js") || path.ends_with(".ts") {
+                    "requireJavaScript"
+                } else if path.ends_with(".py") {
+                    "requirePython"
+                } else if [".rs", ".c", ".cc", ".cpp", ".cxx"]
+                    .iter()
+                    .any(|extension| path.ends_with(extension))
+                {
+                    "requireNative"
+                } else {
+                    "require"
+                };
+                if path.ends_with(".cs") {
+                    out.push_str(&format!(
+                        "{variable} = function() return {require}(\"{}\") end\n",
+                        escape_luau(path)
+                    ));
+                    (path.clone(), format!("{variable}()"))
+                } else {
+                    out.push_str(&format!(
+                        "{variable} = {require}(\"{}\")\n",
+                        escape_luau(path)
+                    ));
+                    (path.clone(), variable)
+                }
             })
             .collect();
         if !image_paths.is_empty() || !script_paths.is_empty() {
@@ -2572,7 +2909,11 @@ impl Scene {
         out.push_str(&format!("app.bg = Color4({br}, {bg}, {bb})\n"));
         out.push_str(&format!(
             "app.nearestNeighborScaling = {}\n",
-            self.nearest_neighbor_scaling
+            self.effective_texture_filter() == "nearest"
+        ));
+        out.push_str(&format!(
+            "app.textureFilter = \"{}\"\n",
+            self.effective_texture_filter()
         ));
         out.push_str(&format!(
             "app.antiAliasing = \"{}\"\n\n",
@@ -2588,7 +2929,7 @@ impl Scene {
             .iter()
             .enumerate()
             .filter(|(_, id)| self.is_active_in_tree(**id))
-            .map(|(index, id)| (*id, format!("ent_{index}")))
+            .map(|(index, id)| (*id, format!("__scene.ent_{index}")))
             .collect();
         let component_vars: std::collections::HashMap<(u64, usize), String> = self
             .entities
@@ -2612,14 +2953,14 @@ impl Scene {
             if !self.is_active_in_tree(*id) {
                 continue;
             }
-            let var = format!("ent_{index}");
+            let var = format!("__scene.ent_{index}");
             let parent_expr = entity
                 .parent
                 .and_then(|pid| var_of.get(&pid))
                 .map(|v| v.as_str())
                 .unwrap_or("ecs.root");
             out.push_str(&format!(
-                "local {var} = ecs.newEntity(\"{}\", {parent_expr}, {}, {})\n",
+                "{var} = ecs.newEntity(\"{}\", {parent_expr}, {}, {})\n",
                 escape_luau(&entity.name),
                 fmt_num(entity.x),
                 fmt_num(entity.y),
@@ -2734,7 +3075,7 @@ impl Scene {
                 let cvar = format!("{var}_c{ci}");
                 match component {
                     Component::Core { name, props } => {
-                        out.push_str(&format!("local {cvar} = {var}:AddComponent(core.{name})\n"));
+                        out.push_str(&format!("{cvar} = {var}:AddComponent(core.{name})\n"));
                         if self.kind == SceneKind::ThreeD {
                             out.push_str(&format!(
                                 "{cvar}.__neolove_editor_component_index = {ci}\n{cvar}.__neolove_editor_component_key = \"core:{}\"\n",
@@ -2794,7 +3135,29 @@ impl Scene {
                                 .cloned()
                                 .unwrap_or_else(|| "nil -- missing script module".to_string())
                         };
-                        out.push_str(&format!("local {cvar} = {var}:AddComponent({module})\n"));
+                        out.push_str(&format!("{cvar} = {var}:AddComponent({module})\n"));
+                        // For error messages: which script this is, and which
+                        // of its references nobody filled in.
+                        out.push_str(&format!(
+                            "{cvar}.__neolove_script = \"{}\"\n",
+                            escape_luau(path)
+                        ));
+                        let empty: Vec<&str> = variables
+                            .iter()
+                            .filter(|variable| {
+                                matches!(
+                                    variable.value,
+                                    VarValue::Entity(None) | VarValue::Component(None)
+                                )
+                            })
+                            .map(|variable| variable.name.as_str())
+                            .collect();
+                        if !empty.is_empty() {
+                            out.push_str(&format!(
+                                "{cvar}.__neolove_empty_references = \"{}\"\n",
+                                escape_luau(&empty.join("\n"))
+                            ));
+                        }
                         if self.kind == SceneKind::ThreeD {
                             out.push_str(&format!(
                                 "{cvar}.__neolove_editor_component_index = {ci}\n{cvar}.__neolove_editor_component_key = \"script:{}\"\n",
@@ -3056,6 +3419,22 @@ mod tests {
         assert_eq!(restored.entities.len(), scene.entities.len());
         assert_eq!(restored.name, scene.name);
         assert_eq!(restored.kind, SceneKind::TwoD);
+    }
+
+    #[test]
+    fn screen_space_component_switches_descendants_to_2d_layout() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        scene.entities.clear();
+        let mut root = Entity::new(1, "HUD", 0.0, 0.0);
+        root.components.push(Component::core("ScreenSpace"));
+        let mut child = Entity::new(2, "Button", 0.0, 0.0);
+        child.parent = Some(1);
+        scene
+            .entities
+            .extend([root, child, Entity::new(3, "Model", 0.0, 0.0)]);
+        assert!(scene.entity_screen_space(1));
+        assert!(scene.entity_screen_space(2));
+        assert!(!scene.entity_screen_space(3));
     }
 
     #[test]
@@ -3356,6 +3735,7 @@ mod tests {
             "ParticleSystem3D",
             "AudioSource3D",
             "AudioListener3D",
+            "MouseLook3D",
             "Rigidbody3D",
             "Collider3D",
             "Trigger3D",
@@ -3810,6 +4190,7 @@ mod tests {
         scene.post_process.enabled = false;
         scene.post_process.effects = vec![
             Effect::Bloom(BloomConfig {
+                soft: false,
                 threshold: 0.6,
                 intensity: 1.25,
                 radius: 9,
@@ -3862,7 +4243,7 @@ mod tests {
         let expected = [
             "postprocess.clear()",
             "postprocess.setEnabled(false)",
-            "postprocess.add(\"bloom\", { enabled = true, threshold = 0.6, intensity = 1.25, radius = 9 })",
+            "postprocess.add(\"bloom\", { enabled = true, threshold = 0.6, intensity = 1.25, radius = 9, soft = false })",
             "postprocess.add(\"pixelate\", { enabled = true, block_size = 5 })",
             "postprocess.add(\"chromatic_aberration\", { enabled = false, offset_pixels = 3.5, angle_degrees = 45 })",
             "postprocess.add(\"motion_blur\", { enabled = true, strength = 0.35 })",
@@ -3972,6 +4353,7 @@ mod tests {
             kind: SceneKind::TwoD,
             background: [10, 20, 30, 255],
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -4279,6 +4661,7 @@ mod tests {
             kind: SceneKind::TwoD,
             background: [0, 0, 0, 255],
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -4296,7 +4679,7 @@ mod tests {
         let child_pos = luau.find("\"Child\"").expect("child emitted");
         assert!(parent_pos < child_pos);
         // The child should reference the parent variable, not ecs.root.
-        assert!(luau.contains("ecs.newEntity(\"Child\", ent_0"));
+        assert!(luau.contains("ecs.newEntity(\"Child\", __scene.ent_0"));
     }
 
     #[test]
@@ -4342,6 +4725,7 @@ mod tests {
             kind: SceneKind::TwoD,
             background: [0, 0, 0, 255],
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -4361,8 +4745,8 @@ mod tests {
         scene.replace_entity(id, e);
 
         let luau = scene.to_luau();
-        assert!(luau.contains("local ScriptModule_0 = require(\"./scripts/Player\")"));
-        assert!(luau.contains("AddComponent(ScriptModule_0)"));
+        assert!(luau.contains("__scene.ScriptModule_0 = require(\"./scripts/Player\")"));
+        assert!(luau.contains("AddComponent(__scene.ScriptModule_0)"));
         assert!(luau.contains(".speed = 200"));
         assert!(scene.to_images_luau().is_none());
         assert!(
@@ -4410,13 +4794,13 @@ mod tests {
 
         let luau = scene.to_luau();
         let target_component = luau
-            .find("local ent_1_c0 = ent_1:AddComponent(core.Rect2D)")
+            .find("__scene.ent_1_c0 = __scene.ent_1:AddComponent(core.Rect2D)")
             .expect("target component declaration");
         let entity_assignment = luau
-            .find("ent_0_c0.target = ent_1")
+            .find("ent_0_c0.target = __scene.ent_1")
             .expect("entity reference assignment");
         let component_assignment = luau
-            .find("ent_0_c0.renderer = ent_1_c0")
+            .find("ent_0_c0.renderer = __scene.ent_1_c0")
             .expect("component reference assignment");
         assert!(entity_assignment > target_component);
         assert!(component_assignment > target_component);
@@ -4491,8 +4875,8 @@ mod tests {
                     variables: Vec::new(),
                 });
             let luau = scene.to_luau();
-            assert!(luau.contains(&format!("local ScriptModule_0 = require(\"{required}\")")));
-            assert!(luau.contains("AddComponent(ScriptModule_0)"));
+            assert!(luau.contains(&format!("__scene.ScriptModule_0 = require(\"{required}\")")));
+            assert!(luau.contains("AddComponent(__scene.ScriptModule_0)"));
             assert!(
                 luau.find(&format!("require(\"{required}\")"))
                     .expect("require in output")
@@ -4624,6 +5008,7 @@ mod tests {
             kind: SceneKind::TwoD,
             background: [0, 0, 0, 255],
             nearest_neighbor_scaling: true,
+            texture_filter: String::new(),
             antialiasing: default_antialiasing(),
             lighting: SceneLighting::default(),
             post_process: ScenePostProcess::default(),
@@ -4761,8 +5146,8 @@ mod tests {
         assert!(luau.contains(
             "ent_0[\"inventory\"] = {[\"icon\"] = assets.loadImage(\"assets/item.png\")}"
         ));
-        assert!(luau.contains("ent_0[\"target\"] = ent_1"));
-        assert!(luau.contains("ent_0[\"renderer\"] = ent_1_c0"));
+        assert!(luau.contains("ent_0[\"target\"] = __scene.ent_1"));
+        assert!(luau.contains("ent_0[\"renderer\"] = __scene.ent_1_c0"));
 
         let mut removed = restored;
         removed.remove_entity(target);
@@ -4836,6 +5221,22 @@ mod tests {
             props.iter().find(|prop| prop.name == "options").map(|prop| &prop.value),
             Some(PropValue::StringList(values)) if values.is_empty()
         ));
+    }
+
+    #[test]
+    fn text_widgets_upgrade_to_typed_font_properties() {
+        for name in ["Button", "TextInput", "Dropdown", "ScrollList"] {
+            let mut component = Component::Core {
+                name: name.into(),
+                props: vec![Prop::text("font", "Font", "assets/type.otf")],
+            };
+            normalize_core_component(&mut component);
+            let Component::Core { props, .. } = component else {
+                unreachable!()
+            };
+            let font = props.iter().find(|prop| prop.name == "font").unwrap();
+            assert!(matches!(&font.value, PropValue::Font(path) if path == "assets/type.otf"));
+        }
     }
 
     #[test]

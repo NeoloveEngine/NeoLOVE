@@ -1,0 +1,207 @@
+{
+  "date_utc": "2026-11-19T07:28:56.224753+00:00",
+  "change": "Invoke registered Node callbacks directly in C++; use JS encoding only for complex return values. Both callback maps release functions when the Lua callback lease ends.",
+  "before": {
+    "trials_ms": {
+      "Luau call": [
+        0.322,
+        0.292,
+        0.298,
+        0.306,
+        0.303
+      ],
+      "Luau callback": [
+        0.147,
+        0.152,
+        0.146,
+        0.146,
+        0.146
+      ],
+      "Worker js call": [
+        94.719,
+        93.456,
+        91.014,
+        92.254,
+        88.815
+      ],
+      "Worker js callback": [
+        26.456,
+        22.686,
+        20.86,
+        20.916,
+        20.811
+      ],
+      "Embedded js call": [
+        3.569,
+        3.191,
+        2.637,
+        2.497,
+        2.522
+      ],
+      "Embedded js callback": [
+        1.906,
+        1.942,
+        1.88,
+        1.948,
+        1.98
+      ],
+      "Worker ts call": [
+        90.013,
+        88.71,
+        87.259,
+        85.351,
+        85.151
+      ],
+      "Worker ts callback": [
+        19.664,
+        19.988,
+        21.912,
+        22.283,
+        23.102
+      ],
+      "Embedded ts call": [
+        3.755,
+        3.055,
+        2.523,
+        2.525,
+        2.5
+      ],
+      "Embedded ts callback": [
+        1.835,
+        1.775,
+        1.789,
+        1.817,
+        1.966
+      ]
+    },
+    "medians_ms": {
+      "Luau call": 0.303,
+      "Luau callback": 0.146,
+      "Worker js call": 92.254,
+      "Worker js callback": 20.916,
+      "Embedded js call": 2.637,
+      "Embedded js callback": 1.942,
+      "Worker ts call": 87.259,
+      "Worker ts callback": 21.912,
+      "Embedded ts call": 2.525,
+      "Embedded ts callback": 1.817
+    }
+  },
+  "after": {
+    "trials_ms": {
+      "Luau call": [
+        0.312,
+        0.331,
+        0.29,
+        0.431,
+        0.476
+      ],
+      "Luau callback": [
+        0.266,
+        0.256,
+        0.173,
+        0.164,
+        0.152
+      ],
+      "Worker js call": [
+        92.928,
+        90.033,
+        86.37,
+        88.512,
+        91.156
+      ],
+      "Worker js callback": [
+        22.264,
+        22.449,
+        22.838,
+        20.889,
+        19.802
+      ],
+      "Embedded js call": [
+        3.567,
+        3.631,
+        3.015,
+        2.541,
+        3.039
+      ],
+      "Embedded js callback": [
+        1.668,
+        1.643,
+        1.617,
+        1.693,
+        1.732
+      ],
+      "Worker ts call": [
+        95.477,
+        88.222,
+        88.193,
+        85.158,
+        93.5
+      ],
+      "Worker ts callback": [
+        24.303,
+        20.684,
+        21.186,
+        21.301,
+        21.346
+      ],
+      "Embedded ts call": [
+        3.829,
+        3.166,
+        2.551,
+        2.464,
+        2.442
+      ],
+      "Embedded ts callback": [
+        1.658,
+        1.757,
+        2.07,
+        1.733,
+        1.643
+      ]
+    },
+    "medians_ms": {
+      "Luau call": 0.331,
+      "Luau callback": 0.173,
+      "Worker js call": 90.033,
+      "Worker js callback": 22.264,
+      "Embedded js call": 3.039,
+      "Embedded js callback": 1.668,
+      "Worker ts call": 88.222,
+      "Worker ts callback": 21.301,
+      "Embedded ts call": 2.551,
+      "Embedded ts callback": 1.733
+    }
+  },
+  "paired_component_frames": {
+    "before": {
+      "luau": 5.689,
+      "javascript": 9.567,
+      "typescript": 7.81
+    },
+    "after": {
+      "luau": 5.592499999999999,
+      "javascript": 8.92,
+      "typescript": 7.778
+    },
+    "improvement_percent": {
+      "luau": 1.6962559325013307,
+      "javascript": 6.762830563395005,
+      "typescript": 0.40973111395646644
+    }
+  },
+  "validation": {
+    "debug_passed": 656,
+    "release_passed": 656,
+    "failed": 0,
+    "ignored": 24,
+    "callback_release_after_lua_gc": true,
+    "csharp_unload_assertions": "Each test checks its own unloaded session, avoiding interference from concurrent tests."
+  },
+  "limits": [
+    "Engine-heavy JavaScript/TypeScript scenes still trail Luau; this does not establish language parity.",
+    "Frame results are pooled medians from three alternating before/after pairs, 15 trials per language; Luau has 30 trials.",
+    "Linux x86_64 with Node 24.13.1."
+  ],
+  "binary_sha256": "b316eb88f494446ea3c64c26979d74bb19d48187f18da06aaad5838b3b3ac07e"
+}

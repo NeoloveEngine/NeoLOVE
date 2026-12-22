@@ -307,10 +307,12 @@ mod tests {
             tint: Color::rgba(210, 85, 40, 255),
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         });
         let platform = new_shared_platform_state();
         lock_platform_state(&platform).set_clear_color(Color::rgba(8, 12, 18, 255));

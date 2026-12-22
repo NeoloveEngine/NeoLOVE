@@ -1,0 +1,2986 @@
+{
+  "name": "Night Signal",
+  "kind": "2d",
+  "background": [
+    26,
+    22,
+    54,
+    255
+  ],
+  "entities": [
+    {
+      "id": 1,
+      "name": "Moon",
+      "x": 435,
+      "y": 89,
+      "z": 1,
+      "size_x": 230,
+      "size_y": 230,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  208,
+                  134,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "circle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Haze",
+      "x": 409,
+      "y": 216,
+      "z": 2,
+      "size_x": 282,
+      "size_y": 2,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Haze",
+      "x": 409,
+      "y": 231,
+      "z": 3,
+      "size_x": 282,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "Haze",
+      "x": 409,
+      "y": 246,
+      "z": 4,
+      "size_x": 282,
+      "size_y": 4,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "Haze",
+      "x": 409,
+      "y": 261,
+      "z": 5,
+      "size_x": 282,
+      "size_y": 5,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Haze",
+      "x": 409,
+      "y": 276,
+      "z": 6,
+      "size_x": 282,
+      "size_y": 6,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Haze",
+      "x": 409,
+      "y": 291,
+      "z": 7,
+      "size_x": 282,
+      "size_y": 7,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Haze",
+      "x": 409,
+      "y": 306,
+      "z": 8,
+      "size_x": 282,
+      "size_y": 8,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  26,
+                  22,
+                  54,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Distant ridge",
+      "x": -80,
+      "y": 260,
+      "z": 9,
+      "size_x": 230.39999999999998,
+      "size_y": 145,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Distant ridge",
+      "x": 150.39999999999998,
+      "y": 260,
+      "z": 10,
+      "size_x": 249.60000000000002,
+      "size_y": 145,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Distant ridge",
+      "x": 74,
+      "y": 198,
+      "z": 11,
+      "size_x": 223.2,
+      "size_y": 207,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "Distant ridge",
+      "x": 297.2,
+      "y": 198,
+      "z": 12,
+      "size_x": 241.8,
+      "size_y": 207,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "Distant ridge",
+      "x": 552,
+      "y": 185,
+      "z": 13,
+      "size_x": 206.4,
+      "size_y": 220,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "Distant ridge",
+      "x": 758.4,
+      "y": 185,
+      "z": 14,
+      "size_x": 223.6,
+      "size_y": 220,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "Distant ridge",
+      "x": 740,
+      "y": 224,
+      "z": 15,
+      "size_x": 242.39999999999998,
+      "size_y": 181,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Distant ridge",
+      "x": 982.4,
+      "y": 224,
+      "z": 16,
+      "size_x": 262.6,
+      "size_y": 181,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Distant ridge",
+      "x": 209,
+      "y": 276,
+      "z": 17,
+      "size_x": 235.2,
+      "size_y": 129,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Distant ridge",
+      "x": 444.2,
+      "y": 276,
+      "z": 18,
+      "size_x": 254.8,
+      "size_y": 129,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  55,
+                  44,
+                  90,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "Near ridge",
+      "x": -210,
+      "y": 183,
+      "z": 19,
+      "size_x": 275.52,
+      "size_y": 226,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Near ridge",
+      "x": 65.51999999999998,
+      "y": 183,
+      "z": 20,
+      "size_x": 298.48,
+      "size_y": 226,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Near ridge",
+      "x": 102,
+      "y": 290,
+      "z": 21,
+      "size_x": 216.0,
+      "size_y": 119,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Near ridge",
+      "x": 318.0,
+      "y": 290,
+      "z": 22,
+      "size_x": 234.0,
+      "size_y": 119,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "Near ridge",
+      "x": 564,
+      "y": 277,
+      "z": 23,
+      "size_x": 242.39999999999998,
+      "size_y": 132,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "Near ridge",
+      "x": 806.4,
+      "y": 277,
+      "z": 24,
+      "size_x": 262.6,
+      "size_y": 132,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Near ridge",
+      "x": 770,
+      "y": 142,
+      "z": 25,
+      "size_x": 258.24,
+      "size_y": 267,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "br",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Near ridge",
+      "x": 1028.24,
+      "y": 142,
+      "z": 26,
+      "size_x": 279.76,
+      "size_y": 267,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  17,
+                  19,
+                  46,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "right_triangle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "triangle_corner",
+              "label": "Tri Corner",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "bl",
+                  "options": [
+                    "bl",
+                    "br",
+                    "tl",
+                    "tr"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "Lake",
+      "x": 0,
+      "y": 393,
+      "z": 27,
+      "size_x": 1100,
+      "size_y": 227,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  9,
+                  16,
+                  37,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Horizon",
+      "x": 0,
+      "y": 393,
+      "z": 28,
+      "size_x": 1100,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  111,
+                  184,
+                  250,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Reflection",
+      "x": 450.5,
+      "y": 401,
+      "z": 29,
+      "size_x": 171.0,
+      "size_y": 4,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  187,
+                  115,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "Reflection",
+      "x": 502.82608695652175,
+      "y": 408,
+      "z": 30,
+      "size_x": 80.34782608695653,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  248,
+                  181,
+                  112,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 31,
+      "name": "Reflection",
+      "x": 485.5,
+      "y": 415,
+      "z": 31,
+      "size_x": 147.0,
+      "size_y": 2,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  241,
+                  175,
+                  109,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 32,
+      "name": "Reflection",
+      "x": 478.8695652173913,
+      "y": 422,
+      "z": 32,
+      "size_x": 158.26086956521738,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  234,
+                  169,
+                  106,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 33,
+      "name": "Reflection",
+      "x": 489.9130434782609,
+      "y": 429,
+      "z": 33,
+      "size_x": 132.17391304347825,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  227,
+                  163,
+                  103,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 34,
+      "name": "Reflection",
+      "x": 531.0434782608695,
+      "y": 436,
+      "z": 34,
+      "size_x": 75.91304347826087,
+      "size_y": 4,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  220,
+                  157,
+                  100,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 35,
+      "name": "Reflection",
+      "x": 529.1086956521739,
+      "y": 443,
+      "z": 35,
+      "size_x": 31.782608695652172,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  213,
+                  151,
+                  97,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 36,
+      "name": "Reflection",
+      "x": 522.8260869565217,
+      "y": 450,
+      "z": 36,
+      "size_x": 72.34782608695652,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  206,
+                  145,
+                  94,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 37,
+      "name": "Reflection",
+      "x": 560.6086956521739,
+      "y": 457,
+      "z": 37,
+      "size_x": 24.782608695652176,
+      "size_y": 4,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  199,
+                  139,
+                  91,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 38,
+      "name": "Reflection",
+      "x": 502.2173913043478,
+      "y": 464,
+      "z": 38,
+      "size_x": 81.56521739130436,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  192,
+                  133,
+                  88,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 39,
+      "name": "Reflection",
+      "x": 526.804347826087,
+      "y": 471,
+      "z": 39,
+      "size_x": 94.3913043478261,
+      "size_y": 4,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  185,
+                  127,
+                  85,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 40,
+      "name": "Reflection",
+      "x": 510.304347826087,
+      "y": 478,
+      "z": 40,
+      "size_x": 45.391304347826086,
+      "size_y": 2,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  178,
+                  121,
+                  82,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "name": "Reflection",
+      "x": 518.6521739130435,
+      "y": 485,
+      "z": 41,
+      "size_x": 50.69565217391305,
+      "size_y": 2,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  171,
+                  115,
+                  79,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 42,
+      "name": "Reflection",
+      "x": 564.0869565217391,
+      "y": 492,
+      "z": 42,
+      "size_x": 17.826086956521742,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  164,
+                  109,
+                  76,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 43,
+      "name": "Reflection",
+      "x": 556.0434782608696,
+      "y": 499,
+      "z": 43,
+      "size_x": 21.913043478260867,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  157,
+                  103,
+                  73,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 44,
+      "name": "Reflection",
+      "x": 542.8695652173913,
+      "y": 506,
+      "z": 44,
+      "size_x": 30.26086956521739,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  150,
+                  97,
+                  70,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "Reflection",
+      "x": 509.86956521739125,
+      "y": 513,
+      "z": 45,
+      "size_x": 32.26086956521739,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  143,
+                  91,
+                  67,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 46,
+      "name": "Reflection",
+      "x": 547.2608695652174,
+      "y": 520,
+      "z": 46,
+      "size_x": 41.478260869565226,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  136,
+                  85,
+                  64,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 47,
+      "name": "Reflection",
+      "x": 532.8478260869565,
+      "y": 527,
+      "z": 47,
+      "size_x": 36.30434782608695,
+      "size_y": 3,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  129,
+                  79,
+                  61,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 48,
+      "name": "Beacon",
+      "x": 120,
+      "y": 350,
+      "z": 48,
+      "size_x": 4,
+      "size_y": 47,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  58,
+                  95,
+                  130,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 49,
+      "name": "Lamp",
+      "x": 117,
+      "y": 347,
+      "z": 49,
+      "size_x": 10,
+      "size_y": 10,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  125,
+                  251,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "circle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 50,
+      "name": "Beacon",
+      "x": 192,
+      "y": 361,
+      "z": 50,
+      "size_x": 4,
+      "size_y": 36,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  58,
+                  95,
+                  130,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 51,
+      "name": "Lamp",
+      "x": 189,
+      "y": 358,
+      "z": 51,
+      "size_x": 10,
+      "size_y": 10,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  125,
+                  251,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "circle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 52,
+      "name": "Beacon",
+      "x": 875,
+      "y": 327,
+      "z": 52,
+      "size_x": 4,
+      "size_y": 70,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  58,
+                  95,
+                  130,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 53,
+      "name": "Lamp",
+      "x": 872,
+      "y": 324,
+      "z": 53,
+      "size_x": 10,
+      "size_y": 10,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  125,
+                  251,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "circle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 54,
+      "name": "Beacon",
+      "x": 952,
+      "y": 344,
+      "z": 54,
+      "size_x": 4,
+      "size_y": 53,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  58,
+                  95,
+                  130,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "box",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 55,
+      "name": "Lamp",
+      "x": 949,
+      "y": 341,
+      "z": 55,
+      "size_x": 10,
+      "size_y": 10,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Shape2D",
+          "props": [
+            {
+              "name": "color",
+              "label": "Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  125,
+                  251,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "shape",
+              "label": "Shape",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "circle",
+                  "options": [
+                    "box",
+                    "circle",
+                    "triangle",
+                    "right_triangle"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 56,
+      "name": "Controls",
+      "x": 0,
+      "y": 550,
+      "z": 100,
+      "size_x": 1100,
+      "size_y": 42,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Script",
+          "path": "controls.luau",
+          "variables": []
+        }
+      ]
+    }
+  ],
+  "post_process": {
+    "enabled": true,
+    "effects": [
+      {
+        "enabled": true,
+        "effect": {
+          "type": "bloom",
+          "settings": {
+            "threshold": 0.49,
+            "intensity": 1.26,
+            "radius": 44,
+            "soft": true
+          }
+        }
+      },
+      {
+        "enabled": true,
+        "effect": {
+          "type": "vignette",
+          "settings": {
+            "radius": 0.35,
+            "softness": 0.72,
+            "strength": 0.55
+          }
+        }
+      }
+    ]
+  }
+}

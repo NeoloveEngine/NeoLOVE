@@ -1,0 +1,1 @@
+ecs.loadScene("scene.neoscene")

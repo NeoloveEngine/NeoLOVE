@@ -1,0 +1,5 @@
+name = "3D Lighting"
+kind = "3d"
+width = 1280
+height = 720
+resizable = true

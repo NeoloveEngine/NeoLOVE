@@ -33,10 +33,357 @@ pub(crate) fn script_registers_component_picker(source: &str, source_name: &str)
         .unwrap_or(false)
 }
 
+/// C# Inspector declarations are read without compiling or executing project code.
+/// Primitive field literals deliberately form a small, predictable authoring syntax.
+fn parse_csharp_inspector(source: &str) -> Result<InspectorModule, String> {
+    let mut variables = Vec::new();
+    // Strip comments while preserving quoted strings and declaration boundaries.
+    let mut clean = String::new();
+    let mut chars = source.chars().peekable();
+    let mut quoted = false;
+    while let Some(c) = chars.next() {
+        if quoted {
+            clean.push(c);
+            if c == '\\' {
+                if let Some(next) = chars.next() {
+                    clean.push(next);
+                }
+            } else if c == '"' {
+                quoted = false;
+            }
+        } else if c == '"' {
+            quoted = true;
+            clean.push(c);
+        } else if c == '/' && chars.peek() == Some(&'/') {
+            for next in chars.by_ref() {
+                if next == '\n' {
+                    break;
+                }
+            }
+            clean.push('\n');
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(next) = chars.next() {
+                if next == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            clean.push(' ');
+        } else {
+            clean.push(c);
+        }
+    }
+    // Mask string contents at identical byte offsets so markers and semicolons
+    // inside a string literal cannot become declarations.
+    let mut masked = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for c in clean.chars() {
+        if quoted {
+            masked.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                quoted = false;
+            }
+        } else if c == '"' {
+            quoted = true;
+            masked.push(' ');
+        } else {
+            masked.push(c);
+        }
+    }
+    for (offset, _) in masked.match_indices("[Inspector]") {
+        let start = offset + "[Inspector]".len();
+        let end = start
+            + masked[start..]
+                .find(';')
+                .ok_or("Expected ';' after C# Inspector field")?;
+        let declaration = clean[start..end].trim();
+        let (head, value) = declaration
+            .split_once('=')
+            .ok_or("C# [Inspector] fields need a literal initializer")?;
+        let parts: Vec<_> = head.split_whitespace().collect();
+        if parts.len() != 3 || parts[0] != "public" {
+            return Err("Use [Inspector] public TYPE name = literal;".into());
+        }
+        let value = value.trim();
+        let value = if let Some(expression) = value.strip_prefix('>') {
+            expression.trim().strip_prefix("Field(").and_then(|v| v.strip_suffix(')'))
+                .ok_or("Use [Inspector] public TYPE Name => Field(literal);")?.trim()
+        } else {
+            value
+        };
+        let value = match parts[1] {
+            "bool" => VarValue::Bool(value.parse().map_err(|_| "Expected a bool literal")?),
+            "string" => VarValue::Text(
+                serde_json::from_str(value).map_err(|_| "Expected a quoted string literal")?,
+            ),
+            "double" | "float" | "int" | "long" => VarValue::Number(
+                value
+                    .trim_end_matches(['f', 'F', 'd', 'D', 'l', 'L'])
+                    .parse()
+                    .map_err(|_| "Expected a numeric literal")?,
+            ),
+            _ => {
+                return Err(
+                    "C# [Inspector] currently supports bool, string and numeric fields".into(),
+                );
+            }
+        };
+        variables.push(ScriptVar {
+            name: parts[2].into(),
+            value,
+            control: VarControl::Field,
+        });
+    }
+    Ok(InspectorModule {
+        variables,
+        registers_component_picker: masked.contains("[ComponentPicker]"),
+    })
+}
+
+/// Extract only literal Inspector calls. Never execute JavaScript or project imports.
+fn javascript_declaration(source: &str) -> Result<String, String> {
+    let mut tokens = Vec::<String>::new();
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'/') {
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        let mut token = c.to_string();
+        if c == '"' || c == '\'' || c == '`' {
+            while let Some(next) = chars.next() {
+                token.push(next);
+                if next == '\\' {
+                    if let Some(next) = chars.next() {
+                        token.push(next);
+                    }
+                } else if next == c {
+                    break;
+                }
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '.')
+            {
+                token.push(chars.next().unwrap());
+            }
+        }
+        tokens.push(token);
+    }
+    let allowed = [
+        "Inspector",
+        "Color4",
+        "IEntity",
+        "IComponent",
+        "IImage",
+        "IAudio",
+        "IFont",
+        "IShader",
+        "IAnimation",
+    ];
+    let mut fields = Vec::new();
+    for i in 2..tokens.len().saturating_sub(1) {
+        if tokens[i] != "Inspector" || tokens[i - 1] != ":" || tokens[i + 1] != "(" {
+            continue;
+        }
+        let key = &tokens[i - 2];
+        let key = if key.starts_with('"') || key.starts_with('\'') {
+            key.clone()
+        } else if key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            serde_json::to_string(key).unwrap()
+        } else {
+            return Err("Inspector fields must have literal names".into());
+        };
+        let mut output = String::from("Inspector");
+        let mut depth = 0i32;
+        let mut finished = false;
+        for j in i + 1..tokens.len() {
+            let token = &tokens[j];
+            if token == "(" {
+                depth += 1;
+            }
+            if token == ")" {
+                depth -= 1;
+            }
+            let next = tokens.get(j + 1).map(String::as_str);
+            if token == "(" && !allowed.contains(&tokens[j - 1].as_str()) {
+                return Err(
+                    "Inspector defaults only allow literal values and engine constructors".into(),
+                );
+            }
+            let text = match token.as_str() {
+                "[" => "{".into(),
+                "]" => "}".into(),
+                ":" => "=".into(),
+                "null" | "undefined" => "nil".into(),
+                "(" | ")" | "{" | "}" | "," | "-" | "true" | "false" => token.clone(),
+                _ if token.starts_with('"') || token.starts_with('\'') => {
+                    if next == Some(":") {
+                        format!("[{token}]")
+                    } else {
+                        token.clone()
+                    }
+                }
+                _ if token.replace('_', "").parse::<f64>().is_ok() => token.replace('_', ""),
+                _ if allowed.contains(&token.as_str()) => token.clone(),
+                _ if next == Some(":")
+                    && token.chars().all(|c| c.is_alphanumeric() || c == '_') =>
+                {
+                    token.clone()
+                }
+                _ => {
+                    return Err(format!(
+                        "Unsupported Inspector default token {token:?}; use literals"
+                    ));
+                }
+            };
+            output.push_str(&text);
+            output.push(' ');
+            if depth == 0 {
+                finished = true;
+                break;
+            }
+        }
+        if !finished {
+            return Err("Unclosed Inspector declaration".into());
+        }
+        fields.push(format!("[{key}] = {output}"));
+    }
+    let picker = tokens
+        .windows(2)
+        .any(|pair| pair[0] == "IComponentPicker" && pair[1] == "(");
+    Ok(format!(
+        "local Behaviour = {{{}}}\n{}\nreturn Behaviour",
+        fields.join(","),
+        if picker {
+            "IComponentPicker(Behaviour)"
+        } else {
+            ""
+        }
+    ))
+}
+
+/// Native components declare inspector values with `field("speed", 100)`
+/// (Rust, C++) or `neo_api_define_number_field("speed", 100)` (C). Rewrite the
+/// literal ones as an equivalent Luau table for the shared parser.
+fn native_inspector_source(source: &str) -> String {
+    let mut out = String::from("return {\n");
+    for (start, _) in source.match_indices("field(\"") {
+        let rest = &source[start + 7..];
+        let Some(name_end) = rest.find('"') else { continue };
+        let name = &rest[..name_end];
+        if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let Some(rest) = rest[name_end + 1..].trim_start().strip_prefix(',') else { continue };
+        // The value runs to the call's closing parenthesis.
+        let mut depth = 0usize;
+        let mut end = None;
+        for (index, c) in rest.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = Some(index);
+                    break;
+                }
+                ')' => depth -= 1,
+                '\n' | ';' => break,
+                _ => {}
+            }
+        }
+        let Some(end) = end else { continue };
+        let mut value = rest[..end].trim();
+        for wrapper in ["neo_number(", "neo_int(", "neo_bool(", "neo_string(", "neo::Value("] {
+            if let Some(inner) = value.strip_prefix(wrapper).and_then(|v| v.strip_suffix(')')) {
+                value = inner.trim();
+            }
+        }
+        let value = value.trim_end_matches(['f', 'F']).replace("_f32", "").replace("_f64", "");
+        let literal = value == "true"
+            || value == "false"
+            || value.parse::<f64>().is_ok()
+            || (value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && !value[1..value.len() - 1].contains('"'));
+        if literal {
+            out.push_str(&format!("\t{name} = Inspector({value}),\n"));
+        }
+    }
+    out.push_str("}\n");
+    out
+}
+
 pub(crate) fn parse_inspector_module(
     source: &str,
     source_name: &str,
 ) -> Result<InspectorModule, String> {
+    if source_name.ends_with(".cs") {
+        return parse_csharp_inspector(source);
+    }
+    if [".rs", ".c", ".cc", ".cpp", ".cxx"]
+        .iter()
+        .any(|extension| source_name.ends_with(extension))
+    {
+        return parse_inspector_module(&native_inspector_source(source), "native.luau");
+    }
+    let javascript_source;
+    let source = if source_name.ends_with(".js") || source_name.ends_with(".ts") {
+        javascript_source = javascript_declaration(source)?;
+        javascript_source.as_str()
+    } else {
+        source
+    };
+    let python_source;
+    let source = if source_name.ends_with(".py") {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = crate::script_runtime::command()
+            .args(["-c", crate::script_runtime::WORKER, "--inspect"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Python Inspector requires Python 3.10+: {e}"))?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(source.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "{source_name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        python_source = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
+        &python_source
+    } else {
+        source
+    };
     let lua = Lua::new();
     let environment = lua.create_table().map_err(|error| error.to_string())?;
     let declaration_order = Rc::new(Cell::new(0usize));
@@ -513,7 +860,151 @@ fn table_to_var(table: Table, visiting: &mut HashSet<usize>) -> Result<VarValue,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn javascript_and_typescript_inspector_reads_literals_without_execution() {
+        for extension in ["js", "ts"] {
+            let source = r#"
+                const note = "fake: Inspector(999)";
+                // ignored: Inspector(999)
+                const Behaviour = {
+                    speed: Inspector(100),
+                    tint: Inspector(Color4(255, 120, 80)),
+                    inventory: Inspector(["sword", "key"]),
+                    stats: Inspector({health: 100, "mana": 40}),
+                    target: Inspector(IEntity),
+                    update() { throw new Error("must never run in editor"); }
+                };
+                IComponentPicker(Behaviour);
+                export default Behaviour;
+            "#;
+            let parsed = parse_inspector_module(source, &format!("Player.{extension}")).unwrap();
+            assert_eq!(parsed.variables.len(), 5);
+            assert!(parsed.registers_component_picker);
+            assert!(
+                parse_inspector_module(
+                    "export default {x: Inspector(dangerous())}",
+                    &format!("Bad.{extension}")
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn csharp_inspector_reads_literals_without_executing_code() {
+        let parsed = super::parse_inspector_module(
+            r#"
+            // [Inspector] public int ignored = 1;
+            [ComponentPicker] public class Player {
+                [Inspector] public double speed = 100;
+                [Inspector] public string label = "Player ☃; [Inspector]";
+                [Inspector] public bool active = true;
+                public Player() { throw new System.Exception("must not run"); }
+            }
+        "#,
+            "Player.cs",
+        )
+        .unwrap();
+        assert!(parsed.registers_component_picker);
+        assert_eq!(parsed.variables.len(), 3);
+        assert_eq!(
+            parsed.variables[1].value,
+            crate::scene::VarValue::Text("Player ☃; [Inspector]".into())
+        );
+        assert!(
+            super::parse_inspector_module(
+                "[Inspector] public double speed = RunCode();",
+                "Player.cs"
+            )
+            .is_err()
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn native_c_typed_fields_are_editable_in_the_inspector() {
+        let source = crate::native_module::component_template(crate::project_language::ProjectLanguage::C, "mover");
+        let parsed = parse_inspector_module(&source, "mover.c").expect("typed C Inspector declarations");
+        assert!(parsed.variables.iter().any(|value| value.name == "speed" && value.value == VarValue::Number(100.0)));
+    }
+
+    #[test]
+    fn starter_components_expose_literal_defaults_without_running_scripts() {
+        for (name, source, key) in [
+            (
+                "script.py",
+                include_str!("../project_template/script.py"),
+                "speed",
+            ),
+            (
+                "script.js",
+                include_str!("../project_template/script.js"),
+                "speed",
+            ),
+            (
+                "script.ts",
+                include_str!("../project_template/script.ts"),
+                "speed",
+            ),
+            (
+                "Script.cs",
+                include_str!("../project_template/Script.cs"),
+                "Speed",
+            ),
+        ] {
+            let module = parse_inspector_module(source, name).unwrap();
+            assert!(
+                module
+                    .variables
+                    .iter()
+                    .any(|v| v.name == key && v.value == VarValue::Number(100.0)),
+                "{name}"
+            );
+        }
+        for (name, source) in [
+            (
+                "script.py",
+                "@component\nclass Behaviour:\n    speed = Inspector(dangerous())",
+            ),
+            (
+                "Script.cs",
+                "[Inspector] public double Speed => Field(Dangerous());",
+            ),
+        ] {
+            assert!(parse_inspector_module(source, name).is_err());
+        }
+    }
+
+    #[test]
+    fn python_inspector_reads_declarations_without_executing_code() {
+        let source = r#"
+from neolove import Inspector, Color4, IEntity, IComponentPicker
+raise RuntimeError("must never execute during inspection")
+Behaviour = {"speed": Inspector(100), "tint": Inspector(Color4(10, 20, 30)), "target": Inspector(IEntity)}
+IComponentPicker(Behaviour)
+"#;
+        let unicode = parse_inspector_variables(
+            "Behaviour = {'label': Inspector('caf\u{00e9}')} ",
+            "unicode.py",
+        )
+        .unwrap();
+        assert!(matches!(&unicode[0].value, VarValue::Text(value) if value == "caf\u{00e9}"));
+        let module = parse_inspector_module(source, "behaviour.py").unwrap();
+        assert!(module.registers_component_picker);
+        assert_eq!(
+            module
+                .variables
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["speed", "tint", "target"]
+        );
+        assert!(
+            parse_inspector_module("Behaviour = {\"x\": Inspector(dangerous())}", "bad.py")
+                .is_err()
+        );
+    }
 
     #[test]
     fn parses_scalar_slider_color_list_and_dictionary_declarations() {

@@ -1,0 +1,6 @@
+[project]
+language = "luau"
+[package]
+name = "physics-2d"
+version = "0.1.0"
+[dependencies]

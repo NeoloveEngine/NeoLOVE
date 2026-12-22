@@ -1,0 +1,1441 @@
+{
+  "date_utc": "2026-11-19T06:04:59.824966+00:00",
+  "change": "Indexed generation-checked native handle storage for Python, CLR and Node; C# managed receivers/arguments retained through calls, including worker wire references.",
+  "measurements": {
+    "before": {
+      "node": {
+        "trials_ms": {
+          "Luau call": [
+            0.289,
+            0.295,
+            0.295,
+            0.297,
+            0.291
+          ],
+          "Luau callback": [
+            0.146,
+            0.153,
+            0.147,
+            0.147,
+            0.147
+          ],
+          "Worker js call": [
+            103.965,
+            95.758,
+            81.591,
+            81.544,
+            80.354
+          ],
+          "Worker js callback": [
+            22.238,
+            20.122,
+            23.177,
+            21.842,
+            21.668
+          ],
+          "Embedded js call": [
+            4.043,
+            6.452,
+            2.922,
+            3.067,
+            2.576
+          ],
+          "Embedded js callback": [
+            2.29,
+            2.338,
+            2.344,
+            2.292,
+            2.364
+          ],
+          "Worker ts call": [
+            96.863,
+            92.135,
+            94.087,
+            89.533,
+            90.183
+          ],
+          "Worker ts callback": [
+            22.707,
+            23.187,
+            27.075,
+            27.779,
+            24.538
+          ],
+          "Embedded ts call": [
+            4.371,
+            3.091,
+            3.157,
+            2.518,
+            2.504
+          ],
+          "Embedded ts callback": [
+            2.968,
+            2.712,
+            2.297,
+            2.187,
+            2.279
+          ],
+          "luau frame": [
+            5.67,
+            5.656,
+            5.635,
+            5.677,
+            5.696,
+            7.224,
+            6.377,
+            7.241,
+            5.945,
+            5.846
+          ],
+          "javascript frame": [
+            9.964,
+            11.586,
+            12.589,
+            12.413,
+            11.832
+          ],
+          "typescript frame": [
+            9.604,
+            9.931,
+            9.616,
+            9.434,
+            9.153
+          ]
+        },
+        "median_ms": {
+          "Luau call": 0.295,
+          "Luau callback": 0.147,
+          "Worker js call": 81.591,
+          "Worker js callback": 21.842,
+          "Embedded js call": 3.067,
+          "Embedded js callback": 2.338,
+          "Worker ts call": 92.135,
+          "Worker ts callback": 24.538,
+          "Embedded ts call": 3.091,
+          "Embedded ts callback": 2.297,
+          "luau frame": 5.771,
+          "javascript frame": 11.832,
+          "typescript frame": 9.604
+        },
+        "raw_log": "\nrunning 1 test\ntest node_host::tests::benchmark_native_node_calls_and_callbacks ... Luau call trial 0: 0.289 ms / 10000 calls\nLuau call trial 1: 0.295 ms / 10000 calls\nLuau call trial 2: 0.295 ms / 10000 calls\nLuau call trial 3: 0.297 ms / 10000 calls\nLuau call trial 4: 0.291 ms / 10000 calls\nLuau callback trial 1: 0.146 ms / 2000 callbacks\nLuau callback trial 2: 0.153 ms / 2000 callbacks\nLuau callback trial 3: 0.147 ms / 2000 callbacks\nLuau callback trial 4: 0.147 ms / 2000 callbacks\nLuau callback trial 5: 0.147 ms / 2000 callbacks\nWorker js call trial 0: 103.965 ms / 10000 calls\nWorker js call trial 1: 95.758 ms / 10000 calls\nWorker js call trial 2: 81.591 ms / 10000 calls\nWorker js call trial 3: 81.544 ms / 10000 calls\nWorker js call trial 4: 80.354 ms / 10000 calls\nWorker js callback trial 1: 22.238 ms / 2000 callbacks\nWorker js callback trial 2: 20.122 ms / 2000 callbacks\nWorker js callback trial 3: 23.177 ms / 2000 callbacks\nWorker js callback trial 4: 21.842 ms / 2000 callbacks\nWorker js callback trial 5: 21.668 ms / 2000 callbacks\nEmbedded js call trial 0: 4.043 ms / 10000 calls\nEmbedded js call trial 1: 6.452 ms / 10000 calls\nEmbedded js call trial 2: 2.922 ms / 10000 calls\nEmbedded js call trial 3: 3.067 ms / 10000 calls\nEmbedded js call trial 4: 2.576 ms / 10000 calls\nEmbedded js callback trial 1: 2.290 ms / 2000 callbacks\nEmbedded js callback trial 2: 2.338 ms / 2000 callbacks\nEmbedded js callback trial 3: 2.344 ms / 2000 callbacks\nEmbedded js callback trial 4: 2.292 ms / 2000 callbacks\nEmbedded js callback trial 5: 2.364 ms / 2000 callbacks\nWorker ts call trial 0: 96.863 ms / 10000 calls\nWorker ts call trial 1: 92.135 ms / 10000 calls\nWorker ts call trial 2: 94.087 ms / 10000 calls\nWorker ts call trial 3: 89.533 ms / 10000 calls\nWorker ts call trial 4: 90.183 ms / 10000 calls\nWorker ts callback trial 1: 22.707 ms / 2000 callbacks\nWorker ts callback trial 2: 23.187 ms / 2000 callbacks\nWorker ts callback trial 3: 27.075 ms / 2000 callbacks\nWorker ts callback trial 4: 27.779 ms / 2000 callbacks\nWorker ts callback trial 5: 24.538 ms / 2000 callbacks\nEmbedded ts call trial 0: 4.371 ms / 10000 calls\nEmbedded ts call trial 1: 3.091 ms / 10000 calls\nEmbedded ts call trial 2: 3.157 ms / 10000 calls\nEmbedded ts call trial 3: 2.518 ms / 10000 calls\nEmbedded ts call trial 4: 2.504 ms / 10000 calls\nEmbedded ts callback trial 1: 2.968 ms / 2000 callbacks\nEmbedded ts callback trial 2: 2.712 ms / 2000 callbacks\nEmbedded ts callback trial 3: 2.297 ms / 2000 callbacks\nEmbedded ts callback trial 4: 2.187 ms / 2000 callbacks\nEmbedded ts callback trial 5: 2.279 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 1.50s\n\n\nrunning 1 test\ntest window::tests::benchmark_node_project_component_frames ... luau project frame trial 1: 5.670 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.656 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.635 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.677 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.696 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 1: 9.964 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 2: 11.586 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 3: 12.589 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 4: 12.413 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 5: 11.832 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 1: 7.224 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.377 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 7.241 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.945 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.846 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 1: 9.604 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 2: 9.931 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 3: 9.616 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 4: 9.434 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 5: 9.153 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 2.28s\n\n"
+      },
+      "python": {
+        "trials_ms": {
+          "Luau native": [
+            0.276,
+            0.261,
+            0.262,
+            0.267,
+            0.304
+          ],
+          "Luau callback": [
+            0.129,
+            0.127,
+            0.127,
+            0.134,
+            0.129
+          ],
+          "Worker Python native": [
+            118.902,
+            114.878,
+            115.385,
+            121.34,
+            120.329
+          ],
+          "Worker Python callback": [
+            33.739,
+            29.271,
+            37.939,
+            32.39,
+            31.219
+          ],
+          "Embedded Python native": [
+            2.361,
+            2.201,
+            2.261,
+            2.21,
+            2.213
+          ],
+          "Embedded Python callback": [
+            1.356,
+            1.392,
+            1.433,
+            1.601,
+            1.566
+          ],
+          "luau frame": [
+            7.362,
+            7.146,
+            7.674,
+            6.453,
+            6.087
+          ],
+          "python frame": [
+            8.179,
+            8.166,
+            8.19,
+            8.156,
+            8.112
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.267,
+          "Luau callback": 0.129,
+          "Worker Python native": 118.902,
+          "Worker Python callback": 32.39,
+          "Embedded Python native": 2.213,
+          "Embedded Python callback": 1.433,
+          "luau frame": 7.146,
+          "python frame": 8.166
+        },
+        "raw_log": "\nrunning 1 test\ntest python_embedded::tests::benchmark_direct_python_engine_calls ... Luau native trial 0: 0.276 ms / 10000 calls\nLuau native trial 1: 0.261 ms / 10000 calls\nLuau native trial 2: 0.262 ms / 10000 calls\nLuau native trial 3: 0.267 ms / 10000 calls\nLuau native trial 4: 0.304 ms / 10000 calls\nLuau callback trial 1: 0.129 ms / 2000 callbacks\nLuau callback trial 2: 0.127 ms / 2000 callbacks\nLuau callback trial 3: 0.127 ms / 2000 callbacks\nLuau callback trial 4: 0.134 ms / 2000 callbacks\nLuau callback trial 5: 0.129 ms / 2000 callbacks\nWorker Python native trial 0: 118.902 ms / 10000 calls\nWorker Python native trial 1: 114.878 ms / 10000 calls\nWorker Python native trial 2: 115.385 ms / 10000 calls\nWorker Python native trial 3: 121.340 ms / 10000 calls\nWorker Python native trial 4: 120.329 ms / 10000 calls\nWorker Python callback trial 1: 33.739 ms / 2000 callbacks\nWorker Python callback trial 2: 29.271 ms / 2000 callbacks\nWorker Python callback trial 3: 37.939 ms / 2000 callbacks\nWorker Python callback trial 4: 32.390 ms / 2000 callbacks\nWorker Python callback trial 5: 31.219 ms / 2000 callbacks\nEmbedded Python native trial 0: 2.361 ms / 10000 calls\nEmbedded Python native trial 1: 2.201 ms / 10000 calls\nEmbedded Python native trial 2: 2.261 ms / 10000 calls\nEmbedded Python native trial 3: 2.210 ms / 10000 calls\nEmbedded Python native trial 4: 2.213 ms / 10000 calls\nEmbedded Python callback trial 1: 1.356 ms / 2000 callbacks\nEmbedded Python callback trial 2: 1.392 ms / 2000 callbacks\nEmbedded Python callback trial 3: 1.433 ms / 2000 callbacks\nEmbedded Python callback trial 4: 1.601 ms / 2000 callbacks\nEmbedded Python callback trial 5: 1.566 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 0.86s\n\n\nrunning 1 test\ntest window::tests::benchmark_python_project_component_frames ... luau project frame trial 1: 7.362 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 7.146 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 7.674 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 6.453 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 6.087 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 1: 8.179 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 2: 8.166 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 3: 8.190 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 4: 8.156 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 5: 8.112 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 0.99s\n\n"
+      },
+      "csharp": {
+        "trials_ms": {
+          "Luau native": [
+            0.257,
+            0.252,
+            0.256,
+            0.251,
+            0.255
+          ],
+          "Luau callback": [
+            0.132,
+            0.127,
+            0.129,
+            0.123,
+            0.122
+          ],
+          "Worker C# native": [
+            128.496,
+            117.477,
+            141.796,
+            139.078,
+            127.508
+          ],
+          "Worker C# callback": [
+            21.742,
+            21.866,
+            22.89,
+            30.628,
+            21.506
+          ],
+          "Embedded C# native": [
+            4.564,
+            2.726,
+            2.708,
+            3.151,
+            2.67
+          ],
+          "Embedded C# callback": [
+            1.537,
+            1.31,
+            1.346,
+            1.345,
+            1.302
+          ],
+          "luau frame": [
+            5.631,
+            5.679,
+            5.643,
+            5.612,
+            5.993
+          ],
+          "csharp frame": [
+            7.505,
+            7.561,
+            7.62,
+            7.549,
+            9.269
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.255,
+          "Luau callback": 0.127,
+          "Worker C# native": 128.496,
+          "Worker C# callback": 21.866,
+          "Embedded C# native": 2.726,
+          "Embedded C# callback": 1.345,
+          "luau frame": 5.643,
+          "csharp frame": 7.561
+        },
+        "raw_log": "\nrunning 1 test\ntest csharp_embedded::tests::benchmark_native_csharp_engine_calls ... Luau native trial 0: 0.257 ms / 10000 calls\nLuau native trial 1: 0.252 ms / 10000 calls\nLuau native trial 2: 0.256 ms / 10000 calls\nLuau native trial 3: 0.251 ms / 10000 calls\nLuau native trial 4: 0.255 ms / 10000 calls\nLuau callback trial 1: 0.132 ms / 2000 callbacks\nLuau callback trial 2: 0.127 ms / 2000 callbacks\nLuau callback trial 3: 0.129 ms / 2000 callbacks\nLuau callback trial 4: 0.123 ms / 2000 callbacks\nLuau callback trial 5: 0.122 ms / 2000 callbacks\nWorker C# runtime: .NET 8.0.31\nWorker C# native trial 0: 128.496 ms / 10000 calls\nWorker C# native trial 1: 117.477 ms / 10000 calls\nWorker C# native trial 2: 141.796 ms / 10000 calls\nWorker C# native trial 3: 139.078 ms / 10000 calls\nWorker C# native trial 4: 127.508 ms / 10000 calls\nWorker C# typed trial 0: 112.778 ms / 10000 calls\nWorker C# typed trial 1: 110.275 ms / 10000 calls\nWorker C# typed trial 2: 91.554 ms / 10000 calls\nWorker C# typed trial 3: 87.029 ms / 10000 calls\nWorker C# typed trial 4: 87.297 ms / 10000 calls\nWorker C# bound trial 0: 83.083 ms / 10000 calls\nWorker C# bound trial 1: 86.064 ms / 10000 calls\nWorker C# bound trial 2: 94.150 ms / 10000 calls\nWorker C# bound trial 3: 103.070 ms / 10000 calls\nWorker C# bound trial 4: 95.380 ms / 10000 calls\nWorker C# callback trial 1: 21.742 ms / 2000 callbacks\nWorker C# callback trial 2: 21.866 ms / 2000 callbacks\nWorker C# callback trial 3: 22.890 ms / 2000 callbacks\nWorker C# callback trial 4: 30.628 ms / 2000 callbacks\nWorker C# callback trial 5: 21.506 ms / 2000 callbacks\nEmbedded C# runtime: .NET 8.0.31\nEmbedded C# native trial 0: 4.564 ms / 10000 calls\nEmbedded C# native trial 1: 2.726 ms / 10000 calls\nEmbedded C# native trial 2: 2.708 ms / 10000 calls\nEmbedded C# native trial 3: 3.151 ms / 10000 calls\nEmbedded C# native trial 4: 2.670 ms / 10000 calls\nEmbedded C# typed trial 0: 2.934 ms / 10000 calls\nEmbedded C# typed trial 1: 2.682 ms / 10000 calls\nEmbedded C# typed trial 2: 2.659 ms / 10000 calls\nEmbedded C# typed trial 3: 2.716 ms / 10000 calls\nEmbedded C# typed trial 4: 2.674 ms / 10000 calls\nEmbedded C# bound trial 0: 1.809 ms / 10000 calls\nEmbedded C# bound trial 1: 1.891 ms / 10000 calls\nEmbedded C# bound trial 2: 1.806 ms / 10000 calls\nEmbedded C# bound trial 3: 1.812 ms / 10000 calls\nEmbedded C# bound trial 4: 1.836 ms / 10000 calls\nEmbedded C# callback trial 1: 1.537 ms / 2000 callbacks\nEmbedded C# callback trial 2: 1.310 ms / 2000 callbacks\nEmbedded C# callback trial 3: 1.346 ms / 2000 callbacks\nEmbedded C# callback trial 4: 1.345 ms / 2000 callbacks\nEmbedded C# callback trial 5: 1.302 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 5.08s\n\n\nrunning 1 test\ntest window::tests::benchmark_csharp_project_component_frames ... luau project frame trial 1: 5.631 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.679 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.643 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.612 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.993 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 1: 7.505 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 2: 7.561 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 3: 7.620 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 4: 7.549 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 5: 9.269 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 673 filtered out; finished in 2.03s\n\n"
+      }
+    },
+    "after": {
+      "node": {
+        "trials_ms": {
+          "Luau call": [
+            0.3,
+            0.303,
+            0.291,
+            0.305,
+            0.294
+          ],
+          "Luau callback": [
+            0.147,
+            0.148,
+            0.147,
+            0.148,
+            0.153
+          ],
+          "Worker js call": [
+            96.641,
+            95.109,
+            82.286,
+            79.138,
+            78.421
+          ],
+          "Worker js callback": [
+            22.494,
+            21.593,
+            20.666,
+            20.711,
+            20.85
+          ],
+          "Embedded js call": [
+            3.909,
+            3.253,
+            2.656,
+            2.58,
+            2.953
+          ],
+          "Embedded js callback": [
+            2.126,
+            2.414,
+            2.722,
+            2.091,
+            2.205
+          ],
+          "Worker ts call": [
+            92.238,
+            90.683,
+            87.561,
+            85.868,
+            93.888
+          ],
+          "Worker ts callback": [
+            26.613,
+            23.412,
+            22.625,
+            23.927,
+            21.594
+          ],
+          "Embedded ts call": [
+            4.116,
+            3.513,
+            3.157,
+            2.678,
+            2.651
+          ],
+          "Embedded ts callback": [
+            2.447,
+            2.304,
+            2.234,
+            2.152,
+            2.287
+          ],
+          "luau frame": [
+            5.535,
+            5.512,
+            5.486,
+            5.508,
+            5.508,
+            6.322,
+            6.233,
+            5.595,
+            5.596,
+            5.617
+          ],
+          "javascript frame": [
+            8.523,
+            8.527,
+            8.468,
+            8.403,
+            8.392
+          ],
+          "typescript frame": [
+            8.76,
+            8.935,
+            8.748,
+            8.872,
+            8.712
+          ]
+        },
+        "median_ms": {
+          "Luau call": 0.3,
+          "Luau callback": 0.148,
+          "Worker js call": 82.286,
+          "Worker js callback": 20.85,
+          "Embedded js call": 2.953,
+          "Embedded js callback": 2.205,
+          "Worker ts call": 90.683,
+          "Worker ts callback": 23.412,
+          "Embedded ts call": 3.157,
+          "Embedded ts callback": 2.287,
+          "luau frame": 5.5649999999999995,
+          "javascript frame": 8.468,
+          "typescript frame": 8.76
+        },
+        "raw_log": "\nrunning 1 test\ntest node_host::tests::benchmark_native_node_calls_and_callbacks ... Luau call trial 0: 0.300 ms / 10000 calls\nLuau call trial 1: 0.303 ms / 10000 calls\nLuau call trial 2: 0.291 ms / 10000 calls\nLuau call trial 3: 0.305 ms / 10000 calls\nLuau call trial 4: 0.294 ms / 10000 calls\nLuau callback trial 1: 0.147 ms / 2000 callbacks\nLuau callback trial 2: 0.148 ms / 2000 callbacks\nLuau callback trial 3: 0.147 ms / 2000 callbacks\nLuau callback trial 4: 0.148 ms / 2000 callbacks\nLuau callback trial 5: 0.153 ms / 2000 callbacks\nWorker js call trial 0: 96.641 ms / 10000 calls\nWorker js call trial 1: 95.109 ms / 10000 calls\nWorker js call trial 2: 82.286 ms / 10000 calls\nWorker js call trial 3: 79.138 ms / 10000 calls\nWorker js call trial 4: 78.421 ms / 10000 calls\nWorker js callback trial 1: 22.494 ms / 2000 callbacks\nWorker js callback trial 2: 21.593 ms / 2000 callbacks\nWorker js callback trial 3: 20.666 ms / 2000 callbacks\nWorker js callback trial 4: 20.711 ms / 2000 callbacks\nWorker js callback trial 5: 20.850 ms / 2000 callbacks\nEmbedded js call trial 0: 3.909 ms / 10000 calls\nEmbedded js call trial 1: 3.253 ms / 10000 calls\nEmbedded js call trial 2: 2.656 ms / 10000 calls\nEmbedded js call trial 3: 2.580 ms / 10000 calls\nEmbedded js call trial 4: 2.953 ms / 10000 calls\nEmbedded js callback trial 1: 2.126 ms / 2000 callbacks\nEmbedded js callback trial 2: 2.414 ms / 2000 callbacks\nEmbedded js callback trial 3: 2.722 ms / 2000 callbacks\nEmbedded js callback trial 4: 2.091 ms / 2000 callbacks\nEmbedded js callback trial 5: 2.205 ms / 2000 callbacks\nWorker ts call trial 0: 92.238 ms / 10000 calls\nWorker ts call trial 1: 90.683 ms / 10000 calls\nWorker ts call trial 2: 87.561 ms / 10000 calls\nWorker ts call trial 3: 85.868 ms / 10000 calls\nWorker ts call trial 4: 93.888 ms / 10000 calls\nWorker ts callback trial 1: 26.613 ms / 2000 callbacks\nWorker ts callback trial 2: 23.412 ms / 2000 callbacks\nWorker ts callback trial 3: 22.625 ms / 2000 callbacks\nWorker ts callback trial 4: 23.927 ms / 2000 callbacks\nWorker ts callback trial 5: 21.594 ms / 2000 callbacks\nEmbedded ts call trial 0: 4.116 ms / 10000 calls\nEmbedded ts call trial 1: 3.513 ms / 10000 calls\nEmbedded ts call trial 2: 3.157 ms / 10000 calls\nEmbedded ts call trial 3: 2.678 ms / 10000 calls\nEmbedded ts call trial 4: 2.651 ms / 10000 calls\nEmbedded ts callback trial 1: 2.447 ms / 2000 callbacks\nEmbedded ts callback trial 2: 2.304 ms / 2000 callbacks\nEmbedded ts callback trial 3: 2.234 ms / 2000 callbacks\nEmbedded ts callback trial 4: 2.152 ms / 2000 callbacks\nEmbedded ts callback trial 5: 2.287 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 1.41s\n\n\nrunning 1 test\ntest window::tests::benchmark_node_project_component_frames ... luau project frame trial 1: 5.535 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.512 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.486 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.508 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.508 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 1: 8.523 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 2: 8.527 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 3: 8.468 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 4: 8.403 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 5: 8.392 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 1: 6.322 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.233 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.595 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.596 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.617 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 1: 8.760 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 2: 8.935 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 3: 8.748 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 4: 8.872 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 5: 8.712 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 2.00s\n\n"
+      },
+      "python": {
+        "trials_ms": {
+          "Luau native": [
+            0.26,
+            0.257,
+            0.258,
+            0.251,
+            0.249
+          ],
+          "Luau callback": [
+            0.143,
+            0.127,
+            0.129,
+            0.122,
+            0.128
+          ],
+          "Worker Python native": [
+            122.082,
+            116.955,
+            118.603,
+            117.203,
+            121.873
+          ],
+          "Worker Python callback": [
+            31.883,
+            35.273,
+            32.562,
+            30.272,
+            28.908
+          ],
+          "Embedded Python native": [
+            2.313,
+            2.187,
+            2.185,
+            2.193,
+            2.271
+          ],
+          "Embedded Python callback": [
+            1.139,
+            1.143,
+            1.136,
+            1.139,
+            1.256
+          ],
+          "luau frame": [
+            6.33,
+            6.761,
+            6.987,
+            5.709,
+            5.529
+          ],
+          "python frame": [
+            7.557,
+            7.573,
+            7.589,
+            7.609,
+            7.649
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.257,
+          "Luau callback": 0.128,
+          "Worker Python native": 118.603,
+          "Worker Python callback": 31.883,
+          "Embedded Python native": 2.193,
+          "Embedded Python callback": 1.139,
+          "luau frame": 6.33,
+          "python frame": 7.589
+        },
+        "raw_log": "\nrunning 1 test\ntest python_embedded::tests::benchmark_direct_python_engine_calls ... Luau native trial 0: 0.260 ms / 10000 calls\nLuau native trial 1: 0.257 ms / 10000 calls\nLuau native trial 2: 0.258 ms / 10000 calls\nLuau native trial 3: 0.251 ms / 10000 calls\nLuau native trial 4: 0.249 ms / 10000 calls\nLuau callback trial 1: 0.143 ms / 2000 callbacks\nLuau callback trial 2: 0.127 ms / 2000 callbacks\nLuau callback trial 3: 0.129 ms / 2000 callbacks\nLuau callback trial 4: 0.122 ms / 2000 callbacks\nLuau callback trial 5: 0.128 ms / 2000 callbacks\nWorker Python native trial 0: 122.082 ms / 10000 calls\nWorker Python native trial 1: 116.955 ms / 10000 calls\nWorker Python native trial 2: 118.603 ms / 10000 calls\nWorker Python native trial 3: 117.203 ms / 10000 calls\nWorker Python native trial 4: 121.873 ms / 10000 calls\nWorker Python callback trial 1: 31.883 ms / 2000 callbacks\nWorker Python callback trial 2: 35.273 ms / 2000 callbacks\nWorker Python callback trial 3: 32.562 ms / 2000 callbacks\nWorker Python callback trial 4: 30.272 ms / 2000 callbacks\nWorker Python callback trial 5: 28.908 ms / 2000 callbacks\nEmbedded Python native trial 0: 2.313 ms / 10000 calls\nEmbedded Python native trial 1: 2.187 ms / 10000 calls\nEmbedded Python native trial 2: 2.185 ms / 10000 calls\nEmbedded Python native trial 3: 2.193 ms / 10000 calls\nEmbedded Python native trial 4: 2.271 ms / 10000 calls\nEmbedded Python callback trial 1: 1.139 ms / 2000 callbacks\nEmbedded Python callback trial 2: 1.143 ms / 2000 callbacks\nEmbedded Python callback trial 3: 1.136 ms / 2000 callbacks\nEmbedded Python callback trial 4: 1.139 ms / 2000 callbacks\nEmbedded Python callback trial 5: 1.256 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 0.86s\n\n\nrunning 1 test\ntest window::tests::benchmark_python_project_component_frames ... luau project frame trial 1: 6.330 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.761 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.987 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.709 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.529 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 1: 7.557 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 2: 7.573 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 3: 7.589 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 4: 7.609 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 5: 7.649 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 0.92s\n\n"
+      },
+      "csharp": {
+        "trials_ms": {
+          "Luau native": [
+            0.302,
+            0.302,
+            0.271,
+            0.259,
+            0.25
+          ],
+          "Luau callback": [
+            0.132,
+            0.125,
+            0.132,
+            0.126,
+            0.126
+          ],
+          "Worker C# native": [
+            125.515,
+            119.388,
+            133.847,
+            141.177,
+            130.727
+          ],
+          "Worker C# callback": [
+            21.222,
+            21.791,
+            21.659,
+            29.519,
+            20.944
+          ],
+          "Embedded C# native": [
+            3.888,
+            2.67,
+            2.582,
+            2.612,
+            2.61
+          ],
+          "Embedded C# callback": [
+            1.214,
+            1.222,
+            1.199,
+            1.411,
+            1.228
+          ],
+          "luau frame": [
+            5.572,
+            5.586,
+            5.58,
+            5.574,
+            5.603
+          ],
+          "csharp frame": [
+            7.801,
+            7.77,
+            7.734,
+            7.475,
+            8.562
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.271,
+          "Luau callback": 0.126,
+          "Worker C# native": 130.727,
+          "Worker C# callback": 21.659,
+          "Embedded C# native": 2.612,
+          "Embedded C# callback": 1.222,
+          "luau frame": 5.58,
+          "csharp frame": 7.77
+        },
+        "raw_log": "\nrunning 1 test\ntest csharp_embedded::tests::benchmark_native_csharp_engine_calls ... Luau native trial 0: 0.302 ms / 10000 calls\nLuau native trial 1: 0.302 ms / 10000 calls\nLuau native trial 2: 0.271 ms / 10000 calls\nLuau native trial 3: 0.259 ms / 10000 calls\nLuau native trial 4: 0.250 ms / 10000 calls\nLuau callback trial 1: 0.132 ms / 2000 callbacks\nLuau callback trial 2: 0.125 ms / 2000 callbacks\nLuau callback trial 3: 0.132 ms / 2000 callbacks\nLuau callback trial 4: 0.126 ms / 2000 callbacks\nLuau callback trial 5: 0.126 ms / 2000 callbacks\nWorker C# runtime: .NET 8.0.31\nWorker C# native trial 0: 125.515 ms / 10000 calls\nWorker C# native trial 1: 119.388 ms / 10000 calls\nWorker C# native trial 2: 133.847 ms / 10000 calls\nWorker C# native trial 3: 141.177 ms / 10000 calls\nWorker C# native trial 4: 130.727 ms / 10000 calls\nWorker C# typed trial 0: 130.324 ms / 10000 calls\nWorker C# typed trial 1: 95.403 ms / 10000 calls\nWorker C# typed trial 2: 88.297 ms / 10000 calls\nWorker C# typed trial 3: 89.627 ms / 10000 calls\nWorker C# typed trial 4: 86.405 ms / 10000 calls\nWorker C# bound trial 0: 85.276 ms / 10000 calls\nWorker C# bound trial 1: 85.654 ms / 10000 calls\nWorker C# bound trial 2: 85.008 ms / 10000 calls\nWorker C# bound trial 3: 85.503 ms / 10000 calls\nWorker C# bound trial 4: 84.936 ms / 10000 calls\nWorker C# callback trial 1: 21.222 ms / 2000 callbacks\nWorker C# callback trial 2: 21.791 ms / 2000 callbacks\nWorker C# callback trial 3: 21.659 ms / 2000 callbacks\nWorker C# callback trial 4: 29.519 ms / 2000 callbacks\nWorker C# callback trial 5: 20.944 ms / 2000 callbacks\nEmbedded C# runtime: .NET 8.0.31\nEmbedded C# native trial 0: 3.888 ms / 10000 calls\nEmbedded C# native trial 1: 2.670 ms / 10000 calls\nEmbedded C# native trial 2: 2.582 ms / 10000 calls\nEmbedded C# native trial 3: 2.612 ms / 10000 calls\nEmbedded C# native trial 4: 2.610 ms / 10000 calls\nEmbedded C# typed trial 0: 2.589 ms / 10000 calls\nEmbedded C# typed trial 1: 2.531 ms / 10000 calls\nEmbedded C# typed trial 2: 2.532 ms / 10000 calls\nEmbedded C# typed trial 3: 2.611 ms / 10000 calls\nEmbedded C# typed trial 4: 2.533 ms / 10000 calls\nEmbedded C# bound trial 0: 1.702 ms / 10000 calls\nEmbedded C# bound trial 1: 1.707 ms / 10000 calls\nEmbedded C# bound trial 2: 1.709 ms / 10000 calls\nEmbedded C# bound trial 3: 1.696 ms / 10000 calls\nEmbedded C# bound trial 4: 1.715 ms / 10000 calls\nEmbedded C# callback trial 1: 1.214 ms / 2000 callbacks\nEmbedded C# callback trial 2: 1.222 ms / 2000 callbacks\nEmbedded C# callback trial 3: 1.199 ms / 2000 callbacks\nEmbedded C# callback trial 4: 1.411 ms / 2000 callbacks\nEmbedded C# callback trial 5: 1.228 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 3.02s\n\n\nrunning 1 test\ntest window::tests::benchmark_csharp_project_component_frames ... luau project frame trial 1: 5.572 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.586 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.580 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.574 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.603 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 1: 7.801 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 2: 7.770 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 3: 7.734 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 4: 7.475 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 5: 8.562 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 676 filtered out; finished in 1.96s\n\n"
+      }
+    },
+    "final": {
+      "node": {
+        "trials_ms": {
+          "Luau call": [
+            0.29,
+            0.29,
+            0.292,
+            0.334,
+            0.3
+          ],
+          "Luau callback": [
+            0.171,
+            0.147,
+            0.148,
+            0.147,
+            0.146
+          ],
+          "Worker js call": [
+            105.839,
+            93.336,
+            86.329,
+            81.391,
+            83.073
+          ],
+          "Worker js callback": [
+            22.704,
+            21.859,
+            21.869,
+            21.206,
+            21.459
+          ],
+          "Embedded js call": [
+            4.093,
+            2.829,
+            3.152,
+            3.085,
+            2.744
+          ],
+          "Embedded js callback": [
+            2.199,
+            2.237,
+            2.247,
+            2.671,
+            2.257
+          ],
+          "Worker ts call": [
+            94.668,
+            85.677,
+            85.67,
+            95.129,
+            90.033
+          ],
+          "Worker ts callback": [
+            22.035,
+            20.175,
+            20.606,
+            20.695,
+            21.466
+          ],
+          "Embedded ts call": [
+            4.557,
+            2.787,
+            3.084,
+            2.503,
+            2.521
+          ],
+          "Embedded ts callback": [
+            2.135,
+            2.542,
+            2.211,
+            2.143,
+            2.235
+          ],
+          "luau frame": [
+            5.769,
+            5.788,
+            5.768,
+            5.774,
+            5.809,
+            5.946,
+            6.014,
+            5.849,
+            5.872,
+            5.922
+          ],
+          "javascript frame": [
+            9.25,
+            9.042,
+            9.41,
+            9.711,
+            9.351
+          ],
+          "typescript frame": [
+            8.807,
+            8.765,
+            8.776,
+            8.845,
+            8.865
+          ]
+        },
+        "median_ms": {
+          "Luau call": 0.292,
+          "Luau callback": 0.147,
+          "Worker js call": 86.329,
+          "Worker js callback": 21.859,
+          "Embedded js call": 3.085,
+          "Embedded js callback": 2.247,
+          "Worker ts call": 90.033,
+          "Worker ts callback": 20.695,
+          "Embedded ts call": 2.787,
+          "Embedded ts callback": 2.211,
+          "luau frame": 5.829000000000001,
+          "javascript frame": 9.351,
+          "typescript frame": 8.807
+        },
+        "raw_log": "\nrunning 1 test\ntest node_host::tests::benchmark_native_node_calls_and_callbacks ... Luau call trial 0: 0.290 ms / 10000 calls\nLuau call trial 1: 0.290 ms / 10000 calls\nLuau call trial 2: 0.292 ms / 10000 calls\nLuau call trial 3: 0.334 ms / 10000 calls\nLuau call trial 4: 0.300 ms / 10000 calls\nLuau callback trial 1: 0.171 ms / 2000 callbacks\nLuau callback trial 2: 0.147 ms / 2000 callbacks\nLuau callback trial 3: 0.148 ms / 2000 callbacks\nLuau callback trial 4: 0.147 ms / 2000 callbacks\nLuau callback trial 5: 0.146 ms / 2000 callbacks\nWorker js call trial 0: 105.839 ms / 10000 calls\nWorker js call trial 1: 93.336 ms / 10000 calls\nWorker js call trial 2: 86.329 ms / 10000 calls\nWorker js call trial 3: 81.391 ms / 10000 calls\nWorker js call trial 4: 83.073 ms / 10000 calls\nWorker js callback trial 1: 22.704 ms / 2000 callbacks\nWorker js callback trial 2: 21.859 ms / 2000 callbacks\nWorker js callback trial 3: 21.869 ms / 2000 callbacks\nWorker js callback trial 4: 21.206 ms / 2000 callbacks\nWorker js callback trial 5: 21.459 ms / 2000 callbacks\nEmbedded js call trial 0: 4.093 ms / 10000 calls\nEmbedded js call trial 1: 2.829 ms / 10000 calls\nEmbedded js call trial 2: 3.152 ms / 10000 calls\nEmbedded js call trial 3: 3.085 ms / 10000 calls\nEmbedded js call trial 4: 2.744 ms / 10000 calls\nEmbedded js callback trial 1: 2.199 ms / 2000 callbacks\nEmbedded js callback trial 2: 2.237 ms / 2000 callbacks\nEmbedded js callback trial 3: 2.247 ms / 2000 callbacks\nEmbedded js callback trial 4: 2.671 ms / 2000 callbacks\nEmbedded js callback trial 5: 2.257 ms / 2000 callbacks\nWorker ts call trial 0: 94.668 ms / 10000 calls\nWorker ts call trial 1: 85.677 ms / 10000 calls\nWorker ts call trial 2: 85.670 ms / 10000 calls\nWorker ts call trial 3: 95.129 ms / 10000 calls\nWorker ts call trial 4: 90.033 ms / 10000 calls\nWorker ts callback trial 1: 22.035 ms / 2000 callbacks\nWorker ts callback trial 2: 20.175 ms / 2000 callbacks\nWorker ts callback trial 3: 20.606 ms / 2000 callbacks\nWorker ts callback trial 4: 20.695 ms / 2000 callbacks\nWorker ts callback trial 5: 21.466 ms / 2000 callbacks\nEmbedded ts call trial 0: 4.557 ms / 10000 calls\nEmbedded ts call trial 1: 2.787 ms / 10000 calls\nEmbedded ts call trial 2: 3.084 ms / 10000 calls\nEmbedded ts call trial 3: 2.503 ms / 10000 calls\nEmbedded ts call trial 4: 2.521 ms / 10000 calls\nEmbedded ts callback trial 1: 2.135 ms / 2000 callbacks\nEmbedded ts callback trial 2: 2.542 ms / 2000 callbacks\nEmbedded ts callback trial 3: 2.211 ms / 2000 callbacks\nEmbedded ts callback trial 4: 2.143 ms / 2000 callbacks\nEmbedded ts callback trial 5: 2.235 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 1.42s\n\n\nrunning 1 test\ntest window::tests::benchmark_node_project_component_frames ... luau project frame trial 1: 5.769 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.788 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.768 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.774 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.809 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 1: 9.250 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 2: 9.042 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 3: 9.410 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 4: 9.711 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 5: 9.351 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 1: 5.946 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.014 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.849 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.872 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.922 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 1: 8.807 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 2: 8.765 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 3: 8.776 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 4: 8.845 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 5: 8.865 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 2.08s\n\n"
+      },
+      "python": {
+        "trials_ms": {
+          "Luau native": [
+            0.261,
+            0.265,
+            0.259,
+            0.26,
+            0.258
+          ],
+          "Luau callback": [
+            0.131,
+            0.131,
+            0.126,
+            0.126,
+            0.126
+          ],
+          "Worker Python native": [
+            121.673,
+            116.326,
+            117.888,
+            118.07,
+            122.409
+          ],
+          "Worker Python callback": [
+            30.871,
+            31.29,
+            32.702,
+            36.597,
+            40.603
+          ],
+          "Embedded Python native": [
+            2.172,
+            2.155,
+            2.156,
+            2.163,
+            2.207
+          ],
+          "Embedded Python callback": [
+            1.206,
+            1.204,
+            1.201,
+            1.197,
+            1.174
+          ],
+          "luau frame": [
+            6.034,
+            7.215,
+            6.88,
+            5.818,
+            5.719
+          ],
+          "python frame": [
+            7.801,
+            7.805,
+            7.806,
+            7.816,
+            7.802
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.26,
+          "Luau callback": 0.126,
+          "Worker Python native": 118.07,
+          "Worker Python callback": 32.702,
+          "Embedded Python native": 2.163,
+          "Embedded Python callback": 1.201,
+          "luau frame": 6.034,
+          "python frame": 7.805
+        },
+        "raw_log": "\nrunning 1 test\ntest python_embedded::tests::benchmark_direct_python_engine_calls ... Luau native trial 0: 0.261 ms / 10000 calls\nLuau native trial 1: 0.265 ms / 10000 calls\nLuau native trial 2: 0.259 ms / 10000 calls\nLuau native trial 3: 0.260 ms / 10000 calls\nLuau native trial 4: 0.258 ms / 10000 calls\nLuau callback trial 1: 0.131 ms / 2000 callbacks\nLuau callback trial 2: 0.131 ms / 2000 callbacks\nLuau callback trial 3: 0.126 ms / 2000 callbacks\nLuau callback trial 4: 0.126 ms / 2000 callbacks\nLuau callback trial 5: 0.126 ms / 2000 callbacks\nWorker Python native trial 0: 121.673 ms / 10000 calls\nWorker Python native trial 1: 116.326 ms / 10000 calls\nWorker Python native trial 2: 117.888 ms / 10000 calls\nWorker Python native trial 3: 118.070 ms / 10000 calls\nWorker Python native trial 4: 122.409 ms / 10000 calls\nWorker Python callback trial 1: 30.871 ms / 2000 callbacks\nWorker Python callback trial 2: 31.290 ms / 2000 callbacks\nWorker Python callback trial 3: 32.702 ms / 2000 callbacks\nWorker Python callback trial 4: 36.597 ms / 2000 callbacks\nWorker Python callback trial 5: 40.603 ms / 2000 callbacks\nEmbedded Python native trial 0: 2.172 ms / 10000 calls\nEmbedded Python native trial 1: 2.155 ms / 10000 calls\nEmbedded Python native trial 2: 2.156 ms / 10000 calls\nEmbedded Python native trial 3: 2.163 ms / 10000 calls\nEmbedded Python native trial 4: 2.207 ms / 10000 calls\nEmbedded Python callback trial 1: 1.206 ms / 2000 callbacks\nEmbedded Python callback trial 2: 1.204 ms / 2000 callbacks\nEmbedded Python callback trial 3: 1.201 ms / 2000 callbacks\nEmbedded Python callback trial 4: 1.197 ms / 2000 callbacks\nEmbedded Python callback trial 5: 1.174 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 0.88s\n\n\nrunning 1 test\ntest window::tests::benchmark_python_project_component_frames ... luau project frame trial 1: 6.034 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 7.215 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.880 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.818 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.719 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 1: 7.801 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 2: 7.805 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 3: 7.806 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 4: 7.816 ms/frame; 1000 components + 1000 rectangles\npython project frame trial 5: 7.802 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 0.94s\n\n"
+      },
+      "csharp": {
+        "trials_ms": {
+          "Luau native": [
+            0.334,
+            0.32,
+            0.327,
+            0.329,
+            0.321
+          ],
+          "Luau callback": [
+            0.124,
+            0.122,
+            0.13,
+            0.124,
+            0.137
+          ],
+          "Worker C# native": [
+            144.97,
+            124.328,
+            138.826,
+            151.812,
+            138.709
+          ],
+          "Worker C# callback": [
+            22.612,
+            22.38,
+            21.962,
+            31.393,
+            21.833
+          ],
+          "Embedded C# native": [
+            3.923,
+            2.665,
+            2.681,
+            2.724,
+            2.687
+          ],
+          "Embedded C# callback": [
+            1.418,
+            1.313,
+            1.29,
+            1.368,
+            1.299
+          ],
+          "luau frame": [
+            6.942,
+            6.249,
+            6.345,
+            6.18,
+            6.055
+          ],
+          "csharp frame": [
+            7.751,
+            7.873,
+            7.845,
+            7.848,
+            8.909
+          ]
+        },
+        "median_ms": {
+          "Luau native": 0.327,
+          "Luau callback": 0.124,
+          "Worker C# native": 138.826,
+          "Worker C# callback": 22.38,
+          "Embedded C# native": 2.687,
+          "Embedded C# callback": 1.313,
+          "luau frame": 6.249,
+          "csharp frame": 7.848
+        },
+        "raw_log": "\nrunning 1 test\ntest csharp_embedded::tests::benchmark_native_csharp_engine_calls ... Luau native trial 0: 0.334 ms / 10000 calls\nLuau native trial 1: 0.320 ms / 10000 calls\nLuau native trial 2: 0.327 ms / 10000 calls\nLuau native trial 3: 0.329 ms / 10000 calls\nLuau native trial 4: 0.321 ms / 10000 calls\nLuau callback trial 1: 0.124 ms / 2000 callbacks\nLuau callback trial 2: 0.122 ms / 2000 callbacks\nLuau callback trial 3: 0.130 ms / 2000 callbacks\nLuau callback trial 4: 0.124 ms / 2000 callbacks\nLuau callback trial 5: 0.137 ms / 2000 callbacks\nWorker C# runtime: .NET 8.0.31\nWorker C# native trial 0: 144.970 ms / 10000 calls\nWorker C# native trial 1: 124.328 ms / 10000 calls\nWorker C# native trial 2: 138.826 ms / 10000 calls\nWorker C# native trial 3: 151.812 ms / 10000 calls\nWorker C# native trial 4: 138.709 ms / 10000 calls\nWorker C# typed trial 0: 121.004 ms / 10000 calls\nWorker C# typed trial 1: 113.414 ms / 10000 calls\nWorker C# typed trial 2: 98.710 ms / 10000 calls\nWorker C# typed trial 3: 95.638 ms / 10000 calls\nWorker C# typed trial 4: 87.602 ms / 10000 calls\nWorker C# bound trial 0: 87.296 ms / 10000 calls\nWorker C# bound trial 1: 85.823 ms / 10000 calls\nWorker C# bound trial 2: 98.907 ms / 10000 calls\nWorker C# bound trial 3: 87.838 ms / 10000 calls\nWorker C# bound trial 4: 87.380 ms / 10000 calls\nWorker C# callback trial 1: 22.612 ms / 2000 callbacks\nWorker C# callback trial 2: 22.380 ms / 2000 callbacks\nWorker C# callback trial 3: 21.962 ms / 2000 callbacks\nWorker C# callback trial 4: 31.393 ms / 2000 callbacks\nWorker C# callback trial 5: 21.833 ms / 2000 callbacks\nEmbedded C# runtime: .NET 8.0.31\nEmbedded C# native trial 0: 3.923 ms / 10000 calls\nEmbedded C# native trial 1: 2.665 ms / 10000 calls\nEmbedded C# native trial 2: 2.681 ms / 10000 calls\nEmbedded C# native trial 3: 2.724 ms / 10000 calls\nEmbedded C# native trial 4: 2.687 ms / 10000 calls\nEmbedded C# typed trial 0: 2.640 ms / 10000 calls\nEmbedded C# typed trial 1: 2.575 ms / 10000 calls\nEmbedded C# typed trial 2: 2.577 ms / 10000 calls\nEmbedded C# typed trial 3: 2.573 ms / 10000 calls\nEmbedded C# typed trial 4: 2.602 ms / 10000 calls\nEmbedded C# bound trial 0: 1.762 ms / 10000 calls\nEmbedded C# bound trial 1: 1.746 ms / 10000 calls\nEmbedded C# bound trial 2: 1.731 ms / 10000 calls\nEmbedded C# bound trial 3: 1.771 ms / 10000 calls\nEmbedded C# bound trial 4: 1.793 ms / 10000 calls\nEmbedded C# callback trial 1: 1.418 ms / 2000 callbacks\nEmbedded C# callback trial 2: 1.313 ms / 2000 callbacks\nEmbedded C# callback trial 3: 1.290 ms / 2000 callbacks\nEmbedded C# callback trial 4: 1.368 ms / 2000 callbacks\nEmbedded C# callback trial 5: 1.299 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 3.12s\n\n\nrunning 1 test\ntest window::tests::benchmark_csharp_project_component_frames ... luau project frame trial 1: 6.942 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.249 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.345 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 6.180 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 6.055 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 1: 7.751 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 2: 7.873 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 3: 7.845 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 4: 7.848 ms/frame; 1000 components + 1000 rectangles\ncsharp project frame trial 5: 8.909 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 677 filtered out; finished in 2.07s\n\n"
+      }
+    }
+  },
+  "measurement_stages": {
+    "before": "Previous production source with hash-map handles, before GC lifetime repair.",
+    "after": "Indexed handles before the GC lifetime repair; the alternating frame pairs use this prototype.",
+    "final": "Final indexed handles and C# lifetime repair. All source hashes identify this implementation."
+  },
+  "alternating_frame_pairs": [
+    {
+      "repeat": 0,
+      "variant": "before",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          7.262,
+          7.347,
+          6.364,
+          6.215,
+          6.291,
+          6.07,
+          6.487,
+          5.939,
+          5.948,
+          6.147
+        ],
+        "javascript": [
+          13.342,
+          10.85,
+          10.834,
+          10.939,
+          12.194
+        ],
+        "typescript": [
+          10.677,
+          9.977,
+          11.222,
+          10.186,
+          10.939
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.253,
+        "javascript": 10.939,
+        "typescript": 10.677
+      }
+    },
+    {
+      "repeat": 0,
+      "variant": "before",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          6.521,
+          5.871,
+          5.906,
+          5.873,
+          5.949
+        ],
+        "python": [
+          8.07,
+          8.723,
+          9.229,
+          9.478,
+          10.813
+        ]
+      },
+      "medians_ms": {
+        "luau": 5.906,
+        "python": 9.229
+      }
+    },
+    {
+      "repeat": 0,
+      "variant": "before",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          8.271,
+          7.402,
+          6.386,
+          7.128,
+          5.896
+        ],
+        "csharp": [
+          11.19,
+          8.789,
+          9.183,
+          8.629,
+          9.646
+        ]
+      },
+      "medians_ms": {
+        "luau": 7.128,
+        "csharp": 9.183
+      }
+    },
+    {
+      "repeat": 0,
+      "variant": "after",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          6.467,
+          5.838,
+          5.951,
+          5.681,
+          5.697,
+          6.359,
+          7.39,
+          7.255,
+          6.244,
+          6.136
+        ],
+        "javascript": [
+          10.093,
+          10.54,
+          9.332,
+          12.285,
+          12.395
+        ],
+        "typescript": [
+          8.997,
+          9.976,
+          9.633,
+          10.041,
+          9.586
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.1899999999999995,
+        "javascript": 10.54,
+        "typescript": 9.633
+      }
+    },
+    {
+      "repeat": 0,
+      "variant": "after",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          6.518,
+          5.836,
+          5.595,
+          5.605,
+          5.597
+        ],
+        "python": [
+          7.615,
+          7.837,
+          8.444,
+          8.425,
+          8.272
+        ]
+      },
+      "medians_ms": {
+        "luau": 5.605,
+        "python": 8.272
+      }
+    },
+    {
+      "repeat": 0,
+      "variant": "after",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          6.8,
+          7.771,
+          7.314,
+          6.669,
+          5.705
+        ],
+        "csharp": [
+          9.147,
+          10.745,
+          10.287,
+          7.981,
+          8.898
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.8,
+        "csharp": 9.147
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "after",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          6.075,
+          5.627,
+          5.625,
+          5.62,
+          5.617,
+          6.023,
+          5.671,
+          6.684,
+          7.454,
+          6.016
+        ],
+        "javascript": [
+          8.645,
+          9.099,
+          10.5,
+          11.289,
+          12.574
+        ],
+        "typescript": [
+          8.885,
+          8.641,
+          8.66,
+          8.594,
+          8.485
+        ]
+      },
+      "medians_ms": {
+        "luau": 5.843500000000001,
+        "javascript": 10.5,
+        "typescript": 8.641
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "after",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          6.685,
+          6.321,
+          6.274,
+          6.207,
+          6.189
+        ],
+        "python": [
+          9.888,
+          11.596,
+          9.455,
+          8.559,
+          9.854
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.274,
+        "python": 9.854
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "after",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          5.713,
+          5.934,
+          6.951,
+          7.11,
+          7.441
+        ],
+        "csharp": [
+          10.04,
+          10.501,
+          8.97,
+          8.117,
+          9.579
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.951,
+        "csharp": 9.579
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "before",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          6.558,
+          6.107,
+          6.162,
+          5.845,
+          5.831,
+          7.729,
+          8.614,
+          8.144,
+          6.689,
+          6.765
+        ],
+        "javascript": [
+          10.664,
+          11.282,
+          11.816,
+          12.613,
+          11.701
+        ],
+        "typescript": [
+          10.089,
+          10.559,
+          10.118,
+          10.265,
+          9.962
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.6235,
+        "javascript": 11.701,
+        "typescript": 10.118
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "before",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          6.497,
+          5.905,
+          6.747,
+          8.39,
+          6.905
+        ],
+        "python": [
+          7.977,
+          8.656,
+          8.839,
+          8.091,
+          7.915
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.747,
+        "python": 8.091
+      }
+    },
+    {
+      "repeat": 1,
+      "variant": "before",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          7.388,
+          6.2,
+          6.261,
+          7.147,
+          7.289
+        ],
+        "csharp": [
+          9.383,
+          10.1,
+          9.935,
+          8.785,
+          10.773
+        ]
+      },
+      "medians_ms": {
+        "luau": 7.147,
+        "csharp": 9.935
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "before",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          6.763,
+          6.144,
+          6.449,
+          6.557,
+          6.186,
+          7.98,
+          7.271,
+          6.573,
+          6.026,
+          5.832
+        ],
+        "javascript": [
+          11.157,
+          12.65,
+          12.978,
+          11.102,
+          10.964
+        ],
+        "typescript": [
+          8.705,
+          8.645,
+          8.662,
+          8.821,
+          8.901
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.503,
+        "javascript": 11.157,
+        "typescript": 8.705
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "before",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          6.433,
+          5.827,
+          5.717,
+          5.593,
+          5.585
+        ],
+        "python": [
+          7.86,
+          7.768,
+          8.113,
+          8.313,
+          8.672
+        ]
+      },
+      "medians_ms": {
+        "luau": 5.717,
+        "python": 8.113
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "before",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          6.19,
+          7.542,
+          7.67,
+          6.836,
+          7.165
+        ],
+        "csharp": [
+          10.565,
+          9.985,
+          8.344,
+          7.634,
+          9.326
+        ]
+      },
+      "medians_ms": {
+        "luau": 7.165,
+        "csharp": 9.326
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "after",
+      "language": "node",
+      "trials_ms": {
+        "luau": [
+          6.433,
+          5.838,
+          5.694,
+          5.701,
+          5.745,
+          7.369,
+          8.281,
+          7.979,
+          6.581,
+          6.462
+        ],
+        "javascript": [
+          11.257,
+          11.456,
+          11.629,
+          9.54,
+          9.442
+        ],
+        "typescript": [
+          10.054,
+          9.379,
+          8.92,
+          9.349,
+          9.022
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.4475,
+        "javascript": 11.257,
+        "typescript": 9.349
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "after",
+      "language": "python",
+      "trials_ms": {
+        "luau": [
+          7.352,
+          6.042,
+          6.09,
+          6.043,
+          6.162
+        ],
+        "python": [
+          8.125,
+          8.111,
+          8.576,
+          10.092,
+          9.051
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.09,
+        "python": 8.576
+      }
+    },
+    {
+      "repeat": 2,
+      "variant": "after",
+      "language": "csharp",
+      "trials_ms": {
+        "luau": [
+          5.62,
+          6.218,
+          6.737,
+          6.786,
+          6.821
+        ],
+        "csharp": [
+          10.354,
+          9.2,
+          7.765,
+          7.521,
+          8.984
+        ]
+      },
+      "medians_ms": {
+        "luau": 6.737,
+        "csharp": 8.984
+      }
+    }
+  ],
+  "prototype_paired_frame_medians_ms": {
+    "before": {
+      "node:luau": 6.406499999999999,
+      "node:javascript": 11.282,
+      "node:typescript": 10.089,
+      "python:luau": 5.906,
+      "python:python": 8.313,
+      "csharp:luau": 7.147,
+      "csharp:csharp": 9.383
+    },
+    "after": {
+      "node:luau": 6.0489999999999995,
+      "node:javascript": 10.54,
+      "node:typescript": 9.022,
+      "python:luau": 6.162,
+      "python:python": 8.559,
+      "csharp:luau": 6.786,
+      "csharp:csharp": 9.147
+    }
+  },
+  "final_frames_ms": {
+    "python": {
+      "native_ms": 7.805,
+      "luau_control_ms": 6.034
+    },
+    "csharp": {
+      "native_ms": 7.848,
+      "luau_control_ms": 6.249
+    },
+    "javascript": {
+      "native_ms": 9.351,
+      "luau_control_ms": 5.774
+    },
+    "typescript": {
+      "native_ms": 8.807,
+      "luau_control_ms": 5.922
+    }
+  },
+  "validation": {
+    "debug": {
+      "passed": 654,
+      "failed": 0,
+      "ignored": 24
+    },
+    "release": {
+      "passed": 654,
+      "failed": 0,
+      "ignored": 24
+    },
+    "benchmarks_passed": 6,
+    "forced_gc_receivers_and_temporary_argument_handles": "passed on both embedded CLR and worker",
+    "stale_id_rejection_and_generation_exhaustion": "passed",
+    "javascript_exact_integer_round_trips": "passed"
+  },
+  "limits": [
+    "Frame timings include Runtime.update and generation/draining of 1,000 rectangle commands; they exclude rasterization, GPU work and presentation.",
+    "Frame timings and Luau controls varied across repeats; they do not establish a consistent frame improvement across languages.",
+    "The C# lifetime repair followed an initial release-only stale-handle failure; its expanded forced-GC regression and the complete final release suite pass.",
+    "Indexed IDs remain within JavaScript exact-integer range; exhausted generations retire their slot instead of wrapping.",
+    "Cross-language Luau parity is not established.",
+    "All measurements ran without a simultaneous engine build or test suite."
+  ],
+  "source_sha256": {
+    "src/native_runtime.rs": "c79f524015773af1f17ccfd4e0b9555b75c9e6fca98c044b7442bbc8b1c9b4ae",
+    "src/python_embedded.rs": "b96f472086b059028e730d875c32d72e31684f850ea144523c70c05ab5ea56d2",
+    "src/script_handles.rs": "d5a175940df76ee05e179b97494bd588ac653f1db6748f57a2d7d385755f84c6",
+    "src/main_desktop.rs": "0a95b043132ac51c344990eb10ea3c5d3715fce1c86e2bc2c9b9b1168893c8a9",
+    "src/csharp/Bridge.cs": "675c7ae4a068ad753b867ca41ac30d53f4730c70295dd05ba6a6c60e8aaf767e",
+    "src/csharp/Native.cs": "95444e57194bf4f89e1ff3b11a6e218564a12443ac9d03760d9a8b948258feb7",
+    "src/csharp_embedded.rs": "f6ec063ea699b50d83d1abe39f72f16aa1aae54befb09d517e69ef4a8b5c96e5"
+  },
+  "before_source_sha256": {
+    "src/native_runtime.rs": "bffcea44a130e7ddcc971da24af92af287bd11e28a562845d7880d60b36e2791",
+    "src/python_embedded.rs": "e9d9f445ba778c2bca062c148d11509af8ec1602c107738982e005980554fdda",
+    "src/main_desktop.rs": "c11336db8a5bac11d0efa0f018d96bb06269ca4ce07a506d652cf5121a7dda1f"
+  },
+  "test_binary_sha256": {
+    "before": "710e395a0de9c553d0fdbe90805c62cf6e175b5195a077dba770898d2f8330f8",
+    "final": "d26c7820ea18889ea8ddc6cddf6c0fdc17536b8ee81312a72722ec33ae277081"
+  },
+  "commands": {
+    "build": "cargo test --release --bin neolove --features embedded-node,embedded-python --no-run",
+    "tests": "TEST_BINARY",
+    "benchmarks": [
+      "benchmark_native_node_calls_and_callbacks",
+      "benchmark_direct_python_engine_calls",
+      "benchmark_native_csharp_engine_calls",
+      "benchmark_node_project_component_frames",
+      "benchmark_python_project_component_frames",
+      "benchmark_csharp_project_component_frames"
+    ],
+    "flags": "--ignored --nocapture --test-threads=1",
+    "frame_backend_environment": "NEOLOVE_NODE_BACKEND=embedded NEOLOVE_PYTHON_BACKEND=embedded NEOLOVE_CSHARP_BACKEND=embedded",
+    "node_environment": {
+      "NEOLOVE_NODE_INCLUDE_DIR": "~/.cache/neolove/node-embed-toolchain/conda-24.13.1/include/node",
+      "NEOLOVE_NODE_LIB_DIR": "~/.cache/neolove/node-embed-toolchain/conda-24.13.1/lib"
+    }
+  },
+  "production_binary_sha256": "6555343fe7be2908f571eb5107b87174a72343ff761f4a4077eb3cb318b8ee0c",
+  "production_smoke": {
+    "codex_mcp_connected": true,
+    "tools": 16,
+    "typescript": {
+      "frames": 10,
+      "entities": 2,
+      "entity_x": 19,
+      "logs": [],
+      "screenshot": "target/mcp-validation/call-allocation-game/indexed-6555343.png"
+    },
+    "csharp": {
+      "frames": 4,
+      "entities": 5,
+      "logs": []
+    },
+    "python": {
+      "frames": 4,
+      "entities": 5,
+      "logs": []
+    }
+  }
+}

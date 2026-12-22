@@ -5,10 +5,15 @@
 //! projected triangles are shared by the Vulkan, software, and web presenters,
 //! which keeps imported meshes deterministic on every supported platform.
 
+pub(crate) mod box_mapping;
+#[cfg(feature = "vulkan")]
+pub(crate) mod occluder_grid;
+mod software_shadow;
 use crate::assets::ImageHandle;
 use crate::mesh::{MaterialHandle, MaterialSnapshot, MeshBounds, MeshHandle, MeshMaterial};
 use crate::platform::Color;
 use image::RgbaImage;
+pub(crate) use software_shadow::SoftwareShadow;
 use std::sync::Arc;
 
 const CLIP_EPSILON: f32 = 1.0e-5;
@@ -159,15 +164,15 @@ impl Mat4 {
     }
 
     pub(crate) fn mul(self, rhs: Self) -> Self {
-        let mut values = [[0.0; 4]; 4];
-        for (row, output_row) in values.iter_mut().enumerate() {
-            for (column, output) in output_row.iter_mut().enumerate() {
-                *output = (0..4)
-                    .map(|index| self.values[row][index] * rhs.values[index][column])
-                    .sum();
-            }
+        // Whole rows at a time, which compiles to vector instructions.
+        let [a, b, c, d] = rhs.values;
+        Self {
+            values: self.values.map(|[x, y, z, w]| {
+                std::array::from_fn(|column| {
+                    x * a[column] + y * b[column] + z * c[column] + w * d[column]
+                })
+            }),
         }
-        Self { values }
     }
 
     pub(crate) fn transform_vec4(self, value: [f32; 4]) -> [f32; 4] {
@@ -291,7 +296,7 @@ impl NormalMatrix {
         Self { values }
     }
 
-    fn transform(self, normal: Vec3) -> Vec3 {
+    pub(crate) fn transform(self, normal: Vec3) -> Vec3 {
         Vec3::new(
             self.values[0][0] * normal.x
                 + self.values[0][1] * normal.y
@@ -374,6 +379,54 @@ impl Camera3D {
             ),
         };
         projection.mul(Mat4::view(self.position, self.euler))
+    }
+    /// Project a point into logical screen pixels and return its visibility.
+    pub(crate) fn world_to_screen(
+        self,
+        point: Vec3,
+        width: f32,
+        height: f32,
+    ) -> Option<(Vec3, bool)> {
+        let width = width.max(1.0);
+        let height = height.max(1.0);
+        let clip = self
+            .view_projection(width / height)
+            .transform_vec4([point.x, point.y, point.z, 1.0]);
+        if !clip.iter().all(|v| v.is_finite()) || clip[3] <= CLIP_EPSILON {
+            return None;
+        }
+        let [x, y, z, w] = clip;
+        let depth = -Mat4::view(self.position, self.euler)
+            .transform_point(point)
+            .z;
+        let visible = x.abs() <= w && y.abs() <= w && z >= 0.0 && z <= w;
+        Some((
+            Vec3::new(
+                (x / w * 0.5 + 0.5) * width,
+                (0.5 - y / w * 0.5) * height,
+                depth,
+            ),
+            visible,
+        ))
+    }
+
+    /// Convert pixels and forward camera depth (world units) to a world point.
+    pub(crate) fn screen_to_world(self, point: Vec3, width: f32, height: f32) -> Vec3 {
+        let width = width.max(1.0);
+        let height = height.max(1.0);
+        let vertical = match self.projection {
+            Projection3D::Perspective => {
+                point.z * (self.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan()
+            }
+            Projection3D::Orthographic => self.orthographic_size.max(0.0001),
+        };
+        let local = Vec3::new(
+            (point.x / width * 2.0 - 1.0) * vertical * width / height,
+            (1.0 - point.y / height * 2.0) * vertical,
+            -point.z,
+        );
+        self.position
+            .add(Mat4::rotation_euler_degrees(self.euler).transform_direction(local))
     }
 }
 
@@ -507,8 +560,17 @@ pub(crate) struct Light3D {
     pub range: f32,
     pub spot_angle_radians: f32,
     pub spot_softness: f32,
+    /// Explicit inner cone angle in degrees, or -1 to use spot_softness.
+    pub spot_inner_angle: f32,
+    /// Point/spot shadow near plane in world units, or zero for automatic.
+    pub shadow_near_clip: f32,
+    pub falloff: f32,
+    pub specular_strength: f32,
     pub casts_shadows: bool,
     pub shadow_bias: f32,
+    pub shadow_distance: f32,
+    pub shadow_strength: f32,
+    pub shadow_softness: f32,
 }
 
 /// A local image-based-lighting volume. Reflection probes are queued by their
@@ -653,6 +715,146 @@ pub(crate) struct ShadowProjection3D {
     pub corners: [Vec3; 8],
 }
 
+pub(crate) const MAX_SHADOW_MAPS_3D: usize = 12;
+pub(crate) const NATIVE_SHADOW_TILE_SIZE: u32 = 1024;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub(crate) const SHADOW_ATLAS_COLUMNS: u32 = 4;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub(crate) const SHADOW_ATLAS_ROWS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShadowMap3D {
+    pub light_index: usize,
+    pub projection: ShadowProjection3D,
+    pub bias: f32,
+    pub strength: f32,
+    pub softness: f32,
+    pub point_face: bool,
+}
+
+impl ShadowMap3D {
+    fn new(
+        light_index: usize,
+        light: Light3D,
+        projection: ShadowProjection3D,
+        point_face: bool,
+    ) -> Self {
+        Self {
+            light_index,
+            projection,
+            bias: finite_shadow_value(light.shadow_bias, 0.0005, 0.0, 0.1),
+            strength: finite_shadow_value(light.shadow_strength, 1.0, 0.0, 1.0),
+            softness: finite_shadow_value(light.shadow_softness, 1.0, 0.0, 3.0),
+            point_face,
+        }
+    }
+}
+
+/// Allocate four nested views for the primary directional light. Spot and
+/// additional directional lights use single views. A point light requires
+/// all six cube faces, so only allocate it when six slots are available.
+pub(crate) fn shadow_maps_3d(
+    lights: &[Light3D],
+    camera: Camera3D,
+    aspect: f32,
+    resolution: u32,
+) -> [Option<ShadowMap3D>; MAX_SHADOW_MAPS_3D] {
+    let mut maps = [None; MAX_SHADOW_MAPS_3D];
+    let mut count = 0;
+    let eligible = |light: &Light3D| {
+        light.casts_shadows && light.intensity > 0.0 && light.shadow_strength > 0.0
+    };
+    let lights = &lights[..lights.len().min(64)];
+    let primary = lights
+        .iter()
+        .position(|light| eligible(light) && light.kind == LightKind3D::Directional);
+    if let Some(index) = primary {
+        let light = lights[index];
+        let far = shadow_camera_far(light, camera);
+        let fractions: &[f32] =
+            if camera.projection == Projection3D::Perspective && far > camera.near_clip + 12.0 {
+                &[0.08, 0.22, 0.5, 1.0]
+            } else {
+                &[1.0]
+            };
+        for &fraction in fractions {
+            let mut cascade = camera;
+            cascade.far_clip = camera.near_clip + (far - camera.near_clip) * fraction;
+            if let Some(projection) =
+                shadow_projection_at_resolution(light, cascade, aspect, resolution)
+            {
+                maps[count] = Some(ShadowMap3D::new(index, light, projection, false));
+                count += 1;
+            }
+        }
+    }
+    // Keep the budget deterministic and avoid partially shadowed point lights.
+    for (index, &light) in lights.iter().enumerate() {
+        if Some(index) == primary || !eligible(&light) || light.kind == LightKind3D::Point {
+            continue;
+        }
+        if count == maps.len() {
+            break;
+        }
+        if let Some(projection) = shadow_projection_at_resolution(light, camera, aspect, resolution)
+        {
+            maps[count] = Some(ShadowMap3D::new(index, light, projection, false));
+            count += 1;
+        }
+    }
+    for (index, &light) in lights.iter().enumerate() {
+        if !eligible(&light) || light.kind != LightKind3D::Point {
+            continue;
+        }
+        if maps.len() - count < 6 {
+            break;
+        }
+        for direction in [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        ] {
+            // Overlap cube faces slightly for filtering at the seams.
+            let face = Light3D {
+                kind: LightKind3D::Spot,
+                direction,
+                spot_angle_radians: 96.0_f32.to_radians(),
+                ..light
+            };
+            if let Some(projection) =
+                shadow_projection_at_resolution(face, camera, aspect, resolution)
+            {
+                maps[count] = Some(ShadowMap3D::new(index, light, projection, true));
+                count += 1;
+            }
+        }
+    }
+    maps
+}
+
+fn finite_shadow_value(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+fn shadow_camera_far(light: Light3D, camera: Camera3D) -> f32 {
+    camera
+        .far_clip
+        .min(finite_shadow_value(
+            light.shadow_distance,
+            100.0,
+            1.0,
+            10_000.0,
+        ))
+        .max(camera.near_clip.max(0.05) + 0.1)
+}
+
 fn shadow_basis(direction: Vec3) -> (Vec3, Vec3, Vec3) {
     let mut forward = direction.normalized();
     if forward.length_squared() <= f32::EPSILON {
@@ -712,17 +914,32 @@ fn shadow_frustum_corners(
     ]
 }
 
+#[cfg(test)]
 pub(crate) fn shadow_projection_3d(
     light: Light3D,
     camera: Camera3D,
     aspect: f32,
 ) -> Option<ShadowProjection3D> {
+    shadow_projection_at_resolution(light, camera, aspect, NATIVE_SHADOW_TILE_SIZE)
+}
+
+fn shadow_projection_at_resolution(
+    light: Light3D,
+    camera: Camera3D,
+    aspect: f32,
+    resolution: u32,
+) -> Option<ShadowProjection3D> {
     let (right, up, direction) = shadow_basis(light.direction);
     match light.kind {
         LightKind3D::Point => None,
         LightKind3D::Spot => {
-            let near = 0.05;
             let far = light.range.max(0.1);
+            let automatic_near = (far * 0.001).clamp(0.001, 0.05);
+            let near = if light.shadow_near_clip.is_finite() && light.shadow_near_clip > 0.0 {
+                light.shadow_near_clip.clamp(0.0001, far * 0.95)
+            } else {
+                automatic_near
+            };
             let half_tangent = (light
                 .spot_angle_radians
                 .clamp(0.1f32.to_radians(), 179.0f32.to_radians())
@@ -754,7 +971,7 @@ pub(crate) fn shadow_projection_3d(
             let camera_up = camera_rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0));
             let camera_forward = camera_rotation.transform_direction(Vec3::new(0.0, 0.0, -1.0));
             let camera_near = camera.near_clip.max(0.05);
-            let camera_far = camera.far_clip.min(100.0).max(camera_near + 1.0);
+            let camera_far = shadow_camera_far(light, camera);
             let mut camera_corners = Vec::with_capacity(8);
             for depth in [camera_near, camera_far] {
                 let (half_width, half_height) = match camera.projection {
@@ -791,10 +1008,18 @@ pub(crate) fn shadow_projection_3d(
                 .sqrt()
                 .max(1.0);
             let padding = radius * 0.1 + 1.0;
-            let position = center.sub(direction.scale(radius + padding));
-            let near = 0.05;
-            let far = radius * 2.0 + padding * 2.0;
             let half = radius + padding;
+            // Snap the light-space center to whole depth texels so small
+            // camera translations do not cause the entire shadow to shimmer.
+            let texel = half * 2.0 / resolution.max(1) as f32;
+            let snap = |coordinate: f32| (coordinate / texel).round() * texel - coordinate;
+            let center = center
+                .add(right.scale(snap(right.dot(center))))
+                .add(up.scale(snap(up.dot(center))));
+            let caster_depth = finite_shadow_value(light.shadow_distance, 100.0, 1.0, 10_000.0);
+            let position = center.sub(direction.scale(radius + padding + caster_depth));
+            let near = 0.05;
+            let far = radius * 2.0 + padding * 2.0 + caster_depth;
             Some(ShadowProjection3D {
                 view_projection: Mat4::orthographic(half, 1.0, near, far)
                     .mul(shadow_view_from_basis(position, right, up, direction)),
@@ -810,44 +1035,149 @@ pub(crate) fn shadow_projection_3d(
 /// stable avoids invalidating the native material/mesh caches every frame.
 #[derive(Default)]
 pub(crate) struct InlineMeshMaterialCache {
-    entries: Vec<((u32, u32, Option<usize>, bool), MaterialHandle)>,
+    entries: Vec<(InlineMaterialKey, MaterialHandle)>,
+}
+
+/// Metallic, roughness, normal map, and whether the component is textured.
+type InlineMaterialKey = (u32, u32, Option<usize>, bool);
+
+/// Inline materials shared between components. Renderers merge meshes that use
+/// the same material handle into one instanced draw, so a thousand parts with
+/// equal settings must not each own a handle. Nothing mutates these handles.
+const SHARED_INLINE_MATERIAL_LIMIT: usize = 1024;
+
+thread_local! {
+    static SHARED_INLINE_MATERIALS: std::cell::RefCell<std::collections::HashMap<InlineMaterialKey, MaterialHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 impl mlua::UserData for InlineMeshMaterialCache {}
 
 impl InlineMeshMaterialCache {
     pub(crate) fn apply(
-        &mut self, mesh: &MeshHandle, materials: &mut Vec<Option<MaterialHandle>>,
-        metallic: f32, roughness: f32, normal: Option<ImageHandle>, textured: bool,
+        &mut self,
+        mesh: &MeshHandle,
+        materials: &mut Vec<Option<MaterialHandle>>,
+        metallic: f32,
+        roughness: f32,
+        normal: Option<ImageHandle>,
+        textured: bool,
     ) -> Result<(), String> {
         if materials.iter().any(Option::is_some)
-            || mesh.with_read(|mesh, _| !mesh.materials.is_empty()).map_err(|error| error.to_string())? {
+            || mesh
+                .with_read(|mesh, _| !mesh.materials.is_empty())
+                .map_err(|error| error.to_string())?
+        {
             return Ok(());
         }
-        let metallic = if metallic.is_finite() { metallic.clamp(0.0, 1.0) } else { 0.0 };
-        let roughness = if roughness.is_finite() { roughness.clamp(0.0, 1.0) } else { 1.0 };
-        let normal_id = normal.as_ref().map(|image| image.id().map_err(|error| error.to_string())).transpose()?;
-        let key = (metallic.to_bits(), roughness.to_bits(), normal_id, textured);
-        let material = if let Some((_, material)) = self.entries.iter().find(|(cached, _)| *cached == key) {
-            material.clone()
+        let metallic = if metallic.is_finite() {
+            metallic.clamp(0.0, 1.0)
         } else {
-            let mut value = crate::mesh::MeshMaterial::named("MeshRenderer3D fallback");
-            value.metallic = metallic;
-            value.roughness = roughness;
-            value.normal_texture = normal.map(|image| crate::mesh::TextureBinding {
-                source: "component normal_texture".into(), tex_coord: 0, image: Some(image),
-            });
-            // Component textures historically retain their alpha without an
-            // authored PBR alpha mode. Preserve that behavior for inline materials.
-            value.alpha_mode = if textured { crate::mesh::AlphaMode::Blend } else { crate::mesh::AlphaMode::Opaque };
-            let material = MaterialHandle::new(value).map_err(|error| error.to_string())?;
-            if self.entries.len() >= 64 { self.entries.clear(); }
-            self.entries.push((key, material.clone()));
-            material
+            0.0
         };
+        let roughness = if roughness.is_finite() {
+            roughness.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let normal_id = normal
+            .as_ref()
+            .map(|image| image.id().map_err(|error| error.to_string()))
+            .transpose()?;
+        let key = (metallic.to_bits(), roughness.to_bits(), normal_id, textured);
+        let material =
+            if let Some((_, material)) = self.entries.iter().find(|(cached, _)| *cached == key) {
+                material.clone()
+            } else if let Some(material) =
+                SHARED_INLINE_MATERIALS.with_borrow(|shared| shared.get(&key).cloned())
+            {
+                self.remember(key, material.clone());
+                material
+            } else {
+                let mut value = crate::mesh::MeshMaterial::named("MeshRenderer3D fallback");
+                value.metallic = metallic;
+                value.roughness = roughness;
+                value.normal_texture = normal.map(|image| crate::mesh::TextureBinding {
+                    source: "component normal_texture".into(),
+                    tex_coord: 0,
+                    image: Some(image),
+                });
+                // Component textures historically retain their alpha without an
+                // authored PBR alpha mode. Preserve that behavior for inline materials.
+                value.alpha_mode = if textured {
+                    crate::mesh::AlphaMode::Blend
+                } else {
+                    crate::mesh::AlphaMode::Opaque
+                };
+                let material = MaterialHandle::new(value).map_err(|error| error.to_string())?;
+                SHARED_INLINE_MATERIALS.with_borrow_mut(|shared| {
+                    // Animated roughness makes a new entry every frame.
+                    if shared.len() >= SHARED_INLINE_MATERIAL_LIMIT {
+                        shared.clear();
+                    }
+                    shared.insert(key, material.clone());
+                });
+                self.remember(key, material.clone());
+                material
+            };
         materials.clear();
         materials.push(Some(material));
         Ok(())
+    }
+
+    fn remember(&mut self, key: InlineMaterialKey, material: MaterialHandle) {
+        if self.entries.len() >= 64 {
+            self.entries.clear();
+        }
+        self.entries.push((key, material));
+    }
+}
+
+/// Numeric values are also the Vulkan mesh uniform codes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SurfaceShader {
+    #[default]
+    Pbr = 1,
+    Toon = 2,
+    Rim = 3,
+    Unlit = 4,
+}
+
+impl SurfaceShader {
+    pub(crate) fn parse(name: &str) -> Self {
+        match name.trim() {
+            "toon" => Self::Toon,
+            "rim" => Self::Rim,
+            "unlit" => Self::Unlit,
+            _ => Self::Pbr,
+        }
+    }
+
+    fn shade(self, light: [f32; 3], base: [f32; 4], facing: f32) -> [f32; 3] {
+        match self {
+            Self::Pbr => light,
+            Self::Unlit => [base[0], base[1], base[2]],
+            Self::Rim => {
+                let edge = 0.75 * (1.0 - facing.clamp(0.0, 1.0)).powi(3);
+                light.map(|value| value + edge)
+            }
+            Self::Toon => {
+                // Quantize illumination relative to albedo, preserving texture detail.
+                let luma = |c: &[f32]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+                let level = luma(&light) / luma(&base).max(0.001);
+                let band = if level < 0.22 {
+                    0.10
+                } else if level < 0.48 {
+                    0.32
+                } else if level < 0.75 {
+                    0.62
+                } else {
+                    1.0
+                };
+                [base[0] * band, base[1] * band, base[2] * band]
+            }
+        }
     }
 }
 
@@ -862,10 +1192,15 @@ pub(crate) struct Mesh3DCommand {
     /// Optional reusable material overrides by zero-based imported material
     /// slot. `None` entries retain the mesh-embedded material.
     pub materials: Vec<Option<MaterialHandle>>,
+    pub surface_shader: SurfaceShader,
     pub shader: Option<crate::shader::ShaderHandle>,
     pub double_sided: bool,
     pub casts_shadows: bool,
     pub receives_shadows: bool,
+    /// Per-renderer texture filter override. `None` keeps the default
+    /// (mipmapped smooth filtering on the GPU backend).
+    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+    pub filter: Option<crate::renderer::TextureFilter>,
 }
 
 impl Mesh3DCommand {
@@ -885,7 +1220,6 @@ impl Mesh3DCommand {
 
     /// Resolve imported base-color images once per draw command. The explicit
     /// component texture remains an override and is handled by each backend.
-    #[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
     pub(crate) fn material_base_color_textures(&self) -> Result<Vec<Option<ImageHandle>>, String> {
         let overrides = self.material_override_snapshots()?;
         self.mesh
@@ -929,12 +1263,88 @@ impl Mesh3DCommand {
 
 pub(crate) const MAX_AMBIENT_OCCLUDERS_3D: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct AmbientOccluder3D {
     pub source_index: usize,
     pub min: Vec3,
     pub max: Vec3,
     pub center: Vec3,
+    /// Shape inside the bounds; both zero is a plain box. See
+    /// `MeshBounds::roundness` and `MeshBounds::sphericity`.
+    pub roundness: f32,
+    pub sphericity: f32,
+    /// Turn about Y, in radians. `min` and `max` bound the shape in that
+    /// turned frame (about `center`), so a part turned in place casts a
+    /// footprint of its own shape rather than its larger world box.
+    pub yaw: f32,
+}
+
+impl AmbientOccluder3D {
+    /// `point` in the occluder's turned frame (and back, with `-yaw`).
+    fn turn(&self, point: Vec3, yaw: f32) -> Vec3 {
+        if yaw == 0.0 {
+            return point;
+        }
+        let (sin, cos) = yaw.sin_cos();
+        let offset = point.sub(self.center);
+        Vec3::new(
+            self.center.x + offset.x * cos + offset.z * sin,
+            point.y,
+            self.center.z - offset.x * sin + offset.z * cos,
+        )
+    }
+
+    /// Closest point on the occluder's shape, in world space.
+    pub(crate) fn closest_point(&self, point: Vec3) -> Vec3 {
+        let local = self.turn(point, -self.yaw);
+        self.turn(self.closest_point_local(local), self.yaw)
+    }
+    /// Approximate closest point on the occluder's shape: a box, a vertical
+    /// elliptic cylinder, or an ellipsoid inscribed in the bounds, blended
+    /// by `roundness` and `sphericity`. Mirrored by `occluder_closest` in the
+    /// native mesh shader.
+    fn closest_point_local(&self, point: Vec3) -> Vec3 {
+        let boxed = Vec3::new(
+            point.x.clamp(self.min.x, self.max.x),
+            point.y.clamp(self.min.y, self.max.y),
+            point.z.clamp(self.min.z, self.max.z),
+        );
+        let roundness = self.roundness.clamp(0.0, 1.0);
+        let sphericity = self.sphericity.clamp(0.0, 1.0);
+        if roundness <= 0.0 && sphericity <= 0.0 {
+            return boxed;
+        }
+        let center = self.min.add(self.max).scale(0.5);
+        let half = Vec3::new(
+            ((self.max.x - self.min.x) * 0.5).max(1.0e-4),
+            ((self.max.y - self.min.y) * 0.5).max(1.0e-4),
+            ((self.max.z - self.min.z) * 0.5).max(1.0e-4),
+        );
+        let offset = point.sub(center);
+        // Vertical prism with an elliptic cross-section.
+        let u = offset.x / half.x;
+        let v = offset.z / half.z;
+        let norm = (u * u + v * v).sqrt();
+        let (ellipse_x, ellipse_z) = if norm > 1.0 {
+            (center.x + u / norm * half.x, center.z + v / norm * half.z)
+        } else {
+            (point.x, point.z)
+        };
+        let prism = Vec3::new(
+            boxed.x + (ellipse_x - boxed.x) * roundness,
+            boxed.y,
+            boxed.z + (ellipse_z - boxed.z) * roundness,
+        );
+        // Inscribed ellipsoid (scaled-space projection).
+        let scaled = Vec3::new(offset.x / half.x, offset.y / half.y, offset.z / half.z);
+        let length = scaled.length_squared().sqrt();
+        let ellipsoid = if length > 1.0 {
+            center.add(offset.scale(1.0 / length))
+        } else {
+            point
+        };
+        prism.add(ellipsoid.sub(prism).scale(sphericity))
+    }
 }
 
 pub(crate) fn mesh_world_bounds_3d(command: &Mesh3DCommand) -> Result<AmbientOccluder3D, String> {
@@ -961,11 +1371,62 @@ pub(crate) fn mesh_world_bounds_3d(command: &Mesh3DCommand) -> Result<AmbientOcc
     {
         return Err("mesh world bounds contain a non-finite transform".to_string());
     }
+    let rotation_aligned = {
+        // Shape hints describe the mesh's local axes. They stay meaningful
+        // under any rotation about Y (round footprints are rotation
+        // invariant) but not when the mesh is tipped over.
+        let up = command
+            .model
+            .transform_direction(Vec3::new(0.0, 1.0, 0.0))
+            .normalized();
+        up.y.abs() > 0.97
+    };
+    // A part only turned about Y keeps its own footprint: bound it in its
+    // turned frame. Tipped parts fall back to the world box.
+    let mut yaw = 0.0;
+    if rotation_aligned {
+        let x_axis = command.model.transform_direction(Vec3::new(1.0, 0.0, 0.0));
+        let turned = (-x_axis.z).atan2(x_axis.x);
+        if turned.is_finite() && turned.abs() > 1.0e-4 {
+            yaw = turned;
+            let center = min.add(max).scale(0.5);
+            let (sin, cos) = (-yaw).sin_cos();
+            let mut local_min = Vec3::new(f32::INFINITY, min.y, f32::INFINITY);
+            let mut local_max = Vec3::new(f32::NEG_INFINITY, max.y, f32::NEG_INFINITY);
+            for x in [bounds.min[0], bounds.max[0]] {
+                for z in [bounds.min[2], bounds.max[2]] {
+                    let point = command
+                        .model
+                        .transform_point(Vec3::new(x, bounds.min[1], z));
+                    let (dx, dz) = (point.x - center.x, point.z - center.z);
+                    let lx = center.x + dx * cos + dz * sin;
+                    let lz = center.z - dx * sin + dz * cos;
+                    local_min.x = local_min.x.min(lx);
+                    local_min.z = local_min.z.min(lz);
+                    local_max.x = local_max.x.max(lx);
+                    local_max.z = local_max.z.max(lz);
+                }
+            }
+            min = local_min;
+            max = local_max;
+        }
+    }
     Ok(AmbientOccluder3D {
         source_index: 0,
         min,
         max,
         center: min.add(max).scale(0.5),
+        roundness: if rotation_aligned {
+            bounds.roundness
+        } else {
+            0.0
+        },
+        sphericity: if rotation_aligned {
+            bounds.sphericity
+        } else {
+            0.0
+        },
+        yaw,
     })
 }
 
@@ -990,34 +1451,36 @@ pub(crate) fn gather_ambient_occluders_3d<'a>(
         .collect()
 }
 
+/// The occluders within `radius` of `receiver`, closest centres first.
 pub(crate) fn select_ambient_occluders_3d(
     source_index: usize,
     receiver: AmbientOccluder3D,
     occluders: &[AmbientOccluder3D],
+    radius: f32,
 ) -> Vec<AmbientOccluder3D> {
-    let mut selected = Vec::with_capacity(MAX_AMBIENT_OCCLUDERS_3D);
-    for occluder in occluders
+    // Bounding spheres hold for any turn about Y.
+    let half = receiver.max.sub(receiver.min).scale(0.5);
+    let sphere = |half: Vec3| half.length_squared().sqrt();
+    let receiver_radius = sphere(half) + radius.max(0.0);
+    let mut near: Vec<(f32, &AmbientOccluder3D)> = occluders
         .iter()
-        .copied()
         .filter(|occluder| occluder.source_index != source_index)
-    {
-        let distance = occluder.center.sub(receiver.center).length_squared();
-        let insertion = selected
-            .binary_search_by(|candidate: &AmbientOccluder3D| {
-                candidate
-                    .center
-                    .sub(receiver.center)
-                    .length_squared()
-                    .total_cmp(&distance)
-                    .then_with(|| candidate.source_index.cmp(&occluder.source_index))
-            })
-            .unwrap_or_else(|index| index);
-        if insertion < MAX_AMBIENT_OCCLUDERS_3D {
-            selected.insert(insertion, occluder);
-            selected.truncate(MAX_AMBIENT_OCCLUDERS_3D);
-        }
+        .filter_map(|occluder| {
+            let distance = occluder.center.sub(receiver.center).length_squared();
+            let reach = receiver_radius + sphere(occluder.max.sub(occluder.min).scale(0.5));
+            (distance <= reach * reach).then_some((distance, occluder))
+        })
+        .collect();
+    let order = |a: &(f32, &AmbientOccluder3D), b: &(f32, &AmbientOccluder3D)| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.1.source_index.cmp(&b.1.source_index))
+    };
+    if near.len() > MAX_AMBIENT_OCCLUDERS_3D {
+        near.select_nth_unstable_by(MAX_AMBIENT_OCCLUDERS_3D, order);
+        near.truncate(MAX_AMBIENT_OCCLUDERS_3D);
     }
-    selected
+    near.sort_unstable_by(order);
+    near.into_iter().map(|(_, occluder)| *occluder).collect()
 }
 
 pub(crate) fn ambient_occlusion_visibility_3d(
@@ -1036,22 +1499,33 @@ pub(crate) fn ambient_occlusion_visibility_3d(
     }
     let mut visibility = 1.0;
     for occluder in occluders.iter().take(MAX_AMBIENT_OCCLUDERS_3D) {
-        let closest = Vec3::new(
-            world_position.x.clamp(occluder.min.x, occluder.max.x),
-            world_position.y.clamp(occluder.min.y, occluder.max.y),
-            world_position.z.clamp(occluder.min.z, occluder.max.z),
-        );
+        let closest = occluder.closest_point(world_position);
         let closest_delta = closest.sub(world_position);
         let distance = closest_delta.length_squared().sqrt();
         if distance > settings.radius {
             continue;
         }
-        let direction = if distance > settings.bias.max(0.000001) {
-            closest_delta.scale(distance.recip())
-        } else {
-            occluder.center.sub(world_position).normalized()
-        };
-        let alignment = normal.dot(direction).max(0.0);
+        // Sample slightly inside the bounds. The closest point on a box
+        // resting on a floor is tangent to it, hiding all contact shading.
+        let inset = settings.radius * 0.12;
+        let interior = occluder.center.sub(world_position).sub(closest_delta);
+        let direction = closest_delta
+            .add(Vec3::new(
+                interior.x.clamp(-inset, inset),
+                interior.y.clamp(-inset, inset),
+                interior.z.clamp(-inset, inset),
+            ))
+            .normalized();
+        // Half-weighted at right angles, so a wall darkens where it meets
+        // a floor (the crease), as well as surfaces facing the occluder.
+        // The inset leans towards the occluder's centre, which is behind
+        // a wall standing on it: take the straight line when that is better.
+        let mut facing = normal.dot(direction);
+        if distance > 1.0e-6 {
+            facing = facing.max(normal.dot(closest_delta.scale(distance.recip())));
+        }
+        // Raised so a right angle weighs about two thirds.
+        let alignment = (facing * 0.5 + 0.5).clamp(0.0, 1.0).powf(0.6);
         if alignment <= 0.0 {
             continue;
         }
@@ -1062,7 +1536,9 @@ pub(crate) fn ambient_occlusion_visibility_3d(
             - ((distance - settings.bias).max(0.0)
                 / (settings.radius - settings.bias).max(0.0001)))
         .clamp(0.0, 1.0);
-        let occlusion = alignment * proximity * proximity * angular_size * settings.intensity;
+        // Smoothstep falloff: no visible rim where the halo ends.
+        let falloff = proximity * proximity * (3.0 - 2.0 * proximity);
+        let occlusion = alignment * falloff * angular_size * settings.intensity;
         visibility *= 1.0 - occlusion.clamp(0.0, settings.intensity);
     }
     visibility.max(1.0 - settings.intensity).clamp(0.0, 1.0)
@@ -1091,6 +1567,108 @@ pub(crate) struct ProjectedTriangle {
     pub material: Option<usize>,
 }
 
+/// With a constant normal and no textures or scene lighting, the default
+/// matte fallback gives the entire triangle the same color.
+/// Approximate world-space size of one screen pixel at `distance` for the
+/// software renderer, which has no screen-space derivatives (about a 60°
+/// field of view at 720 px). The native shader uses `fwidth` instead.
+pub(crate) fn software_grid_pixel_footprint(distance: f32) -> f32 {
+    (distance.max(0.0) * 0.0016).max(1.0e-5)
+}
+
+/// Brightness multiplier (0..1) for a procedural world-space grid at one
+/// surface point. Each axis-aligned plane's grid is weighted by how squarely
+/// the surface faces it, so floors, walls and curved parts all read cleanly.
+/// `footprint` is the world size of a pixel: lines anti-alias over it and
+/// fade out where cells would shimmer. Mirrored by `grid_factor` in the
+/// native mesh shader.
+pub(crate) fn world_grid_factor(
+    grid: crate::mesh::MaterialGrid,
+    position: [f32; 3],
+    normal: [f32; 3],
+    footprint: f32,
+) -> f32 {
+    let Some(grid) = grid.sanitized() else {
+        return 1.0;
+    };
+    let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+    if !length.is_finite() || length <= 1.0e-6 {
+        return 1.0;
+    }
+    let mut weights = normal.map(|value| (value / length).abs().powi(4));
+    let total: f32 = weights.iter().sum();
+    weights = weights.map(|weight| weight / total.max(1.0e-6));
+    let cells = footprint.max(1.0e-6) / grid.cell_size;
+    let line = |coordinate: f32, period: f32, half_width: f32, fade_start: f32| {
+        let scaled = coordinate / period;
+        let distance = ((scaled + 0.5).rem_euclid(1.0) - 0.5).abs() * period;
+        let blur = cells.max(1.0e-4);
+        let coverage = (0.5 - (distance - half_width) / blur).clamp(0.0, 1.0);
+        // Fade lines once a cell spans only a few pixels to avoid moire.
+        let per_pixel = cells / period;
+        let fade = 1.0 - smoothstep(fade_start, fade_start * 3.5, per_pixel);
+        coverage * fade
+    };
+    let darkness_for = |a: f32, b: f32| {
+        let (a, b) = (a / grid.cell_size, b / grid.cell_size);
+        let minor = line(a, 1.0, 0.018, 0.1).max(line(b, 1.0, 0.018, 0.1));
+        let major = line(a, 4.0, 0.03, 0.1).max(line(b, 4.0, 0.03, 0.1));
+        (minor * grid.line_strength).max(major * (grid.line_strength * 1.7).min(1.0))
+    };
+    let [x, y, z] = position;
+    let darkness = weights[0] * darkness_for(y, z)
+        + weights[1] * darkness_for(x, z)
+        + weights[2] * darkness_for(x, y);
+    (1.0 - darkness).clamp(0.0, 1.0)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(crate) fn flat_headlight_color(
+    triangle: &ProjectedTriangle,
+    material: &MeshMaterial,
+    tint: [f32; 4],
+) -> Option<[f32; 4]> {
+    // A procedural grid varies across the face.
+    if material.grid.is_some() {
+        return None;
+    }
+    // Glossy reflections vary with the view direction even on a flat face.
+    if material.roughness < 1.0 {
+        return None;
+    }
+    let [a, b, c] = triangle.vertices;
+    if a.world_normal != b.world_normal || a.world_normal != c.world_normal {
+        return None;
+    }
+    let area = (b.ndc[0] - a.ndc[0]) * (c.ndc[1] - a.ndc[1])
+        - (b.ndc[1] - a.ndc[1]) * (c.ndc[0] - a.ndc[0]);
+    let normal = a
+        .world_normal
+        .map(|channel| if area < 0.0 { -channel } else { channel });
+    shade_pbr_pixel(
+        None,
+        SurfaceShader::Pbr,
+        material,
+        tint,
+        [1.0; 4],
+        None,
+        None,
+        None,
+        a.world_position,
+        normal,
+        a.world_tangent,
+        a.tangent_sign,
+        Vec3::ZERO,
+        &[],
+        None,
+        1.0,
+    )
+}
+
 fn color_channels(color: Color) -> [f32; 4] {
     [
         color.r as f32 / 255.0,
@@ -1100,40 +1678,110 @@ fn color_channels(color: Color) -> [f32; 4] {
     ]
 }
 
-fn light_vertex(position: Vec3, normal: Vec3, lights: &[Light3D]) -> [f32; 3] {
+// Neutral studio lighting for scenes without authored lights. Keep in sync
+// with the native mesh fragment shader. The broad rear light separates the
+// silhouette from the darker ground hemisphere.
+const STUDIO_KEY: Vec3 = Vec3 {
+    x: 0.48,
+    y: 0.64,
+    z: 0.60,
+};
+
+fn studio_diffuse(normal: Vec3) -> f32 {
+    let key = normal.dot(STUDIO_KEY).max(0.0);
+    let back = normal.dot(Vec3::new(-0.8, 0.36, -0.48)).max(0.0);
+    0.24 + 0.13 * normal.y + 0.72 * key + 0.34 * back * back
+}
+
+// These values are constant across every vertex of a mesh.
+pub(crate) struct PreparedLight3D {
+    kind: LightKind3D,
+    position: Vec3,
+    direction: Vec3,
+    color: [f32; 4],
+    intensity: f32,
+    range: f32,
+    outer: f32,
+    inner: f32,
+    falloff: f32,
+    specular_strength: f32,
+}
+
+/// Use the same angular cone in software, vertex lighting and the GPU fragment shader.
+pub(crate) fn spot_inner_cosine(light: &Light3D) -> f32 {
+    let outer = (light.spot_angle_radians.max(0.001) * 0.5).cos();
+    if light.spot_inner_angle.is_finite() && light.spot_inner_angle >= 0.0 {
+        (light
+            .spot_inner_angle
+            .to_radians()
+            .min(light.spot_angle_radians)
+            * 0.5)
+            .cos()
+            .max(outer)
+    } else {
+        let softness = light.spot_softness.clamp(0.0, 0.999);
+        (outer + (1.0 - outer) * (1.0 - softness)).min(1.0)
+    }
+}
+
+impl PreparedLight3D {
+    pub(crate) fn prepare(light: &Light3D) -> Self {
+        let direction = match light.kind {
+            LightKind3D::Directional => light.direction.scale(-1.0).normalized(),
+            LightKind3D::Spot => light.direction.normalized(),
+            LightKind3D::Point => Vec3::ZERO,
+        };
+        let outer = if light.kind == LightKind3D::Spot {
+            (light.spot_angle_radians.max(0.001) * 0.5).cos()
+        } else {
+            0.0
+        };
+        Self {
+            kind: light.kind,
+            position: light.position,
+            direction,
+            color: color_channels(light.color),
+            intensity: light.intensity.max(0.0),
+            range: light.range.max(0.0001),
+            outer,
+            inner: spot_inner_cosine(light),
+            falloff: finite_shadow_value(light.falloff, 2.0, 0.1, 16.0),
+            specular_strength: finite_shadow_value(light.specular_strength, 1.0, 0.0, 4.0),
+        }
+    }
+}
+
+fn light_vertex(position: Vec3, normal: Vec3, lights: &[PreparedLight3D]) -> [f32; 3] {
     let normal = normal.normalized();
     let mut illumination = [0.12; 3];
 
     // A mesh remains readable before the user adds a light, which is especially
     // useful in the editor and for imported-asset inspection.
     if lights.is_empty() {
-        let headlight = normal.dot(Vec3::new(0.25, 0.45, 1.0).normalized()).max(0.0);
-        for channel in &mut illumination {
-            *channel += 0.35 + headlight * 0.53;
-        }
+        return [software_gamma_encode(studio_diffuse(normal)); 3];
     }
 
     for light in lights {
-        let light_color = color_channels(light.color);
+        let light_color = light.color;
         let (direction_to_light, attenuation) = match light.kind {
-            LightKind3D::Directional => (light.direction.scale(-1.0).normalized(), 1.0),
+            LightKind3D::Directional => (light.direction, 1.0),
             LightKind3D::Point | LightKind3D::Spot => {
                 let delta = light.position.sub(position);
                 let distance_squared = delta.length_squared();
-                let range = light.range.max(0.0001);
+                let range = light.range;
                 let distance = distance_squared.sqrt();
                 let normalized_distance = (distance / range).clamp(0.0, 1.0);
-                let attenuation = (1.0 - normalized_distance * normalized_distance).powi(2);
+                let attenuation =
+                    (1.0 - normalized_distance * normalized_distance).powf(light.falloff);
                 (delta.normalized(), attenuation)
             }
         };
         let mut contribution = normal.dot(direction_to_light).max(0.0) * attenuation;
         if light.kind == LightKind3D::Spot {
             let from_light = direction_to_light.scale(-1.0);
-            let alignment = light.direction.normalized().dot(from_light);
-            let outer = (light.spot_angle_radians.max(0.001) * 0.5).cos();
-            let softness = light.spot_softness.clamp(0.0, 0.999);
-            let inner = (outer + (1.0 - outer) * (1.0 - softness)).min(1.0);
+            let alignment = light.direction.dot(from_light);
+            let outer = light.outer;
+            let inner = light.inner;
             let spot = if inner <= outer + f32::EPSILON {
                 (alignment >= outer) as u8 as f32
             } else {
@@ -1141,7 +1789,7 @@ fn light_vertex(position: Vec3, normal: Vec3, lights: &[Light3D]) -> [f32; 3] {
             };
             contribution *= spot;
         }
-        contribution *= light.intensity.max(0.0);
+        contribution *= light.intensity;
         for channel in 0..3 {
             illumination[channel] += light_color[channel] * contribution;
         }
@@ -1218,7 +1866,6 @@ pub(crate) fn apply_ambient_occlusion_srgb(mut color: [f32; 4], visibility: f32)
     color
 }
 
-#[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
 pub(crate) fn apply_ambient_occlusion_to_projected_triangles(
     triangles: &mut [ProjectedTriangle],
     settings: crate::environment3d::AmbientOcclusion3D,
@@ -1240,7 +1887,6 @@ pub(crate) fn apply_ambient_occlusion_to_projected_triangles(
     }
 }
 
-#[cfg(any(feature = "vulkan", target_arch = "wasm32"))]
 pub(crate) fn apply_fog_to_projected_triangles(
     triangles: &mut [ProjectedTriangle],
     camera_position: Vec3,
@@ -1267,12 +1913,14 @@ pub(crate) struct PbrEnvironment {
     rotation_radians: f32,
     fallback: Option<Box<PbrEnvironment>>,
     blend_weight: f32,
+    ambient: Option<[[f32; 3]; 2]>,
 }
 
 #[derive(Clone)]
 enum PbrEnvironmentSource {
     Equirectangular(Arc<RgbaImage>),
     Cubemap([Arc<RgbaImage>; 6]),
+    Hemisphere,
 }
 
 impl PbrEnvironment {
@@ -1291,6 +1939,7 @@ impl PbrEnvironment {
             },
             fallback: None,
             blend_weight: 1.0,
+            ambient: None,
         }
     }
 
@@ -1302,6 +1951,25 @@ impl PbrEnvironment {
         let mut environment = Self::new(faces[0].clone(), intensity, rotation_degrees);
         environment.source = PbrEnvironmentSource::Cubemap(faces);
         environment
+    }
+
+    pub(crate) fn with_ambient(
+        environment: Option<Self>,
+        ambient: crate::environment3d::HemisphereLight3D,
+    ) -> Option<Self> {
+        let Some(ambient) = ambient.linear_colors() else {
+            return environment;
+        };
+        let mut environment = environment.unwrap_or(Self {
+            source: PbrEnvironmentSource::Hemisphere,
+            intensity: 0.0,
+            rotation_radians: 0.0,
+            fallback: None,
+            blend_weight: 1.0,
+            ambient: None,
+        });
+        environment.ambient = Some(ambient);
+        Some(environment)
     }
 
     /// Blend a local probe over the global environment. The local source stays
@@ -1349,7 +2017,7 @@ impl PbrEnvironment {
     }
 
     fn sample_source(&self, input_direction: Vec3) -> [f32; 3] {
-        match &self.source {
+        let mut radiance = match &self.source {
             PbrEnvironmentSource::Equirectangular(image) => {
                 let direction = input_direction.normalized();
                 let (yaw_sin, yaw_cos) = self.rotation_radians.sin_cos();
@@ -1370,7 +2038,15 @@ impl PbrEnvironment {
                 );
                 self.sample_image(&faces[face], uv)
             }
+            PbrEnvironmentSource::Hemisphere => [0.0; 3],
+        };
+        if let Some([sky, ground]) = self.ambient {
+            let t = (input_direction.normalized().y * 0.5 + 0.5).clamp(0.0, 1.0);
+            for channel in 0..3 {
+                radiance[channel] += ground[channel] + (sky[channel] - ground[channel]) * t;
+            }
         }
+        radiance
     }
 
     fn sample(&self, input_direction: Vec3) -> [f32; 3] {
@@ -1423,10 +2099,65 @@ impl PbrEnvironment {
     }
 }
 
+/// The procedural grid's frame for one mesh: world points are turned back
+/// by the mesh's rotation about its origin, so the grid runs along a rotated
+/// part's faces. Mirrors `v_grid_position` in the native mesh shader.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GridFrame3D {
+    unrotate: [[f32; 3]; 3],
+    origin: [f32; 3],
+}
+
+impl GridFrame3D {
+    pub(crate) fn from_model(model: Mat4) -> Self {
+        let m = model.values;
+        let column = |c: usize| {
+            let v = [m[0][c], m[1][c], m[2][c]];
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1.0e-8);
+            v.map(|value| value / length)
+        };
+        // Rows of the inverse rotation are the model's unit axes.
+        Self {
+            unrotate: [column(0), column(1), column(2)],
+            origin: [m[0][3], m[1][3], m[2][3]],
+        }
+    }
+
+    pub(crate) fn apply(&self, position: [f32; 3], normal: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+        let rotate = |v: [f32; 3]| {
+            self.unrotate
+                .map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+        };
+        let local = rotate([
+            position[0] - self.origin[0],
+            position[1] - self.origin[1],
+            position[2] - self.origin[2],
+        ]);
+        (
+            [
+                local[0] + self.origin[0],
+                local[1] + self.origin[1],
+                local[2] + self.origin[2],
+            ],
+            rotate(normal),
+        )
+    }
+}
+
+/// What shadowed and occluded light fades towards, as linear RGB. Black
+/// (the default) is a plain shadow; a colour tints it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct LightingTints3D {
+    pub shadow: [f32; 3],
+    pub occlusion: [f32; 3],
+}
+
 /// Software/Web built-in PBR evaluation. Texture samples are supplied by the
 /// rasterizer so all attributes and maps remain perspective-correct per pixel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shade_pbr_pixel(
+    shadow: Option<&SoftwareShadow>,
+    surface: SurfaceShader,
     material: &MeshMaterial,
     tint: [f32; 4],
     base_sample: [f32; 4],
@@ -1438,9 +2169,53 @@ pub(crate) fn shade_pbr_pixel(
     world_tangent: [f32; 3],
     tangent_sign: f32,
     camera_position: Vec3,
-    lights: &[Light3D],
+    lights: &[PreparedLight3D],
     environment: Option<&PbrEnvironment>,
     ambient_visibility: f32,
+) -> Option<[f32; 4]> {
+    shade_pbr_pixel_framed(
+        shadow,
+        surface,
+        material,
+        tint,
+        base_sample,
+        normal_sample,
+        metallic_roughness_sample,
+        emissive_sample,
+        world_position,
+        world_normal,
+        world_tangent,
+        tangent_sign,
+        camera_position,
+        lights,
+        environment,
+        ambient_visibility,
+        None,
+        LightingTints3D::default(),
+    )
+}
+
+/// [`shade_pbr_pixel`] with the mesh's grid frame.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shade_pbr_pixel_framed(
+    shadow: Option<&SoftwareShadow>,
+    surface: SurfaceShader,
+    material: &MeshMaterial,
+    tint: [f32; 4],
+    base_sample: [f32; 4],
+    normal_sample: Option<[f32; 3]>,
+    metallic_roughness_sample: Option<[f32; 2]>,
+    emissive_sample: Option<[f32; 3]>,
+    world_position: [f32; 3],
+    world_normal: [f32; 3],
+    world_tangent: [f32; 3],
+    tangent_sign: f32,
+    camera_position: Vec3,
+    lights: &[PreparedLight3D],
+    environment: Option<&PbrEnvironment>,
+    ambient_visibility: f32,
+    grid_frame: Option<&GridFrame3D>,
+    tints: LightingTints3D,
 ) -> Option<[f32; 4]> {
     let mut base = [
         software_gamma_decode(base_sample[0]) * material.base_color[0],
@@ -1448,6 +2223,30 @@ pub(crate) fn shade_pbr_pixel(
         software_gamma_decode(base_sample[2]) * material.base_color[2],
         base_sample[3] * material.base_color[3] * tint[3],
     ];
+    if let Some(grid) = material.grid {
+        let to_camera = camera_position.sub(Vec3::from_array(world_position));
+        let distance = to_camera.length_squared().sqrt();
+        // A surface seen at a grazing angle stretches each pixel along it,
+        // which screen-space derivatives capture on the GPU.
+        let facing = Vec3::from_array(world_normal)
+            .normalized()
+            .dot(to_camera.scale(1.0 / distance.max(1.0e-6)))
+            .abs()
+            .max(0.15);
+        let (grid_position, grid_normal) = grid_frame
+            .map_or((world_position, world_normal), |frame| {
+                frame.apply(world_position, world_normal)
+            });
+        let factor = world_grid_factor(
+            grid,
+            grid_position,
+            grid_normal,
+            software_grid_pixel_footprint(distance) / facing,
+        );
+        for channel in &mut base[..3] {
+            *channel *= factor;
+        }
+    }
     if material.alpha_mode == crate::mesh::AlphaMode::Mask && base[3] < material.alpha_cutoff {
         return None;
     }
@@ -1458,24 +2257,32 @@ pub(crate) fn shade_pbr_pixel(
         base[3] = tint[3];
     }
 
-    let mut normal = Vec3::from_array(world_normal).normalized();
-    let mut tangent = Vec3::from_array(world_tangent)
-        .sub(normal.scale(normal.dot(Vec3::from_array(world_tangent))))
-        .normalized();
-    if tangent.length_squared() <= f32::EPSILON {
-        tangent = if normal.x.abs() < 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        }
-        .sub(normal.scale(normal.dot(if normal.x.abs() < 0.9 {
-            Vec3::new(1.0, 0.0, 0.0)
-        } else {
-            Vec3::new(0.0, 1.0, 0.0)
-        })))
-        .normalized();
+    if surface == SurfaceShader::Unlit {
+        return Some(finish_pbr_color(
+            [base[0], base[1], base[2]],
+            base[3],
+            tint,
+            material,
+            emissive_sample,
+            1.0,
+            [0.0; 3],
+        ));
     }
+
+    let mut normal = Vec3::from_array(world_normal).normalized();
     if let Some(sample) = normal_sample {
+        let world_tangent = Vec3::from_array(world_tangent);
+        let mut tangent = world_tangent
+            .sub(normal.scale(normal.dot(world_tangent)))
+            .normalized();
+        if tangent.length_squared() <= f32::EPSILON {
+            let axis = if normal.x.abs() < 0.9 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
+            tangent = axis.sub(normal.scale(normal.dot(axis))).normalized();
+        }
         let mapped = Vec3::new(
             sample[0] * 2.0 - 1.0,
             sample[1] * 2.0 - 1.0,
@@ -1491,46 +2298,69 @@ pub(crate) fn shade_pbr_pixel(
     }
 
     let [roughness_map, metallic_map] = metallic_roughness_sample.unwrap_or([1.0, 1.0]);
-    let roughness = (material.roughness * roughness_map).clamp(0.045, 1.0);
     let metallic = (material.metallic * metallic_map).clamp(0.0, 1.0);
+    let roughness = (material.roughness * roughness_map).clamp(0.045, 1.0);
     let position = Vec3::from_array(world_position);
     let view_direction = camera_position.sub(position).normalized();
     let n_dot_v = normal.dot(view_direction).max(0.0001);
     let f0 = std::array::from_fn::<_, 3, _>(|channel| 0.04 + (base[channel] - 0.04) * metallic);
+    if lights.is_empty() && environment.is_none() {
+        let diffuse = studio_diffuse(normal);
+        let gloss = 1.0 - roughness;
+        let mut outgoing = std::array::from_fn(|channel| base[channel] * diffuse);
+        if gloss > 0.0 {
+            let reflected = normal.scale(2.0 * n_dot_v).sub(view_direction);
+            let sky = 0.32 + 0.24 * reflected.y;
+            let spot = reflected
+                .dot(STUDIO_KEY)
+                .max(0.0)
+                .powf(4.0 + 96.0 * gloss * gloss);
+            let fresnel = (1.0 - n_dot_v).powi(5);
+            for channel in 0..3 {
+                let specular = f0[channel] + (1.0 - f0[channel]) * fresnel;
+                outgoing[channel] = outgoing[channel] * (1.0 - gloss * specular)
+                    + gloss * specular * (sky + 2.5 * spot);
+            }
+        }
+        return Some(finish_pbr_color(
+            surface.shade(outgoing, base, n_dot_v),
+            base[3],
+            tint,
+            material,
+            emissive_sample,
+            ambient_visibility,
+            tints.occlusion,
+        ));
+    }
+
     let mut outgoing = if environment.is_some() {
         [0.0; 3]
     } else {
         std::array::from_fn::<_, 3, _>(|channel| 0.03 * base[channel] * (1.0 - metallic))
     };
-    if lights.is_empty() && environment.is_none() {
-        let headlight = normal.dot(Vec3::new(0.25, 0.45, 1.0).normalized()).max(0.0);
-        for channel in 0..3 {
-            outgoing[channel] += base[channel] * (0.35 + headlight * 0.53);
-        }
-    }
-    for light in lights.iter().take(64) {
-        let light_color = color_channels(light.color);
+    for (index, light) in lights.iter().take(64).enumerate() {
+        let light_color = light.color;
         let (light_direction, mut attenuation) = match light.kind {
-            LightKind3D::Directional => (light.direction.scale(-1.0).normalized(), 1.0),
+            LightKind3D::Directional => (light.direction, 1.0),
             LightKind3D::Point | LightKind3D::Spot => {
                 let delta = light.position.sub(position);
                 let distance_squared = delta.length_squared();
-                let range = light.range.max(0.0001);
-                let normalized_distance = (distance_squared.sqrt() / range).clamp(0.0, 1.0);
+                let range = light.range;
+                let distance = distance_squared.sqrt();
+                if distance >= range {
+                    continue;
+                }
+                let normalized_distance = (distance / range).clamp(0.0, 1.0);
                 (
                     delta.normalized(),
-                    (1.0 - normalized_distance * normalized_distance).powi(2),
+                    (1.0 - normalized_distance * normalized_distance).powf(light.falloff),
                 )
             }
         };
         if light.kind == LightKind3D::Spot {
-            let alignment = light
-                .direction
-                .normalized()
-                .dot(light_direction.scale(-1.0));
-            let outer = (light.spot_angle_radians.max(0.001) * 0.5).cos();
-            let softness = light.spot_softness.clamp(0.0, 0.999);
-            let inner = (outer + (1.0 - outer) * (1.0 - softness)).min(1.0);
+            let alignment = light.direction.dot(light_direction.scale(-1.0));
+            let outer = light.outer;
+            let inner = light.inner;
             attenuation *= if inner <= outer + f32::EPSILON {
                 (alignment >= outer) as u8 as f32
             } else {
@@ -1540,6 +2370,19 @@ pub(crate) fn shade_pbr_pixel(
         let n_dot_l = normal.dot(light_direction).max(0.0);
         if n_dot_l <= 0.0 || attenuation <= 0.0 {
             continue;
+        }
+        // Shadowed light fades to the shadow colour, not to nothing.
+        let mut lit = [1.0; 3];
+        if let Some(map) = shadow {
+            let visible = map.visibility(index, position, n_dot_l);
+            if visible < 1.0 {
+                lit = std::array::from_fn(|channel| {
+                    visible + (1.0 - visible) * tints.shadow[channel]
+                });
+                if lit.iter().all(|value| *value <= 0.0) {
+                    continue;
+                }
+            }
         }
         let half_direction = view_direction.add(light_direction).normalized();
         let n_dot_h = normal.dot(half_direction).max(0.0);
@@ -1558,8 +2401,9 @@ pub(crate) fn shade_pbr_pixel(
             let specular = distribution * geometry_view * geometry_light * fresnel
                 / (4.0 * n_dot_v * n_dot_l).max(0.0001);
             let diffuse_weight = (1.0 - fresnel) * (1.0 - metallic);
-            let radiance = light_color[channel] * light.intensity.max(0.0) * attenuation;
-            outgoing[channel] += (diffuse_weight * base[channel] / std::f32::consts::PI + specular)
+            let radiance = light_color[channel] * light.intensity * attenuation * lit[channel];
+            outgoing[channel] += (diffuse_weight * base[channel] / std::f32::consts::PI
+                + specular * light.specular_strength)
                 * radiance
                 * n_dot_l;
         }
@@ -1580,21 +2424,41 @@ pub(crate) fn shade_pbr_pixel(
             outgoing[channel] += specular_environment[channel] * fresnel;
         }
     }
+    Some(finish_pbr_color(
+        surface.shade(outgoing, base, n_dot_v),
+        base[3],
+        tint,
+        material,
+        emissive_sample,
+        ambient_visibility,
+        tints.occlusion,
+    ))
+}
+
+fn finish_pbr_color(
+    mut outgoing: [f32; 3],
+    alpha: f32,
+    tint: [f32; 4],
+    material: &MeshMaterial,
+    emissive_sample: Option<[f32; 3]>,
+    ambient_visibility: f32,
+    occlusion_tint: [f32; 3],
+) -> [f32; 4] {
     let ambient_visibility = ambient_visibility.clamp(0.0, 1.0);
-    for channel in &mut outgoing {
-        *channel *= ambient_visibility;
+    for (channel, value) in outgoing.iter_mut().enumerate() {
+        *value *= ambient_visibility + (1.0 - ambient_visibility) * occlusion_tint[channel];
     }
     let emissive_sample = emissive_sample.unwrap_or([1.0; 3]);
     for channel in 0..3 {
         outgoing[channel] +=
             material.emissive[channel] * software_gamma_decode(emissive_sample[channel]);
     }
-    Some([
+    [
         software_gamma_encode(outgoing[0] * tint[0]),
         software_gamma_encode(outgoing[1] * tint[1]),
         software_gamma_encode(outgoing[2] * tint[2]),
-        base[3].clamp(0.0, 1.0),
-    ])
+        alpha.clamp(0.0, 1.0),
+    ]
 }
 
 const MAX_CLIPPED_VERTICES: usize = 12;
@@ -1845,83 +2709,195 @@ fn push_clipped_triangle(
     }
 }
 
+/// The camera-facing square of one particle: its centre, and the halves of its
+/// sides that point right and up on screen.
+struct ParticleSquare {
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+}
+
+impl ParticleSquare {
+    fn corner(&self, right: f32, up: f32) -> Vec3 {
+        Vec3::new(
+            self.center.x + self.right.x * right + self.up.x * up,
+            self.center.y + self.right.y * right + self.up.y * up,
+            self.center.z + self.right.z * right + self.up.z * up,
+        )
+    }
+}
+
+/// How far right and up each corner of a particle is, and its texture place.
+const PARTICLE_CORNERS: [([f32; 2], [f32; 2]); 4] = [
+    ([-1.0, 1.0], [0.0, 0.0]),
+    ([-1.0, -1.0], [0.0, 1.0]),
+    ([1.0, -1.0], [1.0, 1.0]),
+    ([1.0, 1.0], [1.0, 0.0]),
+];
+
+/// The particles of an emitter as a camera sees them.
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+pub(crate) struct ParticleView {
+    particles: Vec<crate::particles3d::RenderParticle3D>,
+    right: Vec3,
+    up: Vec3,
+    view_projection: Mat4,
+    camera_position: Vec3,
+}
+
+/// A corner of a particle in clip space. The corners come in the order of
+/// [`PARTICLE_CORNERS`].
+#[cfg(feature = "vulkan")]
+#[derive(Clone, Copy)]
+pub(crate) struct ParticleCorner {
+    pub clip_position: [f32; 4],
+    pub uv: [f32; 2],
+    pub color: [f32; 4],
+}
+
+impl ParticleView {
+    pub(crate) fn new(
+        command: &crate::particles3d::ParticleSystem3DCommand,
+    ) -> Result<Self, String> {
+        let camera_rotation = Mat4::rotation_euler_degrees(command.camera_euler);
+        let mut particles = command.emitter.render_particles()?;
+        particles.retain(|particle| {
+            particle.size > 0.0 && particle.size.is_finite() && particle.color.a != 0
+        });
+        Ok(Self {
+            particles,
+            right: camera_rotation.transform_direction(Vec3::new(1.0, 0.0, 0.0)),
+            up: camera_rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0)),
+            view_projection: command.view_projection,
+            camera_position: command.camera_position,
+        })
+    }
+
+    #[inline]
+    fn square(&self, particle: &crate::particles3d::RenderParticle3D) -> ParticleSquare {
+        let (sin, cos) = match particle.rotation_degrees {
+            0.0 => (0.0, 1.0),
+            degrees => degrees.to_radians().sin_cos(),
+        };
+        let half = particle.size * 0.5;
+        let (right, up) = (self.right, self.up);
+        ParticleSquare {
+            center: particle.position,
+            right: Vec3::new(
+                (right.x * cos + up.x * sin) * half,
+                (right.y * cos + up.y * sin) * half,
+                (right.z * cos + up.z * sin) * half,
+            ),
+            up: Vec3::new(
+                (-right.x * sin + up.x * cos) * half,
+                (-right.y * sin + up.y * cos) * half,
+                (-right.z * sin + up.z * cos) * half,
+            ),
+        }
+    }
+
+    /// The depth of each particle, or `None` if it can't be on screen.
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn depths(&self) -> impl Iterator<Item = Option<f32>> {
+        let [x, y, z, w] = self.view_projection.values;
+        // Clip space is inside all of these.
+        let planes = [
+            std::array::from_fn(|i| w[i] + x[i]),
+            std::array::from_fn(|i| w[i] - x[i]),
+            std::array::from_fn(|i| w[i] + y[i]),
+            std::array::from_fn(|i| w[i] - y[i]),
+            z,
+            std::array::from_fn(|i| w[i] - z[i]),
+        ]
+        .map(|plane: [f32; 4]| {
+            // How far inside a corner may be when the centre is outside: the
+            // half diagonal of the square, and room for rounding.
+            let length = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]).sqrt();
+            (plane, length * std::f32::consts::FRAC_1_SQRT_2 * 1.001)
+        });
+        self.particles.iter().map(move |particle| {
+            let Vec3 {
+                x: px,
+                y: py,
+                z: pz,
+            } = particle.position;
+            let dot = |row: &[f32; 4]| row[0] * px + row[1] * py + row[2] * pz + row[3];
+            for (plane, reach) in &planes {
+                if dot(plane) < -reach * particle.size - CLIP_EPSILON {
+                    return None;
+                }
+            }
+            Some(dot(&z) / dot(&w)).filter(|depth| depth.is_finite())
+        })
+    }
+
+    #[cfg(feature = "vulkan")]
+    pub(crate) fn corners(
+        &self,
+        index: usize,
+        fog: Option<crate::environment3d::Fog3D>,
+    ) -> [ParticleCorner; 4] {
+        let particle = &self.particles[index];
+        let square = self.square(particle);
+        let rows = &self.view_projection.values;
+        let mut center = [0.0; 4];
+        let mut right = [0.0; 4];
+        let mut up = [0.0; 4];
+        for axis in 0..4 {
+            let row = &rows[axis];
+            let dot = |vector: Vec3| row[0] * vector.x + row[1] * vector.y + row[2] * vector.z;
+            center[axis] = dot(square.center) + row[3];
+            right[axis] = dot(square.right);
+            up[axis] = dot(square.up);
+        }
+        let color = color_channels(particle.color);
+        let mut corners = [ParticleCorner {
+            clip_position: center,
+            uv: [0.0; 2],
+            color,
+        }; 4];
+        for (corner, ([across, along], uv)) in corners.iter_mut().zip(PARTICLE_CORNERS) {
+            for axis in 0..4 {
+                corner.clip_position[axis] += right[axis] * across + up[axis] * along;
+            }
+            corner.uv = uv;
+            if let Some(fog) = fog.filter(|fog| fog.enabled) {
+                let place = square.corner(across, along);
+                corner.color = apply_fog_srgb(
+                    color,
+                    [place.x, place.y, place.z],
+                    self.camera_position,
+                    fog,
+                );
+            }
+        }
+        corners
+    }
+}
+
 /// Expand a fixed-capacity emitter into camera-facing quads. All particles in
 /// one component share the same texture and view-projection, so backends can
 /// upload/draw the resulting vertices as one batch.
 pub(crate) fn project_particles(
     command: &crate::particles3d::ParticleSystem3DCommand,
 ) -> Result<Vec<ProjectedTriangle>, String> {
-    let particles = command.emitter.render_particles()?;
-    let mut output = Vec::with_capacity(particles.len().saturating_mul(2));
-    let camera_rotation = Mat4::rotation_euler_degrees(command.camera_euler);
-    let camera_right = camera_rotation.transform_direction(Vec3::new(1.0, 0.0, 0.0));
-    let camera_up = camera_rotation.transform_direction(Vec3::new(0.0, 1.0, 0.0));
-
-    for particle in particles {
-        if particle.size <= 0.0 || !particle.size.is_finite() || particle.color.a == 0 {
-            continue;
-        }
-        let (sin, cos) = particle.rotation_degrees.to_radians().sin_cos();
-        let half = particle.size * 0.5;
-        let right = Vec3::new(
-            (camera_right.x * cos + camera_up.x * sin) * half,
-            (camera_right.y * cos + camera_up.y * sin) * half,
-            (camera_right.z * cos + camera_up.z * sin) * half,
-        );
-        let up = Vec3::new(
-            (-camera_right.x * sin + camera_up.x * cos) * half,
-            (-camera_right.y * sin + camera_up.y * cos) * half,
-            (-camera_right.z * sin + camera_up.z * cos) * half,
-        );
-        let corner_position = |right_amount: f32, up_amount: f32| {
-            Vec3::new(
-                particle.position.x + right.x * right_amount + up.x * up_amount,
-                particle.position.y + right.y * right_amount + up.y * up_amount,
-                particle.position.z + right.z * right_amount + up.z * up_amount,
-            )
-        };
-        let corner = |position: Vec3| {
-            command
-                .view_projection
-                .transform_vec4([position.x, position.y, position.z, 1.0])
-        };
-        let positions = [
-            corner_position(-1.0, 1.0),
-            corner_position(-1.0, -1.0),
-            corner_position(1.0, -1.0),
-            corner_position(1.0, 1.0),
-        ];
+    let view = ParticleView::new(command)?;
+    let mut output = Vec::with_capacity(view.particles.len().saturating_mul(2));
+    for particle in &view.particles {
+        let square = view.square(particle);
         let color = color_channels(particle.color);
-        let vertices = [
+        let vertices = PARTICLE_CORNERS.map(|([right, up], uv)| {
+            let place = square.corner(right, up);
             ClipVertex {
-                clip_position: corner(positions[0]),
-                uv: [0.0, 0.0],
+                clip_position: command
+                    .view_projection
+                    .transform_vec4([place.x, place.y, place.z, 1.0]),
+                uv,
                 color,
-                world_position: [positions[0].x, positions[0].y, positions[0].z],
+                world_position: [place.x, place.y, place.z],
                 ..ClipVertex::ZERO
-            },
-            ClipVertex {
-                clip_position: corner(positions[1]),
-                uv: [0.0, 1.0],
-                color,
-                world_position: [positions[1].x, positions[1].y, positions[1].z],
-                ..ClipVertex::ZERO
-            },
-            ClipVertex {
-                clip_position: corner(positions[2]),
-                uv: [1.0, 1.0],
-                color,
-                world_position: [positions[2].x, positions[2].y, positions[2].z],
-                ..ClipVertex::ZERO
-            },
-            ClipVertex {
-                clip_position: corner(positions[3]),
-                uv: [1.0, 0.0],
-                color,
-                world_position: [positions[3].x, positions[3].y, positions[3].z],
-                ..ClipVertex::ZERO
-            },
-        ];
+            }
+        });
         push_clipped_triangle(
             [vertices[0], vertices[1], vertices[2]],
             true,
@@ -1944,31 +2920,51 @@ pub(crate) fn project_particles(
 /// for both perspective and orthographic cameras and does not reject meshes
 /// that cross a frustum plane.
 fn bounds_outside_clip(bounds: MeshBounds, model_view_projection: Mat4) -> bool {
-    let mut corners = [[0.0; 4]; 8];
-    let mut index = 0;
+    // The corner furthest inside each clip plane decides, and centre and half
+    // size give its distance directly. Anything not finite compares as inside.
+    let [x, y, z, w] = model_view_projection.values;
+    let center: [f32; 3] = std::array::from_fn(|axis| (bounds.min[axis] + bounds.max[axis]) * 0.5);
+    let half: [f32; 3] = std::array::from_fn(|axis| (bounds.max[axis] - bounds.min[axis]) * 0.5);
+    let furthest = |plane: [f32; 4]| {
+        plane[0] * center[0]
+            + plane[1] * center[1]
+            + plane[2] * center[2]
+            + plane[3]
+            + plane[0].abs() * half[0]
+            + plane[1].abs() * half[1]
+            + plane[2].abs() * half[2]
+    };
+    let add = |row: [f32; 4]| std::array::from_fn(|index| w[index] + row[index]);
+    let subtract = |row: [f32; 4]| std::array::from_fn(|index| w[index] - row[index]);
+    [add(x), subtract(x), add(y), subtract(y), z, subtract(z)]
+        .into_iter()
+        .any(|plane| furthest(plane) < -CLIP_EPSILON)
+}
+
+/// The corner-by-corner definition [`bounds_outside_clip`] must agree with.
+#[cfg(test)]
+fn corners_outside_clip(bounds: MeshBounds, model_view_projection: Mat4) -> bool {
+    let mut outside = 0b11_1111;
     for x in [bounds.min[0], bounds.max[0]] {
         for y in [bounds.min[1], bounds.max[1]] {
             for z in [bounds.min[2], bounds.max[2]] {
                 let clip = model_view_projection.transform_vec4([x, y, z, 1.0]);
                 if !clip.iter().all(|value| value.is_finite()) {
-                    // Invalid user transforms should be handled by the
-                    // per-vertex validation, never used for an unsafe cull.
                     return false;
                 }
-                corners[index] = clip;
-                index += 1;
+                outside &= ((clip_left(clip) < -CLIP_EPSILON) as u8)
+                    | (((clip_right(clip) < -CLIP_EPSILON) as u8) << 1)
+                    | (((clip_bottom(clip) < -CLIP_EPSILON) as u8) << 2)
+                    | (((clip_top(clip) < -CLIP_EPSILON) as u8) << 3)
+                    | (((clip_near(clip) < -CLIP_EPSILON) as u8) << 4)
+                    | (((clip_far(clip) < -CLIP_EPSILON) as u8) << 5);
+                if outside == 0 {
+                    return false;
+                }
             }
         }
     }
-
-    let outside_plane =
-        |plane: fn([f32; 4]) -> f32| corners.iter().all(|corner| plane(*corner) < -CLIP_EPSILON);
-    outside_plane(|clip| clip[0] + clip[3])
-        || outside_plane(|clip| clip[3] - clip[0])
-        || outside_plane(|clip| clip[1] + clip[3])
-        || outside_plane(|clip| clip[3] - clip[1])
-        || outside_plane(|clip| clip[2])
-        || outside_plane(|clip| clip[3] - clip[2])
+    true
 }
 
 /// Conservative visibility query for GPU-native paths. It only rejects a mesh
@@ -2011,6 +3007,7 @@ pub(crate) fn project_mesh(
     // vertex once per entity instead of repeating transforms and every light
     // evaluation for each triangle corner.
     let normal_matrix = NormalMatrix::from_model(command.model);
+    let lights: Vec<_> = lights.iter().map(PreparedLight3D::prepare).collect();
     let mut prepared = Vec::with_capacity(mesh.vertices.len());
     for vertex in &mesh.vertices {
         let local_position = Vec3::from_array(vertex.position);
@@ -2047,7 +3044,7 @@ pub(crate) fn project_mesh(
             clip_position,
             ndc,
             uv: vertex.uv,
-            illumination: light_vertex(world_position, world_normal, lights),
+            illumination: light_vertex(world_position, world_normal, &lights),
             world_position: [world_position.x, world_position.y, world_position.z],
             world_normal: [world_normal.x, world_normal.y, world_normal.z],
             world_tangent: [world_tangent.x, world_tangent.y, world_tangent.z],
@@ -2082,28 +3079,24 @@ pub(crate) fn project_mesh(
             command.double_sided || material.map(|value| value.double_sided).unwrap_or(false);
 
         for triangle in indices.chunks_exact(3) {
-            let mut original = [ClipVertex::ZERO; 3];
-            let mut original_ndc = [[0.0; 3]; 3];
-            let mut any_outcode = 0;
-            let mut common_outcode = u8::MAX;
-            let mut invalid = false;
-            for corner in 0..3 {
-                let vertex_index = triangle[corner] as usize;
-                let Some(vertex) = prepared.get(vertex_index) else {
-                    return Err(format!(
-                        "mesh triangle references missing vertex {vertex_index}"
-                    ));
-                };
-                if !vertex.finite {
-                    invalid = true;
-                    break;
-                }
-                let outcode = vertex.outcode;
-                any_outcode |= outcode;
-                common_outcode &= outcode;
-                original_ndc[corner] = vertex.ndc;
-                original[corner] = ClipVertex {
+            let fetch = |index: u32| {
+                prepared
+                    .get(index as usize)
+                    .ok_or_else(|| format!("mesh triangle references missing vertex {index}"))
+            };
+            let vertices = [
+                fetch(triangle[0])?,
+                fetch(triangle[1])?,
+                fetch(triangle[2])?,
+            ];
+            let [a, b, c] = vertices;
+            let any_outcode = a.outcode | b.outcode | c.outcode;
+            if any_outcode == 0 {
+                // The common case needs neither a clipping polygon nor a
+                // second copy of each corner's world-space attributes.
+                let project = |vertex: &PreparedVertex| ProjectedVertex {
                     clip_position: vertex.clip_position,
+                    ndc: vertex.ndc,
                     uv: vertex.uv,
                     color: shade_material(vertex.illumination, tint, material),
                     world_position: vertex.world_position,
@@ -2111,24 +3104,26 @@ pub(crate) fn project_mesh(
                     world_tangent: vertex.world_tangent,
                     tangent_sign: vertex.tangent_sign,
                 };
-            }
-            if invalid || common_outcode != 0 {
+                push_ready_triangle(
+                    [project(a), project(b), project(c)],
+                    double_sided,
+                    material_slot,
+                    &mut output,
+                );
                 continue;
             }
-            if any_outcode == 0 {
-                let projected = std::array::from_fn(|corner| ProjectedVertex {
-                    clip_position: original[corner].clip_position,
-                    ndc: original_ndc[corner],
-                    uv: original[corner].uv,
-                    color: original[corner].color,
-                    world_position: original[corner].world_position,
-                    world_normal: original[corner].world_normal,
-                    world_tangent: original[corner].world_tangent,
-                    tangent_sign: original[corner].tangent_sign,
-                });
-                push_ready_triangle(projected, double_sided, material_slot, &mut output);
+            if a.outcode & b.outcode & c.outcode != 0 || !a.finite || !b.finite || !c.finite {
                 continue;
             }
+            let original = vertices.map(|vertex| ClipVertex {
+                clip_position: vertex.clip_position,
+                uv: vertex.uv,
+                color: shade_material(vertex.illumination, tint, material),
+                world_position: vertex.world_position,
+                world_normal: vertex.world_normal,
+                world_tangent: vertex.world_tangent,
+                tangent_sign: vertex.tangent_sign,
+            });
 
             let mut polygon_a = [ClipVertex::ZERO; MAX_CLIPPED_VERTICES];
             let mut polygon_b = [ClipVertex::ZERO; MAX_CLIPPED_VERTICES];
@@ -2163,6 +3158,62 @@ pub(crate) fn project_mesh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn culling_by_centre_and_half_size_matches_testing_every_corner() {
+        let mut random = 3u32;
+        let mut next = |low: f32, high: f32| {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            low + (random >> 8) as f32 / (1 << 24) as f32 * (high - low)
+        };
+        let camera = Camera3D {
+            position: Vec3::new(2.0, 3.0, 8.0),
+            ..Camera3D::default()
+        };
+        let mut culled = 0;
+        for _ in 0..4000 {
+            let model = Mat4::trs(
+                Vec3::new(next(-60.0, 60.0), next(-60.0, 60.0), next(-60.0, 60.0)),
+                Vec3::new(next(0.0, 360.0), next(0.0, 360.0), next(0.0, 360.0)),
+                Vec3::new(next(-3.0, 3.0), next(0.0, 9.0), next(0.1, 9.0)),
+            );
+            let bounds = MeshBounds {
+                min: [-0.5, -1.0, -0.25],
+                max: [0.5, 0.0, 2.0],
+                ..MeshBounds::default()
+            };
+            let matrix = camera.view_projection(1.6).mul(model);
+            let outside = bounds_outside_clip(bounds, matrix);
+            assert_eq!(outside, corners_outside_clip(bounds, matrix));
+            culled += usize::from(outside);
+        }
+        assert!(
+            (500..3500).contains(&culled),
+            "both outcomes must be covered: {culled}"
+        );
+        let mut broken = Mat4::identity();
+        broken.values[0][0] = f32::NAN;
+        assert!(!bounds_outside_clip(MeshBounds::default(), broken));
+    }
+
+    #[test]
+    fn matrix_product_combines_rows_with_columns() {
+        let numbered = |start: f32| Mat4 {
+            values: std::array::from_fn(|row| {
+                std::array::from_fn(|column| start + (row * 4 + column) as f32)
+            }),
+        };
+        let (a, b) = (numbered(1.0), numbered(-7.0));
+        let product = a.mul(b);
+        for row in 0..4 {
+            for column in 0..4 {
+                let expected: f32 = (0..4)
+                    .map(|index| a.values[row][index] * b.values[index][column])
+                    .sum();
+                assert_eq!(product.values[row][column], expected);
+            }
+        }
+    }
     use crate::mesh::{MaterialHandle, MeshData, MeshMaterial, Submesh, Vertex};
     use image::{Rgba, RgbaImage};
 
@@ -2187,6 +3238,23 @@ mod tests {
         )
         .expect("triangle mesh");
         MeshHandle::new(mesh).expect("mesh handle")
+    }
+
+    #[test]
+    fn camera_screen_world_round_trip_perspective_and_orthographic() {
+        for projection in [Projection3D::Perspective, Projection3D::Orthographic] {
+            let camera = Camera3D {
+                projection,
+                position: Vec3::new(4.0, 2.0, 8.0),
+                euler: Vec3::new(15.0, 30.0, 5.0),
+                ..Default::default()
+            };
+            let point = Vec3::new(220.0, 150.0, 5.0);
+            let world = camera.screen_to_world(point, 800.0, 600.0);
+            let (screen, visible) = camera.world_to_screen(world, 800.0, 600.0).unwrap();
+            assert!(visible);
+            assert!(screen.sub(point).length_squared() < 0.001, "{screen:?}");
+        }
     }
 
     #[test]
@@ -2235,27 +3303,36 @@ mod tests {
             radius: 3.0,
             intensity: 0.75,
             bias: 0.01,
+            ..Default::default()
         };
         let receiver = AmbientOccluder3D {
             source_index: 7,
             min: Vec3::new(-1.0, -0.1, -1.0),
             max: Vec3::new(1.0, 0.1, 1.0),
             center: Vec3::ZERO,
+            ..Default::default()
         };
         let nearby = AmbientOccluder3D {
             source_index: 8,
             min: Vec3::new(-0.5, 0.1, -0.5),
             max: Vec3::new(0.5, 1.1, 0.5),
             center: Vec3::new(0.0, 0.6, 0.0),
+            ..Default::default()
         };
         let far = AmbientOccluder3D {
             source_index: 9,
             min: Vec3::new(20.0, 20.0, 20.0),
             max: Vec3::new(21.0, 21.0, 21.0),
             center: Vec3::new(20.5, 20.5, 20.5),
+            ..Default::default()
         };
-        let selected = select_ambient_occluders_3d(7, receiver, &[receiver, far, nearby]);
-        assert_eq!(selected.len(), 2);
+        let selected =
+            select_ambient_occluders_3d(7, receiver, &[receiver, far, nearby], settings.radius);
+        assert_eq!(
+            selected.len(),
+            1,
+            "neither the receiver nor what is out of reach"
+        );
         assert_eq!(selected[0].source_index, 8);
         let upward = ambient_occlusion_visibility_3d(
             settings,
@@ -2274,7 +3351,153 @@ mod tests {
             "nearby upper occluder should darken: {upward}"
         );
         assert_eq!(downward, 1.0);
+        let floor = |x| {
+            ambient_occlusion_visibility_3d(
+                settings,
+                Vec3::new(x, 0.1, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                &selected,
+            )
+        };
+        assert!(floor(0.6) < floor(1.2) && floor(1.2) < 1.0);
+        assert_eq!(floor(4.0), 1.0);
         assert!(upward >= 1.0 - settings.intensity);
+    }
+
+    #[test]
+    fn world_grid_darkens_cell_edges_and_fades_with_distance() {
+        let grid = crate::mesh::MaterialGrid::default();
+        let up = [0.0, 1.0, 0.0];
+        let near = software_grid_pixel_footprint(2.0);
+        let centre = world_grid_factor(grid, [0.5, 0.0, 0.5], up, near);
+        let minor = world_grid_factor(grid, [1.0, 0.0, 0.5], up, near);
+        let major = world_grid_factor(grid, [4.0, 0.0, 0.5], up, near);
+        assert_eq!(centre, 1.0, "cell interiors keep the base colour");
+        assert!(minor < 0.8 && major < minor, "minor {minor} major {major}");
+        // Floors use X/Z, walls facing +X use Y/Z: a line at y = 1 shows on
+        // the wall but not on the floor.
+        assert_eq!(world_grid_factor(grid, [0.5, 1.0, 0.5], up, near), 1.0);
+        assert!(world_grid_factor(grid, [0.0, 1.0, 0.5], [1.0, 0.0, 0.0], near) < 0.8);
+        // Far away, cells are smaller than a few pixels and the grid fades out.
+        let far = world_grid_factor(
+            grid,
+            [1.0, 0.0, 0.5],
+            up,
+            software_grid_pixel_footprint(500.0),
+        );
+        assert!(far > 0.99, "distant lines must fade: {far}");
+        let disabled = crate::mesh::MaterialGrid {
+            cell_size: 1.0,
+            line_strength: 0.0,
+        };
+        assert_eq!(world_grid_factor(disabled, [1.0, 0.0, 0.5], up, near), 1.0);
+    }
+
+    #[test]
+    fn walls_standing_on_a_floor_shade_towards_it() {
+        let settings = crate::environment3d::AmbientOcclusion3D {
+            enabled: true,
+            radius: 2.0,
+            intensity: 0.9,
+            bias: 0.025,
+            ..Default::default()
+        };
+        let floor = AmbientOccluder3D {
+            source_index: 0,
+            min: Vec3::new(-7.0, -0.5, -7.0),
+            max: Vec3::new(7.0, 0.0, 7.0),
+            center: Vec3::new(0.0, -0.25, 0.0),
+            ..Default::default()
+        };
+        let wall = |y| {
+            ambient_occlusion_visibility_3d(
+                settings,
+                Vec3::new(1.0, y, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                &[floor],
+            )
+        };
+        assert!(wall(0.05) < 0.6, "the crease is dark: {}", wall(0.05));
+        assert!(wall(0.05) < wall(1.0) && wall(1.0) < wall(1.8));
+        assert_eq!(wall(2.5), 1.0);
+    }
+
+    #[test]
+    fn turned_occluders_keep_their_own_footprint() {
+        // A unit block turned 45° about Y: a diamond, not its larger square.
+        let turned = AmbientOccluder3D {
+            source_index: 1,
+            min: Vec3::new(-0.5, 0.0, -0.5),
+            max: Vec3::new(0.5, 1.0, 0.5),
+            center: Vec3::new(0.0, 0.5, 0.0),
+            yaw: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        };
+        let gap = |point: Vec3| {
+            turned
+                .closest_point(point)
+                .sub(point)
+                .length_squared()
+                .sqrt()
+        };
+        // On the X axis the diamond's corner reaches 0.707.
+        assert!(gap(Vec3::new(0.65, 0.5, 0.0)) < 1.0e-4);
+        // Inside the unturned box but past the diamond's edge.
+        assert!(gap(Vec3::new(0.45, 0.5, 0.45)) > 0.1);
+        let square = AmbientOccluder3D { yaw: 0.0, ..turned };
+        assert!(
+            square
+                .closest_point(Vec3::new(0.45, 0.5, 0.45))
+                .sub(Vec3::new(0.45, 0.5, 0.45))
+                .length_squared()
+                < 1.0e-8
+        );
+    }
+
+    #[test]
+    fn round_occluders_cast_round_contact_halos() {
+        let settings = crate::environment3d::AmbientOcclusion3D {
+            enabled: true,
+            radius: 1.0,
+            intensity: 1.0,
+            bias: 0.0,
+            ..Default::default()
+        };
+        let occluder = |roundness, sphericity| AmbientOccluder3D {
+            source_index: 1,
+            min: Vec3::new(-0.5, 0.0, -0.5),
+            max: Vec3::new(0.5, 1.0, 0.5),
+            center: Vec3::new(0.0, 0.5, 0.0),
+            roundness,
+            sphericity,
+            yaw: 0.0,
+        };
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        // Floor points 0.8 from the centre: straight out and diagonally.
+        let straight = Vec3::new(0.8, 0.0, 0.0);
+        let diagonal = Vec3::new(0.8 * 0.5f32.sqrt(), 0.0, 0.8 * 0.5f32.sqrt());
+        let halo = |shape: AmbientOccluder3D, point| {
+            ambient_occlusion_visibility_3d(settings, point, up, &[shape])
+        };
+        let cylinder = occluder(1.0, 0.0);
+        let difference = (halo(cylinder, straight) - halo(cylinder, diagonal)).abs();
+        assert!(
+            difference < 0.03,
+            "cylinder halo must be round: {difference}"
+        );
+        let cube = occluder(0.0, 0.0);
+        assert!(
+            (halo(cube, straight) - halo(cube, diagonal)).abs() > difference * 5.0,
+            "a box keeps its squarer halo"
+        );
+        // A sphere's closest point lies on its surface, not the box corner.
+        let sphere = occluder(1.0, 1.0);
+        let surface = sphere.closest_point(straight);
+        assert!((surface.sub(sphere.center).length_squared().sqrt() - 0.5).abs() < 1.0e-4);
+        assert_eq!(
+            cylinder.closest_point(Vec3::new(0.1, 0.5, 0.1)),
+            Vec3::new(0.1, 0.5, 0.1)
+        );
     }
 
     #[test]
@@ -2385,6 +3608,41 @@ mod tests {
     }
 
     #[test]
+    fn light_falloff_and_explicit_spot_cone_and_shadow_near_plane() {
+        let mut light = Light3D {
+            kind: LightKind3D::Spot,
+            position: Vec3::ZERO,
+            direction: Vec3::new(0.0, 0.0, -1.0),
+            color: Color::WHITE,
+            intensity: 1.0,
+            range: 10.0,
+            spot_angle_radians: 60.0_f32.to_radians(),
+            spot_softness: 0.15,
+            spot_inner_angle: 30.0,
+            shadow_near_clip: 0.5,
+            falloff: 2.0,
+            specular_strength: 0.5,
+            casts_shadows: true,
+            shadow_bias: 0.0005,
+            shadow_distance: 100.0,
+            shadow_strength: 1.0,
+            shadow_softness: 1.0,
+        };
+        assert!((spot_inner_cosine(&light) - 15.0_f32.to_radians().cos()).abs() < 1e-6);
+        let projection = shadow_projection_3d(light, Camera3D::default(), 1.0).unwrap();
+        let clip = projection
+            .view_projection
+            .transform_vec4([0.0, 0.0, -0.5, 1.0]);
+        assert!(clip[2].abs() < 1e-6);
+        let point = Vec3::new(0.0, 0.0, -5.0);
+        let normal = Vec3::new(0.0, 0.0, 1.0);
+        let first = light_vertex(point, normal, &[PreparedLight3D::prepare(&light)]);
+        light.falloff = 8.0;
+        let second = light_vertex(point, normal, &[PreparedLight3D::prepare(&light)]);
+        assert!(second[0] < first[0]);
+    }
+
+    #[test]
     fn shared_shadow_projection_corners_match_runtime_clip_volume() {
         let camera = Camera3D::default();
         for kind in [LightKind3D::Spot, LightKind3D::Directional] {
@@ -2397,8 +3655,15 @@ mod tests {
                 range: 12.0,
                 spot_angle_radians: 50.0f32.to_radians(),
                 spot_softness: 0.15,
+                spot_inner_angle: -1.0,
+                shadow_near_clip: 0.0,
+                falloff: 2.0,
+                specular_strength: 1.0,
                 casts_shadows: true,
                 shadow_bias: 0.005,
+                shadow_distance: 100.0,
+                shadow_strength: 1.0,
+                shadow_softness: 1.0,
             };
             let shadow =
                 shadow_projection_3d(light, camera, 16.0 / 9.0).expect("shadow projection");
@@ -2427,8 +3692,15 @@ mod tests {
                     range: 10.0,
                     spot_angle_radians: 1.0,
                     spot_softness: 0.0,
+                    spot_inner_angle: -1.0,
+                    shadow_near_clip: 0.0,
+                    falloff: 2.0,
+                    specular_strength: 1.0,
                     casts_shadows: true,
                     shadow_bias: 0.005,
+                    shadow_distance: 100.0,
+                    shadow_strength: 1.0,
+                    shadow_softness: 1.0,
                 },
                 camera,
                 1.0,
@@ -2438,13 +3710,110 @@ mod tests {
     }
 
     #[test]
+    fn hemisphere_light_has_independent_sky_and_ground_radiance() {
+        let ambient = crate::environment3d::HemisphereLight3D {
+            sky: Color::rgba(0, 0, 255, 255),
+            ground: Color::rgba(255, 0, 0, 255),
+            intensity: 0.6,
+        };
+        let environment = PbrEnvironment::with_ambient(None, ambient).unwrap();
+        assert_eq!(
+            environment.sample(Vec3::new(0.0, 1.0, 0.0)),
+            [0.0, 0.0, 0.6]
+        );
+        assert_eq!(
+            environment.sample(Vec3::new(0.0, -1.0, 0.0)),
+            [0.6, 0.0, 0.0]
+        );
+        assert!(PbrEnvironment::with_ambient(None, Default::default()).is_none());
+    }
+
+    #[test]
+    fn unlit_surface_preserves_sample_alpha_and_ignores_occlusion() {
+        let mut material = MeshMaterial::named("unlit");
+        material.alpha_mode = crate::mesh::AlphaMode::Blend;
+        let color = shade_pbr_pixel(
+            None,
+            SurfaceShader::Unlit,
+            &material,
+            [1.0; 4],
+            [0.25, 0.5, 0.75, 0.4],
+            None,
+            None,
+            None,
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            1.0,
+            Vec3::ZERO,
+            &[],
+            None,
+            0.0,
+        )
+        .unwrap();
+        for (actual, expected) in color.into_iter().zip([0.25, 0.5, 0.75, 0.4]) {
+            assert!((actual - expected).abs() < 0.002);
+        }
+    }
+
+    #[test]
+    fn studio_lighting_separates_faces_and_tracks_glossy_reflections() {
+        let up = Vec3::new(0.0, 1.0, 0.0);
+        assert!(studio_diffuse(up) > studio_diffuse(up.scale(-1.0)) + 0.5);
+        let shade = |roughness, camera| {
+            let mut material = MeshMaterial::named("studio");
+            material.roughness = roughness;
+            material.metallic = 1.0;
+            material.base_color = [0.25, 0.25, 0.25, 1.0];
+            shade_pbr_pixel(
+                None,
+                SurfaceShader::Pbr,
+                &material,
+                [1.0; 4],
+                [1.0; 4],
+                None,
+                None,
+                None,
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                1.0,
+                camera,
+                &[],
+                None,
+                1.0,
+            )
+            .unwrap()[0]
+        };
+        let mirror = Vec3::new(-0.48, -0.64, 0.60);
+        let front = Vec3::new(0.0, 0.0, 1.0);
+        assert!(shade(0.1, mirror) > shade(0.1, front) + 0.3);
+        assert_eq!(shade(1.0, mirror), shade(1.0, front));
+    }
+
+    #[test]
     fn pbr_alpha_modes_distinguish_cutout_and_blending() {
         let mut material = MeshMaterial::named("alpha modes");
-        let shade = |material: &MeshMaterial, alpha| shade_pbr_pixel(
-            material, [1.0; 4], [1.0, 1.0, 1.0, alpha], None, None, None,
-            [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0,
-            Vec3::new(0.0, 0.0, 5.0), &[], None, 1.0,
-        );
+        let shade = |material: &MeshMaterial, alpha| {
+            shade_pbr_pixel(
+                None,
+                SurfaceShader::Pbr,
+                material,
+                [1.0; 4],
+                [1.0, 1.0, 1.0, alpha],
+                None,
+                None,
+                None,
+                [0.0; 3],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                1.0,
+                Vec3::new(0.0, 0.0, 5.0),
+                &[],
+                None,
+                1.0,
+            )
+        };
         assert_eq!(shade(&material, 0.2).unwrap()[3], 1.0);
         material.alpha_mode = crate::mesh::AlphaMode::Mask;
         material.alpha_cutoff = 0.5;
@@ -2472,6 +3841,8 @@ mod tests {
 
         assert!(
             shade_pbr_pixel(
+                None,
+                SurfaceShader::Pbr,
                 &material,
                 [1.0; 4],
                 [1.0, 1.0, 1.0, 0.49],
@@ -2491,6 +3862,8 @@ mod tests {
         );
 
         let baseline = shade_pbr_pixel(
+            None,
+            SurfaceShader::Pbr,
             &material,
             [1.0; 4],
             [0.75, 0.5, 0.25, 1.0],
@@ -2508,6 +3881,8 @@ mod tests {
         )
         .expect("opaque mapped pixel");
         let changed = shade_pbr_pixel(
+            None,
+            SurfaceShader::Pbr,
             &material,
             [1.0; 4],
             [0.25, 0.75, 0.5, 1.0],
@@ -2540,10 +3915,19 @@ mod tests {
             range: 10.0,
             spot_angle_radians: 1.0,
             spot_softness: 0.0,
+            spot_inner_angle: -1.0,
+            shadow_near_clip: 0.0,
+            falloff: 2.0,
+            specular_strength: 1.0,
             casts_shadows: false,
             shadow_bias: 0.005,
+            shadow_distance: 100.0,
+            shadow_strength: 1.0,
+            shadow_softness: 1.0,
         };
         let shaded = shade_pbr_pixel(
+            None,
+            SurfaceShader::Pbr,
             &material,
             [1.0, 0.0, 0.0, 1.0],
             [1.0; 4],
@@ -2555,7 +3939,7 @@ mod tests {
             [1.0, 0.0, 0.0],
             1.0,
             Vec3::new(0.0, 0.0, 5.0),
-            &[light],
+            &[PreparedLight3D::prepare(&light)],
             None,
             1.0,
         )
@@ -2586,6 +3970,8 @@ mod tests {
         material.roughness = 0.045;
         let shade = |environment| {
             shade_pbr_pixel(
+                None,
+                SurfaceShader::Pbr,
                 &material,
                 [1.0; 4],
                 [1.0; 4],
@@ -2631,6 +4017,8 @@ mod tests {
         material.roughness = 0.045;
         let shade = |environment| {
             shade_pbr_pixel(
+                None,
+                SurfaceShader::Pbr,
                 &material,
                 [1.0; 4],
                 [1.0; 4],
@@ -2666,10 +4054,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
         let triangles = project_mesh(&command, &[]).expect("project mesh");
         assert_eq!(triangles.len(), 1);
@@ -2685,6 +4075,74 @@ mod tests {
                 .vertices
                 .iter()
                 .all(|vertex| vertex.clip_position[3] > 0.0)
+        );
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn particle_quads_cover_what_clipping_leaves() {
+        use crate::particles3d::{
+            EmissionShape3D, ParticleConfig3D, ParticleEmitterHandle, ParticleSystem3DCommand,
+        };
+        let emitter = ParticleEmitterHandle::new(600, 5);
+        let config = ParticleConfig3D {
+            shape: EmissionShape3D::Sphere,
+            sphere_radius: 14.0,
+            start_size: 1.5,
+            end_size: 3.0,
+            start_rotation_degrees: 25.0,
+            max_particles: 600,
+            ..ParticleConfig3D::default()
+        };
+        emitter.emit(600).unwrap();
+        emitter.step(0.01, Vec3::ZERO, Vec3::ZERO, &config).unwrap();
+        let camera = Camera3D {
+            position: Vec3::new(2.0, 1.0, 9.0),
+            euler: Vec3::new(5.0, 20.0, 0.0),
+            ..Camera3D::default()
+        };
+        let command = ParticleSystem3DCommand {
+            emitter,
+            view_projection: camera.view_projection(16.0 / 9.0),
+            camera_position: camera.position,
+            camera_euler: camera.euler,
+            texture: None,
+            filter: crate::renderer::TextureFilter::Linear,
+        };
+        let view = ParticleView::new(&command).unwrap();
+        let triangles = project_particles(&command).unwrap();
+        let mut shown = 0;
+        let mut unclipped = 0;
+        for (index, depth) in view.depths().enumerate() {
+            let corners = view.corners(index, None);
+            let codes = corners.map(|corner| clip_outcode(corner.clip_position));
+            let visible = codes.iter().fold(u8::MAX, |all, code| all & code) == 0;
+            assert!(depth.is_some() || !visible, "particle {index} is missing");
+            shown += usize::from(depth.is_some());
+            if codes != [0; 4] {
+                continue;
+            }
+            // Fully on screen: the same corners as the triangles have.
+            unclipped += 1;
+            let depth = depth.unwrap();
+            let close =
+                |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+            let twin = triangles.iter().find(|triangle| {
+                triangle
+                    .vertices
+                    .iter()
+                    .zip([0, 1, 2])
+                    .all(|(vertex, corner)| {
+                        close(vertex.clip_position, corners[corner].clip_position)
+                            && vertex.uv == corners[corner].uv
+                            && vertex.color == corners[corner].color
+                    })
+            });
+            assert!((twin.expect("the particle's triangle").depth - depth).abs() < 1e-5);
+        }
+        assert!(
+            unclipped > 20 && shown > unclipped && shown < 550,
+            "{unclipped} {shown}"
         );
     }
 
@@ -2756,10 +4214,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
 
         let triangles = project_mesh(&command, &[]).expect("clip near-plane triangle");
@@ -2787,10 +4247,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
         assert!(
             project_mesh(&command, &[])
@@ -2836,8 +4298,15 @@ mod tests {
             range: 1.0,
             spot_angle_radians: 1.0,
             spot_softness: 0.0,
+            spot_inner_angle: -1.0,
+            shadow_near_clip: 0.0,
+            falloff: 2.0,
+            specular_strength: 1.0,
             casts_shadows: false,
             shadow_bias: 0.005,
+            shadow_distance: 100.0,
+            shadow_strength: 1.0,
+            shadow_softness: 1.0,
         };
         let command = Mesh3DCommand {
             mesh,
@@ -2847,10 +4316,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
         let triangles = project_mesh(&command, &[light]).expect("project lit mesh");
         let red = triangles[0].vertices[0].color[0];
@@ -2873,10 +4344,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: vec![Some(material.clone())],
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
         let first = project_mesh(&command, &[]).expect("red material projection");
         assert_eq!(first[0].material, Some(0));
@@ -2923,10 +4396,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         };
         let triangles = project_mesh(&command, &[]).expect("project varying depth mesh");
         let vertices = triangles[0].vertices;
@@ -3000,8 +4475,15 @@ mod tests {
                 range: 10.0,
                 spot_angle_radians: 1.0,
                 spot_softness: 0.0,
+                spot_inner_angle: -1.0,
+                shadow_near_clip: 0.0,
+                falloff: 2.0,
+                specular_strength: 1.0,
                 casts_shadows: false,
                 shadow_bias: 0.005,
+                shadow_distance: 100.0,
+                shadow_strength: 1.0,
+                shadow_softness: 1.0,
             })
             .collect();
         let camera = Camera3D::default().view_projection(1.0);
@@ -3021,10 +4503,12 @@ mod tests {
                     tint: Color::WHITE,
                     texture: None,
                     materials: Vec::new(),
+                    surface_shader: Default::default(),
                     shader: None,
                     double_sided: true,
                     casts_shadows: true,
                     receives_shadows: true,
+                    filter: None,
                 };
                 triangles += project_mesh(&command, &lights)
                     .expect("benchmark projection")

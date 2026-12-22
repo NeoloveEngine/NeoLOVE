@@ -1,0 +1,48 @@
+{
+  "binary_sha256": "685d9b69fc23f8ad8513bc39ae386af8f68b31ddb74e50167561cd1bdcd41a71",
+  "debug_suite": {
+    "passed": 675,
+    "failed": 0,
+    "ignored": 24
+  },
+  "baseline_regressions": {
+    "physics_2d_passed": 18,
+    "physics_2d_failed": 4
+  },
+  "fixed": [
+    "Grounded/touching/last_hit_id remain readable by gameplay after core component updates; grounded jump succeeds.",
+    "Authored parent translation and rotation propagate to dynamic descendants.",
+    "Reparented older children convert world poses using their parent\u2019s completed pose.",
+    "Linear/angular caps limit force integration before displacement, including frozen axes."
+  ],
+  "release_regression_fixture": {
+    "path": "target/physics-bugfixes/release-fixture/main.luau",
+    "frames": 122,
+    "passed": true,
+    "logs": [
+      {
+        "asset": null,
+        "component": null,
+        "component_index": null,
+        "entity_id": null,
+        "level": "info",
+        "line": null,
+        "message": "physics bugfix release checks passed",
+        "property": null,
+        "script": null
+      }
+    ]
+  },
+  "release_demo": {
+    "path": "examples/physics-2d",
+    "frames": 300,
+    "image": "target/physics-validation/demo.png",
+    "errors": 0
+  },
+  "source_sha256": {
+    "src/window.rs": "056669c14311e7865a92afe06b54d3d85df0f6959bfdff26b719a7236ce505c8",
+    "src/core.rs": "c07b5abdb15854c196d58bbe79e959ba0c383d5f776dd20962ec99cacee7d4a9",
+    "src/physics2d_tests.rs": "bf6b702768d29f542a6c49d0350186115e02cdddea064dee98514097f2c1b507"
+  },
+  "mcp_connected": true
+}

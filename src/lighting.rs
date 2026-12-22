@@ -12,14 +12,17 @@
 //! Everything works in the same logical screen space the draw commands use, so
 //! light and occluder positions are simply on-screen pixel coordinates.
 //!
-//! Performance: screen tiles index only relevant lights, occluders live in a
-//! BVH, exact shadow rays and AO probes are cached into compact byte fields,
+//! Performance: each row visits only the texels a light reaches, occluders live in
+//! a BVH and in slices around each light, exact shadow rays and AO probes are cached into compact byte fields,
 //! and Ultra adapts its map density on large displays. Work is split into
 //! bounded row/light bands, so cost tracks visible light/occluder complexity
 //! rather than `pixels * lights * occluders`.
 
 use crate::platform::Color;
 use std::sync::Arc;
+
+mod shadow_fan;
+use shadow_fan::ShadowFan;
 
 /// Kind of emitter. `Point` radiates in every direction, `Spot` is a cone, and
 /// `Directional` floods the whole scene from one direction (a 2D "sun").
@@ -473,7 +476,7 @@ impl LightConfig {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn clamp01(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
@@ -754,6 +757,16 @@ fn build_shadow_field(
     let width = (((max_x - origin_x).max(0.0) / step).ceil() as usize + 1).max(1);
     let height = (((max_y - origin_y).max(0.0) / step).ceil() as usize + 1).max(1);
     let mut visibility_field = vec![255u8; width * height];
+    // Every ray of a light with a place starts there.
+    let fan = (light.light.kind != LightKind::Directional)
+        .then(|| {
+            ShadowFan::new(
+                (light.light.x, light.light.y),
+                light.light.radius.max(1.0),
+                occluders,
+            )
+        })
+        .flatten();
 
     for y in 0..height {
         let py = origin_y + y as f32 * step;
@@ -763,7 +776,11 @@ fn build_shadow_field(
             if contribution < MIN_CONTRIBUTION {
                 continue;
             }
-            if visibility(&light.light, px, py, occluders, 0.0, 1) <= 0.0 {
+            let blocked = match &fan {
+                Some(fan) => fan.occluded((px, py)),
+                None => visibility(&light.light, px, py, occluders, 0.0, 1) <= 0.0,
+            };
+            if blocked {
                 visibility_field[y * width + x] = 0;
             }
         }
@@ -789,6 +806,19 @@ fn build_shadow_field(
     }
 }
 
+/// How many threads to split `parts` of the work over. One means to stay on
+/// this thread, which is all a browser allows: starting another panics there.
+fn worker_count(parts: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map_or(1, |count| count.get())
+        .min(16)
+        .min(parts)
+        .max(1)
+}
+
 fn build_shadow_fields(
     prepared: &[PreparedLight],
     occluders: &OccluderIndex,
@@ -806,25 +836,25 @@ fn build_shadow_fields(
         return fields;
     }
     let step = (lightmap_scale.saturating_mul(2) as f32).max(2.0);
-    let workers = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, 16)
-        .min(prepared.len().max(1));
+    let workers = worker_count(prepared.len());
+    let build = |fields: &mut [Option<ShadowField>], lights: &[PreparedLight]| {
+        for (slot, light) in fields.iter_mut().zip(lights) {
+            if light.cast_shadows {
+                *slot = Some(build_shadow_field(
+                    light, occluders, fb_width, fb_height, step,
+                ));
+            }
+        }
+    };
+    if workers == 1 {
+        build(&mut fields, prepared);
+        return fields;
+    }
     let chunk_len = prepared.len().div_ceil(workers);
     std::thread::scope(|scope| {
-        for (chunk_index, chunk) in fields.chunks_mut(chunk_len).enumerate() {
-            let start = chunk_index * chunk_len;
-            scope.spawn(move || {
-                for (offset, slot) in chunk.iter_mut().enumerate() {
-                    let light = &prepared[start + offset];
-                    if light.cast_shadows {
-                        *slot = Some(build_shadow_field(
-                            light, occluders, fb_width, fb_height, step,
-                        ));
-                    }
-                }
-            });
+        let build = &build;
+        for (fields, lights) in fields.chunks_mut(chunk_len).zip(prepared.chunks(chunk_len)) {
+            scope.spawn(move || build(fields, lights));
         }
     });
     fields
@@ -865,11 +895,7 @@ fn build_ao_field(
             }
         }
     };
-    let workers = std::thread::available_parallelism()
-        .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, 16)
-        .min(height.max(1));
+    let workers = worker_count(height);
     if workers <= 1 || width * height < 4096 {
         compute_rows(&mut data, 0);
     } else {
@@ -992,13 +1018,15 @@ impl LightMapCache {
     ) -> (u64, Arc<LightMap>) {
         let generation = self.update_inputs(width, height, config, lights, occluders);
         if self.map.is_none() {
-            self.map = Some(Arc::new(build_light_map(
+            let (map, _) = build_light_map(
                 width as usize,
                 height as usize,
                 config,
                 lights,
                 occluders,
-            )));
+                None,
+            );
+            self.map = Some(Arc::new(map));
         }
         (
             generation,
@@ -1061,7 +1089,88 @@ struct ShadowField {
     visibility: Vec<u8>,
 }
 
+/// One row of a [`ShadowField`], for the texels of a light map row.
+struct ShadowRow<'a> {
+    field: &'a ShadowField,
+    top: &'a [u8],
+    bottom: &'a [u8],
+    ty: f32,
+}
+
+impl ShadowRow<'_> {
+    /// The same as [`ShadowField::sample`] on this row.
+    #[inline]
+    fn sample(&self, px: f32) -> f32 {
+        let field = self.field;
+        let last = field.width.saturating_sub(1);
+        let fx = ((px - field.origin_x) * field.inv_step).clamp(0.0, last as f32);
+        if !field.smooth {
+            return self.top[fx.round() as usize] as f32 / 255.0;
+        }
+        let x0 = fx as usize;
+        let x1 = (x0 + 1).min(last);
+        let tx = fx - x0 as f32;
+        let top = self.top[x0] as f32 + (self.top[x1] as f32 - self.top[x0] as f32) * tx;
+        let bottom =
+            self.bottom[x0] as f32 + (self.bottom[x1] as f32 - self.bottom[x0] as f32) * tx;
+        (top + (bottom - top) * self.ty) / 255.0
+    }
+
+    /// [`Self::sample`] for several places.
+    #[inline(always)]
+    fn sample_block(&self, px: &[f32; LANES], visible: &mut [f32; LANES]) {
+        let field = self.field;
+        if !field.smooth {
+            for lane in 0..LANES {
+                visible[lane] = self.sample(px[lane]);
+            }
+            return;
+        }
+        let last = field.width.saturating_sub(1);
+        let mut place = [0i32; LANES];
+        let mut tx = [0.0f32; LANES];
+        for lane in 0..LANES {
+            let fx = ((px[lane] - field.origin_x) * field.inv_step).clamp(0.0, last as f32);
+            place[lane] = fx as i32;
+            tx[lane] = fx - place[lane] as f32;
+        }
+        // Left and right, above and below.
+        let mut corners = [[0i32; LANES]; 4];
+        for lane in 0..LANES {
+            let x0 = place[lane] as usize;
+            let x1 = (x0 + 1).min(last);
+            corners[0][lane] = i32::from(self.top[x0]);
+            corners[1][lane] = i32::from(self.top[x1]);
+            corners[2][lane] = i32::from(self.bottom[x0]);
+            corners[3][lane] = i32::from(self.bottom[x1]);
+        }
+        for lane in 0..LANES {
+            let mix = |from: i32, to: i32| from as f32 + (to as f32 - from as f32) * tx[lane];
+            let top = mix(corners[0][lane], corners[1][lane]);
+            let bottom = mix(corners[2][lane], corners[3][lane]);
+            visible[lane] = (top + (bottom - top) * self.ty) / 255.0;
+        }
+    }
+}
+
 impl ShadowField {
+    fn row(&self, py: f32) -> ShadowRow<'_> {
+        let last = self.height.saturating_sub(1);
+        let fy = ((py - self.origin_y) * self.inv_step).clamp(0.0, last as f32);
+        let y0 = if self.smooth {
+            fy as usize
+        } else {
+            fy.round() as usize
+        };
+        let values = |y: usize| &self.visibility[y * self.width..][..self.width];
+        ShadowRow {
+            field: self,
+            top: values(y0),
+            bottom: values((y0 + 1).min(last)),
+            ty: fy - y0 as f32,
+        }
+    }
+
     #[inline]
     fn sample(&self, px: f32, py: f32) -> f32 {
         let fx =
@@ -1357,82 +1466,221 @@ fn texel_light(
     acc
 }
 
-/// CSR-style tile lists for lights. Local lights are inserted only into tiles
-/// touched by their radius; directional lights naturally occupy every tile.
-/// A flat allocation is substantially cheaper to build and traverse than one
-/// `Vec` per tile, and preserves the original light accumulation order.
-struct LightBins {
-    tile_size: usize,
-    tiles_x: usize,
-    offsets: Vec<usize>,
-    indices: Vec<usize>,
-}
-
-impl LightBins {
-    const TILE_SIZE: usize = 16;
-
-    fn build(prepared: &[PreparedLight], lw: usize, lh: usize, scale: usize) -> Self {
-        let tile_size = Self::TILE_SIZE;
-        let tiles_x = lw.div_ceil(tile_size).max(1);
-        let tiles_y = lh.div_ceil(tile_size).max(1);
-        let tile_count = tiles_x * tiles_y;
-        let mut counts = vec![0usize; tile_count];
-        let mut ranges = Vec::with_capacity(prepared.len());
-
-        for light in prepared {
-            let tx0 = world_to_texel(light.min_x, scale, lw) / tile_size;
-            let tx1 = world_to_texel(light.max_x, scale, lw) / tile_size;
-            let ty0 = world_to_texel(light.min_y, scale, lh) / tile_size;
-            let ty1 = world_to_texel(light.max_y, scale, lh) / tile_size;
-            ranges.push((tx0, tx1, ty0, ty1));
-            for tile_y in ty0..=ty1 {
-                let row = tile_y * tiles_x;
-                for tile_x in tx0..=tx1 {
-                    counts[row + tile_x] += 1;
+/// Defines `$name`, which runs `$body` compiled for AVX2 on processors that
+/// have it. Neither version fuses operations, so their results are the same.
+macro_rules! with_avx2 {
+    ($(#[$doc:meta])* fn $name:ident = $body:ident($($arg:ident: $kind:ty),* $(,)?)) => {
+        $(#[$doc])*
+        fn $name($($arg: $kind),*) {
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx2")]
+                fn fast($($arg: $kind),*) {
+                    $body($($arg),*)
+                }
+                if std::arch::is_x86_feature_detected!("avx2") {
+                    // SAFETY: the processor has AVX2.
+                    return unsafe { fast($($arg),*) };
                 }
             }
+            $body($($arg),*)
         }
+    };
+}
 
-        let mut offsets = vec![0usize; tile_count + 1];
-        for (index, count) in counts.into_iter().enumerate() {
-            offsets[index + 1] = offsets[index] + count;
+with_avx2! {
+    /// Add every light to one row of the light map, whose texels start at `half`
+    /// and are `step` apart. Gives what [`texel_light`] gives for each texel.
+    fn light_row = light_row_body(
+        row: &mut [f32],
+        py: f32,
+        step: f32,
+        prepared: &[PreparedLight],
+        occluders: &OccluderIndex,
+        shadow_fields: &[Option<ShadowField>],
+    )
+}
+
+with_avx2! {
+    /// Encode light multipliers as pixels.
+    fn encode_light = encode_light_body(texels: &[f32], exposure: f32, output: &mut [u8])
+}
+
+/// How many texels are lit at once.
+const LANES: usize = 8;
+
+/// Light as many texels as come in whole blocks, and say how many those are.
+/// Only for lights whose falloff is simple.
+#[inline(always)]
+fn light_blocks(
+    texels: &mut [f32],
+    first: usize,
+    step: f32,
+    dy: f32,
+    light: &PreparedLight,
+    shadow: Option<&ShadowRow>,
+    falloff: impl Fn(f32) -> f32,
+) -> usize {
+    let half = step * 0.5;
+    let intensity = light.light.intensity;
+    let mut done = 0;
+    // Plain loops over whole arrays throughout: the compiler turns those into
+    // vector instructions.
+    for block in texels.as_chunks_mut::<{ LANES * 3 }>().0 {
+        let mut px = [0.0f32; LANES];
+        for lane in 0..LANES {
+            px[lane] = (first + done + lane) as i32 as f32 * step + half;
         }
-        let mut cursors = offsets[..tile_count].to_vec();
-        let mut indices = vec![0usize; offsets[tile_count]];
-        for (light_index, &(tx0, tx1, ty0, ty1)) in ranges.iter().enumerate() {
-            for tile_y in ty0..=ty1 {
-                let row = tile_y * tiles_x;
-                for tile_x in tx0..=tx1 {
-                    let tile = row + tile_x;
-                    indices[cursors[tile]] = light_index;
-                    cursors[tile] += 1;
-                }
+        done += LANES;
+        let mut dist_sq = [0.0f32; LANES];
+        for lane in 0..LANES {
+            let dx = px[lane] - light.light.x;
+            dist_sq[lane] = dx * dx + dy * dy;
+        }
+        let mut dist = [0.0f32; LANES];
+        for lane in 0..LANES {
+            dist[lane] = dist_sq[lane].sqrt();
+        }
+        let mut amount = [0.0f32; LANES];
+        for lane in 0..LANES {
+            let linear = clamp01(1.0 - dist[lane] * light.inv_radius);
+            amount[lane] = falloff(linear) * intensity;
+        }
+        for lane in 0..LANES {
+            let lit = (dist_sq[lane] < light.radius_sq)
+                & (px[lane] >= light.min_x)
+                & (px[lane] <= light.max_x)
+                & (amount[lane] >= MIN_CONTRIBUTION);
+            amount[lane] = if lit { amount[lane] } else { 0.0 };
+        }
+        if let Some(shadow) = shadow {
+            let mut lit = false;
+            for lane in 0..LANES {
+                lit |= amount[lane] != 0.0;
+            }
+            if !lit {
+                continue;
+            }
+            let mut visible = [0.0f32; LANES];
+            shadow.sample_block(&px, &mut visible);
+            for lane in 0..LANES {
+                amount[lane] *= visible[lane];
             }
         }
-
-        Self {
-            tile_size,
-            tiles_x,
-            offsets,
-            indices,
+        let mut added = [0.0f32; LANES * 3];
+        for lane in 0..LANES {
+            added[lane * 3] = light.color[0] * amount[lane];
+            added[lane * 3 + 1] = light.color[1] * amount[lane];
+            added[lane * 3 + 2] = light.color[2] * amount[lane];
+        }
+        for index in 0..LANES * 3 {
+            block[index] += added[index];
         }
     }
+    done
+}
 
-    #[inline]
-    fn at(&self, texel_x: usize, texel_y: usize) -> &[usize] {
-        let tile = (texel_y / self.tile_size) * self.tiles_x + texel_x / self.tile_size;
-        &self.indices[self.offsets[tile]..self.offsets[tile + 1]]
+#[inline(always)]
+fn light_row_body(
+    row: &mut [f32],
+    py: f32,
+    step: f32,
+    prepared: &[PreparedLight],
+    occluders: &OccluderIndex,
+    shadow_fields: &[Option<ShadowField>],
+) {
+    let half = step * 0.5;
+    for (index, light) in prepared.iter().enumerate() {
+        if py < light.min_y || py > light.max_y {
+            continue;
+        }
+        let (mut left, mut right) = (light.min_x, light.max_x);
+        if light.light.kind != LightKind::Directional {
+            // The part of the row within the circle, and a texel to spare.
+            let dy = py - light.light.y;
+            let across = (light.radius_sq - dy * dy).max(0.0).sqrt() + step;
+            left = left.max(light.light.x - across);
+            right = right.min(light.light.x + across);
+        }
+        let first = ((left - half) / step).floor().max(0.0) as usize;
+        let last = (((right - half) / step).ceil().max(-1.0) + 1.0) as usize;
+        let last = last.min(row.len() / 3);
+        if first >= last {
+            continue;
+        }
+        let shadow = shadow_fields
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(|field| field.row(py));
+        let mut texels = &mut row[first * 3..last * 3];
+        let mut first = first;
+        if light.light.kind == LightKind::Point && (shadow.is_some() || !light.cast_shadows) {
+            let shadow = shadow.as_ref().filter(|_| light.cast_shadows);
+            let dy = py - light.light.y;
+            let done = if light.falloff == 2.0 {
+                light_blocks(texels, first, step, dy, light, shadow, |linear| {
+                    linear * linear
+                })
+            } else if light.falloff == 1.0 {
+                light_blocks(texels, first, step, dy, light, shadow, |linear| linear)
+            } else if light.falloff == 3.0 {
+                light_blocks(texels, first, step, dy, light, shadow, |linear| {
+                    linear * linear * linear
+                })
+            } else {
+                0
+            };
+            first += done;
+            texels = &mut texels[done * 3..];
+        }
+        for (offset, texel) in texels.chunks_exact_mut(3).enumerate() {
+            let px = (first + offset) as f32 * step + half;
+            if px < light.min_x || px > light.max_x {
+                continue;
+            }
+            let contribution = prepared_attenuation(light, px, py) * light.light.intensity;
+            // Nothing to see, so nothing to shade.
+            if contribution < MIN_CONTRIBUTION {
+                continue;
+            }
+            let visible = match &shadow {
+                _ if !light.cast_shadows => 1.0,
+                Some(shadow) => shadow.sample(px),
+                None => visibility(
+                    &light.light,
+                    px,
+                    py,
+                    occluders,
+                    light.soft_radius,
+                    light.shadow_samples,
+                ),
+            };
+            if visible <= 0.0 {
+                continue;
+            }
+            let amount = contribution * visible;
+            for (channel, color) in texel.iter_mut().zip(light.color) {
+                *channel += color * amount;
+            }
+        }
     }
 }
 
-#[inline]
-fn world_to_texel(world: f32, scale: usize, texel_len: usize) -> usize {
-    if world.is_nan() || world <= 0.0 {
-        0
-    } else if world == f32::INFINITY {
-        texel_len.saturating_sub(1)
-    } else {
-        ((world / scale as f32) as usize).min(texel_len.saturating_sub(1))
+#[inline(always)]
+fn encode_light_body(texels: &[f32], exposure: f32, output: &mut [u8]) {
+    for (texels, pixels) in texels.chunks(LANES * 3).zip(output.chunks_mut(LANES * 4)) {
+        let mut values = [0.0f32; LANES * 3];
+        values[..texels.len()].copy_from_slice(texels);
+        let mut bytes = [0i32; LANES * 3];
+        for index in 0..LANES * 3 {
+            // Rounds halves up. Nothing here is negative, or NaN.
+            let value = clamp01(values[index] * exposure) * 255.0;
+            let whole = value as i32;
+            bytes[index] = whole + i32::from(value - whole as f32 >= 0.5);
+        }
+        for (pixel, from) in pixels.chunks_exact_mut(4).zip(bytes.as_chunks::<3>().0) {
+            pixel.copy_from_slice(&[from[0] as u8, from[1] as u8, from[2] as u8, 255]);
+        }
     }
 }
 
@@ -1444,7 +1692,9 @@ fn build_light_map(
     config: &LightConfig,
     lights: &[Light],
     occluders: &[Occluder],
-) -> LightMap {
+    // Also encode it as pixels, with this exposure.
+    encode: Option<f32>,
+) -> (LightMap, Vec<u8>) {
     let scale = config
         .quality
         .downsample_for_frame(fb_width, fb_height)
@@ -1533,64 +1783,50 @@ fn build_light_map(
     let mut data = vec![0.0f32; lw * lh * 3];
     let half = scale as f32 * 0.5;
     let step = scale as f32;
-    let light_bins = LightBins::build(&prepared, lw, lh, scale);
+    let mut pixels = vec![0u8; if encode.is_some() { lw * lh * 4 } else { 0 }];
 
-    // One texel's light value, shared by the sequential and threaded paths.
-    let compute_row = |chunk: &mut [f32], row0: usize| {
-        let rows = chunk.len() / (lw * 3);
-        for local in 0..rows {
+    // Some rows of the map and, when asked for, of its pixels.
+    let compute_rows = |texels: &mut [f32], pixels: &mut [u8], row0: usize| {
+        for (local, row) in texels.chunks_exact_mut(lw * 3).enumerate() {
             let py = (row0 + local) as f32 * step + half;
-            for lx in 0..lw {
-                let px = lx as f32 * step + half;
-                let texel_ambient = ao_field
+            for (x, texel) in row.chunks_exact_mut(3).enumerate() {
+                let px = x as f32 * step + half;
+                let base = ao_field
                     .as_ref()
-                    .map(|field| field.ambient_at(px, py, ambient))
-                    .unwrap_or(ambient);
-                let acc = texel_light(
-                    px,
-                    py,
-                    texel_ambient,
-                    &prepared,
-                    &occluders,
-                    None,
-                    &[],
-                    Some(&shadow_fields),
-                    Some(light_bins.at(lx, row0 + local)),
-                );
-                let o = (local * lw + lx) * 3;
-                chunk[o] = acc[0];
-                chunk[o + 1] = acc[1];
-                chunk[o + 2] = acc[2];
+                    .map_or(ambient, |field| field.ambient_at(px, py, ambient));
+                texel.copy_from_slice(&base);
             }
+            light_row(row, py, step, &prepared, &occluders, &shadow_fields);
+        }
+        if let Some(exposure) = encode {
+            encode_light(texels, exposure, pixels);
         }
     };
 
     // Parallelize across rows. Each thread owns a disjoint band of the buffer.
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 16)
-        .min(lh.max(1));
+    let workers = worker_count(lh);
 
     if workers <= 1 || lw * lh < 4096 {
-        compute_row(&mut data, 0);
+        compute_rows(&mut data, &mut pixels, 0);
     } else {
         let rows_per = lh.div_ceil(workers);
-        let band = rows_per * lw * 3;
-        let compute_row = &compute_row;
+        let mut pixel_bands = pixels.chunks_mut(rows_per * lw * 4);
+        let compute_rows = &compute_rows;
         std::thread::scope(|scope| {
-            for (index, chunk) in data.chunks_mut(band).enumerate() {
-                scope.spawn(move || compute_row(chunk, index * rows_per));
+            for (index, texels) in data.chunks_mut(rows_per * lw * 3).enumerate() {
+                let pixels = pixel_bands.next().unwrap_or_default();
+                scope.spawn(move || compute_rows(texels, pixels, index * rows_per));
             }
         });
     }
 
-    LightMap {
+    let map = LightMap {
         data,
         width: lw,
         height: lh,
         scale,
-    }
+    };
+    (map, pixels)
 }
 
 /// Separable reference blur for three-channel maps. The production shadow path
@@ -1793,11 +2029,7 @@ pub(crate) fn apply_lighting_cached(
         }
     };
 
-    let workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 16)
-        .min(h.max(1));
+    let workers = worker_count(h);
     if workers <= 1 || w * h < 4096 {
         composite_rows(&mut pixels[..h * w * 4], 0);
     } else {
@@ -1857,48 +2089,34 @@ pub(crate) fn render_light_map_cached(
         return Some((generation, Arc::clone(image)));
     }
 
-    let (_, map) = cache.prepare(fb_width, fb_height, config, lights, occluders);
-    {
-        let exposure = if config.exposure > 0.0 {
-            config.exposure
-        } else {
-            1.0
-        };
-        let map_width = map.width;
-        let map_height = map.height;
-        let mut rgba = vec![0u8; map_width * map_height * 4];
-        let encode = |output: &mut [u8], texel0: usize| {
-            let input = &map.data[texel0 * 3..texel0 * 3 + output.len() / 4 * 3];
-            for (texel, pixel) in input.chunks_exact(3).zip(output.chunks_exact_mut(4)) {
-                pixel[0] = (clamp01(texel[0] * exposure) * 255.0).round() as u8;
-                pixel[1] = (clamp01(texel[1] * exposure) * 255.0).round() as u8;
-                pixel[2] = (clamp01(texel[2] * exposure) * 255.0).round() as u8;
-                pixel[3] = 255;
-            }
-        };
-        let workers = std::thread::available_parallelism()
-            .map(|count| count.get())
-            .unwrap_or(1)
-            .clamp(1, 16)
-            .min(map_height.max(1));
-        if workers <= 1 || map_width * map_height < 4096 {
-            encode(&mut rgba, 0);
-        } else {
-            let rows_per = map_height.div_ceil(workers);
-            let band = rows_per * map_width * 4;
-            let encode = &encode;
-            std::thread::scope(|scope| {
-                for (index, output) in rgba.chunks_mut(band).enumerate() {
-                    scope.spawn(move || encode(output, index * rows_per * map_width));
-                }
-            });
+    let exposure = if config.exposure > 0.0 {
+        config.exposure
+    } else {
+        1.0
+    };
+    let (width, height, rgba) = match &cache.map {
+        Some(map) => {
+            let mut rgba = vec![0u8; map.width * map.height * 4];
+            encode_light(&map.data, exposure, &mut rgba);
+            (map.width, map.height, rgba)
         }
-        cache.image = Some(Arc::new(LightMapImage {
-            width: map_width as u32,
-            height: map_height as u32,
-            rgba,
-        }));
-    }
+        None => {
+            let (map, rgba) = build_light_map(
+                fb_width as usize,
+                fb_height as usize,
+                config,
+                lights,
+                occluders,
+                Some(exposure),
+            );
+            (map.width, map.height, rgba)
+        }
+    };
+    cache.image = Some(Arc::new(LightMapImage {
+        width: width as u32,
+        height: height as u32,
+        rgba,
+    }));
     // The encoded RGBA8 map is now the GPU cache. Releasing its float source
     // cuts steady-state light-map storage from 16 to 4 bytes per texel.
     cache.map = None;
@@ -2293,7 +2511,7 @@ mod tests {
         ];
         let occ = [box_occluder(24.0, 24.0, 3.0, 8.0)];
 
-        let map = build_light_map(w, h, &config, &lights, &occ);
+        let (map, _) = build_light_map(w, h, &config, &lights, &occ, None);
         for ty in 0..map.height {
             for tx in 0..map.width {
                 let px = tx as f32 + 0.5;
@@ -2318,6 +2536,98 @@ mod tests {
         assert!(segment_hits_box((-5.0, 0.0), (5.0, 0.0), 1.0, 1.0));
         assert!(!segment_hits_box((-5.0, 5.0), (5.0, 5.0), 1.0, 1.0));
         assert!(segment_hits_box((0.0, 0.0), (10.0, 0.0), 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_row_of_the_map_matches_each_texel_on_its_own() {
+        let config = LightConfig {
+            shadows_enabled: true,
+            soft_shadows: 3.0,
+            ..LightConfig::default()
+        };
+        let occluders: Vec<_> = (0..12)
+            .map(|i| {
+                box_occluder(
+                    20.0 + i as f32 * 25.0,
+                    40.0 + (i % 3) as f32 * 40.0,
+                    6.0,
+                    9.0,
+                )
+            })
+            .collect();
+        let index = OccluderIndex::new(&occluders);
+        let light = |kind, x, y, radius, falloff, casts_shadows, intensity| Light {
+            kind,
+            x,
+            y,
+            radius,
+            falloff,
+            casts_shadows,
+            intensity,
+            cone: 0.7,
+            angle: 0.4,
+            color: Color::rgba(255, 180, 90, 255),
+            ..Light::default()
+        };
+        let lights = [
+            light(LightKind::Point, 90.0, 70.0, 80.0, 2.0, true, 1.0),
+            light(LightKind::Point, -20.0, 30.0, 60.0, 1.7, true, 1.4),
+            light(LightKind::Spot, 200.0, 90.0, 150.0, 1.0, true, 0.8),
+            light(LightKind::Directional, 0.0, 0.0, 1.0, 1.0, true, 0.3),
+            light(LightKind::Point, 310.0, 150.0, 40.0, 3.0, false, 2.0),
+            light(LightKind::Point, 160.0, 90.0, 120.0, 1.0, false, 0.6),
+        ];
+        let (width, height) = (320usize, 160usize);
+        let prepared: Vec<_> = lights
+            .iter()
+            .map(|light| prepare_light(light, &config, true, 1, light_bounds(light, width, height)))
+            .collect();
+        for soft in [0.0, 3.0] {
+            let prepared: Vec<_> = prepared
+                .iter()
+                .map(|light| PreparedLight {
+                    soft_radius: soft,
+                    ..*light
+                })
+                .collect();
+            for scale in [1usize, 2, 3] {
+                let fields = build_shadow_fields(&prepared, &index, width, height, scale);
+                assert!(fields.iter().flatten().count() == 4);
+                let ambient = [0.1, 0.2, 0.3];
+                for y in 0..height / scale {
+                    let mut row = ambient.repeat(width / scale);
+                    let py = y as f32 * scale as f32 + scale as f32 * 0.5;
+                    let mut plain = row.clone();
+                    light_row(&mut row, py, scale as f32, &prepared, &index, &fields);
+                    // Also what processors without AVX2 run.
+                    light_row_body(&mut plain, py, scale as f32, &prepared, &index, &fields);
+                    assert_eq!(row, plain);
+                    let mut pixels = [vec![0; row.len() / 3 * 4], vec![0; row.len() / 3 * 4]];
+                    encode_light(&row, 1.3, &mut pixels[0]);
+                    encode_light_body(&row, 1.3, &mut pixels[1]);
+                    assert_eq!(pixels[0], pixels[1]);
+                    for (pixel, texel) in pixels[0].chunks_exact(4).zip(row.chunks_exact(3)) {
+                        let byte = |light: f32| (clamp01(light * 1.3) * 255.0).round() as u8;
+                        assert_eq!(pixel, [byte(texel[0]), byte(texel[1]), byte(texel[2]), 255]);
+                    }
+                    for (x, texel) in row.chunks_exact(3).enumerate() {
+                        let px = x as f32 * scale as f32 + scale as f32 * 0.5;
+                        let expected = texel_light(
+                            px,
+                            py,
+                            ambient,
+                            &prepared,
+                            &index,
+                            None,
+                            &[],
+                            Some(&fields),
+                            None,
+                        );
+                        assert_eq!(texel, expected, "{px} {py} at scale {scale}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

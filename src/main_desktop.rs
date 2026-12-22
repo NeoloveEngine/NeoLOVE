@@ -1,10 +1,40 @@
+mod desktop_icon;
+#[cfg(feature = "embedded-python")]
+mod python_embedded;
+#[cfg(feature = "embedded-csharp")]
+mod csharp_embedded;
+#[cfg(feature = "embedded-csharp")]
+mod csharp_host;
+mod native_app;
+mod native_module;
+mod native_runtime;
+#[cfg(feature = "embedded-node")]
+mod node_host;
+mod csharp_runtime;
+#[cfg(not(neolove_packaged))]
+mod manual_source;
+#[cfg(not(neolove_packaged))]
+mod mcp;
+#[cfg(not(neolove_packaged))]
+mod project_changes;
+mod project_language;
+mod script_handles;
+mod script_runtime;
+mod script_values;
+use project_language::ProjectLanguage;
+
+/// Luau allocates through this as well, so every table and string of a game
+/// profits from its speed.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod android_module;
 mod animation;
 mod assets;
 mod audio_system;
 mod commands;
+mod discord;
 mod core;
-mod pathfinding;
 #[cfg(not(neolove_packaged))]
 mod editor;
 #[cfg(not(neolove_packaged))]
@@ -13,16 +43,29 @@ mod environment3d;
 mod fs_module;
 #[cfg(feature = "vulkan")]
 mod gpu_renderer;
+#[cfg(feature = "vulkan")]
+mod texture_quality;
+mod entity_placement;
+mod physics2d_fields;
+mod generation_cache;
 pub mod hierarchy;
 mod http;
+mod language_tools;
+mod websocket;
+mod self_update;
 mod lighting;
 mod lua_error;
 mod media;
 mod mesh;
 mod mobile_emulation;
 mod mobile_module;
-mod physics3d;
+mod particles2d;
 mod particles3d;
+mod perf_overlay;
+mod pathfinding;
+mod physics3d;
+#[cfg(not(neolove_2d))]
+mod physics3d_fields;
 mod platform;
 mod post_process;
 mod prefabs;
@@ -53,7 +96,6 @@ use std::time::{Duration, Instant};
 
 #[cfg(not(neolove_packaged))]
 use base64::Engine as _;
-use image::imageops::FilterType;
 #[cfg(not(neolove_packaged))]
 use image::ImageEncoder as _;
 use mlua::Compiler;
@@ -63,10 +105,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use winit::dpi::LogicalSize;
 use winit::event::{
-    ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
+    DeviceEvent, ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta,
+    VirtualKeyCode, WindowEvent,
 };
 use winit::event_loop::{ControlFlow, EventLoop};
-use winit::window::{CursorGrabMode, Fullscreen, Icon, WindowBuilder};
+use winit::window::{CursorGrabMode, Fullscreen, WindowBuilder};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
@@ -83,6 +126,7 @@ const TEMPLATE_LUAURC: &str = include_str!("project_template/.luaurc");
 const TEMPLATE_VSCODE_SETTINGS: &str = include_str!("project_template/vscode_settings.json");
 const TEMPLATE_NEOLOVE_ENGINE_API: &str =
     include_str!("project_template/neolove_engine_api.d.luau");
+const NEOLOVE_DESKTOP_ID: &str = "neolove-hub";
 const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
 
@@ -97,9 +141,7 @@ enum DesktopPresenter {
     },
     /// The real software runtime renderer without an OS presentation surface.
     /// Editor Game View uses this variant inside its isolated child process.
-    EmbeddedSoftware {
-        renderer: SoftwareRenderer,
-    },
+    EmbeddedSoftware { renderer: SoftwareRenderer },
 }
 
 /// Convert the physical swapchain/surface extent into the logical coordinate
@@ -234,6 +276,7 @@ impl DesktopPresenter {
             })? {
                 Ok((mut presenter, _surface)) => {
                     presenter.set_frame_capture_enabled(true);
+                    presenter.set_headless(true);
                     return Ok(Self::Vulkan(presenter));
                 }
                 Err(error) if requested == "vulkan" => {
@@ -271,9 +314,19 @@ impl DesktopPresenter {
             })? {
                 Ok((presenter, _surface)) => Ok(Self::Vulkan(presenter)),
                 Err(vulkan_error) => {
-                    eprintln!(
-                        "render warning: Vulkan unavailable, falling back to software renderer: {vulkan_error}"
-                    );
+                    match catch_desktop_panic("failed while starting the bundled software Vulkan driver", || {
+                        VulkanPresenter::new_bundled_software(event_loop, window.clone())
+                    }) {
+                        Ok(Ok((presenter, _surface))) => {
+                            eprintln!(
+                                "render warning: no GPU Vulkan driver ({vulkan_error}); using the bundled software Vulkan driver"
+                            );
+                            return Ok(Self::Vulkan(presenter));
+                        }
+                        Ok(Err(bundled_error)) | Err(bundled_error) => eprintln!(
+                            "render warning: Vulkan unavailable, falling back to software renderer: {vulkan_error} (bundled driver: {bundled_error})"
+                        ),
+                    }
                     Self::new_software(window, Some(vulkan_error))
                 }
             }
@@ -282,6 +335,9 @@ impl DesktopPresenter {
         #[cfg(not(feature = "vulkan"))]
         {
             let _ = event_loop;
+            eprintln!(
+                "render warning: this NeoLOVE build has no GPU renderer, so 3D draws on the CPU and runs far slower. Rebuild with the default features (or --features vulkan)."
+            );
             Self::new_software(window, None)
         }
     }
@@ -339,6 +395,7 @@ impl DesktopPresenter {
         window: &winit::window::Window,
         platform_state: &SharedPlatformState,
         render_state: &crate::renderer::SharedRenderState,
+        overlay: Option<&perf_overlay::PerfOverlay>,
     ) -> Result<(), String> {
         match self {
             #[cfg(feature = "vulkan")]
@@ -346,13 +403,14 @@ impl DesktopPresenter {
                 let size = window.inner_size();
                 let (logical_width, logical_height) =
                     logical_dimensions(size.width, size.height, window.scale_factor());
-                presenter.render(
+                presenter.render_with_overlay(
                     platform_state,
                     render_state,
                     size.width,
                     size.height,
                     logical_width,
                     logical_height,
+                    overlay,
                 )
             }
             Self::Software {
@@ -379,6 +437,9 @@ impl DesktopPresenter {
                         }
                         message
                     })?;
+                if let Some(overlay) = overlay {
+                    overlay.composite_software(renderer);
+                }
                 surface
                     .resize(
                         NonZeroU32::new(width).expect("window width is clamped to at least 1"),
@@ -410,7 +471,11 @@ impl DesktopPresenter {
                 renderer.resize(logical_width, logical_height);
                 renderer
                     .render(platform_state, render_state)
-                    .map_err(|error| format!("embedded software renderer failed: {error}"))
+                    .map_err(|error| format!("embedded software renderer failed: {error}"))?;
+                if let Some(overlay) = overlay {
+                    overlay.composite_software(renderer);
+                }
+                Ok(())
             }
         }
     }
@@ -421,6 +486,9 @@ pub(crate) enum ProjectKind {
     #[default]
     TwoD,
     ThreeD,
+    /// A desktop application built from OS-native controls (Qt on Linux,
+    /// Win32 on Windows, AppKit on macOS) instead of a game scene.
+    Native,
 }
 
 impl ProjectKind {
@@ -428,6 +496,7 @@ impl ProjectKind {
         match value.trim().to_ascii_lowercase().as_str() {
             "2d" => Some(Self::TwoD),
             "3d" => Some(Self::ThreeD),
+            "native" => Some(Self::Native),
             _ => None,
         }
     }
@@ -436,7 +505,13 @@ impl ProjectKind {
         match self {
             Self::TwoD => "2d",
             Self::ThreeD => "3d",
+            Self::Native => "native",
         }
+    }
+
+    /// Native apps export only as desktop executables.
+    fn desktop_only(self) -> bool {
+        self == Self::Native
     }
 }
 
@@ -771,14 +846,53 @@ fn ensure_start_menu_entry(exe: &Path) -> Result<bool, String> {
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local").join("share"));
-    let applications = data_home.join("applications");
-    let desktop_file = applications.join("neolove-hub.desktop");
-    let icon_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("logo.png");
-    let icon_line = if icon_path.is_file() {
-        format!("Icon={}\n", icon_path.to_string_lossy())
-    } else {
-        String::new()
-    };
+    let changed = write_linux_start_menu_entry(&data_home, exe)?;
+    if changed {
+        refresh_linux_desktop_entries();
+    }
+    Ok(changed)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn refresh_linux_desktop_entries() {
+    if env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("KDE"))
+    {
+        // Plasma caches desktop entries, including the target of a pinned app.
+        // Refresh only when the registration changes; other desktops watch files.
+        for program in ["kbuildsycoca6", "kbuildsycoca5"] {
+            if std::process::Command::new(program)
+                .arg("--noincremental")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_linux_start_menu_entry(data_home: &Path, exe: &Path) -> Result<bool, String> {
+    let desktop_file = data_home
+        .join("applications")
+        .join(format!("{NEOLOVE_DESKTOP_ID}.desktop"));
+    // Install the embedded icon so copied/downloaded builds do not depend on
+    // the source tree used to compile them, and every build has one identity.
+    let icon_path = data_home
+        .join("icons")
+        .join(format!("{NEOLOVE_DESKTOP_ID}.png"));
+    let icon = desktop_icon::LOGO_PNG;
+    let icon_changed = fs::read(&icon_path).ok().as_deref() != Some(icon);
+    if icon_changed {
+        fs::create_dir_all(icon_path.parent().unwrap()).map_err(|error| error.to_string())?;
+        fs::write(&icon_path, icon)
+            .map_err(|error| format!("failed to write launcher icon: {error}"))?;
+    }
     let contents = format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -790,16 +904,18 @@ fn ensure_start_menu_entry(exe: &Path) -> Result<bool, String> {
          Terminal=false\n\
          Categories=Development;IDE;Game;\n\
          StartupNotify=true\n\
-         {icon_line}",
-        desktop_exec_quote(exe)
+         StartupWMClass={NEOLOVE_DESKTOP_ID}\n\
+         Icon={}\n",
+        desktop_exec_quote(exe),
+        icon_path.to_string_lossy(),
     );
-
-    write_text_if_changed(&desktop_file, &contents).map_err(|e| {
+    let changed = write_text_if_changed(&desktop_file, &contents).map_err(|error| {
         format!(
-            "failed to write app launcher {}: {e}",
+            "failed to write app launcher {}: {error}",
             desktop_file.display()
         )
-    })
+    })?;
+    Ok(changed || icon_changed)
 }
 
 fn setup_start_menu_for_neolove() -> Result<bool, String> {
@@ -914,16 +1030,19 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
     settings
 }
 
-fn try_load_window_icon(project_root: &Path, icon_path: &str) -> Option<Icon> {
-    let path = project_root.join(icon_path);
-    let bytes = fs::read(path).ok()?;
-    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
-    let resized = image::imageops::resize(&image, 64, 64, FilterType::Nearest);
-    Icon::from_rgba(resized.into_raw(), 64, 64).ok()
+fn try_load_project_icon(
+    project_root: &Path,
+    settings: &ProjectSettings,
+) -> Option<image::DynamicImage> {
+    let icon_path = settings.window_icon.as_deref()?;
+    let bytes = fs::read(project_root.join(icon_path)).ok()?;
+    image::load_from_memory(&bytes).ok()
 }
 
-fn window_options_for_project(project_root: &Path) -> (String, Option<Icon>, f32, f32, bool, bool) {
-    let settings = parse_project_settings(project_root);
+fn window_options_for_project(
+    project_root: &Path,
+    settings: &ProjectSettings,
+) -> (String, image::DynamicImage, f32, f32, bool, bool) {
     let title = settings
         .window_title
         .clone()
@@ -933,13 +1052,80 @@ fn window_options_for_project(project_root: &Path) -> (String, Option<Icon>, f32
     let height = settings.window_height.unwrap_or(DEFAULT_WINDOW_HEIGHT);
     let fullscreen = settings.window_fullscreen.unwrap_or(false);
     let resizable = settings.window_resizable.unwrap_or(true);
-
-    let icon = settings
-        .window_icon
-        .as_ref()
-        .and_then(|path| try_load_window_icon(project_root, path));
+    let icon = try_load_project_icon(project_root, settings).unwrap_or_else(|| {
+        image::load_from_memory(desktop_icon::LOGO_PNG).expect("bundled NeoLOVE icon")
+    });
 
     (title, icon, width, height, fullscreen, resizable)
+}
+
+#[cfg(target_os = "linux")]
+fn register_linux_project_window(
+    project_root: &Path,
+    title: &str,
+    icon: &image::DynamicImage,
+) -> Result<String, String> {
+    let launcher = env::var_os("NEOLOVE_LAUNCHER_PATH").map(PathBuf::from);
+    let project_path = launcher.as_deref().unwrap_or(project_root);
+    let id = format!(
+        "neolove-game-{:016x}",
+        hash64(project_path.as_os_str().as_encoded_bytes())
+    );
+    let data_home = env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| user_home_dir().map(|home| home.join(".local/share")))
+        .ok_or_else(|| "could not resolve the desktop entry directory".to_string())?;
+    let executable = match launcher {
+        Some(ref path) => path.clone(),
+        None => env::current_exe().map_err(|error| error.to_string())?,
+    };
+    let mut command = desktop_exec_quote(&executable);
+    if launcher.is_none() {
+        command.push_str(" run ");
+        command.push_str(&desktop_exec_quote(project_root));
+    }
+    if write_linux_project_entry(&data_home, &id, title, &command, icon)? {
+        refresh_linux_desktop_entries();
+    }
+    Ok(id)
+}
+
+#[cfg(target_os = "linux")]
+fn write_linux_project_entry(
+    data_home: &Path,
+    id: &str,
+    title: &str,
+    command: &str,
+    icon: &image::DynamicImage,
+) -> Result<bool, String> {
+    use image::ImageEncoder;
+
+    let icon_path = data_home.join("icons").join(format!("{id}.png"));
+    let icon = desktop_icon::fit_square(icon, 128);
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(
+            icon.as_raw(),
+            icon.width(),
+            icon.height(),
+            image::ColorType::Rgba8,
+        )
+        .map_err(|error| error.to_string())?;
+    let icon_changed = fs::read(&icon_path).ok().as_deref() != Some(bytes.as_slice());
+    if icon_changed {
+        fs::create_dir_all(data_home.join("icons")).map_err(|error| error.to_string())?;
+        fs::write(&icon_path, bytes).map_err(|error| error.to_string())?;
+    }
+    let title = title.replace('\\', "\\\\").replace(['\n', '\r'], " ");
+    let contents = format!(
+        "[Desktop Entry]\nType=Application\nName={title}\nExec={command}\nIcon={}\nStartupWMClass={id}\nNoDisplay=true\n",
+        icon_path.to_string_lossy(),
+    );
+    let desktop_path = data_home.join("applications").join(format!("{id}.desktop"));
+    let entry_changed = write_text_if_changed(&desktop_path, &contents)
+        .map_err(|error| error.to_string())?;
+    Ok(icon_changed || entry_changed)
 }
 
 fn should_skip_in_build(path: &Path) -> bool {
@@ -951,12 +1137,27 @@ fn should_skip_in_build(path: &Path) -> bool {
             || name == OsStr::new(".neolove")
             || name == OsStr::new("target")
             || name == OsStr::new("dist")
+            || name == OsStr::new("__pycache__")
+            || name == OsStr::new(".venv")
     }) {
         return true;
     }
 
+    // Native sources stay out of exports; the compiled library is in native/lib.
+    let mut components = path.components();
+    if components.next().is_some_and(|first| first.as_os_str() == OsStr::new("native"))
+        && components
+            .next()
+            .is_some_and(|second| second.as_os_str() != OsStr::new("lib"))
+    {
+        return true;
+    }
     let file_name = path.file_name().unwrap_or_default();
-    file_name == OsStr::new(".gitignore")
+    matches!(
+        path.extension().and_then(OsStr::to_str),
+        Some("pyi" | "pyc" | "pyo")
+    ) || path == Path::new("steam_appid.txt")
+        || file_name == OsStr::new(".gitignore")
         || file_name == OsStr::new(".luaurc")
         || is_lua_declaration_file(path)
 }
@@ -999,10 +1200,37 @@ fn collect_project_files(
     Ok(())
 }
 
-fn progress_bar(current: usize, total: usize, message: &str) {
+#[cfg(not(neolove_packaged))]
+#[derive(serde::Serialize, serde::Deserialize)]
+enum BuildUpdate {
+    Progress { fraction: f32, message: String },
+    Artifact(PathBuf),
+}
+
+#[cfg(not(neolove_packaged))]
+fn emit_build_update(update: BuildUpdate) {
+    if env::var_os("NEOLOVE_EDITOR_BUILD").is_some()
+        && let Ok(json) = serde_json::to_string(&update)
+    {
+        println!("NEOLOVE_BUILD {json}");
+    }
+}
+
+fn report_build_progress(fraction: f32, message: &str) {
+    #[cfg(not(neolove_packaged))]
+    emit_build_update(BuildUpdate::Progress { fraction, message: message.into() });
+    #[cfg(neolove_packaged)]
+    let _ = (fraction, message);
+}
+
+fn progress_bar(current: usize, total: usize, message: &str, start: f32, end: f32) {
     let width = 30usize;
     let safe_total = total.max(1);
     let ratio = (current as f32 / safe_total as f32).clamp(0.0, 1.0);
+    if env::var_os("NEOLOVE_EDITOR_BUILD").is_some() {
+        report_build_progress(start + ratio as f32 * (end - start), message);
+        return;
+    }
     let filled = (ratio * width as f32).round() as usize;
     let bar = format!(
         "{}{}",
@@ -1073,7 +1301,7 @@ fn build_payload(project_root: &Path) -> Result<Vec<u8>, String> {
     let mut step = 0usize;
 
     step += 1;
-    progress_bar(step, total_steps, "Scanning project files");
+    progress_bar(step, total_steps, "Scanning project files", 0.10, 0.35);
 
     let mut payload = Vec::new();
     payload.extend_from_slice(PAYLOAD_MAGIC);
@@ -1116,11 +1344,13 @@ fn build_payload(project_root: &Path) -> Result<Vec<u8>, String> {
             step,
             total_steps,
             &format!("Embedding {}", rel.to_string_lossy()),
+            0.10,
+            0.35,
         );
     }
 
     step += 1;
-    progress_bar(step, total_steps, "Finalizing payload");
+    progress_bar(step, total_steps, "Finalizing payload", 0.10, 0.35);
 
     compress_build_payload(&payload)
 }
@@ -1544,6 +1774,11 @@ fn build_packaged_runtime(
     println!("This can take a few minutes the first time; Cargo output will be shown below.");
     let mut cargo = std::process::Command::new("cargo");
     apply_size_optimized_release_env(&mut cargo);
+    // A desktop game runs the renderer and every script-to-engine call each
+    // frame; optimising those for size made exported games far slower than
+    // `neolove run`. The runtime is deflated into the launcher, so the extra
+    // bytes cost little on disk.
+    cargo.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3");
     if let Some(config) = cross_target_rustflags_config(target, cpp_runtime_dir.as_deref()) {
         cargo.arg("--config").arg(config);
     }
@@ -1609,13 +1844,39 @@ fn build_packaged_runtime(
     Ok((artifact, launcher))
 }
 
+/// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
+/// `native/` an exported game embeds.
+fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> Result<(), String> {
+    // A prebuilt-only native/lib ships as it is.
+    if !native_module::has_sources(project_root) {
+        return Ok(());
+    }
+    if target.target_triple().is_some() {
+        return Err(format!(
+            "this project has native code (native/); cross-compiling it for {} is not supported, so export it on that OS",
+            target.label()
+        ));
+    }
+    report_build_progress(0.08, "Compiling native code");
+    let library = native_module::build(project_root)?;
+    let destination = native_module::packaged_library(project_root);
+    fs::create_dir_all(destination.parent().unwrap())
+        .map_err(|e| format!("failed to create {}: {e}", destination.display()))?;
+    fs::copy(&library, &destination)
+        .map_err(|e| format!("failed to copy native library to {}: {e}", destination.display()))?;
+    Ok(())
+}
+
 fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result<PathBuf, String> {
-    let project_kind = parse_project_settings(project_root).kind;
+    let settings = parse_project_settings(project_root);
+    let project_kind = settings.kind;
     let output_stem = project_output_stem(project_root);
     let output_name = executable_file_name(&output_stem, target);
 
+    prepare_native_library(project_root, target)?;
     let payload = build_payload(project_root)?;
 
+    report_build_progress(0.40, "Building desktop runtime");
     let (packaged_runtime, packaged_launcher) = build_packaged_runtime(target, project_kind)?;
     #[allow(unused_mut)]
     let mut engine_bytes = fs::read(&packaged_runtime).map_err(|e| {
@@ -1642,10 +1903,8 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
     })?;
     let output_path = output_dir.join(output_name);
 
-    let mut encoder = flate2::write::DeflateEncoder::new(
-        Vec::new(),
-        flate2::Compression::best(),
-    );
+    report_build_progress(0.75, "Compressing desktop runtime");
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
     encoder
         .write_all(&engine_bytes)
         .map_err(|error| format!("failed to compress packaged runtime: {error}"))?;
@@ -1662,10 +1921,13 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
     if target.is_windows() {
         patch_subsystem_to_gui(&mut launcher_bytes)
             .map_err(|error| format!("failed to prepare game launcher: {error}"))?;
+        if let Some(icon) = try_load_project_icon(project_root, &settings) {
+            desktop_icon::set_windows_executable_icon(&mut launcher_bytes, &icon)?;
+        }
     }
 
     let total_steps = 3usize;
-    progress_bar(1, total_steps, "Writing compressed game launcher");
+    progress_bar(1, total_steps, "Writing compressed game launcher", 0.75, 0.98);
 
     let mut out_file = File::create(&output_path).map_err(|e| {
         format!(
@@ -1677,7 +1939,7 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
         .write_all(&launcher_bytes)
         .map_err(|e| format!("failed to write launcher bytes: {e}"))?;
 
-    progress_bar(2, total_steps, "Embedding compressed runtime and game");
+    progress_bar(2, total_steps, "Embedding compressed runtime and game", 0.75, 0.98);
     out_file
         .write_all(&compressed_runtime)
         .and_then(|_| out_file.write_all(&(compressed_runtime.len() as u64).to_le_bytes()))
@@ -1703,7 +1965,7 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
             .map_err(|e| format!("failed to set executable permissions: {e}"))?;
     }
 
-    progress_bar(3, total_steps, "Build complete");
+    progress_bar(3, total_steps, "Build complete", 0.75, 0.98);
 
     Ok(output_path)
 }
@@ -2442,7 +2704,126 @@ fn webasm_index_html(project_root: &Path) -> String {
     )
 }
 
+/// Compile the project's `native/` code for WebAssembly. The browser cannot
+/// load shared libraries, so the code is linked into the engine itself: the
+/// returned rustc arguments add the objects (C/C++) or rlib (Rust) to the
+/// engine link and enable `neolove_web_native`.
+fn build_web_native(
+    project_root: &Path,
+    emsdk: &Path,
+    cargo_target_dir: &Path,
+) -> Result<Vec<String>, String> {
+    if !native_module::has_sources(project_root) {
+        return Ok(Vec::new());
+    }
+    native_module::write_sdk(project_root)
+        .map_err(|e| format!("could not write native/sdk: {e}"))?;
+    let native = project_root.join("native");
+    let mut args = vec!["--cfg".to_string(), "neolove_web_native".to_string()];
+    if native.join("Cargo.toml").is_file() {
+        native_module::write_rust_components(project_root)?;
+        // One target dir per project, next to the engine's, so the rlib and
+        // the engine are built by the same toolchain for the same target.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(&project_root, &mut hasher);
+        let target_dir = cargo_target_dir.join(format!(
+            "native-{:016x}",
+            std::hash::Hasher::finish(&hasher)
+        ));
+        let mut cargo = std::process::Command::new("cargo");
+        apply_emsdk_env(&mut cargo, emsdk)?;
+        apply_size_optimized_release_env(&mut cargo);
+        // Native code exists for speed: optimise it for speed, not size, and
+        // keep LLVM bitcode for the engine's link-time optimisation.
+        cargo
+            .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3")
+            .env("CARGO_ENCODED_RUSTFLAGS", "-Cembed-bitcode=yes")
+            .current_dir(&native)
+            .args(["rustc", "--release", "--lib", "--crate-type", "rlib"])
+            .args(["--target", "wasm32-unknown-emscripten"])
+            .args(["--message-format=json-render-diagnostics", "--manifest-path"])
+            .arg(native.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target_dir);
+        let output = cargo
+            .output()
+            .map_err(|e| format!("could not run cargo for native/Cargo.toml: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "building native/ for WebAssembly failed:\n{}",
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            ));
+        }
+        let manifest = fs::canonicalize(native.join("Cargo.toml")).unwrap_or_default();
+        let rlib = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| {
+                message["reason"] == "compiler-artifact"
+                    && message["manifest_path"]
+                        .as_str()
+                        .is_some_and(|path| Path::new(path) == manifest)
+            })
+            .filter_map(|message| {
+                message["filenames"].as_array()?.iter().find_map(|file| {
+                    file.as_str().filter(|file| file.ends_with(".rlib")).map(PathBuf::from)
+                })
+            })
+            .last()
+            .ok_or_else(|| "building native/ for WebAssembly produced no library".to_string())?;
+        let deps = target_dir
+            .join("wasm32-unknown-emscripten")
+            .join("release")
+            .join("deps");
+        args.extend([
+            "--cfg".into(),
+            "neolove_web_native_rust".into(),
+            "--extern".into(),
+            format!("neolove_web_game={}", rlib.display()),
+            "-L".into(),
+            format!("dependency={}", deps.display()),
+        ]);
+        return Ok(args);
+    }
+    // C and C++: plain objects, not an archive, so that every NEO_COMPONENT
+    // and NEO_REGISTER initialiser is linked even though nothing names it.
+    let out = project_root.join(".neolove").join("native").join("web");
+    recreate_dir(&out)?;
+    let sdk = native.join("sdk");
+    let emcc_dir = emsdk.join("upstream").join("emscripten");
+    let sources = native_module::c_sources(project_root);
+    for (index, source) in sources.iter().chain([&sdk.join("neolove_sdk.c")]).enumerate() {
+        let cpp = native_module::is_c_source(source) == Some(true);
+        let tool = if cpp { "em++" } else { "emcc" };
+        let tool = if cfg!(windows) { format!("{tool}.bat") } else { tool.to_string() };
+        let object = out.join(format!(
+            "{index}-{}.o",
+            source.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        let mut command = std::process::Command::new(emcc_dir.join(tool));
+        apply_emsdk_env(&mut command, emsdk)?;
+        command
+            .current_dir(project_root)
+            .args(["-c", "-O3"])
+            .arg(if cpp { "-std=c++17" } else { "-std=c11" })
+            .arg("-I")
+            .arg(&sdk)
+            .arg("-I")
+            .arg(native.join("src"));
+        if cpp {
+            // Matches the engine's C++ exception model.
+            command.arg("-fwasm-exceptions");
+        }
+        command.arg(source).arg("-o").arg(&object);
+        let shown = source.strip_prefix(project_root).unwrap_or(source).display().to_string();
+        run_checked_command(&mut command, &format!("compiling {shown} for WebAssembly"))?;
+        args.extend(["-C".into(), format!("link-arg={}", object.display())]);
+    }
+    Ok(args)
+}
+
 fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    require_web_export(project_root)?;
     let output_stem = project_output_stem(project_root);
     let output_dir = project_root.join("dist");
     fs::create_dir_all(&output_dir).map_err(|e| {
@@ -2465,6 +2846,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     })?;
 
     println!("Ensuring emsdk is installed...");
+    report_build_progress(0.15, "Preparing WebAssembly tools");
     let emsdk = ensure_emsdk()?;
 
     println!("Ensuring wasm32-unknown-emscripten target is installed...");
@@ -2482,6 +2864,11 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     apply_size_optimized_release_env(&mut cargo);
     cargo.env("CXXFLAGS", "-Oz -fwasm-exceptions");
     cargo.env("CARGO_TARGET_DIR", &cargo_target_dir);
+    cargo.env("NEOLOVE_WEB_PROJECT", &staged_project);
+    if native_module::has_sources(project_root) {
+        report_build_progress(0.3, "Compiling native code for WebAssembly");
+    }
+    let native_args = build_web_native(project_root, &emsdk, &cargo_target_dir)?;
     cargo
         .arg("rustc")
         .arg("--release")
@@ -2507,11 +2894,18 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .arg("link-arg=-sMALLOC=emmalloc")
         .arg("-C")
         .arg("link-arg=-sFORCE_FILESYSTEM=1")
+        // The default of 64 KB overflows, unnoticed and into other memory,
+        // before Luau's own limit stops scripts that recurse too deeply.
+        .arg("-C")
+        .arg("link-arg=-sSTACK_SIZE=1MB")
         .arg("-C")
         .arg("link-arg=-sALLOW_MEMORY_GROWTH=1")
+        .args(&native_args)
         .current_dir(&engine_root);
+    report_build_progress(0.45, "Building WebAssembly runtime");
     run_checked_command_quiet(&mut cargo, "building webasm runtime")?;
 
+    report_build_progress(0.75, "Packaging web build");
     let target_dir = cargo_target_dir
         .join("wasm32-unknown-emscripten")
         .join("release");
@@ -2587,6 +2981,9 @@ const ANDROID_NDK_VERSION: &str = "27.2.12479018";
 const ANDROID_MIN_SDK: &str = "24";
 const ANDROID_RUST_TARGET: &str = "aarch64-linux-android";
 const ANDROID_ABI: &str = "arm64-v8a";
+/// The C++ library that Luau links to. Android has none of its own for apps, so
+/// the APK must contain it.
+const ANDROID_CXX_RUNTIME: &str = "libc++_shared.so";
 const ANDROID_PAYLOAD_ASSET: &str = "neolove_project.payload";
 const ANDROID_CMDLINE_TOOLS_URL: &str =
     "https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip";
@@ -2603,6 +3000,7 @@ struct AndroidToolchain {
     clangxx: PathBuf,
     llvm_ar: PathBuf,
     llvm_strip: PathBuf,
+    cxx_runtime: PathBuf,
     keytool: PathBuf,
 }
 
@@ -2927,6 +3325,11 @@ fn ensure_android_toolchain() -> Result<AndroidToolchain, String> {
     });
     let llvm_ar = llvm_bin.join(executable_name("llvm-ar"));
     let llvm_strip = llvm_bin.join(executable_name("llvm-strip"));
+    let cxx_runtime = llvm_bin
+        .with_file_name("sysroot")
+        .join("usr/lib")
+        .join(ANDROID_RUST_TARGET)
+        .join(ANDROID_CXX_RUNTIME);
 
     let toolchain = AndroidToolchain {
         java_home: java_home.clone(),
@@ -2941,6 +3344,7 @@ fn ensure_android_toolchain() -> Result<AndroidToolchain, String> {
         clangxx,
         llvm_ar,
         llvm_strip,
+        cxx_runtime,
         keytool: java_home.join("bin").join(executable_name("keytool")),
     };
 
@@ -2953,6 +3357,7 @@ fn ensure_android_toolchain() -> Result<AndroidToolchain, String> {
         &toolchain.clangxx,
         &toolchain.llvm_ar,
         &toolchain.llvm_strip,
+        &toolchain.cxx_runtime,
         &toolchain.keytool,
     ] {
         if !path.is_file() {
@@ -3108,6 +3513,7 @@ fn ensure_android_debug_keystore(toolchain: &AndroidToolchain) -> Result<PathBuf
 }
 
 fn build_android(project_root: &Path) -> Result<PathBuf, String> {
+    require_luau_export(project_root)?;
     let output_stem = project_output_stem(project_root);
     let output_dir = project_root.join("dist");
     fs::create_dir_all(&output_dir).map_err(|error| {
@@ -3117,6 +3523,7 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
         )
     })?;
 
+    report_build_progress(0.10, "Preparing Android tools");
     let toolchain = ensure_android_toolchain()?;
     println!("Ensuring Rust Android target is installed...");
     let mut rustup = std::process::Command::new("rustup");
@@ -3145,6 +3552,7 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
         .arg("--target")
         .arg(ANDROID_RUST_TARGET)
         .current_dir(&engine_root);
+    report_build_progress(0.45, "Building Android runtime");
     run_checked_command_quiet(&mut cargo, "building Android runtime")?;
 
     let built_library = cargo_target_dir
@@ -3158,6 +3566,7 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
         ));
     }
 
+    report_build_progress(0.75, "Packaging Android APK");
     let stage_dir = output_dir.join(".android-stage");
     recreate_dir(&stage_dir)?;
     let lib_dir = stage_dir.join("lib").join(ANDROID_ABI);
@@ -3167,17 +3576,22 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(&assets_dir)
         .map_err(|error| format!("failed to create {}: {error}", assets_dir.display()))?;
 
-    let staged_library = lib_dir.join("libneolove.so");
-    fs::copy(&built_library, &staged_library).map_err(|error| {
-        format!(
-            "failed to stage Android runtime {} -> {}: {error}",
-            built_library.display(),
-            staged_library.display()
-        )
-    })?;
-    let mut strip = std::process::Command::new(&toolchain.llvm_strip);
-    strip.arg("--strip-unneeded").arg(&staged_library);
-    run_checked_command(&mut strip, "stripping Android runtime")?;
+    for (source, name) in [
+        (&built_library, "libneolove.so"),
+        (&toolchain.cxx_runtime, ANDROID_CXX_RUNTIME),
+    ] {
+        let staged = lib_dir.join(name);
+        fs::copy(source, &staged).map_err(|error| {
+            format!(
+                "failed to stage Android library {} -> {}: {error}",
+                source.display(),
+                staged.display()
+            )
+        })?;
+        let mut strip = std::process::Command::new(&toolchain.llvm_strip);
+        strip.arg("--strip-unneeded").arg(&staged);
+        run_checked_command(&mut strip, "stripping Android library")?;
+    }
 
     fs::write(assets_dir.join(ANDROID_PAYLOAD_ASSET), payload)
         .map_err(|error| format!("failed to stage Android project payload: {error}"))?;
@@ -3210,7 +3624,8 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
         .arg("-0")
         .arg(&linked_apk)
         .arg(format!("assets/{ANDROID_PAYLOAD_ASSET}"))
-        .arg(format!("lib/{ANDROID_ABI}/libneolove.so"));
+        .arg(format!("lib/{ANDROID_ABI}/libneolove.so"))
+        .arg(format!("lib/{ANDROID_ABI}/{ANDROID_CXX_RUNTIME}"));
     run_checked_command(&mut zip_command, "adding Android assets to APK")?;
 
     let aligned_apk = stage_dir.join("aligned.apk");
@@ -3530,6 +3945,7 @@ fn ios_pbxproj(product_name: &str, bundle_id: &str) -> String {
 }
 
 fn build_ios(project_root: &Path) -> Result<PathBuf, String> {
+    require_luau_export(project_root)?;
     if !cfg!(target_os = "macos") {
         return Err(
             "iOS builds require macOS with Xcode installed. Use `neolove build --ios` on a Mac."
@@ -3602,6 +4018,7 @@ fn build_ios(project_root: &Path) -> Result<PathBuf, String> {
         .arg(&derived_data)
         .arg("CODE_SIGNING_ALLOWED=NO")
         .arg("build");
+    report_build_progress(0.85, "Building iOS simulator app");
     run_checked_command_quiet(&mut command, "building iOS simulator app with Xcode")?;
 
     let built_app = derived_data
@@ -3694,6 +4111,59 @@ fn virtual_key_name(key: VirtualKeyCode) -> Option<&'static str> {
         VirtualKeyCode::F12 => "f12",
         _ => return None,
     })
+}
+
+/// Lets Steam's Linux overlay receive mouse clicks.
+///
+/// Steam's `gameoverlayrenderer.so` filters the events winit reads and handles
+/// XInput2 pointer events itself while the overlay is open. It takes motion from
+/// any device, but ignores button events unless `deviceid == sourceid`, which is
+/// only true for events from physical (slave) devices. Winit selects events from
+/// master devices only, so the overlay would follow the cursor and swallow every
+/// click without acting on it. Selecting button events from all devices gives
+/// it the ones it accepts.
+///
+/// Events cannot be synthesized instead: the overlay skips anything queued with
+/// `XPutBackEvent`, and swallows winit's button events before the game sees them.
+#[cfg(target_os = "linux")]
+struct SteamOverlayMouse {
+    /// The master pointer. Winit only selects motion from master devices.
+    pointer: Option<winit::event::DeviceId>,
+}
+
+#[cfg(target_os = "linux")]
+impl SteamOverlayMouse {
+    fn new(window: &winit::window::Window) -> Option<Self> {
+        use winit::platform::x11::WindowExtX11;
+        use x11_dl::{xinput2, xlib};
+
+        if env::var("ENABLE_VK_LAYER_VALVE_steam_overlay_1").as_deref() != Ok("1") {
+            return None;
+        }
+        let display = window.xlib_display()?.cast::<xlib::Display>();
+        let xwindow = window.xlib_window()?;
+        let xlib = xlib::Xlib::open().ok()?;
+        let xinput2 = xinput2::XInput2::open().ok()?;
+        let mut bits = (xinput2::XI_ButtonPressMask | xinput2::XI_ButtonReleaseMask).to_ne_bytes();
+        let mut mask = xinput2::XIEventMask {
+            // Kept separately by the X server, so winit's own selection for
+            // `XIAllMasterDevices` stays in place.
+            deviceid: xinput2::XIAllDevices,
+            mask_len: bits.len() as _,
+            mask: bits.as_mut_ptr(),
+        };
+        unsafe {
+            (xinput2.XISelectEvents)(display, xwindow, &mut mask, 1);
+            (xlib.XFlush)(display);
+        }
+        Some(Self { pointer: None })
+    }
+
+    /// While the overlay is closed, winit reports each click twice: from the
+    /// physical device and from the master pointer. Only the latter is kept.
+    fn is_duplicate(&self, device: winit::event::DeviceId) -> bool {
+        self.pointer.is_some_and(|pointer| pointer != device)
+    }
 }
 
 fn mouse_button_name(button: MouseButton) -> &'static str {
@@ -3910,6 +4380,134 @@ fn catch_desktop_panic<T>(context: &str, f: impl FnOnce() -> T) -> Result<T, Str
         .map_err(|payload| describe_desktop_panic(context, payload.as_ref()))
 }
 
+/// Streams embedded runtime frames to the editor from a worker thread, so the
+/// game loop only pays for one copy of the pixels. Frames go through a shared
+/// [`editor_ipc::FrameRing`] as raw RGBA; PNG is only the fallback when the
+/// ring cannot be created. While the worker is busy, new frames are skipped
+/// rather than queued, so the editor always gets the newest one.
+#[cfg(not(neolove_packaged))]
+struct EditorFrameStreamer {
+    jobs: std::sync::mpsc::SyncSender<EditorFrameJob>,
+    spare: std::sync::mpsc::Receiver<Vec<u8>>,
+    busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(not(neolove_packaged))]
+struct EditorFrameJob {
+    serial: u64,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+    backend: String,
+    fps: f32,
+    update_ms: f32,
+    render_ms: f32,
+    draw_calls: u32,
+    triangles: u64,
+}
+
+/// The editor redraws at most at the monitor's rate; there is no point
+/// copying frames faster than a fast monitor.
+#[cfg(not(neolove_packaged))]
+const EDITOR_FRAME_STREAM_INTERVAL: Duration = Duration::from_micros(4_000);
+
+#[cfg(not(neolove_packaged))]
+impl EditorFrameStreamer {
+    fn start(ipc: editor_ipc::IpcSender) -> EditorFrameStreamer {
+        let (jobs, job_rx) = std::sync::mpsc::sync_channel::<EditorFrameJob>(1);
+        let (spare_tx, spare) = std::sync::mpsc::channel::<Vec<u8>>();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_busy = busy.clone();
+        std::thread::Builder::new()
+            .name("neolove-frame-stream".into())
+            .spawn(move || {
+                let ring = editor_ipc::FrameRing::create();
+                for job in job_rx {
+                    let frame = match ring.as_ref().map(|ring| ring.write(job.serial, &job.pixels)) {
+                        Some(Ok(path)) => Ok(editor_ipc::RuntimeFrame {
+                            serial: job.serial,
+                            width: job.width,
+                            height: job.height,
+                            png_base64: String::new(),
+                            pixels_path: Some(path),
+                            pixels: None,
+                            backend: job.backend.clone(),
+                            fps: job.fps,
+                            update_ms: job.update_ms,
+                            render_ms: job.render_ms,
+                            draw_calls: job.draw_calls,
+                            triangles: job.triangles,
+                        }),
+                        _ => encode_editor_runtime_frame(
+                            job.serial,
+                            job.width,
+                            job.height,
+                            &job.pixels,
+                            &job.backend,
+                            job.fps,
+                            job.update_ms,
+                            job.render_ms,
+                            job.draw_calls,
+                            job.triangles,
+                        ),
+                    };
+                    match frame {
+                        Ok(frame) => ipc.send(&editor_ipc::IpcMessage::Frame(frame)),
+                        Err(error) => eprintln!("runtime frame stream warning: {error}"),
+                    }
+                    let _ = spare_tx.send(job.pixels);
+                    worker_busy.store(false, std::sync::atomic::Ordering::Release);
+                }
+            })
+            .expect("spawn frame stream thread");
+        EditorFrameStreamer { jobs, spare, busy }
+    }
+
+    fn idle(&self) -> bool {
+        !self.busy.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Hand a frame to the worker; `fill` copies the pixels into a reused
+    /// buffer. Does nothing while the previous frame is still being sent.
+    #[allow(clippy::too_many_arguments)]
+    fn submit(
+        &self,
+        serial: u64,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        backend: &str,
+        fps: f32,
+        update_ms: f32,
+        render_ms: f32,
+        draw_calls: u32,
+        triangles: u64,
+    ) {
+        if !self.idle() {
+            return;
+        }
+        let mut buffer = self.spare.try_recv().unwrap_or_default();
+        buffer.clear();
+        buffer.extend_from_slice(pixels);
+        self.busy.store(true, std::sync::atomic::Ordering::Release);
+        let job = EditorFrameJob {
+            serial,
+            width,
+            height,
+            pixels: buffer,
+            backend: backend.to_string(),
+            fps,
+            update_ms,
+            render_ms,
+            draw_calls,
+            triangles,
+        };
+        if self.jobs.try_send(job).is_err() {
+            self.busy.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 #[cfg(not(neolove_packaged))]
 fn encode_editor_runtime_frame(
     serial: u64,
@@ -3932,6 +4530,8 @@ fn encode_editor_runtime_frame(
         width,
         height,
         png_base64: base64::engine::general_purpose::STANDARD.encode(png),
+        pixels_path: None,
+        pixels: None,
         backend: backend.to_string(),
         fps,
         update_ms,
@@ -3942,9 +4542,7 @@ fn encode_editor_runtime_frame(
 }
 
 #[cfg(not(neolove_packaged))]
-fn runtime_frame_draw_stats(
-    render_state: &crate::renderer::SharedRenderState,
-) -> (u32, u64) {
+fn runtime_frame_draw_stats(render_state: &crate::renderer::SharedRenderState) -> (u32, u64) {
     let commands = crate::renderer::last_frame_commands(render_state)
         .ok()
         .flatten();
@@ -3976,7 +4574,9 @@ fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
             .chars()
             .take_while(|character| character.is_ascii_digit())
             .collect::<String>();
-        (!digits.is_empty()).then(|| digits.parse::<usize>().ok()).flatten()
+        (!digits.is_empty())
+            .then(|| digits.parse::<usize>().ok())
+            .flatten()
     };
     let component = message
         .find("component=")
@@ -4045,10 +4645,7 @@ fn apply_editor_runtime_input(
     }
     platform.input_mut().keys_down = next_keys;
 
-    let next_buttons = snapshot
-        .mouse_buttons
-        .into_iter()
-        .collect::<BTreeSet<_>>();
+    let next_buttons = snapshot.mouse_buttons.into_iter().collect::<BTreeSet<_>>();
     let previous_buttons = platform.input().mouse_down.clone();
     for button in next_buttons.difference(&previous_buttons) {
         platform.input_mut().mouse_pressed.insert(button.clone());
@@ -4065,15 +4662,114 @@ fn apply_editor_runtime_input(
     }
 }
 
-fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Result<(), String> {
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "vulkan"))]
+fn enable_linux_steam_overlay(project_root: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+
+    const ENABLE_LAYER: &str = "ENABLE_VK_LAYER_VALVE_steam_overlay_1";
+    if env::var("NEOLOVE_EDITOR_EMBEDDED").as_deref() == Ok("1")
+        || env::var("DISABLE_VK_LAYER_VALVE_steam_overlay_1").as_deref() == Ok("1")
+    {
+        return Ok(());
+    }
+    let Ok(app_id) = fs::read_to_string(project_root.join("steam_appid.txt")) else {
+        return Ok(());
+    };
+    let app_id = app_id.trim();
+    if !app_id.parse::<u32>().is_ok_and(|id| id != 0) {
+        return Ok(());
+    }
+
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let steam_root = env::var_os("STEAM_DIR").map(PathBuf::from).or_else(|| {
+        env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|home| home.join(".local/share")))
+            .map(|data| data.join("Steam"))
+    });
+    let Some(overlay) = steam_root
+        .into_iter()
+        .chain(home.iter().map(|home| home.join(".steam/steam")))
+        .flat_map(|root| {
+            ["steamrt64", "ubuntu12_64"]
+                .map(|dir| root.join(dir).join("gameoverlayrenderer.so"))
+        })
+        .find(|path| path.is_file())
+    else {
+        return Ok(());
+    };
+    let previous = env::var_os("LD_PRELOAD").unwrap_or_default();
+    let overlay_loaded = previous
+        .to_string_lossy()
+        .split([':', ' '])
+        .any(|entry| Path::new(entry) == overlay);
+    if overlay_loaded && env::var(ENABLE_LAYER).as_deref() == Ok("1") {
+        // The renderer has already been loaded. Do not preload it into Steam's
+        // 32-bit crash helper, curl, or any other program launched by the game.
+        if fs::read_dir("/proc/self/task").is_ok_and(|threads| threads.count() == 1) {
+            let filtered = previous
+                .to_string_lossy()
+                .split([':', ' '])
+                .filter(|entry| !entry.is_empty() && Path::new(entry) != overlay)
+                .collect::<Vec<_>>()
+                .join(":");
+            // This runs before the NeoLOVE runtime starts and only while the
+            // process has a single thread.
+            unsafe {
+                if filtered.is_empty() {
+                    env::remove_var("LD_PRELOAD");
+                } else {
+                    env::set_var("LD_PRELOAD", filtered);
+                }
+            }
+        }
+        return Ok(());
+    }
+    if crate::servers::LinuxSteamProcess::read().is_err() {
+        return Ok(());
+    }
+
+    // The dynamic loader reads LD_PRELOAD at process startup.
+    let mut command = std::process::Command::new(env::current_exe().map_err(|e| e.to_string())?);
+    command.args(env::args_os().skip(1)).env(ENABLE_LAYER, "1");
+    if !overlay_loaded {
+        let mut preload = overlay.into_os_string();
+        if !previous.is_empty() {
+            preload.push(":");
+            preload.push(previous);
+        }
+        command.env("LD_PRELOAD", preload);
+    }
+    for variable in ["SteamAppId", "SteamGameId", "SteamOverlayGameId"] {
+        if env::var_os(variable).is_none() {
+            command.env(variable, app_id);
+        }
+    }
+    if env::var_os("WINIT_UNIX_BACKEND").is_none() && env::var_os("DISPLAY").is_some() {
+        command.env("WINIT_UNIX_BACKEND", "x11");
+    }
+    Err(format!("failed to launch with the Steam overlay: {}", command.exec()))
+}
+
+fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: bool) -> Result<(), String> {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "vulkan"))]
+    enable_linux_steam_overlay(&project_root)?;
+
     env::set_current_dir(&project_root).map_err(|error| {
         format!(
             "failed to set current directory to {}: {error}",
             project_root.display()
         )
     })?;
+    let settings = parse_project_settings(&project_root);
+    if settings.kind == ProjectKind::Native {
+        if perf {
+            return Err("--perf is available for 2D and 3D games".to_string());
+        }
+        return native_app::run(&project_root, data_root);
+    }
     let (title, icon, mut window_width, mut window_height, fullscreen, resizable) =
-        window_options_for_project(&project_root);
+        window_options_for_project(&project_root, &settings);
     #[cfg(not(neolove_packaged))]
     let editor_embedded = env::var("NEOLOVE_EDITOR_EMBEDDED").as_deref() == Ok("1");
     #[cfg(neolove_packaged)]
@@ -4097,7 +4793,15 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     } else {
         (window_width, window_height, fullscreen, resizable)
     };
-    let settings = parse_project_settings(&project_root);
+    #[cfg(target_os = "linux")]
+    let app_id = if editor_embedded {
+        NEOLOVE_DESKTOP_ID.to_string()
+    } else {
+        register_linux_project_window(&project_root, &title, &icon).unwrap_or_else(|error| {
+            eprintln!("window icon registration warning: {error}");
+            NEOLOVE_DESKTOP_ID.to_string()
+        })
+    };
     let transparent = settings.window_transparent.unwrap_or(false) && !editor_embedded;
     let mut runtime = match data_root {
         Some(data_root) => window::Runtime::with_data_root(project_root, data_root),
@@ -4106,7 +4810,8 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     {
         let state = runtime.platform_state();
         let mut state = lock_platform_state(&state);
-        state.allow_window_movement = settings.window_allow_movement.unwrap_or(false) && !editor_embedded;
+        state.allow_window_movement =
+            settings.window_allow_movement.unwrap_or(false) && !editor_embedded;
         state.transparent_window = transparent;
     }
     runtime.set_platform_window_state(window_width, window_height);
@@ -4182,6 +4887,12 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
         .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
         .with_resizable(resizable && !editor_embedded)
         .with_visible(!editor_embedded);
+    #[cfg(target_os = "linux")]
+    {
+        builder = winit::platform::wayland::WindowBuilderExtWayland::with_name(
+            builder, &app_id, &app_id,
+        );
+    }
     #[cfg(target_os = "macos")]
     {
         use winit::platform::macos::WindowBuilderExtMacOS;
@@ -4195,9 +4906,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     if fullscreen && !editor_embedded {
         builder = builder.with_fullscreen(Some(Fullscreen::Borderless(None)));
     }
-    if let Some(icon) = icon {
-        builder = builder.with_window_icon(Some(icon));
-    }
+    builder = desktop_icon::with_window_icons(builder, &icon);
     let window = builder
         .build(&event_loop)
         .map(std::sync::Arc::new)
@@ -4210,19 +4919,22 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     let platform_state = runtime.platform_state();
     let render_state = runtime.render_state();
     let mut presenter = if editor_embedded {
-        DesktopPresenter::new_embedded(
-            &event_loop,
-            &window,
-            logical_width,
-            logical_height,
-        )?
+        DesktopPresenter::new_embedded(&event_loop, &window, logical_width, logical_height)?
     } else {
         if transparent {
             #[cfg(feature = "vulkan")]
-            { DesktopPresenter::Vulkan(VulkanPresenter::new_transparent(&event_loop, window.clone(), true)?.0) }
+            {
+                DesktopPresenter::Vulkan(
+                    VulkanPresenter::new_transparent(&event_loop, window.clone(), true)?.0,
+                )
+            }
             #[cfg(not(feature = "vulkan"))]
-            { return Err("Transparent windows require a build with the Vulkan feature; the software window presenter has no alpha channel".to_string()); }
-        } else { DesktopPresenter::new(&event_loop, &window)? }
+            {
+                return Err("Transparent windows require a build with the Vulkan feature; the software window presenter has no alpha channel".to_string());
+            }
+        } else {
+            DesktopPresenter::new(&event_loop, &window)?
+        }
     };
 
     let mut last_update = Instant::now();
@@ -4231,12 +4943,21 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
     #[cfg(not(neolove_packaged))]
     let mut last_frame_stream = Instant::now() - Duration::from_secs(1);
     #[cfg(not(neolove_packaged))]
+    let frame_streamer = ipc_client
+        .as_ref()
+        .filter(|_| editor_embedded)
+        .map(|ipc| EditorFrameStreamer::start(ipc.sender()));
+    #[cfg(not(neolove_packaged))]
     let mut frame_serial = 0_u64;
     #[cfg(not(neolove_packaged))]
     let mut last_update_ms = 0.0_f32;
     #[cfg(not(neolove_packaged))]
     let mut runtime_fps = 60.0_f32;
+    let mut perf_overlay = perf.then(perf_overlay::PerfOverlay::new);
+    let mut perf_update_time = Duration::ZERO;
     let mut cursor_grab_warning_logged = false;
+    #[cfg(target_os = "linux")]
+    let mut steam_overlay_mouse = SteamOverlayMouse::new(&window);
     #[cfg(not(neolove_packaged))]
     let mut editor_paused = false;
     event_loop.run(move |event, _target, control_flow| {
@@ -4248,6 +4969,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                 .unwrap_or(ControlFlow::Poll);
 
             match event {
+                Event::LoopDestroyed => runtime.shutdown_steam(),
                 Event::WindowEvent { event, .. } => match event {
                     WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
                     WindowEvent::Resized(size) => {
@@ -4276,14 +4998,36 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                         runtime.set_platform_window_state(width as f32, height as f32);
                         presenter.request_resize();
                     }
-                    WindowEvent::CursorMoved { position, .. } => {
+                    WindowEvent::CursorMoved { position, device_id, .. } => {
+                        #[cfg(target_os = "linux")]
+                        if let Some(overlay) = &mut steam_overlay_mouse {
+                            overlay.pointer = Some(device_id);
+                            if runtime.steam_overlay_active() {
+                                return;
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = device_id;
                         let scale_factor = window.scale_factor().max(1.0);
                         runtime.set_platform_mouse_state(
                             (position.x / scale_factor) as f32,
                             (position.y / scale_factor) as f32,
                         );
                     }
-                    WindowEvent::MouseInput { state, button, .. } => {
+                    WindowEvent::MouseInput { state, button, device_id, .. } => {
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = device_id;
+                        #[cfg(target_os = "linux")]
+                        if let Some(overlay) = &steam_overlay_mouse {
+                            if overlay.is_duplicate(device_id) {
+                                return;
+                            }
+                            if runtime.steam_overlay_active() {
+                                let mut platform = lock_platform_state(&platform_state);
+                                platform.input_mut().mouse_down.remove(mouse_button_name(button));
+                                return;
+                            }
+                        }
                         if let Err(error) = with_platform_state(
                             &platform_state,
                             "updating mouse button state",
@@ -4305,7 +5049,15 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                             exit_runtime_failure(control_flow, "Fatal Runtime Error:", &error);
                         }
                     }
-                    WindowEvent::MouseWheel { delta, .. } => {
+                    WindowEvent::MouseWheel { delta, device_id, .. } => {
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = device_id;
+                        #[cfg(target_os = "linux")]
+                        if let Some(overlay) = &steam_overlay_mouse
+                            && (overlay.is_duplicate(device_id) || runtime.steam_overlay_active())
+                        {
+                            return;
+                        }
                         if let Err(error) = with_platform_state(
                             &platform_state,
                             "updating mouse wheel state",
@@ -4372,6 +5124,12 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                     }
                     _ => {}
                 },
+                // Locked cursors stop producing CursorMoved; raw device motion
+                // keeps mouse-look working (ignored while the cursor is free).
+                Event::DeviceEvent {
+                    event: DeviceEvent::MouseMotion { delta },
+                    ..
+                } => runtime.add_platform_raw_mouse_motion(delta.0 as f32, delta.1 as f32),
                 Event::MainEventsCleared => {
                     #[cfg(not(neolove_packaged))]
                     let mut editor_step_once = false;
@@ -4399,10 +5157,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                                         width as f64,
                                         height as f64,
                                     ));
-                                    runtime.set_platform_window_state(
-                                        width as f32,
-                                        height as f32,
-                                    );
+                                    runtime.set_platform_window_state(width as f32, height as f32);
                                     presenter.request_resize();
                                 }
                             }
@@ -4417,8 +5172,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                             "finalizing paused frame input state",
                             |platform| platform.begin_frame(),
                         );
-                        next_update_deadline =
-                            Some(last_update + Duration::from_millis(16));
+                        next_update_deadline = Some(last_update + Duration::from_millis(16));
                         window.request_redraw();
                         return;
                     }
@@ -4444,6 +5198,14 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                     {
                         let mut state = lock_platform_state(&platform_state);
                         if !editor_embedded {
+                            if let Some(enabled) = state.requested_fullscreen.take() {
+                                window.set_fullscreen(
+                                    enabled.then_some(Fullscreen::Borderless(None)),
+                                );
+                            }
+                            if state.requested_fullscreen.is_none() {
+                                state.window_fullscreen = window.fullscreen().is_some();
+                            }
                             if let Some(decorations) = state.requested_decorations.take() {
                                 window.set_decorations(decorations);
                                 #[cfg(target_os = "macos")]
@@ -4459,7 +5221,8 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                             }
                             if let Some((x, y)) = state.requested_window_position.take() {
                                 if state.allow_window_movement {
-                                    window.set_outer_position(winit::dpi::LogicalPosition::new(x, y));
+                                    window
+                                        .set_outer_position(winit::dpi::LogicalPosition::new(x, y));
                                 }
                             }
                         }
@@ -4469,6 +5232,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                             (position.x, position.y)
                         });
                     }
+                    let perf_update_start = perf.then(Instant::now);
                     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         runtime.update(dt)
                     })) {
@@ -4493,16 +5257,16 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                                     panic_message.clone(),
                                 )));
                             }
-                            exit_runtime_failure(
-                                control_flow,
-                                "Rust Panic:",
-                                &panic_message,
-                            );
+                            exit_runtime_failure(control_flow, "Rust Panic:", &panic_message);
                         }
                     }
                     #[cfg(not(neolove_packaged))]
                     {
                         last_update_ms = update_start.elapsed().as_secs_f32() * 1000.0;
+                    }
+
+                    if let Some(start) = perf_update_start {
+                        perf_update_time = start.elapsed();
                     }
 
                     // Stream output and a throttled live snapshot to the editor.
@@ -4529,7 +5293,9 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                         &platform_state,
                         "finalizing frame input state",
                         |platform| {
-                            let mouse_locked = platform.input().mouse_locked;
+                            // An open store overlay needs a free, visible cursor.
+                            let mouse_locked = platform.input().mouse_locked
+                                && !runtime.platform_overlay_active();
                             let grab_mode = if mouse_locked {
                                 CursorGrabMode::Locked
                             } else {
@@ -4557,7 +5323,9 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                 }
                 Event::RedrawRequested(_) => {
                     let render_start = Instant::now();
-                    if let Err(error) = presenter.render(&window, &platform_state, &render_state) {
+                    if let Err(error) = presenter.render(
+                        &window, &platform_state, &render_state, perf_overlay.as_ref(),
+                    ) {
                         #[cfg(not(neolove_packaged))]
                         if let Some(ipc) = ipc_client.as_ref() {
                             ipc.send(&editor_ipc::IpcMessage::Log(runtime_error_log(format!(
@@ -4571,15 +5339,15 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                         );
                     }
                     #[cfg(not(neolove_packaged))]
-                    if editor_embedded
-                        && last_frame_stream.elapsed() >= Duration::from_millis(66)
-                        && let Some(ipc) = ipc_client.as_ref()
+                    if let Some(streamer) = frame_streamer.as_ref()
+                        && last_frame_stream.elapsed() >= EDITOR_FRAME_STREAM_INTERVAL
+                        && streamer.idle()
                         && let Some((width, height, pixels)) = presenter.embedded_pixels()
                     {
                         frame_serial = frame_serial.wrapping_add(1);
                         let render_ms = render_start.elapsed().as_secs_f32() * 1000.0;
                         let (draw_calls, triangles) = runtime_frame_draw_stats(&render_state);
-                        match encode_editor_runtime_frame(
+                        streamer.submit(
                             frame_serial,
                             width,
                             height,
@@ -4590,14 +5358,24 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>) -> Resu
                             render_ms,
                             draw_calls,
                             triangles,
-                        ) {
-                            Ok(frame) => ipc.send(&editor_ipc::IpcMessage::Frame(frame)),
-                            Err(error) => eprintln!("runtime frame stream warning: {error}"),
-                        }
+                        );
                         last_frame_stream = Instant::now();
                     }
-                    next_update_deadline =
-                        frame_deadline(last_update, Instant::now(), runtime.max_fps());
+                    if let Some(overlay) = perf_overlay.as_mut() {
+                        let now = Instant::now();
+                        if let Err(error) = overlay.record_frame(
+                            now, perf_update_time, now.duration_since(render_start),
+                            presenter.backend_name(), &render_state,
+                        ) {
+                            eprintln!("performance overlay disabled: {error}");
+                            perf_overlay = None;
+                        }
+                    }
+                    next_update_deadline = if perf {
+                        None
+                    } else {
+                        frame_deadline(last_update, Instant::now(), runtime.max_fps())
+                    };
                     if let Some(deadline) = next_update_deadline {
                         *control_flow = ControlFlow::WaitUntil(deadline);
                     }
@@ -4623,6 +5401,8 @@ fn create_project_at(
     project_path: &Path,
     project_name: &str,
     project_kind: ProjectKind,
+    language: ProjectLanguage,
+    git: bool,
 ) -> Result<PathBuf, String> {
     if let Some(parent) = project_path
         .parent()
@@ -4642,15 +5422,15 @@ fn create_project_at(
     let contents = format!(
         "\
 [package]
-name = \"{}\"
+name = {}
 version = \"0.1.0\"
 
 [project]
 kind = \"{}\"
-start_scene = \"scene.neoscene\"
-
+language = \"{}\"
+{}
 [window]
-title = \"{}\"
+title = {}
 icon = \"assets/icon.png\"
 width = 1280
 height = 720
@@ -4659,49 +5439,123 @@ resizable = true
 
 [dependencies]
 ",
-        project_name,
+        serde_json::to_string(project_name).unwrap(),
         project_kind.as_str(),
-        project_name
+        language.as_str(),
+        if project_kind == ProjectKind::Native {
+            // Native apps open forms/main.form.json instead of a scene.
+            ""
+        } else {
+            "start_scene = \"scene.neoscene\"\n"
+        },
+        serde_json::to_string(project_name).unwrap()
     );
     fs::write(&toml_path, contents)
         .map_err(|error| format!("failed to write {}: {error}", toml_path.display()))?;
 
-    let entry_path = project_path.join("main.luau");
-    fs::write(
-        &entry_path,
-        format!(
-            "-- Generated by the NeoLOVE visual editor. Edits may be overwritten.\nprint(\"Hello, {}!\")",
-            project_name
-        ),
-    )
-        .map_err(|error| format!("failed to write {}: {error}", entry_path.display()))?;
+    let entry_path = project_path.join(language.entry());
+    let greeting = serde_json::to_string(&format!("Hello, {project_name}!")).unwrap();
+    let header = match language {
+        ProjectLanguage::Python => "#",
+        ProjectLanguage::Luau => "--",
+        _ => "//",
+    };
+    if language.is_native() {
+        native_module::create_project(project_path, language, &greeting)?;
+    } else {
+        fs::write(&entry_path, format!("{header} Generated by the NeoLOVE visual editor. Edits may be overwritten.\nprint({greeting})\n"))
+            .map_err(|error| format!("failed to write {}: {error}", entry_path.display()))?;
+    }
 
+    if language == ProjectLanguage::CSharp {
+        fs::write(&entry_path, format!("// Generated by the NeoLOVE visual editor. Edits may be overwritten.\nusing NeoLOVE;\npublic class Game : IGame {{ public void Start(GameContext game) {{ game.Print({greeting}); }} }}\n")).map_err(|e| e.to_string())?;
+    }
+    if project_kind == ProjectKind::Native {
+        native_app::templates::create_project(project_path, project_name, language)?;
+    }
     let assets_path = project_path.join("assets");
     fs::create_dir(&assets_path)
         .map_err(|error| format!("failed to create {}: {error}", assets_path.display()))?;
 
-    let luaurc_path = project_path.join(".luaurc");
-    fs::write(&luaurc_path, TEMPLATE_LUAURC)
-        .map_err(|error| format!("failed to write {}: {error}", luaurc_path.display()))?;
+    if language == ProjectLanguage::Luau {
+        let luaurc_path = project_path.join(".luaurc");
+        fs::write(&luaurc_path, TEMPLATE_LUAURC)
+            .map_err(|error| format!("failed to write {}: {error}", luaurc_path.display()))?;
 
-    let vscode_dir = project_path.join(".vscode");
-    fs::create_dir_all(&vscode_dir)
-        .map_err(|error| format!("failed to create {}: {error}", vscode_dir.display()))?;
-    let vscode_settings = vscode_dir.join("settings.json");
-    fs::write(&vscode_settings, TEMPLATE_VSCODE_SETTINGS)
-        .map_err(|error| format!("failed to write {}: {error}", vscode_settings.display()))?;
+        let vscode_dir = project_path.join(".vscode");
+        fs::create_dir_all(&vscode_dir)
+            .map_err(|error| format!("failed to create {}: {error}", vscode_dir.display()))?;
+        let vscode_settings = vscode_dir.join("settings.json");
+        fs::write(&vscode_settings, TEMPLATE_VSCODE_SETTINGS)
+            .map_err(|error| format!("failed to write {}: {error}", vscode_settings.display()))?;
 
-    let types_dir = project_path.join("types");
-    fs::create_dir_all(&types_dir)
-        .map_err(|error| format!("failed to create {}: {error}", types_dir.display()))?;
-    let api_path = types_dir.join("neolove_engine_api.d.luau");
-    fs::write(&api_path, TEMPLATE_NEOLOVE_ENGINE_API)
-        .map_err(|error| format!("failed to write {}: {error}", api_path.display()))?;
-
+        let types_dir = project_path.join("types");
+        fs::create_dir_all(&types_dir)
+            .map_err(|error| format!("failed to create {}: {error}", types_dir.display()))?;
+        let api_path = types_dir.join("neolove_engine_api.d.luau");
+        fs::write(&api_path, TEMPLATE_NEOLOVE_ENGINE_API)
+            .map_err(|error| format!("failed to write {}: {error}", api_path.display()))?;
+    } else {
+        fs::create_dir_all(project_path.join(".vscode")).map_err(|e| e.to_string())?;
+        fs::write(
+            project_path.join(".vscode/settings.json"),
+            "{\n  \"python.analysis.extraPaths\": [\"types\"]\n}\n",
+        )
+        .map_err(|e| e.to_string())?;
+        if language.is_native() {
+            fs::write(
+                project_path.join(".vscode/settings.json"),
+                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n",
+            )
+            .map_err(|e| e.to_string())?;
+        } else if language == ProjectLanguage::CSharp {
+            fs::write(project_path.join(".vscode/settings.json"), "{}\n")
+                .map_err(|e| e.to_string())?;
+            write_csharp_api(project_path)?;
+        } else if matches!(
+            language,
+            ProjectLanguage::JavaScript | ProjectLanguage::TypeScript
+        ) {
+            fs::write(project_path.join(".vscode/settings.json"), "{}\n")
+                .map_err(|e| e.to_string())?;
+            write_javascript_api(project_path)?;
+        } else {
+            write_python_api(project_path)?;
+        }
+    }
+    fs::write(
+        project_path.join(".gitignore"),
+        "dist/\n.neolove/\nnode_modules/\n__pycache__/\n*.py[cod]\n.venv/\nnative/target/\nnative/lib/\n",
+    )
+    .map_err(|e| format!("could not write .gitignore: {e}"))?;
+    if git {
+        let output = std::process::Command::new("git")
+            .arg("init")
+            .arg(project_path)
+            .output()
+            .map_err(|e| {
+                format!(
+                    "project created at {}, but Git initialization failed: {e}",
+                    project_path.display()
+                )
+            })?;
+        if !output.status.success() {
+            return Err(format!(
+                "project created at {}, but Git initialization failed: {}",
+                project_path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+    }
     Ok(project_path.to_path_buf())
 }
 
-fn handle_new_command(project_name: &str, project_kind: ProjectKind) -> Result<PathBuf, String> {
+fn handle_new_command(
+    project_name: &str,
+    project_kind: ProjectKind,
+    language: ProjectLanguage,
+    git: bool,
+) -> Result<PathBuf, String> {
     let project_path = resolve_from_cwd(project_name)
         .map_err(|error| format!("failed to resolve project path '{project_name}': {error}"))?;
     let display_name = project_path
@@ -4709,23 +5563,49 @@ fn handle_new_command(project_name: &str, project_kind: ProjectKind) -> Result<P
         .and_then(|value| value.to_str())
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(project_name);
-    create_project_at(&project_path, display_name, project_kind)
+    create_project_at(&project_path, display_name, project_kind, language, git)
 }
 
-fn parse_new_options(args: &[String]) -> Result<(ProjectKind, &str), String> {
+fn parse_new_options(
+    args: &[String],
+) -> Result<(ProjectKind, &str, ProjectLanguage, bool), String> {
     let mut kind = ProjectKind::TwoD;
     let mut explicit_kind = None;
     let mut project_name = None;
 
-    for arg in args {
+    let mut language = ProjectLanguage::Luau;
+    let mut explicit_language = false;
+    let mut git = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--git" {
+            git = true;
+            continue;
+        }
+        if arg == "--language" || arg.starts_with("--language=") {
+            if explicit_language {
+                return Err("new failed: specify --language only once".into());
+            }
+            explicit_language = true;
+            let value = if let Some((_, value)) = arg.split_once('=') {
+                value
+            } else {
+                args.next()
+                    .ok_or("new failed: --language requires luau, python, csharp, javascript, typescript, rust, c or cpp")?
+                    .as_str()
+            };
+            language = ProjectLanguage::parse(value)?;
+            continue;
+        }
         let candidate_kind = match arg.as_str() {
             "--2d" => Some(ProjectKind::TwoD),
             "--3d" => Some(ProjectKind::ThreeD),
+            "--native" => Some(ProjectKind::Native),
             _ => None,
         };
         if let Some(candidate_kind) = candidate_kind {
             if explicit_kind.replace(candidate_kind).is_some() {
-                return Err("new failed: specify only one of --2d or --3d".to_string());
+                return Err("new failed: specify only one of --2d, --3d or --native".to_string());
             }
             kind = candidate_kind;
             continue;
@@ -4741,7 +5621,7 @@ fn parse_new_options(args: &[String]) -> Result<(ProjectKind, &str), String> {
 
     let project_name = project_name
         .ok_or_else(|| "new failed: expected a project name after `neolove new`".to_string())?;
-    Ok((kind, project_name))
+    Ok((kind, project_name, language, git))
 }
 
 fn handle_api_command(project_dir: Option<&str>) -> Result<Vec<PathBuf>, String> {
@@ -4753,6 +5633,23 @@ fn handle_api_command(project_dir: Option<&str>) -> Result<Vec<PathBuf>, String>
         ));
     }
 
+    if ProjectLanguage::read(&project_root)?.is_native() {
+        native_module::write_sdk(&project_root)
+            .map_err(|error| format!("failed to write native/sdk: {error}"))?;
+        return Ok(vec![project_root.join("native").join("sdk")]);
+    }
+    if ProjectLanguage::read(&project_root)? == ProjectLanguage::CSharp {
+        return write_csharp_api(&project_root).map(|p| vec![p]);
+    }
+    if ProjectLanguage::read(&project_root)? == ProjectLanguage::Python {
+        return write_python_api(&project_root).map(|path| vec![path]);
+    }
+    if matches!(
+        ProjectLanguage::read(&project_root)?,
+        ProjectLanguage::JavaScript | ProjectLanguage::TypeScript
+    ) {
+        return write_javascript_api(&project_root).map(|path| vec![path]);
+    }
     let types_dir = project_root.join("types");
     fs::create_dir_all(&types_dir)
         .map_err(|error| format!("failed to create {}: {error}", types_dir.display()))?;
@@ -4775,21 +5672,25 @@ fn print_usage() {
     println!("NeoLOVE CLI");
     println!("Usage:");
     println!("  neolove hub");
-    println!("  neolove new [--2d|--3d] <project-name>");
     println!(
-        "  neolove run [project-dir] [--mobile] [--portrait|--landscape] [--wifi|--cellular|--offline]"
+        "  neolove new [--2d|--3d] [--language luau|python|csharp|javascript|typescript|rust|c|cpp] [--git] <project-name>"
     );
     println!(
-        "  neolove validate-3d [project-dir] --baseline <png> [--backend auto|software|vulkan] [--width N --height N] [--write-baseline]"
+        "  neolove run [project-dir] [--perf] [--mobile] [--portrait|--landscape] [--wifi|--cellular|--offline]"
+    );
+    println!(
+        "  neolove validate-3d [project-dir] --baseline <png> [--backend auto|software|vulkan] [--width N --height N] [--frames N] [--write-baseline]"
     );
     println!("  neolove editor [project-dir]");
     println!("  neolove build [project-dir] [--windows|--linux|--webasm|--android|--apk|--ios]");
     println!("  neolove api [project-dir]");
+    println!("  neolove language [install|remove <language>]");
     println!("  neolove update");
     println!("  neolove setup-path");
     println!("  neolove setup-start-menu");
     println!("  neolove --help");
     println!("  neolove --version");
+    println!("  neolove mcp [--project PROJECT_DIRECTORY]");
 }
 
 fn validate_project_root(project_root: &Path) -> Result<(), String> {
@@ -4806,16 +5707,18 @@ fn validate_project_root(project_root: &Path) -> Result<(), String> {
         ));
     }
 
-    let entry = project_root.join("main.luau");
+    let language = ProjectLanguage::read(project_root)?;
+    let entry = project_root.join(language.entry());
     if !entry.exists() {
         return Err(format!(
-            "missing main.luau in project root: {}",
+            "missing {} in project root: {}",
+            language.entry(),
             project_root.display()
         ));
     }
     if !entry.is_file() {
         return Err(format!(
-            "main.luau exists but is not a file: {}",
+            "entry point exists but is not a file: {}",
             entry.display()
         ));
     }
@@ -4862,13 +5765,19 @@ fn embedded_data_root(executable: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(format!("{stem}_data")))
 }
 
-fn parse_run_options<'a>(
-    args: &'a [String],
-) -> Result<(Option<&'a str>, mobile_emulation::MobileEmulation), String> {
+struct RunOptions<'a> {
+    project_arg: Option<&'a str>,
+    mobile: mobile_emulation::MobileEmulation,
+    perf: bool,
+}
+
+fn parse_run_options(args: &[String]) -> Result<RunOptions<'_>, String> {
     let mut project_arg: Option<&str> = None;
+    let mut perf = false;
     let mut mobile = mobile_emulation::MobileEmulation::from_env();
     for arg in args {
         match arg.as_str() {
+            "--perf" => perf = true,
             "--mobile" | "--emulate-mobile" => mobile.enabled = true,
             "--portrait" => {
                 mobile.enabled = true;
@@ -4922,7 +5831,7 @@ fn parse_run_options<'a>(
             _ => return Err("run failed: expected at most one project directory".to_string()),
         }
     }
-    Ok((project_arg, mobile))
+    Ok(RunOptions { project_arg, mobile, perf })
 }
 
 #[cfg(not(neolove_packaged))]
@@ -4937,6 +5846,9 @@ struct Validate3dOptions<'a> {
     report: Option<PathBuf>,
     diff: Option<PathBuf>,
     timeout: Duration,
+    /// Capture the Nth frame the game sends, for scenes that set up over
+    /// several updates (default 1).
+    frames: u64,
 }
 
 #[cfg(not(neolove_packaged))]
@@ -4950,6 +5862,7 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
     let mut report = None;
     let mut diff = None;
     let mut timeout = Duration::from_secs(30);
+    let mut frames = 1_u64;
     let mut index = 0;
     while index < args.len() {
         let argument = args[index].as_str();
@@ -4963,18 +5876,25 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
             "--baseline" => baseline = Some(PathBuf::from(next_value("--baseline")?)),
             "--backend" => backend = next_value("--backend")?,
             "--width" => {
-                width = next_value("--width")?.parse().map_err(|_| {
-                    "validate-3d failed: --width expects an integer".to_string()
-                })?;
+                width = next_value("--width")?
+                    .parse()
+                    .map_err(|_| "validate-3d failed: --width expects an integer".to_string())?;
             }
             "--height" => {
-                height = next_value("--height")?.parse().map_err(|_| {
-                    "validate-3d failed: --height expects an integer".to_string()
-                })?;
+                height = next_value("--height")?
+                    .parse()
+                    .map_err(|_| "validate-3d failed: --height expects an integer".to_string())?;
             }
             "--write-baseline" | "--set-baseline" => write_baseline = true,
             "--report" => report = Some(PathBuf::from(next_value("--report")?)),
             "--diff" => diff = Some(PathBuf::from(next_value("--diff")?)),
+            "--frames" => {
+                frames = next_value("--frames")?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|value| (1..=10_000).contains(value))
+                    .ok_or_else(|| "validate-3d failed: --frames expects 1 to 10000".to_string())?;
+            }
             "--timeout-ms" => {
                 let milliseconds = next_value("--timeout-ms")?.parse::<u64>().map_err(|_| {
                     "validate-3d failed: --timeout-ms expects an integer".to_string()
@@ -4991,17 +5911,13 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
                 width = argument
                     .trim_start_matches("--width=")
                     .parse()
-                    .map_err(|_| {
-                        "validate-3d failed: --width expects an integer".to_string()
-                    })?;
+                    .map_err(|_| "validate-3d failed: --width expects an integer".to_string())?;
             }
             _ if argument.starts_with("--height=") => {
                 height = argument
                     .trim_start_matches("--height=")
                     .parse()
-                    .map_err(|_| {
-                        "validate-3d failed: --height expects an integer".to_string()
-                    })?;
+                    .map_err(|_| "validate-3d failed: --height expects an integer".to_string())?;
             }
             _ if argument.starts_with("--report=") => {
                 report = Some(PathBuf::from(argument.trim_start_matches("--report=")));
@@ -5026,16 +5942,14 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
             _ if project_arg.is_none() => project_arg = Some(argument),
             _ => {
                 return Err(
-                    "validate-3d failed: expected at most one project directory".to_string(),
+                    "validate-3d failed: expected at most one project directory".to_string()
                 );
             }
         }
         index += 1;
     }
     if !matches!(backend, "auto" | "software" | "vulkan") {
-        return Err(
-            "validate-3d failed: --backend expects auto, software, or vulkan".to_string(),
-        );
+        return Err("validate-3d failed: --backend expects auto, software, or vulkan".to_string());
     }
     if !(64..=8192).contains(&width) || !(64..=8192).contains(&height) {
         return Err(
@@ -5043,9 +5957,7 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
         );
     }
     if timeout < Duration::from_millis(100) || timeout > Duration::from_secs(300) {
-        return Err(
-            "validate-3d failed: --timeout-ms must be between 100 and 300000".to_string(),
-        );
+        return Err("validate-3d failed: --timeout-ms must be between 100 and 300000".to_string());
     }
     let baseline = baseline.ok_or_else(|| {
         "validate-3d failed: --baseline PATH is required (add --write-baseline to create it)"
@@ -5061,6 +5973,7 @@ fn parse_validate_3d_options(args: &[String]) -> Result<Validate3dOptions<'_>, S
         report,
         diff,
         timeout,
+        frames,
     })
 }
 
@@ -5132,7 +6045,9 @@ fn capture_validation_frame(
     let deadline = Instant::now() + options.timeout;
     let frame = loop {
         if let Ok(state) = session.state.lock() {
-            if let Some(frame) = state.latest_frame.clone() {
+            if state.frames_received >= options.frames
+                && let Some(frame) = state.latest_frame.clone()
+            {
                 break frame;
             }
         }
@@ -5210,12 +6125,11 @@ fn validate_3d_project(
     options: &Validate3dOptions<'_>,
 ) -> Result<(), String> {
     let frame = capture_validation_frame(executable, project_root, options)?;
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(&frame.png_base64)
+    let pixels = frame
+        .rgba()
         .map_err(|error| format!("decode validation frame: {error}"))?;
-    let current = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
-        .map_err(|error| format!("decode validation PNG: {error}"))?
-        .into_rgba8();
+    let current = image::RgbaImage::from_raw(frame.width, frame.height, pixels.to_vec())
+        .ok_or_else(|| "validation frame has the wrong size".to_string())?;
     let baseline_path = if options.baseline.is_absolute() {
         options.baseline.clone()
     } else {
@@ -5270,18 +6184,17 @@ fn validate_3d_project(
             metadata_path.display()
         );
     }
-    let (tolerance, profile) = editor::visual_regression3d::comparison_tolerance(
-        baseline_backend,
-        &frame.backend,
-    );
+    let (tolerance, profile) =
+        editor::visual_regression3d::comparison_tolerance(baseline_backend, &frame.backend);
     let (mut report, diff_image) =
         editor::visual_regression3d::compare(&baseline, &current, tolerance);
     report.comparison_profile = profile.to_string();
     report.baseline_backend = baseline_backend.to_string();
     report.current_backend = frame.backend.clone();
-    let report_path = options.report.clone().unwrap_or_else(|| {
-        visual_validation_artifact_path(&baseline_path, "latest-report.json")
-    });
+    let report_path = options
+        .report
+        .clone()
+        .unwrap_or_else(|| visual_validation_artifact_path(&baseline_path, "latest-report.json"));
     let diff_path = options
         .diff
         .clone()
@@ -5302,6 +6215,14 @@ fn validate_3d_project(
         return Err(format!("3D visual regression failed: {}", report.summary()));
     }
     Ok(())
+}
+
+fn should_register_editor_launch(command: Option<&str>, graphical_desktop: bool) -> bool {
+    match command {
+        None => graphical_desktop,
+        Some("hub" | "editor") => true,
+        _ => false,
+    }
 }
 
 fn run_cli() -> Result<(), String> {
@@ -5325,7 +6246,7 @@ fn run_cli() -> Result<(), String> {
             let project_root = extract_embedded_project(&payload)
                 .map_err(|error| format!("failed to extract embedded project: {error}"))?;
             let data_root = embedded_data_root(&current_exe)?;
-            return run_project_window(project_root, Some(data_root));
+            return run_project_window(project_root, Some(data_root), false);
         }
     }
 
@@ -5336,23 +6257,28 @@ fn run_cli() -> Result<(), String> {
 
     #[cfg(not(neolove_packaged))]
     {
-        match setup_path_for_neolove() {
-            Ok(true) => {
-                eprintln!("Added Neolove to PATH. Open a new terminal to use `neolove` globally.");
+        if should_register_editor_launch(
+            args.get(1).map(String::as_str),
+            graphical_desktop_available(),
+        ) {
+            match setup_path_for_neolove() {
+                Ok(true) => {
+                    eprintln!("Added Neolove to PATH. Open a new terminal to use `neolove` globally.");
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("PATH setup warning: {}", e);
+                }
             }
-            Ok(false) => {}
-            Err(e) => {
-                eprintln!("PATH setup warning: {}", e);
-            }
-        }
 
-        match setup_start_menu_for_neolove() {
-            Ok(true) => {
-                eprintln!("Added NeoLOVE to your application launcher.");
-            }
-            Ok(false) => {}
-            Err(e) => {
-                eprintln!("Start menu setup warning: {}", e);
+            match setup_start_menu_for_neolove() {
+                Ok(true) => {
+                    eprintln!("Added NeoLOVE to your application launcher.");
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("Start menu setup warning: {}", e);
+                }
             }
         }
 
@@ -5365,7 +6291,20 @@ fn run_cli() -> Result<(), String> {
             return Ok(());
         }
 
+        if matches!(
+            args[1].as_str(),
+            "mcp" | "mcp-render" | "native-test" | "native-snapshot" | "validate-3d"
+        ) {
+            // Headless commands never make sound.
+            audio_system::mute_process();
+        }
         match args[1].as_str() {
+            "mcp" => mcp::command(&args[2..])?,
+            "language" => language_tools::command(&args[2..])?,
+            "mcp-render" => {
+                if args.len() != 3 { return Err("mcp-render requires one capture job path".into()); }
+                mcp::render_capture(Path::new(&args[2]))?;
+            }
             "--help" | "-h" | "help" => {
                 print_usage();
             }
@@ -5403,28 +6342,73 @@ fn run_cli() -> Result<(), String> {
                 println!("{outcome}");
             }
             "new" => {
-                let (project_kind, project_name) = parse_new_options(&args[2..])?;
-                let project_path = handle_new_command(project_name, project_kind)?;
+                let (project_kind, project_name, language, git) = parse_new_options(&args[2..])?;
+                let project_path = handle_new_command(project_name, project_kind, language, git)?;
                 println!(
                     "Created project \"{}\" at {}.",
                     project_name,
                     project_path.display()
                 );
+                if project_kind == ProjectKind::Native {
+                    println!(
+                        "Lay out the window in forms/main.form.json with `neolove editor` (the Native designer)."
+                    );
+                    println!("To run, execute in the project directory the command `neolove run`");
+                    println!(
+                        "To build a desktop executable, run `neolove build` (Native apps build for desktop only)."
+                    );
+                    if cfg!(target_os = "linux") {
+                        println!("On Linux, Native apps use Qt 6 Widgets (package qt6-base or libqt6widgets6).");
+                    }
+                    return Ok(());
+                }
                 println!("Set [window] fields in neolove.toml to customize the game window.");
                 println!("To run, execute in the project directory the command `neolove run`");
                 println!("To build a standalone executable, run `neolove build`");
-                println!("To build the webasm package, run `neolove build --webasm`");
-                println!("To build an Android APK, run `neolove build --android`");
-                println!("To build an iOS simulator app on macOS, run `neolove build --ios`");
+                if language.is_native() {
+                    println!(
+                        "Native code lives in native/: Rust projects need Cargo (rustup.rs); C and C++ projects need clang or gcc. Exported games ship the compiled library."
+                    );
+                } else if language != ProjectLanguage::Luau {
+                    println!(
+                        "Python requires Python 3.10+; C# requires the .NET 8+ SDK; JavaScript/TypeScript require Node.js 22.18+, including exported games."
+                    );
+                } else {
+                    println!("To build the webasm package, run `neolove build --webasm`");
+                    println!("To build an Android APK, run `neolove build --android`");
+                    println!("To build an iOS simulator app on macOS, run `neolove build --ios`");
+                }
             }
             "run" => {
-                let (project_arg, mobile_profile) = parse_run_options(&args[2..])?;
-                mobile_emulation::set_current_process_env(&mobile_profile);
-                let project_root = resolve_target_project_root(project_arg)?;
+                let options = parse_run_options(&args[2..])?;
+                mobile_emulation::set_current_process_env(&options.mobile);
+                let project_root = resolve_target_project_root(options.project_arg)?;
                 validate_project_root(&project_root)
                     .map_err(|error| format!("run failed: {error}"))?;
-                run_project_window(project_root, None)
+                run_project_window(project_root, None, options.perf)
                     .map_err(|error| format!("run failed: {error}"))?;
+            }
+            "native-snapshot" => {
+                // Internal: the Native designer's real-toolkit preview.
+                let (form_path, output, root) = match &args[2..] {
+                    [form_path, output] => (form_path, output, None),
+                    [form_path, output, root] => (form_path, output, Some(Path::new(root))),
+                    _ => return Err("native-snapshot expects <form.json> <output.png> [project]".into()),
+                };
+                native_app::snapshot(Path::new(form_path), Path::new(output), root)?;
+            }
+            "native-test" => {
+                // Internal: MCP run_native_test worker.
+                let [project, job, report] = &args[2..] else {
+                    return Err("native-test expects <project> <job.json> <report.json>".into());
+                };
+                let job: native_app::testing::Job = serde_json::from_slice(
+                    &fs::read(job).map_err(|e| format!("native test job: {e}"))?,
+                )
+                .map_err(|e| format!("native test job: {e}"))?;
+                let project = Path::new(project);
+                env::set_current_dir(project).map_err(|e| e.to_string())?;
+                native_app::testing::run(project, job, Path::new(report))?;
             }
             "validate-3d" => {
                 let options = parse_validate_3d_options(&args[2..])?;
@@ -5502,22 +6486,34 @@ fn run_cli() -> Result<(), String> {
                     return Err("build failed: choose only one target option".to_string());
                 }
 
+                if (webasm || android || ios)
+                    && parse_project_settings(&project_root).kind.desktop_only()
+                {
+                    return Err(
+                        "build failed: Native projects build for desktop only (Windows, macOS and Linux); remove --webasm/--android/--ios"
+                            .to_string(),
+                    );
+                }
                 if webasm {
                     let (bundle_output, zip_output) = build_webasm(&project_root)
                         .map_err(|error| format!("build failed: {error}"))?;
+                    emit_build_update(BuildUpdate::Artifact(bundle_output.clone()));
                     println!("Built webasm bundle: {}", bundle_output.display());
                     println!("Built itch.io package: {}", zip_output.display());
                 } else if android {
                     let output = build_android(&project_root)
                         .map_err(|error| format!("build failed: {error}"))?;
+                    emit_build_update(BuildUpdate::Artifact(output.clone()));
                     println!("Built Android APK: {}", output.display());
                 } else if ios {
                     let output = build_ios(&project_root)
                         .map_err(|error| format!("build failed: {error}"))?;
+                    emit_build_update(BuildUpdate::Artifact(output.clone()));
                     println!("Built iOS simulator app: {}", output.display());
                 } else {
                     let output = build_executable(&project_root, desktop_target)
                         .map_err(|error| format!("build failed: {error}"))?;
+                    emit_build_update(BuildUpdate::Artifact(output.clone()));
                     println!("Built executable: {}", output.display());
                 }
             }
@@ -5551,16 +6547,20 @@ fn run_cli() -> Result<(), String> {
 
 fn main() -> ExitCode {
     install_desktop_panic_hook();
+    let report_to_stderr = env::args().nth(1).is_some_and(|command| {
+        matches!(command.as_str(), "mcp" | "mcp-render" | "language")
+            || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
+    });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => {
-            report_runtime_failure("NeoLOVE", &error);
+            if report_to_stderr { eprintln!("NeoLOVE: {error}"); } else { report_runtime_failure("NeoLOVE", &error); }
             ExitCode::FAILURE
         }
         Err(payload) => {
             let message =
                 describe_desktop_panic("neolove encountered an internal panic", payload.as_ref());
-            report_runtime_failure("NeoLOVE internal panic", &message);
+            if report_to_stderr { eprintln!("NeoLOVE: {message}"); } else { report_runtime_failure("NeoLOVE internal panic", &message); }
             ExitCode::FAILURE
         }
     }
@@ -5569,6 +6569,57 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod build_compression_tests {
     use super::*;
+
+    #[test]
+    fn only_editor_launches_automatically_replace_the_registered_build() {
+        assert!(should_register_editor_launch(None, true));
+        assert!(!should_register_editor_launch(None, false));
+        for command in ["hub", "editor"] {
+            assert!(should_register_editor_launch(Some(command), true));
+        }
+        for command in [
+            "--version",
+            "--help",
+            "api",
+            "new",
+            "build",
+            "run",
+            "visual-validate3d",
+        ] {
+            assert!(
+                !should_register_editor_launch(Some(command), true),
+                "{command}"
+            );
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_launcher_switches_builds_without_changing_taskbar_identity() {
+        let root = env::temp_dir().join(format!("neolove-launcher-switch-{}", std::process::id()));
+        let first = root.join("old build/neolove");
+        let second = root.join("new build/neolove");
+        let desktop = root.join("applications/neolove-hub.desktop");
+        let _ = fs::remove_dir_all(&root);
+        assert!(write_linux_start_menu_entry(&root, &first).unwrap());
+        let old = fs::read_to_string(&desktop).unwrap();
+        assert!(old.contains(&format!("Exec={} hub\n", desktop_exec_quote(&first))));
+        assert!(old.contains("StartupWMClass=neolove-hub\n"));
+        assert_eq!(
+            fs::read(root.join("icons/neolove-hub.png")).unwrap(),
+            include_bytes!("../logo.png")
+        );
+        assert!(!write_linux_start_menu_entry(&root, &first).unwrap());
+        assert!(write_linux_start_menu_entry(&root, &second).unwrap());
+        let new = fs::read_to_string(&desktop).unwrap();
+        assert_eq!(
+            new,
+            old.replace(&desktop_exec_quote(&first), &desktop_exec_quote(&second))
+        );
+        assert!(!write_linux_start_menu_entry(&root, &second).unwrap());
+        assert_eq!(fs::read_dir(root.join("applications")).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn hidpi_dimensions_use_logical_pixels_and_reject_invalid_scales() {
@@ -5586,6 +6637,20 @@ mod build_compression_tests {
         assert_eq!(deadline, start + Duration::from_millis(10));
         assert!(frame_deadline(start, start + Duration::from_millis(12), Some(100.0)).is_none());
         assert!(frame_deadline(start, midway, None).is_none());
+    }
+
+    #[test]
+    fn run_perf_option_combines_with_project_and_mobile_options() {
+        let args = ["--perf", "my-game", "--landscape"].map(str::to_owned);
+        let options = parse_run_options(&args).expect("performance run options");
+        assert!(options.perf);
+        assert_eq!(options.project_arg, Some("my-game"));
+        assert!(options.mobile.enabled);
+        assert!(matches!(
+            options.mobile.orientation,
+            mobile_emulation::MobileOrientation::Landscape
+        ));
+        assert!(!parse_run_options(&[]).expect("default run options").perf);
     }
 
     #[test]
@@ -5655,7 +6720,7 @@ mod build_compression_tests {
         assert_eq!(settings.window_decorations, Some(false));
         assert_eq!(settings.window_allow_movement, Some(true));
 
-        let (_, _, _, _, _, resizable) = window_options_for_project(&root);
+        let (_, _, _, _, _, resizable) = window_options_for_project(&root, &parse_project_settings(&root));
         assert!(!resizable);
 
         let _ = std::fs::remove_dir_all(root);
@@ -5673,6 +6738,7 @@ mod build_compression_tests {
             ".gitignore",
             ".luaurc",
             "types/neolove_engine_api.d.luau",
+            "steam_appid.txt",
         ] {
             assert!(should_skip_in_build(Path::new(path)), "{path}");
         }
@@ -5681,6 +6747,7 @@ mod build_compression_tests {
             "neolove.toml",
             "scenes/level.neoscene",
             "assets/sprite.png",
+            "steamworks/linux64/libsteam_api.so",
         ] {
             assert!(!should_skip_in_build(Path::new(path)), "{path}");
         }
@@ -5698,29 +6765,46 @@ mod build_compression_tests {
     }
 
     #[test]
+    fn native_projects_are_created_and_build_for_desktop_only() {
+        let args = ["--native".to_string(), "app".to_string()];
+        assert_eq!(parse_new_options(&args).unwrap().0, ProjectKind::Native);
+        assert_eq!(ProjectKind::parse("native"), Some(ProjectKind::Native));
+        assert!(ProjectKind::Native.desktop_only());
+        assert!(!ProjectKind::TwoD.desktop_only());
+        let root = env::temp_dir().join(format!("neolove_native_kind_{}", uuid::Uuid::new_v4()));
+        create_project_at(&root, "App", ProjectKind::Native, ProjectLanguage::Python, false).unwrap();
+        let settings = parse_project_settings(&root);
+        assert_eq!(settings.kind, ProjectKind::Native);
+        assert!(settings.start_scene.is_none());
+        assert!(native_app::form::Form::load(&native_app::form::main_form_path(&root)).is_ok());
+        assert!(fs::read_to_string(root.join("main.py")).unwrap().contains("forms.on("));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn new_command_project_kind_options_are_backward_compatible() {
         let args = ["my-game".to_string()];
         assert_eq!(
             parse_new_options(&args).expect("legacy new command"),
-            (ProjectKind::TwoD, "my-game")
+            (ProjectKind::TwoD, "my-game", ProjectLanguage::Luau, false)
         );
 
         let args = ["--2d".to_string(), "my-game".to_string()];
         assert_eq!(
             parse_new_options(&args).expect("explicit 2D project"),
-            (ProjectKind::TwoD, "my-game")
+            (ProjectKind::TwoD, "my-game", ProjectLanguage::Luau, false)
         );
 
         let args = ["--3d".to_string(), "my-game".to_string()];
         assert_eq!(
             parse_new_options(&args).expect("3D project"),
-            (ProjectKind::ThreeD, "my-game")
+            (ProjectKind::ThreeD, "my-game", ProjectLanguage::Luau, false)
         );
 
         let args = ["my-game".to_string(), "--3d".to_string()];
         assert_eq!(
             parse_new_options(&args).expect("kind option after project name"),
-            (ProjectKind::ThreeD, "my-game")
+            (ProjectKind::ThreeD, "my-game", ProjectLanguage::Luau, false)
         );
 
         let args = [
@@ -5764,11 +6848,8 @@ mod build_compression_tests {
 
         assert!(parse_validate_3d_options(&["--backend=metal".into()]).is_err());
         assert!(
-            parse_validate_3d_options(&[
-                "--baseline=base.png".into(),
-                "--width=32".into()
-            ])
-            .is_err()
+            parse_validate_3d_options(&["--baseline=base.png".into(), "--width=32".into()])
+                .is_err()
         );
         assert!(parse_validate_3d_options(&[]).is_err());
     }
@@ -5786,7 +6867,8 @@ mod build_compression_tests {
             ("three-d", ProjectKind::ThreeD, "kind = \"3d\""),
         ] {
             let project = root.join(directory);
-            create_project_at(&project, "Kind Test", kind).expect("create project template");
+            create_project_at(&project, "Kind Test", kind, ProjectLanguage::Luau, false)
+                .expect("create project template");
             let toml = std::fs::read_to_string(project.join("neolove.toml"))
                 .expect("read generated project settings");
             assert!(toml.contains(expected), "generated settings: {toml}");
@@ -5882,5 +6964,183 @@ mod build_compression_tests {
         assert_eq!(diagnostic.component.as_deref(), Some("MeshRenderer3D"));
         assert_eq!(diagnostic.script.as_deref(), Some("scripts/spinner.luau"));
         assert_eq!(diagnostic.line, Some(42));
+    }
+}
+
+/// Web builds run Luau and native code (compiled to WebAssembly and linked
+/// into the engine); the Python, .NET and Node runtimes are desktop-only.
+fn require_web_export(root: &Path) -> Result<(), String> {
+    let language = ProjectLanguage::read(root)?;
+    if language != ProjectLanguage::Luau && !language.is_native() {
+        return Err("Python, C#, JavaScript and TypeScript projects currently support desktop exports only; WebAssembly exports need a Luau, Rust, C or C++ project".into());
+    }
+    Ok(())
+}
+
+fn require_luau_export(root: &Path) -> Result<(), String> {
+    if ProjectLanguage::read(root)? != ProjectLanguage::Luau {
+        return Err("Python, C#, JavaScript, TypeScript, Rust, C and C++ projects currently support desktop exports only; Android, iOS and WebAssembly require Luau".into());
+    }
+    Ok(())
+}
+
+fn write_python_api(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("types");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("neolove.pyi");
+    fs::write(&path, include_str!("project_template/neolove.pyi")).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod language_project_tests {
+    use super::*;
+    #[test]
+    fn python_project_creation_and_language_validation() {
+        let root =
+            std::env::temp_dir().join(format!("neolove_python_project_{}", uuid::Uuid::new_v4()));
+        create_project_at(
+            &root,
+            "Python Game",
+            ProjectKind::ThreeD,
+            ProjectLanguage::Python,
+            true,
+        )
+        .unwrap();
+        assert!(root.join(".git").is_dir());
+        assert!(root.join("main.py").is_file());
+        assert!(!root.join("main.luau").exists());
+        assert!(!root.join(".luaurc").exists());
+        assert!(root.join("types/neolove.pyi").is_file());
+        assert_eq!(
+            ProjectLanguage::read(&root).unwrap(),
+            ProjectLanguage::Python
+        );
+        validate_project_root(&root).unwrap();
+        assert!(require_luau_export(&root).is_err());
+        assert!(require_web_export(&root).is_err());
+        assert_eq!(
+            handle_api_command(Some(root.to_str().unwrap())).unwrap(),
+            vec![root.join("types/neolove.pyi")]
+        );
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"ruby\"\n",
+        )
+        .unwrap();
+        assert!(
+            validate_project_root(&root)
+                .unwrap_err()
+                .contains("unsupported project language")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn csharp_project_creation_and_language_validation() {
+        let root =
+            std::env::temp_dir().join(format!("neolove_csharp_project_{}", uuid::Uuid::new_v4()));
+        create_project_at(
+            &root,
+            "C# Game",
+            ProjectKind::TwoD,
+            ProjectLanguage::CSharp,
+            false,
+        )
+        .unwrap();
+        assert!(root.join("main.cs").is_file());
+        assert!(root.join("types/Engine.cs").is_file());
+        assert!(root.join("NeoLOVE.csproj").is_file());
+        assert!(!root.join(".git").exists());
+        validate_project_root(&root).unwrap();
+        assert!(require_luau_export(&root).is_err());
+        std::fs::write(
+            root.join("neolove.toml"),
+            "[project]\nlanguage = \"c#\" # alias\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ProjectLanguage::read(&root).unwrap(),
+            ProjectLanguage::CSharp
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn new_cli_language_and_git_options() {
+        let args: Vec<String> = ["--3d", "--language", "python", "--git", "game"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            parse_new_options(&args).unwrap(),
+            (ProjectKind::ThreeD, "game", ProjectLanguage::Python, true)
+        );
+        for args in [
+            vec!["game", "--language"],
+            vec!["game", "--language=unknown"],
+            vec!["game", "--language=python", "--language=luau"],
+        ] {
+            assert!(
+                parse_new_options(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                    .is_err()
+            );
+        }
+    }
+}
+
+fn write_csharp_api(root: &Path) -> Result<PathBuf, String> {
+    let dir = root.join("types");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join("Engine.cs");
+    fs::write(&path, include_str!("project_template/Engine.cs")).map_err(|e| e.to_string())?;
+    fs::write(dir.join("Bridge.cs"), include_str!("csharp/Bridge.cs"))
+        .map_err(|e| e.to_string())?;
+    fs::write(dir.join("Native.cs"), include_str!("csharp/Native.cs")).map_err(|e| e.to_string())?;
+    fs::write(root.join("NeoLOVE.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n").map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn write_javascript_api(root: &Path) -> Result<PathBuf, String> {
+    let types = root.join("types");
+    fs::create_dir_all(&types).map_err(|e| e.to_string())?;
+    let path = types.join("neolove.d.ts");
+    fs::write(&path, include_str!("project_template/neolove.d.ts")).map_err(|e| e.to_string())?;
+    let config = root.join("tsconfig.json");
+    if !config.exists() {
+        fs::write(config, include_str!("project_template/tsconfig.json"))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod v8_project_tests {
+    use super::*;
+    #[test]
+    fn v8_projects_generate_matching_entries_types_and_export_policy() {
+        for language in [ProjectLanguage::JavaScript, ProjectLanguage::TypeScript] {
+            let root =
+                std::env::temp_dir().join(format!("neolove_v8_project_{}", uuid::Uuid::new_v4()));
+            create_project_at(&root, "V8 project", ProjectKind::TwoD, language, false).unwrap();
+            assert_eq!(ProjectLanguage::read(&root).unwrap(), language);
+            assert!(root.join(language.entry()).is_file());
+            assert!(root.join("types/neolove.d.ts").is_file());
+            assert!(root.join("tsconfig.json").is_file());
+            assert!(!root.join("main.luau").exists());
+            assert!(
+                language
+                    .scene_loader(&scene::Scene::default(), "scene.neoscene")
+                    .contains("ecs.loadScene")
+            );
+            assert_eq!(
+                ProjectLanguage::parse(if language == ProjectLanguage::TypeScript {
+                    "ts"
+                } else {
+                    "js"
+                })
+                .unwrap(),
+                language
+            );
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }

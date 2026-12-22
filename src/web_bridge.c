@@ -1,4 +1,5 @@
 #include <emscripten.h>
+#include <stddef.h>
 #include <stdint.h>
 
 EM_JS(void, neolove_js_bootstrap, (), {
@@ -24,7 +25,6 @@ EM_JS(void, neolove_js_bootstrap, (), {
     lastKey: "",
     charPressed: "",
     ctx: null,
-    imageData: null,
     overlayEl: null,
     detailEl: null,
     statusEl: null,
@@ -48,12 +48,16 @@ EM_JS(void, neolove_js_bootstrap, (), {
     },
     fonts: new Map(),
     images: new Map(),
-    imageUseCounter: 0
+    imageCacheBytes: 0
   });
 
   // Keep hot-reloaded pages created by an older bridge revision compatible.
   if (!state.audio.active3d) {
     state.audio.active3d = new Map();
+  }
+  if (state.imageCacheBytes === undefined) {
+    state.images = new Map();
+    state.imageCacheBytes = 0;
   }
 
   const canvas = document.getElementById("canvas");
@@ -323,12 +327,12 @@ EM_JS(void, neolove_js_bootstrap, (), {
       logicalHeight = window.innerHeight;
     }
     const dpr = window.devicePixelRatio || 1;
+    state.devicePixelRatio = dpr;
     const width = Math.max(1, Math.round(logicalWidth * dpr));
     const height = Math.max(1, Math.round(logicalHeight * dpr));
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
-      state.imageData = null;
       if (state.ctx) {
         state.ctx.imageSmoothingEnabled = false;
       }
@@ -336,7 +340,8 @@ EM_JS(void, neolove_js_bootstrap, (), {
     state.canvasWidth = canvas.width || width;
     state.canvasHeight = canvas.height || height;
   };
-  module.neoloveSyncCanvasSize = syncCanvasSize;
+
+  state.syncCanvasSize = syncCanvasSize;
 
   const queueCanvasSizeRefresh = () => {
     if (state.resizeRafQueued) {
@@ -460,7 +465,10 @@ EM_JS(void, neolove_js_bootstrap, (), {
 });
 
 EM_JS(int, neolove_js_canvas_width, (), {
-  return Module.neoloveState ? Module.neoloveState.canvasWidth : 1;
+  const state = Module.neoloveState;
+  if (!state) return 1;
+  if (state.devicePixelRatio !== (window.devicePixelRatio || 1)) state.syncCanvasSize();
+  return state.canvasWidth;
 });
 
 EM_JS(int, neolove_js_canvas_height, (), {
@@ -475,26 +483,6 @@ EM_JS(double, neolove_js_mouse_y, (), {
   return Module.neoloveState ? Module.neoloveState.mouseY : 0.0;
 });
 
-EM_JS(int, neolove_js_mouse_button_state, (int index, int kind), {
-  const state = Module.neoloveState;
-  if (!state) {
-    return 0;
-  }
-  if (index < 0 || index >= state.buttonsDown.length) {
-    return 0;
-  }
-  if (kind === 0) {
-    return state.buttonsDown[index] ? 1 : 0;
-  }
-  if (kind === 1) {
-    return state.buttonsPressed[index] ? 1 : 0;
-  }
-  if (kind === 2) {
-    return state.buttonsReleased[index] ? 1 : 0;
-  }
-  return 0;
-});
-
 EM_JS(double, neolove_js_wheel_x, (), {
   return Module.neoloveState ? Module.neoloveState.wheelX : 0.0;
 });
@@ -503,22 +491,20 @@ EM_JS(double, neolove_js_wheel_y, (), {
   return Module.neoloveState ? Module.neoloveState.wheelY : 0.0;
 });
 
-EM_JS(int, neolove_js_key_state, (const char* name, int kind), {
+EM_JS(void, neolove_js_read_buttons, (const char* key_names, uint8_t* states), {
   const state = Module.neoloveState;
-  if (!state) {
-    return 0;
+  if (!state) return;
+  const keys = state.inputKeyNames || (state.inputKeyNames = UTF8ToString(key_names).trimEnd().split(" "));
+  const { keysDown, keysPressed, keysReleased, buttonsDown, buttonsPressed, buttonsReleased } = state;
+  const pack = (down, pressed, released) => (down ? 1 : 0) | (pressed ? 2 : 0) | (released ? 4 : 0);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    HEAPU8[states + i] = pack(keysDown[key], keysPressed[key], keysReleased[key]);
   }
-  const key = UTF8ToString(name);
-  if (kind === 0) {
-    return state.keysDown[key] ? 1 : 0;
+  // Match the four Web mouse buttons in main_web.rs.
+  for (let i = 0; i < 4; i++) {
+    HEAPU8[states + keys.length + i] = pack(buttonsDown[i], buttonsPressed[i], buttonsReleased[i]);
   }
-  if (kind === 1) {
-    return state.keysPressed[key] ? 1 : 0;
-  }
-  if (kind === 2) {
-    return state.keysReleased[key] ? 1 : 0;
-  }
-  return 0;
 });
 
 EM_JS(int, neolove_js_take_last_key, (char* buffer, int capacity), {
@@ -571,15 +557,12 @@ EM_JS(void, neolove_js_present_rgba, (const uint8_t* pixels, int width, int heig
   if (!state) {
     return;
   }
-  if (Module.neoloveSyncCanvasSize) {
-    Module.neoloveSyncCanvasSize();
-  }
   const canvas = Module.canvas;
   if (!canvas) {
     return;
   }
   if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
+    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
     if (state.ctx) {
       state.ctx.imageSmoothingEnabled = false;
     }
@@ -591,14 +574,16 @@ EM_JS(void, neolove_js_present_rgba, (const uint8_t* pixels, int width, int heig
     }
     return;
   }
-  if (!state.imageData || state.imageData.width !== width || state.imageData.height !== height) {
-    state.imageData = state.ctx.createImageData(width, height);
-  }
   const expectedBytes = width * height * 4;
-  const view = HEAPU8.subarray(pixels, pixels + expectedBytes);
   try {
-    state.imageData.data.set(view);
-    state.ctx.putImageData(state.imageData, 0, 0);
+    let frame = state.frameImageData;
+    if (!frame || frame.width !== width || frame.height !== height ||
+        frame.data.buffer !== HEAPU8.buffer || frame.data.byteOffset !== pixels) {
+      // Rebuild the view if WebAssembly memory grows or the framebuffer moves.
+      const rgba = new Uint8ClampedArray(HEAPU8.buffer, pixels, expectedBytes);
+      frame = state.frameImageData = new ImageData(rgba, width, height);
+    }
+    state.ctx.putImageData(frame, 0, 0);
   } catch (error) {
     console.warn("[NeoLOVE debug] putImageData failed", error);
   }
@@ -611,7 +596,7 @@ EM_JS(int, neolove_js_capture_rgba, (uint8_t* pixels, int width, int height), {
     return 0;
   }
   if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
+    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
   }
   if (!state.ctx) {
     return 0;
@@ -637,7 +622,7 @@ EM_JS(void, neolove_js_clear_canvas, (int r, int g, int b, int a), {
     return;
   }
   if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
+    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
     if (state.ctx) {
       state.ctx.imageSmoothingEnabled = false;
     }
@@ -649,7 +634,7 @@ EM_JS(void, neolove_js_clear_canvas, (int r, int g, int b, int a), {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = "source-over";
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (a !== 255) ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a / 255))})`;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.restore();
@@ -662,7 +647,7 @@ EM_JS(void, neolove_js_composite_rgba, (const uint8_t* pixels, int width, int he
     return;
   }
   if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
+    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
     if (state.ctx) {
       state.ctx.imageSmoothingEnabled = false;
     }
@@ -672,26 +657,109 @@ EM_JS(void, neolove_js_composite_rgba, (const uint8_t* pixels, int width, int he
     return;
   }
   const blitCanvas = state.blitCanvas || (state.blitCanvas = document.createElement("canvas"));
-  if (blitCanvas.width !== width || blitCanvas.height !== height) {
-    blitCanvas.width = width;
-    blitCanvas.height = height;
-    state.blitImageData = null;
-  }
+  // Chunk sizes can alternate several times per frame. Keep the backing
+  // surface until the viewport shrinks, then draw only the uploaded region.
+  const blitWidth = Math.max(width, Math.min(blitCanvas.width, canvas.width));
+  const blitHeight = Math.max(height, Math.min(blitCanvas.height, canvas.height));
+  if (blitCanvas.width !== blitWidth) blitCanvas.width = blitWidth;
+  if (blitCanvas.height !== blitHeight) blitCanvas.height = blitHeight;
   const blitCtx = state.blitCtx || (state.blitCtx = blitCanvas.getContext("2d"));
   if (!blitCtx) {
     return;
   }
-  if (!state.blitImageData || state.blitImageData.width !== width || state.blitImageData.height !== height) {
-    state.blitImageData = blitCtx.createImageData(width, height);
-  }
   const expectedBytes = width * height * 4;
-  state.blitImageData.data.set(HEAPU8.subarray(pixels, pixels + expectedBytes));
+  if (!state.blitPixels || state.blitPixels.length < expectedBytes ||
+      state.blitPixels.length > canvas.width * canvas.height * 4) {
+    state.blitPixels = new Uint8ClampedArray(expectedBytes);
+    state.blitImageData = null;
+  }
+  if (!state.blitImageData || state.blitImageData.width !== width || state.blitImageData.height !== height) {
+    state.blitImageData = new ImageData(state.blitPixels.subarray(0, expectedBytes), width, height);
+  }
+  const rgba = state.blitImageData.data;
+  rgba.set(HEAPU8.subarray(pixels, pixels + expectedBytes));
+  // The software renderer accumulates premultiplied channels. ImageData
+  // expects straight RGBA and the Canvas compositor applies alpha again.
+  for (let i = 0; i < expectedBytes; i += 4) {
+    const alpha = rgba[i + 3];
+    if (alpha > 0 && alpha < 255) {
+      const scale = 255 / alpha;
+      rgba[i] *= scale;
+      rgba[i + 1] *= scale;
+      rgba[i + 2] *= scale;
+    }
+  }
   blitCtx.putImageData(state.blitImageData, 0, 0);
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalCompositeOperation = "source-over";
-  ctx.drawImage(blitCanvas, dst_x, dst_y);
+  ctx.drawImage(blitCanvas, 0, 0, width, height, dst_x, dst_y, width, height);
   ctx.restore();
+});
+
+EM_JS(void, neolove_js_set_clip, (int clipped, float x, float y, float w, float h), {
+  const state = Module.neoloveState;
+  const ctx = state?.ctx;
+  if (!ctx) return;
+  if (state.clipped) ctx.restore();
+  state.clipped = !!clipped;
+  if (!clipped) return;
+  ctx.save();
+  const left = Math.round(x), top = Math.round(y);
+  ctx.beginPath();
+  ctx.rect(left, top, Math.round(x + w) - left, Math.round(y + h) - top);
+  ctx.clip();
+});
+
+EM_JS(void, neolove_js_draw_shapes, (const void* shapes, size_t count), {
+  const ctx = Module.neoloveState?.ctx;
+  if (!ctx) return;
+  // Match WebShape in main_web.rs: kind, packed RGBA, eight floats.
+  let index = shapes >>> 2;
+  let previousColor = 0;
+  for (let n = 0; n < count; n++, index += 10) {
+    const kind = HEAPU32[index], color = HEAPU32[index + 1];
+    const alpha = color >>> 24;
+    if (!alpha) continue;
+    const i = index + 2;
+    const x = HEAPF32[i], y = HEAPF32[i + 1];
+    const w = HEAPF32[i + 2], h = HEAPF32[i + 3];
+    if (color !== previousColor) {
+      ctx.fillStyle = `rgba(${color & 255},${(color >>> 8) & 255},${(color >>> 16) & 255},${alpha / 255})`;
+      previousColor = color;
+    }
+    if (kind === 0) {
+      if (!(w > 0 && h > 0)) continue;
+      const radius = Math.max(0, Math.min(HEAPF32[i + 4], w / 2, h / 2));
+      const angle = HEAPF32[i + 5];
+      if (angle) {
+        const px = HEAPF32[i + 6], py = HEAPF32[i + 7];
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(angle);
+        ctx.translate(-px, -py);
+      }
+      if (radius) {
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, radius);
+        ctx.fill();
+      } else {
+        ctx.fillRect(x, y, w, h);
+      }
+      if (angle) ctx.restore();
+    } else if (kind === 1) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(w, h);
+      ctx.lineTo(HEAPF32[i + 4], HEAPF32[i + 5]);
+      ctx.closePath();
+      ctx.fill();
+    } else if (w > 0) {
+      ctx.beginPath();
+      ctx.arc(x, y, w, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
 });
 
 EM_JS(void, neolove_js_draw_image, (
@@ -711,7 +779,7 @@ EM_JS(void, neolove_js_draw_image, (
   float rotation,
   float pivot_x,
   float pivot_y,
-  float alpha,
+  uint32_t tint,
   int linear_filter
 ), {
   const state = Module.neoloveState;
@@ -721,53 +789,76 @@ EM_JS(void, neolove_js_draw_image, (
     return;
   }
   if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
+    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
   }
   const ctx = state.ctx;
   if (!ctx) {
     return;
   }
 
-  state.images ||= new Map();
-  state.imageUseCounter = (state.imageUseCounter || 0) + 1;
-  let cached = state.images.get(image_id);
+  const alpha = (tint >>> 24) / 255;
+  if (alpha === 0) return;
+  const rgb = tint & 0xffffff;
+  const imageKey = rgb === 0xffffff ? image_id : `${image_id}:${rgb}`;
+  const images = state.images;
+  const maxCacheBytes = 64 * 1024 * 1024;
+  const byteLength = image_width * image_height * 4;
+  let cached = images.get(imageKey);
+  if (cached) {
+    images.delete(imageKey);
+    state.imageCacheBytes -= cached.byteLength;
+  }
   if (!cached || cached.revision !== revision ||
       cached.canvas.width !== image_width || cached.canvas.height !== image_height) {
     const imageCanvas = cached ? cached.canvas : document.createElement("canvas");
-    imageCanvas.width = image_width;
-    imageCanvas.height = image_height;
+    if (imageCanvas.width !== image_width) imageCanvas.width = image_width;
+    if (imageCanvas.height !== image_height) imageCanvas.height = image_height;
     const imageCtx = imageCanvas.getContext("2d");
-    if (!imageCtx) {
-      return;
-    }
-    const byteLength = image_width * image_height * 4;
-    const copiedPixels = new Uint8ClampedArray(byteLength);
-    copiedPixels.set(HEAPU8.subarray(pixels, pixels + byteLength));
-    imageCtx.putImageData(new ImageData(copiedPixels, image_width, image_height), 0, 0);
-    cached = { canvas: imageCanvas, revision: revision, lastUsed: state.imageUseCounter };
-    state.images.set(image_id, cached);
-    if (state.images.size > 256) {
-      let oldestId = null;
-      let oldestUse = Number.POSITIVE_INFINITY;
-      for (const [cachedId, entry] of state.images) {
-        if (entry.lastUsed < oldestUse) {
-          oldestId = cachedId;
-          oldestUse = entry.lastUsed;
-        }
-      }
-      if (oldestId !== null && oldestId !== image_id) {
-        state.images.delete(oldestId);
+    if (!imageCtx) return;
+    let rgba = new Uint8ClampedArray(HEAPU8.buffer, pixels, byteLength);
+    if (rgb !== 0xffffff) {
+      rgba = rgba.slice();
+      const red = (rgb & 255) / 255;
+      const green = ((rgb >>> 8) & 255) / 255;
+      const blue = (rgb >>> 16) / 255;
+      for (let i = 0; i < rgba.length; i += 4) {
+        rgba[i] *= red;
+        rgba[i + 1] *= green;
+        rgba[i + 2] *= blue;
       }
     }
+    imageCtx.putImageData(new ImageData(rgba, image_width, image_height), 0, 0);
+    cached = { canvas: imageCanvas, revision, byteLength };
   }
-  cached.lastUsed = state.imageUseCounter;
 
-  ctx.save();
-  ctx.imageSmoothingEnabled = linear_filter !== 0;
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  ctx.translate(pivot_x, pivot_y);
-  ctx.rotate(rotation);
-  ctx.translate(-pivot_x, -pivot_y);
+  // Map insertion order serves as the LRU queue. Bound both the number of
+  // Canvas elements and the pixel memory they can retain.
+  if (byteLength <= maxCacheBytes) {
+    while (images.size >= 2048 || state.imageCacheBytes + byteLength > maxCacheBytes) {
+      const oldestId = images.keys().next().value;
+      state.imageCacheBytes -= images.get(oldestId).byteLength;
+      images.delete(oldestId);
+    }
+    images.set(imageKey, cached);
+    state.imageCacheBytes += byteLength;
+  }
+
+  // 0 = nearest, 1 = linear, 2 = smooth (browser's high-quality resampling).
+  const smoothing = linear_filter !== 0;
+  const quality = linear_filter === 2 ? "high" : "low";
+  const save = rotation !== 0 || ctx.globalAlpha !== alpha || ctx.imageSmoothingEnabled !== smoothing ||
+    (smoothing && ctx.imageSmoothingQuality !== quality);
+  if (save) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = smoothing;
+    if (smoothing) ctx.imageSmoothingQuality = quality;
+    ctx.globalAlpha = alpha;
+  }
+  if (rotation !== 0) {
+    ctx.translate(pivot_x, pivot_y);
+    ctx.rotate(rotation);
+    ctx.translate(-pivot_x, -pivot_y);
+  }
   ctx.drawImage(
     cached.canvas,
     source_x,
@@ -779,38 +870,48 @@ EM_JS(void, neolove_js_draw_image, (
     dest_w,
     dest_h
   );
-  ctx.restore();
+  if (save) ctx.restore();
 });
 
-EM_JS(void, neolove_js_draw_shader, (
+EM_JS(int, neolove_js_can_draw_opaque_meshes, (int antialiasing_mode), {
+  const state = Module.neoloveState;
+  const canvas = Module.canvas;
+  if (!state || !canvas) return 0;
+  const supersample = antialiasing_mode === 2 && state.devicePixelRatio < 2 &&
+    canvas.width * canvas.height <= 960 * 540;
+  const key = antialiasing_mode !== 0 && !supersample ? 1 : 0;
+  const renderer = state.shaderRenderers?.get(key);
+  if (!renderer) return 1;
+  return !!renderer.gl && !renderer.gl.isContextLost() &&
+    canvas.width <= renderer.maxSize && canvas.height <= renderer.maxSize &&
+    renderer.programs.get(null) !== null;
+});
+
+EM_JS(int, neolove_js_draw_shader, (
+  uint32_t program_id,
   const char* fragment_source_ptr,
-  const char* uniforms_json_ptr,
+  const char* bindings_json_ptr,
+  const float* uniforms_ptr,
   const float* vertices_ptr,
   int vertex_count,
-  uintptr_t texture_id,
-  double texture_revision,
-  const uint8_t* texture_pixels,
-  int texture_width,
-  int texture_height,
-  int linear_filter,
+  const void* textures_ptr,
   int antialiasing_mode,
-  int depth_test
+  int depth_test,
+  int half_resolution
 ), {
   const state = Module.neoloveState;
   const canvas = Module.canvas;
-  if (!state || !canvas || vertex_count <= 0) return;
-
-  const fragmentSource = UTF8ToString(fragment_source_ptr);
-  let uniforms = {};
-  try {
-    uniforms = JSON.parse(UTF8ToString(uniforms_json_ptr) || "{}");
-  } catch (error) {
-    console.error("NeoLOVE shader uniform JSON error", error);
-  }
+  if (!state || !canvas) return 0;
+  if (vertex_count === 0) return 1;
+  const queueOnly = vertex_count < 0;
+  const opaqueMeshes = fragment_source_ptr === 0;
 
   const aaMode = Math.max(0, Math.min(2, antialiasing_mode | 0));
-  const requestedRenderScale = aaMode === 2 ? 2 : 1;
-  const contextKey = aaMode === 0 ? 0 : 1;
+  // Use hardware edge AA for 2D. Supersampling a fullscreen effect
+  // shades every interior fragment four times and can dominate frame time.
+  const supersample = depth_test && aaMode === 2 && state.devicePixelRatio < 2 &&
+    canvas.width * canvas.height <= 960 * 540;
+  const contextKey = half_resolution ? 2 : (aaMode !== 0 && !supersample ? 1 : 0);
   state.shaderRenderers = state.shaderRenderers || new Map();
   let shaderRenderer = state.shaderRenderers.get(contextKey);
   if (!shaderRenderer) {
@@ -819,9 +920,11 @@ EM_JS(void, neolove_js_draw_shader, (
     rendererCanvas.height = 1;
     const contextOptions = {
       alpha: true,
-      premultipliedAlpha: false,
-      antialias: contextKey !== 0,
-      depth: true
+      premultipliedAlpha: true,
+      antialias: contextKey === 1,
+      depth: !half_resolution,
+      preserveDrawingBuffer: true,
+      powerPreference: "high-performance"
     };
     const rendererGl = rendererCanvas.getContext("webgl", contextOptions)
       || rendererCanvas.getContext("experimental-webgl", contextOptions);
@@ -829,34 +932,48 @@ EM_JS(void, neolove_js_draw_shader, (
       canvas: rendererCanvas,
       gl: rendererGl,
       programs: new Map(),
+      programSources: new Map(),
       textures: new Map(),
+      attributeMask: 0,
       vertexBuffer: null,
       whiteTexture: null,
-      whiteTextureInitialized: false
+      maxSize: rendererGl ? rendererGl.getParameter(rendererGl.MAX_RENDERBUFFER_SIZE) : 0,
+      maxTextureSize: rendererGl ? rendererGl.getParameter(rendererGl.MAX_TEXTURE_SIZE) : 0,
+      packed: null
     };
     state.shaderRenderers.set(contextKey, shaderRenderer);
+    rendererCanvas.addEventListener("webglcontextlost", (event) => event.preventDefault());
+    rendererCanvas.addEventListener("webglcontextrestored", () => {
+      // Restoring a context invalidates GL objects, but the canvas and its context
+      // can be reused. Creating another context here can exhaust a device's limit.
+      shaderRenderer.programs.clear();
+      shaderRenderer.textures.clear();
+      shaderRenderer.vertexBuffer = shaderRenderer.whiteTexture = null;
+      shaderRenderer.vertexShader = shaderRenderer.opaqueVertexShader = null;
+      shaderRenderer.attributeMask = 0;
+    });
   }
   const glCanvas = shaderRenderer.canvas;
   const gl = shaderRenderer.gl;
-  if (!gl) {
-    if (!state.shaderMissingWebglLogged) {
-      state.shaderMissingWebglLogged = true;
-      console.error("NeoLOVE web shaders require WebGL support in this browser");
-    }
-    return;
-  }
-  const maximumRenderbufferSize = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) || 0;
-  const renderScale = requestedRenderScale === 2
-    && canvas.width * 2 <= maximumRenderbufferSize
-    && canvas.height * 2 <= maximumRenderbufferSize ? 2 : 1;
-  const targetWidth = Math.max(1, canvas.width * renderScale);
-  const targetHeight = Math.max(1, canvas.height * renderScale);
-  if (glCanvas.width !== targetWidth || glCanvas.height !== targetHeight) {
-    glCanvas.width = targetWidth;
-    glCanvas.height = targetHeight;
-  }
+  if (!gl || gl.isContextLost()) return 0;
+  const maxSize = shaderRenderer.maxSize;
+  const renderScale = half_resolution ? 0.5 : (supersample &&
+    canvas.width * 2 <= maxSize && canvas.height * 2 <= maxSize ? 2 : 1);
+  const targetWidth = Math.max(1, Math.ceil(canvas.width * renderScale));
+  const targetHeight = Math.max(1, Math.ceil(canvas.height * renderScale));
+  if (targetWidth > maxSize || targetHeight > maxSize) return 0;
+  const scaleX = targetWidth / canvas.width;
+  const scaleY = targetHeight / canvas.height;
 
-  const vertexSource = `
+
+  const vertexSource = opaqueMeshes ? `
+attribute vec4 a_pos;
+attribute vec4 a_color;
+varying mediump vec4 color;
+void main() {
+  gl_Position = a_pos;
+  color = a_color;
+}` : `
 attribute vec3 a_pos;
 attribute vec2 a_uv;
 attribute vec4 a_color;
@@ -871,57 +988,123 @@ void main() {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      const log = gl.getShaderInfoLog(shader) || "unknown shader compile error";
-      gl.deleteShader(shader);
-      throw new Error(log);
-    }
     return shader;
   };
 
-  let programInfo = shaderRenderer.programs.get(fragmentSource);
-  if (!programInfo) {
+  let programKey = null;
+  if (!opaqueMeshes) {
+    programKey = shaderRenderer.programSources.get(program_id);
+    if (programKey === undefined) {
+      programKey = UTF8ToString(fragment_source_ptr);
+      const sources = shaderRenderer.programSources;
+      if (sources.size >= 256) sources.delete(sources.keys().next().value);
+      sources.set(program_id, programKey);
+    }
+  }
+  const fragmentSource = opaqueMeshes ? `
+precision mediump float;
+varying mediump vec4 color;
+void main() {
+  gl_FragColor = color;
+}` : programKey;
+  let programInfo = shaderRenderer.programs.get(programKey);
+  if (programInfo === null) return 0;
+  const failProgram = (error) => {
+    if (programInfo) gl.deleteProgram(programInfo.program);
+    shaderRenderer.programs.set(programKey, null);
+    console.debug("NeoLOVE WebGL shader could not compile", error);
+    return 0;
+  };
+  if (programInfo === undefined) {
+    if (shaderRenderer.programs.size >= 256) {
+      const oldest = shaderRenderer.programs.keys().next().value;
+      const entry = shaderRenderer.programs.get(oldest);
+      if (entry) gl.deleteProgram(entry.program);
+      shaderRenderer.programs.delete(oldest);
+    }
     try {
-      const vs = compileShader(gl.VERTEX_SHADER, vertexSource);
+      const shaderKey = opaqueMeshes ? "opaqueVertexShader" : "vertexShader";
+      const vs = shaderRenderer[shaderKey] || (shaderRenderer[shaderKey] = compileShader(gl.VERTEX_SHADER, vertexSource));
       const fs = compileShader(gl.FRAGMENT_SHADER, fragmentSource);
       const program = gl.createProgram();
+      programInfo = { program, vs, fs };
       gl.attachShader(program, vs);
       gl.attachShader(program, fs);
+      gl.bindAttribLocation(program, 0, "a_pos");
+      gl.bindAttribLocation(program, 1, "a_uv");
+      gl.bindAttribLocation(program, 2, "a_color");
       gl.linkProgram(program);
-      gl.deleteShader(vs);
+      // The attached fragment stays valid through linking and diagnostics.
       gl.deleteShader(fs);
+      shaderRenderer.programs.set(programKey, programInfo);
+    } catch (error) {
+      return failProgram(error);
+    }
+  }
+  if (queueOnly) return 1;
+
+  if (programInfo.fs) {
+    const { program, vs, fs } = programInfo;
+    try {
+      // Checking COMPILE_STATUS before linking would synchronize each shader.
+      // Wait only when the program is first drawn, after queuing other links.
       if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-        const log = gl.getProgramInfoLog(program) || "unknown shader link error";
-        gl.deleteProgram(program);
-        throw new Error(log);
+        const logs = [gl.getProgramInfoLog(program), gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fs)];
+        throw new Error(logs.filter(Boolean).join("\n") || "unknown shader link error");
       }
+      gl.detachShader(program, fs);
+      const bindings = opaqueMeshes ? { textures: [], floats: [] } : JSON.parse(UTF8ToString(bindings_json_ptr));
       programInfo = {
         program,
         aPos: gl.getAttribLocation(program, "a_pos"),
         aUv: gl.getAttribLocation(program, "a_uv"),
         aColor: gl.getAttribLocation(program, "a_color"),
-        uTexture: gl.getUniformLocation(program, "Texture"),
-        uniformLocations: new Map()
+        invFragScale: gl.getUniformLocation(program, "neolove_InvFragScale"),
+        samplersInitialized: false,
+        textures: ["Texture", ...bindings.textures]
+          .map((name, slot) => ({ location: gl.getUniformLocation(program, name), slot }))
+          .filter(({ location }) => location !== null),
+        floats: bindings.floats
+          .map(([name, size], slot) => ({ location: gl.getUniformLocation(program, name), size, slot }))
+          .filter(({ location }) => location !== null)
       };
-      shaderRenderer.programs.set(fragmentSource, programInfo);
+      shaderRenderer.programs.set(programKey, programInfo);
     } catch (error) {
-      console.error("NeoLOVE web shader compile failed", error);
-      return;
+      return failProgram(error);
     }
   }
 
-  const packed = new Float32Array(HEAPF32.subarray(vertices_ptr >> 2, (vertices_ptr >> 2) + vertex_count * 9));
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (let index = 0; index < vertex_count; index += 1) {
-    const offset = index * 9;
-    const x = packed[offset];
-    const y = packed[offset + 1];
-    minX = Math.min(minX, x); minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
-    packed[offset] = (x / Math.max(1, canvas.width)) * 2 - 1;
-    packed[offset + 1] = 1 - (y / Math.max(1, canvas.height)) * 2;
-    packed[offset + 2] = Math.max(-1, Math.min(1, packed[offset + 2] * 2 - 1));
+  if (glCanvas.width !== targetWidth) glCanvas.width = targetWidth;
+  if (glCanvas.height !== targetHeight) glCanvas.height = targetHeight;
+
+  const strideFloats = opaqueMeshes ? 8 : 9;
+  const count = vertex_count * strideFloats;
+  const start = vertices_ptr >>> 2;
+  let packed = HEAPF32.subarray(start, start + count);
+  let sx = 0, sy = 0, ex = canvas.width, ey = canvas.height;
+  if (!opaqueMeshes) {
+    if (!shaderRenderer.packed || shaderRenderer.packed.length < count) {
+      shaderRenderer.packed = new Float32Array(Math.max(count, 256, (shaderRenderer.packed?.length || 0) * 2));
+    }
+    shaderRenderer.packed.set(packed);
+    packed = shaderRenderer.packed.subarray(0, count);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let index = 0; index < vertex_count; index += 1) {
+      const offset = index * strideFloats;
+      const x = packed[offset];
+      const y = packed[offset + 1];
+      minX = Math.min(minX, x); minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+      packed[offset] = (x / Math.max(1, canvas.width)) * 2 - 1;
+      packed[offset + 1] = 1 - (y / Math.max(1, canvas.height)) * 2;
+      packed[offset + 2] = Math.max(-1, Math.min(1, packed[offset + 2] * 2 - 1));
+    }
+    sx = Math.max(0, Math.floor(minX));
+    sy = Math.max(0, Math.floor(minY));
+    ex = Math.min(canvas.width, Math.ceil(maxX));
+    ey = Math.min(canvas.height, Math.ceil(maxY));
   }
+  if (ex <= sx || ey <= sy) return 1;
 
   const buffer = shaderRenderer.vertexBuffer || (shaderRenderer.vertexBuffer = gl.createBuffer());
   gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -935,103 +1118,150 @@ void main() {
     gl.disable(gl.DEPTH_TEST);
   }
   gl.enable(gl.BLEND);
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  gl.clearColor(0, 0, 0, 0);
-  gl.clearDepth(1.0);
-  gl.clear(gl.COLOR_BUFFER_BIT | (depth_test ? gl.DEPTH_BUFFER_BIT : 0));
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  if (!state.pendingShaderDraw) {
+    gl.disable(gl.SCISSOR_TEST);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | (depth_test ? gl.DEPTH_BUFFER_BIT : 0));
+  }
+  gl.enable(gl.SCISSOR_TEST);
+  const scissorX = Math.floor(sx * scaleX);
+  const scissorY = Math.floor((canvas.height - ey) * scaleY);
+  gl.scissor(scissorX, scissorY, Math.ceil(ex * scaleX) - scissorX,
+    Math.ceil((canvas.height - sy) * scaleY) - scissorY);
   gl.useProgram(programInfo.program);
+  if (programInfo.invFragScale !== null) {
+    gl.uniform2f(programInfo.invFragScale, 1 / scaleX, 1 / scaleY);
+  }
 
-  const stride = 9 * 4;
+  // Optimized-out attributes must not keep fetching from the previous
+  // program's vertex layout after STREAM_DRAW replaces the buffer.
+  let attributeMask = 0;
+  for (const index of [programInfo.aPos, programInfo.aUv, programInfo.aColor]) {
+    if (index >= 0) attributeMask |= 1 << index;
+  }
+  const changedAttributes = shaderRenderer.attributeMask ^ attributeMask;
+  for (let index = 0; index < 3; index += 1) {
+    const bit = 1 << index;
+    if (!(changedAttributes & bit)) continue;
+    if (attributeMask & bit) gl.enableVertexAttribArray(index);
+    else gl.disableVertexAttribArray(index);
+  }
+  shaderRenderer.attributeMask = attributeMask;
+
+  const stride = strideFloats * 4;
   if (programInfo.aPos >= 0) {
-    gl.enableVertexAttribArray(programInfo.aPos);
-    gl.vertexAttribPointer(programInfo.aPos, 3, gl.FLOAT, false, stride, 0);
+    gl.vertexAttribPointer(programInfo.aPos, opaqueMeshes ? 4 : 3, gl.FLOAT, false, stride, 0);
   }
   if (programInfo.aUv >= 0) {
-    gl.enableVertexAttribArray(programInfo.aUv);
     gl.vertexAttribPointer(programInfo.aUv, 2, gl.FLOAT, false, stride, 3 * 4);
   }
   if (programInfo.aColor >= 0) {
-    gl.enableVertexAttribArray(programInfo.aColor);
-    gl.vertexAttribPointer(programInfo.aColor, 4, gl.FLOAT, false, stride, 5 * 4);
+    gl.vertexAttribPointer(programInfo.aColor, 4, gl.FLOAT, false, stride, (opaqueMeshes ? 4 : 5) * 4);
   }
 
-  let texture;
-  if (texture_pixels && texture_width > 0 && texture_height > 0) {
-    let cached = shaderRenderer.textures.get(texture_id);
-    if (!cached || cached.revision !== texture_revision || cached.width !== texture_width || cached.height !== texture_height) {
-      if (cached) gl.deleteTexture(cached.texture);
-      texture = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, texture_width, texture_height, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-        HEAPU8.subarray(texture_pixels, texture_pixels + texture_width * texture_height * 4));
-      cached = { texture, revision: texture_revision, width: texture_width, height: texture_height };
-      shaderRenderer.textures.set(texture_id, cached);
+  for (const { location, slot } of programInfo.textures) {
+    // Keep the layout in sync with the Rust WebShaderTexture ABI.
+    const descriptor = textures_ptr + slot * 32;
+    const revision = HEAPF64[descriptor >> 3];
+    const index = descriptor >> 2;
+    const pixels = HEAPU32[index + 2];
+    const id = HEAPU32[index + 3];
+    const width = HEAPU32[index + 4];
+    const height = HEAPU32[index + 5];
+    const linear = HEAP32[index + 6];
+    if (width > shaderRenderer.maxTextureSize || height > shaderRenderer.maxTextureSize) return 0;
+    gl.activeTexture(gl.TEXTURE0 + slot);
+    if (pixels && width && height) {
+      const key = id * 2 + linear;
+      let cached = shaderRenderer.textures.get(key);
+      if (!cached) {
+        if (shaderRenderer.textures.size >= 512) {
+          const oldest = shaderRenderer.textures.keys().next().value;
+          gl.deleteTexture(shaderRenderer.textures.get(oldest).texture);
+          shaderRenderer.textures.delete(oldest);
+        }
+        cached = { texture: gl.createTexture(), revision: -1 };
+        gl.bindTexture(gl.TEXTURE_2D, cached.texture);
+        const filter = linear ? gl.LINEAR : gl.NEAREST;
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      } else {
+        gl.bindTexture(gl.TEXTURE_2D, cached.texture);
+        shaderRenderer.textures.delete(key);
+      }
+      shaderRenderer.textures.set(key, cached);
+      if (cached.revision !== revision) {
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+          HEAPU8.subarray(pixels, pixels + width * height * 4));
+        cached.revision = revision;
+      }
+    } else if (shaderRenderer.whiteTexture) {
+      gl.bindTexture(gl.TEXTURE_2D, shaderRenderer.whiteTexture);
     } else {
-      texture = cached.texture;
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-    }
-    const filter = linear_filter ? gl.LINEAR : gl.NEAREST;
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-  } else {
-    texture = shaderRenderer.whiteTexture || (shaderRenderer.whiteTexture = gl.createTexture());
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    if (!shaderRenderer.whiteTextureInitialized) {
-      shaderRenderer.whiteTextureInitialized = true;
+      shaderRenderer.whiteTexture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, shaderRenderer.whiteTexture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array([255, 255, 255, 255]));
     }
+    if (!programInfo.samplersInitialized) gl.uniform1i(location, slot);
   }
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  if (programInfo.uTexture !== null) gl.uniform1i(programInfo.uTexture, 0);
+  programInfo.samplersInitialized = true;
 
-  const floats = uniforms.floats || {};
-  for (const name of Object.keys(floats)) {
-    let location = programInfo.uniformLocations.get(name);
-    if (location === undefined) {
-      location = gl.getUniformLocation(programInfo.program, name);
-      programInfo.uniformLocations.set(name, location);
-    }
-    if (location === null) continue;
-    const values = floats[name] || [];
-    if (values.length === 1) gl.uniform1f(location, values[0]);
-    else if (values.length === 2) gl.uniform2f(location, values[0], values[1]);
-    else if (values.length === 3) gl.uniform3f(location, values[0], values[1], values[2]);
-    else if (values.length >= 4) gl.uniform4f(location, values[0], values[1], values[2], values[3]);
+  const floats = uniforms_ptr >> 2;
+  for (const { location, size, slot } of programInfo.floats) {
+    const i = floats + slot * 4;
+    if (size === 1) gl.uniform1f(location, HEAPF32[i]);
+    else if (size === 2) gl.uniform2f(location, HEAPF32[i], HEAPF32[i + 1]);
+    else if (size === 3) gl.uniform3f(location, HEAPF32[i], HEAPF32[i + 1], HEAPF32[i + 2]);
+    else gl.uniform4f(location, HEAPF32[i], HEAPF32[i + 1], HEAPF32[i + 2], HEAPF32[i + 3]);
   }
 
   gl.drawArrays(gl.TRIANGLES, 0, vertex_count);
-  if (!state.ctx) state.ctx = canvas.getContext("2d", { alpha: false, desynchronized: true }) || canvas.getContext("2d");
-  if (state.ctx) {
-    const sx = Math.max(0, Math.floor(minX));
-    const sy = Math.max(0, Math.floor(minY));
-    const ex = Math.min(canvas.width, Math.ceil(maxX));
-    const ey = Math.min(canvas.height, Math.ceil(maxY));
-    if (ex > sx && ey > sy) {
-      state.ctx.save();
-      state.ctx.setTransform(1, 0, 0, 1, 0, 0);
-      state.ctx.globalCompositeOperation = "source-over";
-      state.ctx.drawImage(
-        glCanvas,
-        sx * renderScale,
-        sy * renderScale,
-        (ex - sx) * renderScale,
-        (ey - sy) * renderScale,
-        sx,
-        sy,
-        ex - sx,
-        ey - sy
-      );
-      state.ctx.restore();
-    }
+  if (gl.isContextLost()) return 0;
+  const pending = state.pendingShaderDraw;
+  if (pending) {
+    pending.sx = Math.min(pending.sx, sx);
+    pending.sy = Math.min(pending.sy, sy);
+    pending.ex = Math.max(pending.ex, ex);
+    pending.ey = Math.max(pending.ey, ey);
+  } else {
+    state.pendingShaderDraw = { glCanvas, gl, scaleX, scaleY, sx, sy, ex, ey };
   }
+  return 1;
+});
+
+EM_JS(void, neolove_js_flush_shaders, (), {
+  const state = Module.neoloveState;
+  const canvas = Module.canvas;
+  const pending = state?.pendingShaderDraw;
+  if (!pending || !canvas) return;
+  state.pendingShaderDraw = null;
+  const { glCanvas, gl, scaleX, scaleY, sx, sy, ex, ey } = pending;
+  if (gl.isContextLost()) return;
+  if (!state.ctx) state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
+  if (!state.ctx) return;
+  state.ctx.save();
+  state.ctx.setTransform(1, 0, 0, 1, 0, 0);
+  state.ctx.globalCompositeOperation = "source-over";
+  state.ctx.imageSmoothingEnabled = scaleX !== 1 || scaleY !== 1;
+  state.ctx.drawImage(
+    glCanvas,
+    sx * scaleX,
+    sy * scaleY,
+    (ex - sx) * scaleX,
+    (ey - sy) * scaleY,
+    sx, sy, ex - sx, ey - sy
+  );
+  state.ctx.restore();
 });
 
 EM_JS(void, neolove_js_draw_text, (
@@ -1065,7 +1295,7 @@ EM_JS(void, neolove_js_draw_text, (
     return;
   }
   if (!state.ctx) {
-    state.ctx = Module.canvas.getContext("2d", { alpha: false, desynchronized: true }) || Module.canvas.getContext("2d");
+    state.ctx = Module.canvas.getContext("2d", { alpha: false }) || Module.canvas.getContext("2d");
     if (state.ctx) {
       state.ctx.imageSmoothingEnabled = false;
     }
@@ -1253,32 +1483,37 @@ EM_JS(void, neolove_js_draw_text, (
     }
   };
 
-  let layout = layoutForScale(preferredScale);
-  let usedScale = preferredScale;
-  if ((text_scale | 0) !== 0 && (widthLimit !== null || heightLimit !== null) && !fits(layout)) {
-    let low = minimumScale;
-    let high = preferredScale;
-    let bestScale = minimumScale;
-    let bestLayout = layoutForScale(minimumScale);
-    if (fits(bestLayout)) {
-      for (let i = 0; i < 10; i += 1) {
-        const mid = (low + high) * 0.5;
-        const candidate = layoutForScale(mid);
-        if (fits(candidate)) {
-          bestScale = mid;
-          bestLayout = candidate;
-          low = mid;
-        } else {
-          high = mid;
+  // Translation, rotation, alignment, and color do not affect glyph metrics.
+  const layoutKey = JSON.stringify([text, family, preferredScale, minimumScale,
+    widthLimit, heightLimit, activeWrap, text_scale, effectiveLineSpacing, safeLetterSpacing]);
+  const layouts = state.textLayouts || (state.textLayouts = new Map());
+  let layout = layouts.get(layoutKey);
+  if (!layout) {
+    layout = layoutForScale(preferredScale);
+    if ((text_scale | 0) !== 0 && (widthLimit !== null || heightLimit !== null) && !fits(layout)) {
+      let low = minimumScale;
+      let high = preferredScale;
+      let bestLayout = layoutForScale(minimumScale);
+      if (fits(bestLayout)) {
+        for (let i = 0; i < 10; i += 1) {
+          const mid = (low + high) * 0.5;
+          const candidate = layoutForScale(mid);
+          if (fits(candidate)) {
+            bestLayout = candidate;
+            low = mid;
+          } else {
+            high = mid;
+          }
         }
       }
+      layout = bestLayout;
     }
-    usedScale = bestScale;
-    layout = bestLayout;
+    if (layouts.size >= 512) layouts.delete(layouts.keys().next().value);
+    layouts.set(layoutKey, layout);
   }
 
   ctx.save();
-  setFont(usedScale);
+  setFont(layout.px);
   ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a / 255))})`;
   ctx.textBaseline = "top";
   ctx.textAlign = "left";
@@ -1436,6 +1671,74 @@ EM_JS(int, neolove_js_http_copy_field, (int field, char* buffer, int capacity), 
   }
   stringToUTF8(value, buffer, capacity);
   return required - 1;
+});
+
+EM_JS(int, neolove_js_ws_open, (int id, const char* url_ptr), {
+  const state = Module.neoloveState || (Module.neoloveState = {});
+  const sockets = state.sockets || (state.sockets = { open: {}, queues: {}, current: null });
+  const queue = sockets.queues[id] = [];
+  try {
+    const socket = new WebSocket(UTF8ToString(url_ptr));
+    socket.binaryType = "arraybuffer";
+    socket.onopen = () => queue.push({ kind: 1, binary: 0, data: new Uint8Array(0) });
+    socket.onmessage = (event) => {
+      const binary = typeof event.data !== "string";
+      const data = binary ? new Uint8Array(event.data) : new TextEncoder().encode(event.data);
+      queue.push({ kind: 2, binary: binary ? 1 : 0, data });
+    };
+    socket.onclose = (event) => {
+      delete sockets.open[id];
+      const reason = event.reason || (event.wasClean ? "" : "connection lost");
+      queue.push({ kind: 3, binary: 0, data: new TextEncoder().encode(reason) });
+    };
+    sockets.open[id] = socket;
+    return 1;
+  } catch (error) {
+    delete sockets.queues[id];
+    return 0;
+  }
+});
+
+EM_JS(int, neolove_js_ws_send, (int id, const uint8_t* data, int length, int binary), {
+  const sockets = Module.neoloveState && Module.neoloveState.sockets;
+  const socket = sockets && sockets.open[id];
+  if (!socket || socket.readyState !== 1) return 0;
+  const bytes = HEAPU8.slice(data, data + length);
+  socket.send(binary ? bytes : new TextDecoder().decode(bytes));
+  return 1;
+});
+
+EM_JS(void, neolove_js_ws_close, (int id), {
+  const sockets = Module.neoloveState && Module.neoloveState.sockets;
+  if (!sockets) return;
+  const socket = sockets.open[id];
+  delete sockets.open[id];
+  delete sockets.queues[id];
+  if (socket) {
+    socket.onclose = null;
+    try { socket.close(1000); } catch (error) {}
+  }
+});
+
+EM_JS(int, neolove_js_ws_poll, (int id, int* kind, int* binary), {
+  const sockets = Module.neoloveState && Module.neoloveState.sockets;
+  const queue = sockets && sockets.queues[id];
+  if (!queue || !queue.length) return -1;
+  const event = queue.shift();
+  if (event.kind === 3) delete sockets.queues[id];
+  sockets.current = event;
+  HEAP32[kind >> 2] = event.kind;
+  HEAP32[binary >> 2] = event.binary;
+  return event.data.length;
+});
+
+EM_JS(int, neolove_js_ws_copy, (uint8_t* buffer, int capacity), {
+  const sockets = Module.neoloveState && Module.neoloveState.sockets;
+  const event = sockets && sockets.current;
+  if (!event) return 0;
+  const length = Math.min(capacity, event.data.length);
+  HEAPU8.set(event.data.subarray(0, length), buffer);
+  return length;
 });
 
 EM_JS(void, neolove_js_debug_log, (const char* message), {
@@ -2411,10 +2714,6 @@ double neolove_web_mouse_y(void) {
   return neolove_js_mouse_y();
 }
 
-int neolove_web_mouse_button_state(int index, int kind) {
-  return neolove_js_mouse_button_state(index, kind);
-}
-
 double neolove_web_wheel_x(void) {
   return neolove_js_wheel_x();
 }
@@ -2423,8 +2722,8 @@ double neolove_web_wheel_y(void) {
   return neolove_js_wheel_y();
 }
 
-int neolove_web_key_state(const char* name, int kind) {
-  return neolove_js_key_state(name, kind);
+void neolove_web_read_buttons(const char* key_names, uint8_t* states) {
+  neolove_js_read_buttons(key_names, states);
 }
 
 int neolove_web_take_last_key(char* buffer, int capacity) {
@@ -2455,6 +2754,14 @@ void neolove_web_composite_rgba(const uint8_t* pixels, int width, int height, in
   neolove_js_composite_rgba(pixels, width, height, x, y);
 }
 
+void neolove_web_set_clip(int clipped, float x, float y, float w, float h) {
+  neolove_js_set_clip(clipped, x, y, w, h);
+}
+
+void neolove_web_draw_shapes(const void* shapes, size_t count) {
+  neolove_js_draw_shapes(shapes, count);
+}
+
 void neolove_web_draw_image(
     uintptr_t image_id,
     double revision,
@@ -2472,7 +2779,7 @@ void neolove_web_draw_image(
     float rotation,
     float pivot_x,
     float pivot_y,
-    float alpha,
+    uint32_t tint,
     int linear_filter) {
   neolove_js_draw_image(
       image_id,
@@ -2491,27 +2798,45 @@ void neolove_web_draw_image(
       rotation,
       pivot_x,
       pivot_y,
-      alpha,
+      tint,
       linear_filter);
 }
 
-void neolove_web_draw_shader(
+int neolove_web_draw_shader(
+    uint32_t program_id,
     const char* fragment_source,
-    const char* uniforms_json,
+    const char* bindings_json,
+    const float* uniforms,
     const float* vertices,
     int vertex_count,
-    uintptr_t texture_id,
-    double texture_revision,
-    const uint8_t* texture_pixels,
-    int texture_width,
-    int texture_height,
-    int linear_filter,
+    const void* textures,
     int antialiasing_mode,
-    int depth_test) {
+    int depth_test,
+    int half_resolution) {
+  return neolove_js_draw_shader(
+      program_id, fragment_source, bindings_json, uniforms, vertices, vertex_count, textures,
+      antialiasing_mode, depth_test, half_resolution);
+}
+
+int neolove_web_can_draw_opaque_meshes(int antialiasing_mode) {
+  return neolove_js_can_draw_opaque_meshes(antialiasing_mode);
+}
+
+void neolove_web_queue_shader(
+  uint32_t program_id,
+  const char* fragment_source,
+  int antialiasing_mode,
+  int depth_test,
+  int half_resolution
+) {
   neolove_js_draw_shader(
-      fragment_source, uniforms_json, vertices, vertex_count, texture_id, texture_revision,
-      texture_pixels, texture_width, texture_height, linear_filter, antialiasing_mode,
-      depth_test);
+    program_id, fragment_source, NULL, NULL, NULL, -1, NULL,
+    antialiasing_mode, depth_test, half_resolution
+  );
+}
+
+void neolove_web_flush_shaders(void) {
+  neolove_js_flush_shaders();
 }
 
 void neolove_web_draw_text(
@@ -2724,6 +3049,14 @@ int neolove_web_http_poll(int* request_id, int* status, int* ok) {
 int neolove_web_http_copy_field(int field, char* buffer, int capacity) {
   return neolove_js_http_copy_field(field, buffer, capacity);
 }
+
+int neolove_web_ws_open(int id, const char* url) { return neolove_js_ws_open(id, url); }
+int neolove_web_ws_send(int id, const uint8_t* data, int length, int binary) {
+  return neolove_js_ws_send(id, data, length, binary);
+}
+void neolove_web_ws_close(int id) { neolove_js_ws_close(id); }
+int neolove_web_ws_poll(int id, int* kind, int* binary) { return neolove_js_ws_poll(id, kind, binary); }
+int neolove_web_ws_copy(uint8_t* buffer, int capacity) { return neolove_js_ws_copy(buffer, capacity); }
 
 int neolove_web_media_enumerate(int request_id, int kind) {
   return neolove_js_media_enumerate(request_id, kind);

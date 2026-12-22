@@ -1,0 +1,74 @@
+{
+  "binary_sha256": "6ba79c898336d819ec5108ba06468d02bc4907c7e6db3818e72888488168f227",
+  "debug_suite": {
+    "passed": 669,
+    "failed": 0,
+    "ignored": 24
+  },
+  "runtime_regressions": {
+    "physics_2d": 18,
+    "physics_3d_frame_rate_integration": true
+  },
+  "settled_stack_benchmark": {
+    "description": "100 dynamic boxes in 20 stacks of five; 600 frames at 60Hz. Timed frames 180 through 599 include ECS/physics/software rendering. Three sequential runs per binary, no concurrent compilation.",
+    "before": {
+      "trials_ms_per_frame": [
+        1.399883145235695,
+        1.3908602499993452,
+        1.309665850000047
+      ],
+      "median_ms_per_frame": 1.3908602499993452,
+      "max_stack_error_pixels": 1.1603164672851562
+    },
+    "after": {
+      "trials_ms_per_frame": [
+        1.326223680955861,
+        1.2464349595228712,
+        1.2178714071437535
+      ],
+      "median_ms_per_frame": 1.2464349595228712,
+      "max_stack_error_pixels": 1.1856842041015625
+    },
+    "improvement_percent": 10.383882239537868
+  },
+  "baseline_failures": {
+    "free_fall_y_30_60_120_fps": [
+      506.3333,
+      498.1664,
+      494.0839
+    ],
+    "child_collider_parent_y_after_4_seconds": 7892.65771484375,
+    "resting_body_never_slept": true
+  },
+  "limits": [
+    "Bounded 120Hz stepping; no fixed-step accumulator or render interpolation.",
+    "Topology changes still rebuild the 2D world.",
+    "Sensors crossed within one substep do not have a continuous-sweep guarantee.",
+    "3D does not yet have a full mass-coupled multi-body solver.",
+    "Measured on Linux x86_64."
+  ],
+  "release_demo": {
+    "frames": 300,
+    "width": 640,
+    "height": 360,
+    "path": "examples/physics-2d",
+    "image": "target/physics-validation/demo.png",
+    "errors": 0,
+    "visually_verified": true
+  },
+  "codex_mcp": {
+    "connected": true,
+    "tools": 16,
+    "new_physics_docs_and_schema_verified": true
+  },
+  "source_sha256": {
+    "src/window.rs": "a2d95f8aad1f4591a5e188b9bf0d01eb99b84e3fcc00b477e81ce1000c8e7556",
+    "src/core.rs": "b72e61f843cc128b86a4720043a3c3c3b92aaa148e0841dc5924155d566ab95d",
+    "src/physics3d.rs": "9aa4e8b380ed4a5da19c20fa695f56324c2b4ce28151a49e34f40ae514a85da6",
+    "src/physics2d_tests.rs": "e85d8476fb842d31568e09661962e1721dd6e40c7bfcfcbad174c8bcc1f892fb",
+    "src/editor/scene.rs": "b38500f4184acad3c3fe59e1d35f1aa0ecc34cb16b35638310e6f65b4bce8e62",
+    "src/editor/app.rs": "f8b19ccd8c46ddbf471791b3379299b9b5ac3143d2106dbd03ad8107ef319f56",
+    "neolove_engine_api.d.luau": "19300c13e79525ce869d0291b45134800cf3f42d7b80cc16c275794c8d1957e9",
+    "src/project_template/neolove.d.ts": "feb5dc706c106bcbac64ee894bec8fce7d369d643fa6cef05fc77abc872c3951"
+  }
+}

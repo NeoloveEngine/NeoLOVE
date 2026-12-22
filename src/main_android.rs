@@ -11,11 +11,15 @@ mod commands;
 #[cfg(target_os = "android")]
 mod core;
 #[cfg(target_os = "android")]
-mod pathfinding;
+mod discord;
+#[cfg(target_os = "android")]
+mod entity_placement;
 #[cfg(target_os = "android")]
 mod environment3d;
 #[cfg(target_os = "android")]
 mod fs_module;
+#[cfg(target_os = "android")]
+mod generation_cache;
 #[cfg(target_os = "android")]
 pub mod hierarchy;
 #[cfg(target_os = "android")]
@@ -33,15 +37,25 @@ mod mobile_emulation;
 #[cfg(target_os = "android")]
 mod mobile_module;
 #[cfg(target_os = "android")]
+mod particles2d;
+#[cfg(target_os = "android")]
 mod particles3d;
 #[cfg(target_os = "android")]
+mod pathfinding;
+#[cfg(target_os = "android")]
+mod physics2d_fields;
+#[cfg(target_os = "android")]
 mod physics3d;
+#[cfg(all(target_os = "android", not(neolove_2d)))]
+mod physics3d_fields;
 #[cfg(target_os = "android")]
 mod platform;
 #[cfg(target_os = "android")]
 mod post_process;
 #[cfg(target_os = "android")]
 mod prefabs;
+#[cfg(target_os = "android")]
+mod project_language;
 #[cfg(target_os = "android")]
 mod render3d;
 #[cfg(target_os = "android")]
@@ -60,6 +74,8 @@ mod shader;
 mod tweening;
 #[cfg(target_os = "android")]
 mod user_input;
+#[cfg(target_os = "android")]
+mod websocket;
 #[cfg(target_os = "android")]
 mod widget_interaction;
 #[cfg(target_os = "android")]

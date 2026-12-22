@@ -24,6 +24,8 @@ use base64::Engine as _;
 use flate2::read::ZlibDecoder;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
+pub(crate) mod csg;
+
 pub(crate) type MeshResult<T> = Result<T, MeshError>;
 
 static NEXT_MESH_GEOMETRY_ID: AtomicU64 = AtomicU64::new(1);
@@ -102,6 +104,93 @@ pub(crate) enum AlphaMode {
     Blend,
 }
 
+/// A procedural world-space grid drawn over a material's base colour. Lines
+/// are computed from the surface's world position (projected along its normal),
+/// so cells stay the same size however a part is scaled, like a prototyping
+/// grid or a baseplate.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct MaterialGrid {
+    /// World units per cell; every fourth line is drawn stronger.
+    #[serde(default = "MaterialGrid::default_cell_size")]
+    pub cell_size: f32,
+    /// How much the lines darken the base colour, 0 to 1.
+    #[serde(default = "MaterialGrid::default_line_strength")]
+    pub line_strength: f32,
+}
+
+impl MaterialGrid {
+    fn default_cell_size() -> f32 {
+        1.0
+    }
+
+    fn default_line_strength() -> f32 {
+        0.28
+    }
+
+    /// Bounded values for rendering; `None` when the grid draws nothing.
+    pub(crate) fn sanitized(self) -> Option<Self> {
+        let cell_size = if self.cell_size.is_finite() {
+            self.cell_size
+        } else {
+            1.0
+        };
+        let line_strength = if self.line_strength.is_finite() {
+            self.line_strength
+        } else {
+            0.0
+        };
+        (cell_size > 1.0e-4 && line_strength > 0.0).then(|| Self {
+            cell_size: cell_size.min(1.0e5),
+            line_strength: line_strength.min(1.0),
+        })
+    }
+}
+
+impl Default for MaterialGrid {
+    fn default() -> Self {
+        Self {
+            cell_size: Self::default_cell_size(),
+            line_strength: Self::default_line_strength(),
+        }
+    }
+}
+
+/// Box (cube) projection for a material's textures. Each triangle takes its
+/// UVs from the object's scaled local position, projected along its dominant
+/// axis, so textures tile in world units and keep their scale on parts of any
+/// size, like the materials of a level-editing tool.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct MaterialBoxMapping {
+    /// World size covered by one repeat of the texture, as (width, height).
+    #[serde(default = "MaterialBoxMapping::default_tile")]
+    pub tile: [f32; 2],
+}
+
+impl MaterialBoxMapping {
+    fn default_tile() -> [f32; 2] {
+        [4.0, 4.0]
+    }
+
+    /// Bounded tile sizes for rendering.
+    pub(crate) fn sanitized_tile(self) -> [f32; 2] {
+        self.tile.map(|value| {
+            if value.is_finite() {
+                value.abs().clamp(1.0e-3, 1.0e5)
+            } else {
+                4.0
+            }
+        })
+    }
+}
+
+impl Default for MaterialBoxMapping {
+    fn default() -> Self {
+        Self {
+            tile: Self::default_tile(),
+        }
+    }
+}
+
 /// Backend-neutral PBR material metadata.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MeshMaterial {
@@ -117,9 +206,30 @@ pub(crate) struct MeshMaterial {
     pub alpha_mode: AlphaMode,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
+    /// Optional procedural world-space grid over the base colour.
+    pub grid: Option<MaterialGrid>,
+    /// Optional box projection that replaces the mesh UVs for this material.
+    pub box_mapping: Option<MaterialBoxMapping>,
 }
 
 impl MeshMaterial {
+    /// Path that resolves to [`MeshMaterial::builtin_grid`] instead of a file.
+    pub(crate) const BUILTIN_GRID_PATH: &'static str = "builtin:grid";
+
+    /// The default grid material: light grey, fully rough, with 1-unit
+    /// cells. New 3D parts and the starter baseplate use it.
+    pub(crate) fn builtin_grid() -> Self {
+        Self {
+            // A light grey (about sRGB 230) so parts stand out and tints
+            // read close to their picked colour.
+            base_color: [0.8, 0.8, 0.82, 1.0],
+            metallic: 0.0,
+            roughness: 0.9,
+            grid: Some(MaterialGrid::default()),
+            ..Self::named("Grid")
+        }
+    }
+
     pub(crate) fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -134,6 +244,8 @@ impl MeshMaterial {
             alpha_mode: AlphaMode::Opaque,
             alpha_cutoff: 0.5,
             double_sided: false,
+            grid: None,
+            box_mapping: None,
         }
     }
 }
@@ -173,9 +285,6 @@ fn validate_material(material: &MeshMaterial, context: &str) -> MeshResult<()> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct MaterialSnapshot {
-    // Retained in shared snapshots for native GPU cache invalidation.
-    #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
-    pub revision: u64,
     pub material: Arc<MeshMaterial>,
 }
 
@@ -217,7 +326,6 @@ impl MaterialHandle {
     pub(crate) fn snapshot(&self) -> MeshResult<MaterialSnapshot> {
         let asset = self.inner.read().map_err(|_| MeshError::LockPoisoned)?;
         Ok(MaterialSnapshot {
-            revision: asset.revision,
             material: Arc::clone(&asset.material),
         })
     }
@@ -252,6 +360,13 @@ pub(crate) struct MeshBounds {
     pub max: [f32; 3],
     pub center: [f32; 3],
     pub radius: f32,
+    /// How round the horizontal footprint is: 1 for a cylinder or sphere,
+    /// 0 for a box whose vertices reach the bounds' corners. Contact shading
+    /// uses this so round objects get round halos instead of square ones.
+    pub roundness: f32,
+    /// How much the top and bottom taper inward: 1 for a sphere, about 0.6
+    /// for a capsule, 0 for a box or cylinder.
+    pub sphericity: f32,
 }
 
 /// Local transform for one node in an imported armature hierarchy.
@@ -632,6 +747,42 @@ struct AnimationPlayback {
     speed: f32,
     looped: bool,
     playing: bool,
+    /// Outgoing clip that is still contributing to the pose during a crossfade.
+    fade: Option<AnimationFade>,
+}
+
+#[derive(Clone, Debug)]
+struct AnimationFade {
+    clip: usize,
+    time: f32,
+    speed: f32,
+    looped: bool,
+    elapsed: f32,
+    duration: f32,
+}
+
+/// Advance one clip cursor and return the clip-local sample time.
+/// Returns `true` in the second slot when a one-shot clip has reached its end.
+fn step_clip_time(
+    time: &mut f32,
+    delta: f32,
+    speed: f32,
+    duration: f32,
+    looped: bool,
+) -> (f32, bool) {
+    *time += delta * speed;
+    let sample = normalized_clip_time(*time, duration, looped);
+    let mut finished = false;
+    if !looped && duration > 0.0 {
+        if speed >= 0.0 && *time >= duration {
+            *time = duration;
+            finished = true;
+        } else if speed < 0.0 && *time <= 0.0 {
+            *time = 0.0;
+            finished = true;
+        }
+    }
+    (sample, finished)
 }
 
 /// Shared mesh identity with atomic, validated live-edit transactions.
@@ -819,8 +970,74 @@ impl MeshHandle {
             speed,
             looped,
             playing: true,
+            fade: None,
         });
         Ok(())
+    }
+
+    /// Start `name` from its beginning while the current clip keeps playing
+    /// and fades out over `duration` seconds. Without current playback, or
+    /// with a zero duration, this is identical to [`play_animation`].
+    pub(crate) fn cross_fade_animation(
+        &self,
+        name: &str,
+        looped: bool,
+        speed: f32,
+        duration: f32,
+    ) -> MeshResult<()> {
+        if !speed.is_finite() {
+            return Err(MeshError::InvalidData(
+                "animation playback speed must be finite".into(),
+            ));
+        }
+        if !duration.is_finite() || duration < 0.0 {
+            return Err(MeshError::InvalidData(
+                "animation crossfade duration must be a finite non-negative number".into(),
+            ));
+        }
+        let mut asset = self.inner.write().map_err(|_| MeshError::LockPoisoned)?;
+        let clip = asset
+            .mesh
+            .animations
+            .iter()
+            .position(|clip| clip.name == name)
+            .ok_or_else(|| MeshError::InvalidData(format!("animation '{name}' does not exist")))?;
+        let fade = match asset.playback.as_ref() {
+            Some(previous) if duration > 0.0 => Some(AnimationFade {
+                clip: previous.clip,
+                time: previous.time,
+                // A paused or finished source holds its pose while fading out.
+                speed: if previous.playing {
+                    previous.speed
+                } else {
+                    0.0
+                },
+                looped: previous.looped,
+                elapsed: 0.0,
+                duration,
+            }),
+            _ => None,
+        };
+        asset.playback = Some(AnimationPlayback {
+            clip,
+            time: 0.0,
+            speed,
+            looped,
+            playing: true,
+            fade,
+        });
+        Ok(())
+    }
+
+    /// Normalized weight (0..=1) of the incoming clip, or `None` when no
+    /// crossfade is in progress.
+    pub(crate) fn animation_blend_weight(&self) -> MeshResult<Option<f32>> {
+        let asset = self.inner.read().map_err(|_| MeshError::LockPoisoned)?;
+        Ok(asset
+            .playback
+            .as_ref()
+            .and_then(|playback| playback.fade.as_ref())
+            .map(|fade| (fade.elapsed / fade.duration).clamp(0.0, 1.0)))
     }
 
     pub(crate) fn set_animation_paused(&self, paused: bool) -> MeshResult<()> {
@@ -862,28 +1079,66 @@ impl MeshHandle {
         let Some(mut playback) = asset.playback.clone() else {
             return Ok(false);
         };
-        if !playback.playing {
+        if !playback.playing && playback.fade.is_none() {
             return Ok(false);
         }
-        let clip = asset
-            .mesh
-            .animations
-            .get(playback.clip)
-            .cloned()
-            .ok_or_else(|| MeshError::InvalidData("active animation clip disappeared".into()))?;
-        playback.time += delta_seconds * playback.speed;
-        let sample_time = normalized_clip_time(playback.time, clip.duration, playback.looped);
-        if !playback.looped && clip.duration > 0.0 {
-            if playback.speed >= 0.0 && playback.time >= clip.duration {
-                playback.time = clip.duration;
-                playback.playing = false;
-            } else if playback.speed < 0.0 && playback.time <= 0.0 {
-                playback.time = 0.0;
+        // Evaluate against the shared snapshot first so the clip keyframes are
+        // borrowed rather than cloned every frame.
+        let nodes = {
+            let mesh = asset.mesh.as_ref();
+            let clip = mesh.animations.get(playback.clip).ok_or_else(|| {
+                MeshError::InvalidData("active animation clip disappeared".into())
+            })?;
+            let armature = mesh
+                .armature
+                .as_ref()
+                .ok_or_else(|| MeshError::InvalidData("animation requires an armature".into()))?;
+            let target_delta = if playback.playing { delta_seconds } else { 0.0 };
+            let (sample_time, finished) = step_clip_time(
+                &mut playback.time,
+                target_delta,
+                playback.speed,
+                clip.duration,
+                playback.looped,
+            );
+            if finished {
                 playback.playing = false;
             }
-        }
+            let mut nodes = evaluate_clip_nodes(armature, clip, sample_time)?;
+            if let Some(fade) = playback.fade.as_mut() {
+                let source = mesh.animations.get(fade.clip).ok_or_else(|| {
+                    MeshError::InvalidData("crossfade source clip disappeared".into())
+                })?;
+                let (source_time, _) = step_clip_time(
+                    &mut fade.time,
+                    delta_seconds,
+                    fade.speed,
+                    source.duration,
+                    fade.looped,
+                );
+                fade.elapsed += delta_seconds;
+                let weight = (fade.elapsed / fade.duration).clamp(0.0, 1.0);
+                if weight < 1.0 {
+                    let source_nodes = evaluate_clip_nodes(armature, source, source_time)?;
+                    // Smoothstep keeps the transition free of velocity pops.
+                    blend_armature_nodes(
+                        &mut nodes,
+                        &source_nodes,
+                        weight * weight * (3.0 - 2.0 * weight),
+                    );
+                }
+            }
+            if playback
+                .fade
+                .as_ref()
+                .is_some_and(|fade| fade.elapsed >= fade.duration)
+            {
+                playback.fade = None;
+            }
+            nodes
+        };
         let mesh = Arc::make_mut(&mut asset.mesh);
-        apply_animation_pose(mesh, &clip, sample_time)?;
+        commit_armature_pose(mesh, &nodes)?;
         asset.playback = Some(playback);
         asset.revision = asset.revision.wrapping_add(1);
         Ok(true)
@@ -1017,12 +1272,53 @@ fn calculate_bounds(vertices: &[Vertex]) -> MeshResult<MeshBounds> {
             "mesh positions produce non-finite bounds".into(),
         ));
     }
+    let (roundness, sphericity) = mesh_shape_profile(vertices, min, max, center);
     Ok(MeshBounds {
         min,
         max,
         center,
         radius,
+        roundness,
+        sphericity,
     })
+}
+
+/// Cheap shape descriptors measured from vertex positions relative to the
+/// bounds (see [`MeshBounds::roundness`] and [`MeshBounds::sphericity`]).
+fn mesh_shape_profile(
+    vertices: &[Vertex],
+    min: [f32; 3],
+    max: [f32; 3],
+    center: [f32; 3],
+) -> (f32, f32) {
+    let half = [
+        (max[0] - min[0]) * 0.5,
+        (max[1] - min[1]) * 0.5,
+        (max[2] - min[2]) * 0.5,
+    ];
+    if half[0] <= 1.0e-6 || half[2] <= 1.0e-6 {
+        return (0.0, 0.0);
+    }
+    let tall = half[1] > 1.0e-6;
+    let mut footprint = 0.0f32;
+    let mut cap = 0.0f32;
+    for vertex in vertices {
+        let u = (vertex.position[0] - center[0]) / half[0];
+        let v = (vertex.position[2] - center[2]) / half[2];
+        let radius_squared = u * u + v * v;
+        footprint = footprint.max(radius_squared);
+        if tall && ((vertex.position[1] - center[1]) / half[1]).abs() > 0.85 {
+            cap = cap.max(radius_squared.sqrt());
+        }
+    }
+    // A box reaches u = v = 1 (r^2 = 2); a cylinder or sphere stays at 1.
+    let roundness = (1.0 - (footprint - 1.0)).clamp(0.0, 1.0);
+    let sphericity = if tall {
+        ((1.0 - cap) / 0.5).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (roundness, sphericity)
 }
 
 fn recompute_normals_unchecked(vertices: &mut [Vertex], indices: &[u32]) {
@@ -1126,6 +1422,16 @@ fn apply_animation_pose(mesh: &mut MeshData, clip: &AnimationClip, time: f32) ->
         .armature
         .as_ref()
         .ok_or_else(|| MeshError::InvalidData("animation requires an armature".into()))?;
+    let nodes = evaluate_clip_nodes(armature, clip, time)?;
+    commit_armature_pose(mesh, &nodes)
+}
+
+/// Bind-pose node transforms overridden by every channel of `clip` at `time`.
+fn evaluate_clip_nodes(
+    armature: &Armature,
+    clip: &AnimationClip,
+    time: f32,
+) -> MeshResult<Vec<ArmatureNode>> {
     let mut nodes = armature.nodes.clone();
     for channel in &clip.channels {
         let value = sample_animation_channel(channel, time);
@@ -1138,6 +1444,29 @@ fn apply_animation_pose(mesh: &mut MeshData, clip: &AnimationClip, time: f32) ->
             AnimationProperty::Scale => node.scale = [value[0], value[1], value[2]],
         }
     }
+    Ok(nodes)
+}
+
+/// Blend in place: `target = lerp(source, target, weight)`.
+/// Translation/scale interpolate linearly and rotations use shortest-path nlerp.
+fn blend_armature_nodes(target: &mut [ArmatureNode], source: &[ArmatureNode], weight: f32) {
+    for (to, from) in target.iter_mut().zip(source) {
+        to.translation = std::array::from_fn(|axis| {
+            from.translation[axis] + (to.translation[axis] - from.translation[axis]) * weight
+        });
+        to.scale = std::array::from_fn(|axis| {
+            from.scale[axis] + (to.scale[axis] - from.scale[axis]) * weight
+        });
+        to.rotation = quaternion_nlerp(from.rotation, to.rotation, weight);
+    }
+}
+
+/// Compose node globals, rebuild the joint palette, and CPU-skin the snapshot.
+fn commit_armature_pose(mesh: &mut MeshData, nodes: &[ArmatureNode]) -> MeshResult<()> {
+    let armature = mesh
+        .armature
+        .as_ref()
+        .ok_or_else(|| MeshError::InvalidData("animation requires an armature".into()))?;
 
     let local = nodes
         .iter()
@@ -1162,7 +1491,10 @@ fn apply_animation_pose(mesh: &mut MeshData, clip: &AnimationClip, time: f32) ->
         })
         .collect::<MeshResult<Vec<_>>>()?;
 
-    let mut vertices = armature.bind_vertices.clone();
+    // Reuse the previous pose's vertex allocation; every element is rewritten.
+    let mut vertices = std::mem::take(&mut mesh.vertices);
+    vertices.clear();
+    vertices.extend_from_slice(&armature.bind_vertices);
     for (vertex_index, destination) in vertices.iter_mut().enumerate() {
         let bind = armature.bind_vertices[vertex_index];
         let influences = armature.vertex_weights[vertex_index];
@@ -1204,9 +1536,9 @@ fn apply_animation_pose(mesh: &mut MeshData, clip: &AnimationClip, time: f32) ->
         let tangent = normalize_vector(tangent, [1.0, 0.0, 0.0]);
         destination.tangent = [tangent[0], tangent[1], tangent[2], bind.tangent[3]];
     }
-    let bounds = calculate_bounds(&vertices)?;
+    let bounds = calculate_bounds(&vertices);
     mesh.vertices = vertices;
-    mesh.bounds = bounds;
+    mesh.bounds = bounds?;
     mesh.armature
         .as_mut()
         .expect("armature was validated before pose evaluation")
@@ -1389,6 +1721,10 @@ pub(crate) struct PrimitiveOptions {
     pub height: f32,
     pub segments: u32,
     pub rings: u32,
+    /// Capsules only: how tall each round end is, as a multiple of the
+    /// radius. A capsule stretched to `scale_y` by its entity passes
+    /// `scale_xz / scale_y`, so its ends come out round after scaling.
+    pub cap_scale: f32,
 }
 
 impl Default for PrimitiveOptions {
@@ -1399,8 +1735,21 @@ impl Default for PrimitiveOptions {
             height: 1.0,
             segments: 24,
             rings: 12,
+            cap_scale: 1.0,
         }
     }
+}
+
+/// The cap scale that keeps a capsule's ends round under an entity scale,
+/// quantised so small scale changes reuse one mesh.
+pub(crate) fn capsule_cap_scale(scale: [f32; 3]) -> f32 {
+    // Across is the larger of X and Z, as for a scaled capsule collider.
+    let across = scale[0].abs().max(scale[2].abs());
+    let up = scale[1].abs();
+    if !across.is_finite() || !up.is_finite() || across <= 1.0e-6 || up <= 1.0e-6 {
+        return 1.0;
+    }
+    ((across / up).clamp(1.0 / 64.0, 64.0) * 256.0).round() / 256.0
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -1421,6 +1770,7 @@ struct PrimitiveKey {
     height: u32,
     segments: u32,
     rings: u32,
+    cap_scale: u32,
 }
 
 static PRIMITIVE_CACHE: OnceLock<RwLock<HashMap<PrimitiveKey, MeshHandle>>> = OnceLock::new();
@@ -1439,9 +1789,55 @@ pub(crate) fn primitive_mesh(name: &str, options: PrimitiveOptions) -> MeshResul
         "cone" => PrimitiveKind::Cone,
         _ => {
             return Err(MeshError::InvalidData(format!(
-                "unknown primitive mesh '{name}'; expected cube, plane, sphere, cylinder, capsule, or cone"
+                "unknown primitive mesh '{name}'; expected cube, plane, quad, sphere, cylinder, capsule, or cone"
             )));
         }
+    };
+    // A shape only depends on its own controls. Ignore fields retained from
+    // other primitive modes so they cannot invalidate or duplicate cached geometry.
+    let defaults = PrimitiveOptions::default();
+    let options = match kind {
+        PrimitiveKind::Cube => PrimitiveOptions {
+            size: options.size,
+            ..defaults
+        },
+        // "quad" is the simple plane: one flat face, two triangles.
+        PrimitiveKind::Plane if normalized == "quad" => PrimitiveOptions {
+            size: [options.size[0], defaults.size[1], options.size[2]],
+            segments: 1,
+            rings: 1,
+            ..defaults
+        },
+        PrimitiveKind::Plane => PrimitiveOptions {
+            size: [options.size[0], defaults.size[1], options.size[2]],
+            segments: options.segments,
+            rings: options.rings,
+            ..defaults
+        },
+        PrimitiveKind::Sphere => PrimitiveOptions {
+            radius: options.radius,
+            segments: options.segments,
+            rings: options.rings,
+            ..defaults
+        },
+        PrimitiveKind::Capsule => PrimitiveOptions {
+            radius: options.radius,
+            height: options.height,
+            segments: options.segments,
+            rings: options.rings,
+            cap_scale: if options.cap_scale.is_finite() && options.cap_scale > 0.0 {
+                options.cap_scale.clamp(1.0 / 64.0, 64.0)
+            } else {
+                1.0
+            },
+            ..defaults
+        },
+        PrimitiveKind::Cylinder | PrimitiveKind::Cone => PrimitiveOptions {
+            radius: options.radius,
+            height: options.height,
+            segments: options.segments,
+            ..defaults
+        },
     };
     validate_primitive_options(kind, options)?;
     let key = PrimitiveKey {
@@ -1451,6 +1847,7 @@ pub(crate) fn primitive_mesh(name: &str, options: PrimitiveOptions) -> MeshResul
         height: options.height.to_bits(),
         segments: options.segments,
         rings: options.rings,
+        cap_scale: options.cap_scale.to_bits(),
     };
     let cache = PRIMITIVE_CACHE.get_or_init(|| RwLock::new(HashMap::new()));
     if let Some(mesh) = cache.read().map_err(|_| MeshError::LockPoisoned)?.get(&key) {
@@ -1471,6 +1868,7 @@ pub(crate) fn primitive_mesh(name: &str, options: PrimitiveOptions) -> MeshResul
             options.height,
             options.segments,
             options.rings,
+            options.cap_scale,
         )?,
         PrimitiveKind::Cone => make_cone(options.radius, options.height, options.segments)?,
     };
@@ -1491,10 +1889,16 @@ fn validate_primitive_options(kind: PrimitiveKind, options: PrimitiveOptions) ->
             "primitive dimensions must be finite positive numbers".into(),
         ));
     }
-    if options.segments < 3 || options.segments > 1024 || options.rings < 1 || options.rings > 512 {
-        return Err(MeshError::InvalidData(
-            "primitive segments must be 3..1024 and rings must be 1..512".into(),
-        ));
+    // A plane is a grid, so one segment is fine; round shapes need three.
+    let min_segments = if kind == PrimitiveKind::Plane { 1 } else { 3 };
+    if options.segments < min_segments
+        || options.segments > 1024
+        || options.rings < 1
+        || options.rings > 512
+    {
+        return Err(MeshError::InvalidData(format!(
+            "primitive segments must be {min_segments}..1024 and rings must be 1..512"
+        )));
     }
     if kind == PrimitiveKind::Sphere && options.rings < 2 {
         return Err(MeshError::InvalidData(
@@ -1582,6 +1986,431 @@ fn make_plane(width: f32, depth: f32, x_segments: u32, z_segments: u32) -> MeshR
         }
     }
     MeshData::new("Plane", vertices, indices, Vec::new(), Vec::new(), false)
+}
+
+/// Grayscale height samples in `0..=1`, sampled bilinearly by UV.
+/// UV (0, 0) is the image's top-left pixel, matching texture sampling, so a
+/// color texture painted from the same heightmap lines up with the relief.
+#[derive(Clone, Debug)]
+pub(crate) struct HeightField {
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
+}
+
+impl HeightField {
+    /// Rec. 709 luminance of each pixel; alpha is ignored.
+    pub(crate) fn from_rgba(image: &image::RgbaImage) -> MeshResult<Self> {
+        let (width, height) = image.dimensions();
+        if width == 0 || height == 0 {
+            return Err(MeshError::InvalidData("heightmap image is empty".into()));
+        }
+        let values = image
+            .pixels()
+            .map(|pixel| {
+                let [r, g, b, _] = pixel.0;
+                (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
+            })
+            .collect();
+        Ok(Self {
+            width: width as usize,
+            height: height as usize,
+            values,
+        })
+    }
+
+    /// Row-major heights in `0..=1`, e.g. from an editor paint canvas.
+    pub(crate) fn from_values(width: usize, height: usize, values: Vec<f32>) -> MeshResult<Self> {
+        if width == 0 || height == 0 || values.len() != width * height {
+            return Err(MeshError::InvalidData(
+                "height field size does not match its values".into(),
+            ));
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(MeshError::InvalidData(
+                "height field values must be finite".into(),
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
+            values,
+        })
+    }
+
+    pub(crate) fn sample(&self, u: f32, v: f32) -> f32 {
+        let x = (u.clamp(0.0, 1.0) * (self.width - 1) as f32).max(0.0);
+        let y = (v.clamp(0.0, 1.0) * (self.height - 1) as f32).max(0.0);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (tx, ty) = (x - x0 as f32, y - y0 as f32);
+        let at = |x: usize, y: usize| self.values[y * self.width + x];
+        let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+        let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+        top + (bottom - top) * ty
+    }
+}
+
+/// Deterministic fractal value noise for procedural terrain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TerrainNoise {
+    pub seed: u32,
+    /// Features per world unit for the first octave.
+    pub frequency: f32,
+    pub octaves: u32,
+    /// Amplitude multiplier per octave.
+    pub persistence: f32,
+    /// Frequency multiplier per octave.
+    pub lacunarity: f32,
+}
+
+impl Default for TerrainNoise {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            frequency: 0.05,
+            octaves: 5,
+            persistence: 0.5,
+            lacunarity: 2.0,
+        }
+    }
+}
+
+impl TerrainNoise {
+    fn validate(&self) -> MeshResult<()> {
+        if !self.frequency.is_finite()
+            || self.frequency <= 0.0
+            || !self.persistence.is_finite()
+            || self.persistence < 0.0
+            || !self.lacunarity.is_finite()
+            || self.lacunarity <= 0.0
+            || self.octaves == 0
+            || self.octaves > 12
+        {
+            return Err(MeshError::InvalidData(
+                "terrain noise needs frequency > 0, persistence >= 0, lacunarity > 0, and 1..12 octaves"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn lattice(&self, x: i32, z: i32, octave: u32) -> f32 {
+        let mut hash = (x as u32).wrapping_mul(0x8da6_b343)
+            ^ (z as u32).wrapping_mul(0xd816_3841)
+            ^ self.seed.wrapping_mul(0xcb1a_b31f)
+            ^ octave.wrapping_mul(0x1656_67b1);
+        hash ^= hash >> 15;
+        hash = hash.wrapping_mul(0x2c1b_3c6d);
+        hash ^= hash >> 12;
+        hash = hash.wrapping_mul(0x297a_2d39);
+        hash ^= hash >> 15;
+        (hash & 0x00ff_ffff) as f32 / 0x00ff_ffff as f32
+    }
+
+    fn value(&self, x: f32, z: f32, octave: u32) -> f32 {
+        let (x0, z0) = (x.floor(), z.floor());
+        let (tx, tz) = (x - x0, z - z0);
+        // Quintic fade gives continuous slopes, so lighting has no grid seams.
+        let fade = |t: f32| t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+        let (sx, sz) = (fade(tx), fade(tz));
+        let (ix, iz) = (x0 as i32, z0 as i32);
+        let a = self.lattice(ix, iz, octave);
+        let b = self.lattice(ix + 1, iz, octave);
+        let c = self.lattice(ix, iz + 1, octave);
+        let d = self.lattice(ix + 1, iz + 1, octave);
+        let top = a + (b - a) * sx;
+        let bottom = c + (d - c) * sx;
+        top + (bottom - top) * sz
+    }
+
+    /// Normalized height in `0..=1` at a world-space XZ position.
+    pub(crate) fn sample(&self, x: f32, z: f32) -> f32 {
+        let mut amplitude = 1.0;
+        let mut frequency = self.frequency;
+        let mut total = 0.0;
+        let mut range = 0.0;
+        for octave in 0..self.octaves {
+            total += self.value(x * frequency, z * frequency, octave) * amplitude;
+            range += amplitude;
+            amplitude *= self.persistence;
+            frequency *= self.lacunarity;
+        }
+        if range > 0.0 { total / range } else { 0.0 }
+    }
+}
+
+/// Where terrain heights come from.
+#[derive(Clone, Debug)]
+pub(crate) enum TerrainSource {
+    Heightmap(HeightField),
+    Noise(TerrainNoise),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TerrainOptions {
+    pub width: f32,
+    pub depth: f32,
+    /// Grid cells along X and Z (vertices are resolution + 1).
+    pub resolution_x: u32,
+    pub resolution_z: u32,
+    /// World-space height of a fully white / maximum sample.
+    pub height: f32,
+    /// Sample value that maps to y = 0.
+    pub midlevel: f32,
+    pub source: TerrainSource,
+}
+
+pub(crate) const MAX_TERRAIN_RESOLUTION: u32 = 1024;
+
+/// Build a displaced, centered grid on the XZ plane. Each call returns an
+/// independent handle, so scripts may further edit or displace it.
+pub(crate) fn terrain_mesh(options: &TerrainOptions) -> MeshResult<MeshHandle> {
+    if !options.width.is_finite()
+        || !options.depth.is_finite()
+        || options.width <= 0.0
+        || options.depth <= 0.0
+        || !options.height.is_finite()
+        || !options.midlevel.is_finite()
+    {
+        return Err(MeshError::InvalidData(
+            "terrain size must be positive and height/midlevel finite".into(),
+        ));
+    }
+    if !(1..=MAX_TERRAIN_RESOLUTION).contains(&options.resolution_x)
+        || !(1..=MAX_TERRAIN_RESOLUTION).contains(&options.resolution_z)
+    {
+        return Err(MeshError::InvalidData(format!(
+            "terrain resolution must be 1..{MAX_TERRAIN_RESOLUTION} cells per side"
+        )));
+    }
+    if let TerrainSource::Noise(noise) = &options.source {
+        noise.validate()?;
+    }
+    let mut mesh = make_plane(
+        options.width,
+        options.depth,
+        options.resolution_x,
+        options.resolution_z,
+    )?;
+    for vertex in &mut mesh.vertices {
+        let sample = match &options.source {
+            TerrainSource::Heightmap(field) => field.sample(vertex.uv[0], vertex.uv[1]),
+            TerrainSource::Noise(noise) => noise.sample(vertex.position[0], vertex.position[2]),
+        };
+        vertex.position[1] = (sample - options.midlevel) * options.height;
+    }
+    mesh.name = "Terrain".into();
+    finish_displaced_mesh(&mut mesh)?;
+    MeshHandle::new(mesh)
+}
+
+/// Rebuild normals, re-orthogonalize tangents, and refresh bounds after
+/// vertex positions have moved.
+fn finish_displaced_mesh(mesh: &mut MeshData) -> MeshResult<()> {
+    mesh.finish_mutation(true)?;
+    for vertex in &mut mesh.vertices {
+        let normal = vertex.normal;
+        let tangent = [vertex.tangent[0], vertex.tangent[1], vertex.tangent[2]];
+        let along = normal[0] * tangent[0] + normal[1] * tangent[1] + normal[2] * tangent[2];
+        let projected = std::array::from_fn(|axis| tangent[axis] - normal[axis] * along);
+        let fallback = if normal[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let fallback = {
+            let dot = normal[0] * fallback[0] + normal[1] * fallback[1] + normal[2] * fallback[2];
+            std::array::from_fn(|axis| fallback[axis] - normal[axis] * dot)
+        };
+        let tangent = normalize_vector(projected, normalize_vector(fallback, [1.0, 0.0, 0.0]));
+        vertex.tangent = [tangent[0], tangent[1], tangent[2], vertex.tangent[3]];
+    }
+    Ok(())
+}
+
+impl MeshHandle {
+    /// Push every vertex along its normal by `(sample(index, u, v) - midlevel) * strength`,
+    /// then rebuild normals/tangents. Works on any mesh; meshes with hard edges
+    /// (duplicated vertices, like a cube) will open cracks along those edges.
+    pub(crate) fn displace(
+        &self,
+        sample: impl Fn(usize, f32, f32) -> f32,
+        strength: f32,
+        midlevel: f32,
+    ) -> MeshResult<u64> {
+        if !strength.is_finite() || !midlevel.is_finite() {
+            return Err(MeshError::InvalidData(
+                "displacement strength and midlevel must be finite".into(),
+            ));
+        }
+        let mut asset = self.inner.write().map_err(|_| MeshError::LockPoisoned)?;
+        if asset.mesh.armature.is_some() {
+            return Err(MeshError::InvalidData(
+                "skinned meshes cannot be displaced; displace the source geometry before skinning"
+                    .into(),
+            ));
+        }
+        let mut candidate = asset.mesh.as_ref().clone();
+        for (index, vertex) in candidate.vertices.iter_mut().enumerate() {
+            let amount = (sample(index, vertex.uv[0], vertex.uv[1]) - midlevel) * strength;
+            if !amount.is_finite() {
+                return Err(MeshError::InvalidData(
+                    "displacement produced a non-finite offset".into(),
+                ));
+            }
+            for axis in 0..3 {
+                vertex.position[axis] += vertex.normal[axis] * amount;
+            }
+        }
+        finish_displaced_mesh(&mut candidate)?;
+        asset.mesh = Arc::new(candidate);
+        asset.revision = asset.revision.wrapping_add(1);
+        asset.geometry_revision = asset.geometry_revision.wrapping_add(1);
+        asset.geometry_identity = next_mesh_geometry_identity();
+        Ok(asset.revision)
+    }
+}
+
+/// Authored `MeshRenderer3D` terrain fields (`primitive = "terrain"`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ComponentTerrain {
+    pub size: [f32; 2],
+    pub resolution: u32,
+    pub height: f32,
+    pub midlevel: f32,
+    pub noise: TerrainNoise,
+    /// Heightmap path; empty means procedural noise.
+    pub heightmap: String,
+}
+
+/// Authored `MeshRenderer3D` displacement applied on top of any managed mesh.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ComponentDisplacement {
+    pub map: String,
+    pub strength: f32,
+    pub midlevel: f32,
+}
+
+impl ComponentDisplacement {
+    pub(crate) fn active(&self) -> bool {
+        !self.map.trim().is_empty() && self.strength != 0.0
+    }
+}
+
+impl ComponentTerrain {
+    /// Stable identity of every input that affects the generated geometry.
+    /// `heightmap_token` lets callers add a file revision (e.g. mtime).
+    pub(crate) fn cache_key(&self, heightmap_token: &str) -> String {
+        format!(
+            "terrain:{:08x}:{:08x}:{}:{:08x}:{:08x}:{}:{:08x}:{}:{:08x}:{:08x}:{}|{}",
+            self.size[0].to_bits(),
+            self.size[1].to_bits(),
+            self.resolution,
+            self.height.to_bits(),
+            self.midlevel.to_bits(),
+            self.noise.seed,
+            self.noise.frequency.to_bits(),
+            self.noise.octaves,
+            self.noise.persistence.to_bits(),
+            self.noise.lacunarity.to_bits(),
+            self.heightmap.trim(),
+            heightmap_token,
+        )
+    }
+}
+
+impl ComponentDisplacement {
+    pub(crate) fn cache_key(&self, map_token: &str) -> String {
+        format!(
+            "displace:{}:{:08x}:{:08x}|{}",
+            self.map.trim(),
+            self.strength.to_bits(),
+            self.midlevel.to_bits(),
+            map_token
+        )
+    }
+}
+
+static GENERATED_MESH_CACHE: OnceLock<
+    std::sync::Mutex<crate::generation_cache::GenerationCache<String, MeshHandle>>,
+> = OnceLock::new();
+/// Vertices kept for reuse.
+const GENERATED_MESH_CACHE_VERTICES: usize = 4 * 1024 * 1024;
+
+/// Bounded process-wide cache for generated terrain/displaced meshes, so the
+/// editor can redraw them every frame and identical entities share geometry.
+pub(crate) fn cached_generated_mesh(
+    key: &str,
+    build: impl FnOnce() -> MeshResult<MeshHandle>,
+) -> MeshResult<MeshHandle> {
+    let cache = GENERATED_MESH_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(crate::generation_cache::GenerationCache::new(
+            GENERATED_MESH_CACHE_VERTICES,
+        ))
+    });
+    let key = key.to_string();
+    if let Some(mesh) = cache.lock().map_err(|_| MeshError::LockPoisoned)?.get(&key) {
+        return Ok(mesh);
+    }
+    let mesh = build()?;
+    let vertices = mesh.with_read(|mesh, _| mesh.vertices.len())?;
+    cache
+        .lock()
+        .map_err(|_| MeshError::LockPoisoned)?
+        .insert(key, mesh.clone(), vertices + 1024);
+    Ok(mesh)
+}
+
+/// Build (or reuse) the terrain described by authored component fields.
+pub(crate) fn component_terrain_mesh(
+    terrain: &ComponentTerrain,
+    heightmap_token: &str,
+    load_heightmap: impl FnOnce(&str) -> MeshResult<HeightField>,
+) -> MeshResult<MeshHandle> {
+    cached_generated_mesh(&terrain.cache_key(heightmap_token), || {
+        let source = if terrain.heightmap.trim().is_empty() {
+            TerrainSource::Noise(terrain.noise)
+        } else {
+            TerrainSource::Heightmap(load_heightmap(terrain.heightmap.trim())?)
+        };
+        terrain_mesh(&TerrainOptions {
+            width: terrain.size[0],
+            depth: terrain.size[1],
+            resolution_x: terrain.resolution,
+            resolution_z: terrain.resolution,
+            height: terrain.height,
+            midlevel: terrain.midlevel,
+            source,
+        })
+    })
+}
+
+/// A displaced copy of `base` (which is never modified), cached by the base
+/// geometry identity plus displacement settings.
+pub(crate) fn component_displaced_mesh(
+    base: &MeshHandle,
+    displacement: &ComponentDisplacement,
+    map_token: &str,
+    load_map: impl FnOnce(&str) -> MeshResult<HeightField>,
+) -> MeshResult<MeshHandle> {
+    let base_snapshot = base.snapshot()?;
+    let key = format!(
+        "{}@{}:{}",
+        displacement.cache_key(map_token),
+        base_snapshot.geometry_identity,
+        base_snapshot.revision
+    );
+    cached_generated_mesh(&key, || {
+        let field = load_map(displacement.map.trim())?;
+        let mesh = base.detached_clone()?;
+        mesh.displace(
+            |_, u, v| field.sample(u, v),
+            displacement.strength,
+            displacement.midlevel,
+        )?;
+        Ok(mesh)
+    })
 }
 
 fn make_uv_sphere(radius: f32, segments: u32, rings: u32) -> MeshResult<MeshData> {
@@ -1718,19 +2547,36 @@ fn make_cone(radius: f32, height: f32, segments: u32) -> MeshResult<MeshData> {
     MeshData::new("Cone", vertices, indices, Vec::new(), Vec::new(), false)
 }
 
-fn make_capsule(radius: f32, height: f32, segments: u32, rings: u32) -> MeshResult<MeshData> {
+fn make_capsule(
+    radius: f32,
+    height: f32,
+    segments: u32,
+    rings: u32,
+    cap_scale: f32,
+) -> MeshResult<MeshData> {
     let hemisphere_rings = rings.max(2);
-    let body_half = (height - radius * 2.0) * 0.5;
+    // Each end is a half-ellipsoid `cap` tall, so the entity's scale can
+    // turn it back into a round end. Ends never overlap past the middle.
+    let cap = (radius * cap_scale).min(height * 0.5).max(1.0e-6);
+    let body_half = (height * 0.5 - cap).max(0.0);
+    // The local surface normal of the squashed end, before scaling. The
+    // renderer's inverse-transpose normal matrix makes it round again.
+    let normal = |sin: f32, cos: f32| {
+        let (x, y) = (sin / radius, cos / cap);
+        let length = (x * x + y * y).sqrt().max(1.0e-12);
+        (x / length, y / length)
+    };
     // radius-at-height, y, horizontal normal, vertical normal
     let mut profile = Vec::<(f32, f32, f32, f32)>::new();
-    profile.push((0.0, body_half + radius, 0.0, 1.0));
+    profile.push((0.0, body_half + cap, 0.0, 1.0));
     for ring in 1..=hemisphere_rings {
         let angle = ring as f32 / hemisphere_rings as f32 * std::f32::consts::FRAC_PI_2;
+        let (horizontal, vertical) = normal(angle.sin(), angle.cos());
         profile.push((
             radius * angle.sin(),
-            body_half + radius * angle.cos(),
-            angle.sin(),
-            angle.cos(),
+            body_half + cap * angle.cos(),
+            horizontal,
+            vertical,
         ));
     }
     if body_half > f32::EPSILON {
@@ -1738,11 +2584,12 @@ fn make_capsule(radius: f32, height: f32, segments: u32, rings: u32) -> MeshResu
     }
     for ring in 1..=hemisphere_rings {
         let angle = ring as f32 / hemisphere_rings as f32 * std::f32::consts::FRAC_PI_2;
+        let (horizontal, vertical) = normal(angle.cos(), -angle.sin());
         profile.push((
             radius * angle.cos(),
-            -body_half - radius * angle.sin(),
-            angle.cos(),
-            -angle.sin(),
+            -body_half - cap * angle.sin(),
+            horizontal,
+            vertical,
         ));
     }
     let row = segments + 1;
@@ -6788,6 +7635,158 @@ mod tests {
     }
 
     #[test]
+    fn primitive_bounds_describe_round_and_tapered_shapes() -> MeshResult<()> {
+        let profile = |name: &str| -> MeshResult<(f32, f32)> {
+            let bounds = primitive_mesh(name, PrimitiveOptions::default())?
+                .snapshot()?
+                .mesh
+                .bounds;
+            Ok((bounds.roundness, bounds.sphericity))
+        };
+        let (cube_round, cube_sphere) = profile("cube")?;
+        assert!(
+            cube_round < 0.05 && cube_sphere < 0.05,
+            "cube {cube_round} {cube_sphere}"
+        );
+        let (cylinder_round, cylinder_sphere) = profile("cylinder")?;
+        assert!(cylinder_round > 0.9 && cylinder_sphere < 0.05);
+        let (sphere_round, sphere_sphere) = profile("sphere")?;
+        assert!(
+            sphere_round > 0.9 && sphere_sphere > 0.8,
+            "sphere {sphere_sphere}"
+        );
+        let capsule = primitive_mesh(
+            "capsule",
+            PrimitiveOptions {
+                height: 2.0,
+                ..PrimitiveOptions::default()
+            },
+        )?
+        .snapshot()?
+        .mesh
+        .bounds;
+        let capsule_sphere = capsule.sphericity;
+        assert!(capsule_sphere > 0.3 && capsule_sphere < sphere_sphere);
+        Ok(())
+    }
+
+    #[test]
+    fn stretched_capsules_keep_round_ends() -> MeshResult<()> {
+        // A default capsule (radius 0.5, height 1) on an entity scaled to
+        // Y 2.1: built for that scale, its ends are round after scaling.
+        let scale = [1.0, 2.1, 1.0];
+        let cap_scale = capsule_cap_scale(scale);
+        let mesh = primitive_mesh(
+            "capsule",
+            PrimitiveOptions {
+                cap_scale,
+                ..PrimitiveOptions::default()
+            },
+        )?
+        .snapshot()?
+        .mesh;
+        let world: Vec<[f32; 3]> = mesh
+            .vertices
+            .iter()
+            .map(|vertex| {
+                [
+                    vertex.position[0] * scale[0],
+                    vertex.position[1] * scale[1],
+                    vertex.position[2] * scale[2],
+                ]
+            })
+            .collect();
+        let top = world.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
+        assert!((top - 1.05).abs() < 1e-3, "2.1 tall overall: top {top}");
+        // Every vertex of the top end lies 0.5 from the end's centre.
+        let centre = top - 0.5;
+        let mut checked = 0;
+        for p in world.iter().filter(|p| p[1] >= centre + 1e-4) {
+            let distance = (p[0] * p[0] + (p[1] - centre).powi(2) + p[2] * p[2]).sqrt();
+            assert!((distance - 0.5).abs() < 0.01, "round end: {distance}");
+            checked += 1;
+        }
+        assert!(checked > 50);
+        // Unscaled, nothing changes; tiny scale changes share one mesh.
+        assert_eq!(capsule_cap_scale([1.0, 1.0, 1.0]), 1.0);
+        assert_eq!(
+            capsule_cap_scale([1.0, 2.1, 1.0]),
+            capsule_cap_scale([1.0, 2.1001, 1.0])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn primitive_cache_ignores_controls_for_other_shapes() -> MeshResult<()> {
+        let cube = primitive_mesh("cube", PrimitiveOptions::default())?;
+        let edited = primitive_mesh(
+            "cube",
+            PrimitiveOptions {
+                radius: -5.0,
+                height: 100.0,
+                rings: 0,
+                segments: 20,
+                ..PrimitiveOptions::default()
+            },
+        )?;
+        assert_eq!(cube.identity(), edited.identity());
+        assert!(
+            primitive_mesh(
+                "sphere",
+                PrimitiveOptions {
+                    radius: -5.0,
+                    ..PrimitiveOptions::default()
+                }
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quad_primitive_is_two_triangles_whatever_the_segments() {
+        let options = PrimitiveOptions {
+            size: [4.0, 1.0, 2.0],
+            segments: 24,
+            rings: 12,
+            ..PrimitiveOptions::default()
+        };
+        let quad = primitive_mesh("quad", options).expect("quad");
+        let snapshot = quad.snapshot().expect("snapshot");
+        assert_eq!(snapshot.mesh.indices.len(), 6);
+        assert_eq!(
+            snapshot.mesh.bounds.max[0] - snapshot.mesh.bounds.min[0],
+            4.0
+        );
+        assert_eq!(
+            snapshot.mesh.bounds.max[2] - snapshot.mesh.bounds.min[2],
+            2.0
+        );
+        let plane = primitive_mesh("plane", options).expect("plane");
+        assert_eq!(
+            plane.snapshot().expect("snapshot").mesh.indices.len(),
+            24 * 12 * 6
+        );
+        // A plane may now be as coarse as a single cell.
+        let coarse = PrimitiveOptions {
+            segments: 1,
+            rings: 1,
+            ..options
+        };
+        assert!(primitive_mesh("plane", coarse).is_ok());
+        assert!(
+            primitive_mesh(
+                "sphere",
+                PrimitiveOptions {
+                    segments: 2,
+                    ..options
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn built_in_primitives_are_cached_valid_triangle_meshes() -> MeshResult<()> {
         for kind in ["cube", "plane", "sphere", "cylinder", "capsule", "cone"] {
             let mut options = PrimitiveOptions::default();
@@ -6838,6 +7837,140 @@ mod tests {
         assert_eq!(cube.mesh.indices.len(), 36);
         assert_eq!(cube.mesh.bounds.min, [-0.5; 3]);
         assert_eq!(cube.mesh.bounds.max, [0.5; 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn terrain_noise_is_deterministic_bounded_and_seeded() -> MeshResult<()> {
+        let options = |seed| TerrainOptions {
+            width: 32.0,
+            depth: 16.0,
+            resolution_x: 32,
+            resolution_z: 16,
+            height: 10.0,
+            midlevel: 0.0,
+            source: TerrainSource::Noise(TerrainNoise {
+                seed,
+                ..TerrainNoise::default()
+            }),
+        };
+        let first = terrain_mesh(&options(7))?.snapshot()?;
+        let again = terrain_mesh(&options(7))?.snapshot()?;
+        let other = terrain_mesh(&options(8))?.snapshot()?;
+        assert_eq!(first.mesh.vertices.len(), 33 * 17);
+        assert_eq!(first.mesh.indices.len(), 32 * 16 * 6);
+        assert_eq!(first.mesh.vertices, again.mesh.vertices);
+        assert_ne!(first.mesh.vertices, other.mesh.vertices);
+        let heights = first.mesh.vertices.iter().map(|vertex| vertex.position[1]);
+        let (low, high) = heights.fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        assert!(low >= 0.0 && high <= 10.0, "heights {low}..{high}");
+        assert!(high - low > 1.0, "noise terrain should have visible relief");
+        assert!((first.mesh.bounds.max[1] - high).abs() < 1.0e-4);
+        for vertex in &first.mesh.vertices {
+            assert!(vertex.normal[1] > 0.0, "terrain normals should face up");
+            let t = vertex.tangent;
+            let dot = t[0] * vertex.normal[0] + t[1] * vertex.normal[1] + t[2] * vertex.normal[2];
+            assert!(
+                dot.abs() < 1.0e-4,
+                "tangents must stay perpendicular to normals"
+            );
+        }
+
+        let mut bad = options(1);
+        bad.resolution_x = 0;
+        assert!(terrain_mesh(&bad).is_err());
+        bad = options(1);
+        bad.source = TerrainSource::Noise(TerrainNoise {
+            octaves: 0,
+            ..TerrainNoise::default()
+        });
+        assert!(terrain_mesh(&bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn heightmap_terrain_and_displacement_follow_image_and_uvs() -> MeshResult<()> {
+        // Left column black, right column white.
+        let image = image::RgbaImage::from_fn(2, 2, |x, _| {
+            let value = if x == 0 { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        });
+        let field = HeightField::from_rgba(&image)?;
+        assert!(field.sample(0.0, 0.5).abs() < 1.0e-6);
+        assert!((field.sample(1.0, 0.5) - 1.0).abs() < 1.0e-6);
+        assert!((field.sample(0.5, 0.0) - 0.5).abs() < 1.0e-6);
+
+        let terrain = terrain_mesh(&TerrainOptions {
+            width: 10.0,
+            depth: 10.0,
+            resolution_x: 4,
+            resolution_z: 4,
+            height: 6.0,
+            midlevel: 0.5,
+            source: TerrainSource::Heightmap(field.clone()),
+        })?
+        .snapshot()?;
+        for vertex in &terrain.mesh.vertices {
+            let expected = (vertex.uv[0] - 0.5) * 6.0;
+            assert!((vertex.position[1] - expected).abs() < 1.0e-4);
+        }
+
+        // Displacement moves along the (upward) plane normal by sample * strength.
+        let plane = primitive_mesh(
+            "plane",
+            PrimitiveOptions {
+                segments: 4,
+                rings: 4,
+                ..PrimitiveOptions::default()
+            },
+        )?;
+        let displaced = plane.detached_clone()?;
+        let revision = displaced.revision()?;
+        displaced.displace(|_, u, v| field.sample(u, v), 2.0, 0.0)?;
+        assert!(displaced.revision()? > revision);
+        let after = displaced.snapshot()?;
+        assert_ne!(after.geometry_identity, plane.snapshot()?.geometry_identity);
+        for vertex in &after.mesh.vertices {
+            assert!((vertex.position[1] - vertex.uv[0] * 2.0).abs() < 1.0e-4);
+        }
+        // The cached primitive itself is untouched.
+        assert!(
+            plane
+                .snapshot()?
+                .mesh
+                .vertices
+                .iter()
+                .all(|vertex| vertex.position[1] == 0.0)
+        );
+        assert!(displaced.displace(|_, _, _| f32::NAN, 1.0, 0.0).is_err());
+        assert!(
+            displaced
+                .displace(|_, _, _| 0.0, f32::INFINITY, 0.0)
+                .is_err()
+        );
+
+        // Generated component meshes are cached by their settings.
+        let settings = ComponentTerrain {
+            size: [8.0, 8.0],
+            resolution: 8,
+            height: 2.0,
+            midlevel: 0.0,
+            noise: TerrainNoise::default(),
+            heightmap: String::new(),
+        };
+        let unreachable =
+            |_: &str| -> MeshResult<HeightField> { panic!("noise terrain loads no map") };
+        let a = component_terrain_mesh(&settings, "test", unreachable)?;
+        let b = component_terrain_mesh(&settings, "test", unreachable)?;
+        assert_eq!(a.identity(), b.identity());
+        let taller = ComponentTerrain {
+            height: 3.0,
+            ..settings
+        };
+        assert_ne!(
+            component_terrain_mesh(&taller, "test", unreachable)?.identity(),
+            a.identity()
+        );
         Ok(())
     }
 
@@ -6967,6 +8100,47 @@ mod tests {
                 .pose_palette,
             vec![identity_matrix()]
         );
+
+        // Crossfade: a constant "Hold" clip at x=4 fades in over 1s while
+        // "Slide" keeps advancing underneath it.
+        let fading = handle.detached_clone()?;
+        fading.mutate_metadata(|mesh| {
+            let mut hold = mesh.animations[0].clone();
+            hold.name = "Hold".into();
+            for channel in &mut hold.channels {
+                channel.values = vec![[4.0, 0.0, 0.0, 0.0]; channel.times.len()];
+            }
+            mesh.animations.push(hold);
+            Ok(())
+        })?;
+        fading.play_animation("Slide", true, 1.0)?;
+        assert!(fading.advance_animation(0.25)?);
+        assert_eq!(fading.animation_blend_weight()?, None);
+        fading.cross_fade_animation("Hold", true, 1.0, 1.0)?;
+        assert!(fading.advance_animation(0.25)?);
+        // Slide is now at t=0.5 (x=1); Hold contributes x=4; weight 0.25
+        // smoothsteps to 0.15625, so x = 1 + 3 * 0.15625.
+        let x = fading.snapshot()?.mesh.vertices[0].position[0];
+        assert!((x - 1.46875).abs() < 0.0001, "blended x was {x}");
+        assert_eq!(fading.animation_blend_weight()?, Some(0.25));
+        assert!(fading.advance_animation(0.75)?);
+        assert_eq!(fading.animation_blend_weight()?, None);
+        assert!((fading.snapshot()?.mesh.vertices[0].position[0] - 4.0).abs() < 0.0001);
+        // Zero-length fades and fades with no prior playback are hard cuts.
+        fading.stop_animation()?;
+        fading.cross_fade_animation("Slide", true, 1.0, 0.5)?;
+        assert_eq!(fading.animation_blend_weight()?, None);
+        assert!(
+            fading
+                .cross_fade_animation("Slide", true, 1.0, -1.0)
+                .is_err()
+        );
+        assert!(
+            fading
+                .cross_fade_animation("Missing", true, 1.0, 0.5)
+                .is_err()
+        );
+
         let mut edited_vertex = stopped.mesh.vertices[0];
         edited_vertex.position[2] = 0.25;
         independent.set_vertex(0, edited_vertex, false)?;
@@ -7133,7 +8307,7 @@ mod tests {
             1
         );
         let snapshot = shared.snapshot()?;
-        assert_eq!(snapshot.revision, 1);
+        assert_eq!(shared.revision()?, 1);
         assert_eq!(snapshot.material.metallic, 0.75);
         assert_eq!(snapshot.material.roughness, 0.25);
 

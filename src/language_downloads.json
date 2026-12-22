@@ -1,0 +1,283 @@
+{
+  "python": {
+    "version": "3.14.11+20261215",
+    "linux-x86_64": [
+      {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "checksum": "af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19",
+        "size": 32766168,
+        "prefix": "python/"
+      }
+    ],
+    "linux-aarch64": [
+      {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "checksum": "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758",
+        "size": 28284866,
+        "prefix": "python/"
+      }
+    ],
+    "macos-x86_64": [
+      {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "checksum": "9e108fdb39f20ebcd1e618c3ece8d34e9b98731429e5f81729c867e94604b191",
+        "size": 24054998,
+        "prefix": "python/"
+      }
+    ],
+    "macos-aarch64": [
+      {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "checksum": "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c",
+        "size": 24151264,
+        "prefix": "python/"
+      }
+    ],
+    "windows-x86_64": [
+      {
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+        "checksum": "2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d",
+        "size": 23771439,
+        "prefix": "python/"
+      }
+    ]
+  },
+  "node": {
+    "version": "24.24.0",
+    "linux-x86_64": [
+      {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz",
+        "checksum": "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+        "size": 58536341,
+        "prefix": "node-v24.24.0-linux-x64/"
+      }
+    ],
+    "linux-aarch64": [
+      {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.gz",
+        "checksum": "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+        "size": 58151492,
+        "prefix": "node-v24.24.0-linux-arm64/"
+      }
+    ],
+    "macos-x86_64": [
+      {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz",
+        "checksum": "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+        "size": 54598457,
+        "prefix": "node-v24.24.0-darwin-x64/"
+      }
+    ],
+    "macos-aarch64": [
+      {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+        "checksum": "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+        "size": 53188409,
+        "prefix": "node-v24.24.0-darwin-arm64/"
+      }
+    ],
+    "windows-x86_64": [
+      {
+        "url": "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+        "checksum": "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+        "size": 37858374,
+        "prefix": "node-v24.24.0-win-x64/"
+      }
+    ]
+  },
+  "dotnet": {
+    "version": "10.0.405",
+    "linux-x86_64": [
+      {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-linux-x64.tar.gz",
+        "checksum": "04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5",
+        "size": 243163691,
+        "prefix": ""
+      }
+    ],
+    "linux-aarch64": [
+      {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-linux-arm64.tar.gz",
+        "checksum": "edd11c67120c01ca567547f5eaf018fbff6dad7f3bf09b2528b81f4e52c99aec931be3a486552578b988937ef3fabf7a097e9d9fdc91473c79503ae3cee8d7bb",
+        "size": 235455556,
+        "prefix": ""
+      }
+    ],
+    "macos-x86_64": [
+      {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-osx-x64.tar.gz",
+        "checksum": "7bfabbb3225bf94932bbc22e2bd736b4198c4411845de25e0f20c890acc018d3748932e243110a378d328e4fef46869e484d74078b180fbf596f5ded22db77e5",
+        "size": 241733781,
+        "prefix": ""
+      }
+    ],
+    "macos-aarch64": [
+      {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-osx-arm64.tar.gz",
+        "checksum": "4930fde3d05c805ea811953d18fdad639dc5b06d865a24a5cbfa19552ec136b5cd30795d73c9cac5df4ec7e3f8c9236df154d2edb3ee3adbee0156f674cf4543",
+        "size": 233688102,
+        "prefix": ""
+      }
+    ],
+    "windows-x86_64": [
+      {
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip",
+        "checksum": "0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282",
+        "size": 303609984,
+        "prefix": ""
+      }
+    ]
+  },
+  "rust": {
+    "version": "1.100.1",
+    "linux-x86_64": [
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-unknown-linux-gnu.tar.gz",
+        "checksum": "11c38d8d8e935a7ad871227d51053eb7f8d0a9e3c998b6f500d7ad35eb4120d9",
+        "size": 143618378,
+        "prefix": "rustc-1.100.1-x86_64-unknown-linux-gnu/rustc/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-unknown-linux-gnu.tar.gz",
+        "checksum": "965d154ea193f8f446482b627bf636690923ea05acebc95a54ffc9545065ed96",
+        "size": 14497727,
+        "prefix": "cargo-1.100.1-x86_64-unknown-linux-gnu/cargo/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-unknown-linux-gnu.tar.gz",
+        "checksum": "ceaa1fd4662ec04a1d3008f3d4bfe9f781773ae6e25eedb3419b348a72a9db40",
+        "size": 50193600,
+        "prefix": "rust-std-1.100.1-x86_64-unknown-linux-gnu/rust-std-x86_64-unknown-linux-gnu/"
+      }
+    ],
+    "linux-aarch64": [
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-aarch64-unknown-linux-gnu.tar.gz",
+        "checksum": "c7d99abaedc213b0d0f2671d1fab706547e54f88f1682d62d777f2cca80fd751",
+        "size": 108684152,
+        "prefix": "rustc-1.100.1-aarch64-unknown-linux-gnu/rustc/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-aarch64-unknown-linux-gnu.tar.gz",
+        "checksum": "f5093f119f1390caea4acbc7d97476e53b88f959964ebfe57718773c7ed693b7",
+        "size": 14687821,
+        "prefix": "cargo-1.100.1-aarch64-unknown-linux-gnu/cargo/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-aarch64-unknown-linux-gnu.tar.gz",
+        "checksum": "49d26d5591cb129588397dfb4fd3156206a9f5ab8323bb189533536f0fc88ba0",
+        "size": 50310751,
+        "prefix": "rust-std-1.100.1-aarch64-unknown-linux-gnu/rust-std-aarch64-unknown-linux-gnu/"
+      }
+    ],
+    "macos-x86_64": [
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-apple-darwin.tar.gz",
+        "checksum": "22deb5e9172f6760d08f13ecb38e845dd37a4aaaccb4818c22b5a2ea795609d0",
+        "size": 106546169,
+        "prefix": "rustc-1.100.1-x86_64-apple-darwin/rustc/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-apple-darwin.tar.gz",
+        "checksum": "5ac3d039762ac3cddde7a672f5627af8b2208f14a8076c70cc71e0c41dc01f46",
+        "size": 13370154,
+        "prefix": "cargo-1.100.1-x86_64-apple-darwin/cargo/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-apple-darwin.tar.gz",
+        "checksum": "fc1eb9cee40d8bd0a1752330f23ac6e57c250e9cedc6345b52eba0da3a655eac",
+        "size": 48733533,
+        "prefix": "rust-std-1.100.1-x86_64-apple-darwin/rust-std-x86_64-apple-darwin/"
+      }
+    ],
+    "macos-aarch64": [
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-aarch64-apple-darwin.tar.gz",
+        "checksum": "587b18cf659f0e559485c4cf37eae773bba70b416b6cb9d5a5ce54dcd128fd20",
+        "size": 87069816,
+        "prefix": "rustc-1.100.1-aarch64-apple-darwin/rustc/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-aarch64-apple-darwin.tar.gz",
+        "checksum": "38746e6966b59952ef65d26ecf0a43739674c0f66e9864b0c326259c9ddbb4b7",
+        "size": 13016365,
+        "prefix": "cargo-1.100.1-aarch64-apple-darwin/cargo/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-aarch64-apple-darwin.tar.gz",
+        "checksum": "ef8d90d82e0b10592f1408c5626be69db3b2f84d08cd2ad972d86393eb63df99",
+        "size": 48374772,
+        "prefix": "rust-std-1.100.1-aarch64-apple-darwin/rust-std-aarch64-apple-darwin/"
+      }
+    ],
+    "windows-x86_64": [
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rustc-1.100.1-x86_64-pc-windows-gnu.tar.gz",
+        "checksum": "3e84b041b5b76875d43338a2cb995cf3e1fdf6f304b924b4ee7511cec29df7fd",
+        "size": 163302098,
+        "prefix": "rustc-1.100.1-x86_64-pc-windows-gnu/rustc/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/cargo-1.100.1-x86_64-pc-windows-gnu.tar.gz",
+        "checksum": "1c7b751ed40c744358beccc09cd037663ccc25a351c03ed1ab4c19defd4fecf6",
+        "size": 18115045,
+        "prefix": "cargo-1.100.1-x86_64-pc-windows-gnu/cargo/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-std-1.100.1-x86_64-pc-windows-gnu.tar.gz",
+        "checksum": "49923c3f324b2aec63e5bfc0da27f7c8481b07ea08814eb06ace468e5ad55915",
+        "size": 44776478,
+        "prefix": "rust-std-1.100.1-x86_64-pc-windows-gnu/rust-std-x86_64-pc-windows-gnu/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-mingw-1.100.1-x86_64-pc-windows-gnu.tar.gz",
+        "checksum": "3bceb0ec7f1082542dab7e746446f3c7d9e441f9a252894dd335bb20faac5421",
+        "size": 9594897,
+        "prefix": "rust-mingw-1.100.1-x86_64-pc-windows-gnu/rust-mingw/"
+      }
+    ]
+  },
+  "c": {
+    "version": "0.17.1",
+    "linux-x86_64": [
+      {
+        "url": "https://files.pythonhosted.org/packages/59/e3/2a34676370a11c36b7cd04ffb2439c1089c0530cf4b01408c77cf7f8d9c3/ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl",
+        "checksum": "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54",
+        "size": 101083562,
+        "prefix": "ziglang/"
+      }
+    ],
+    "linux-aarch64": [
+      {
+        "url": "https://files.pythonhosted.org/packages/91/72/bb7c4f098ba3e535fa2ebefd9f26327ba63fb0672562959255cb5dd37aff/ziglang-0.17.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl",
+        "checksum": "b7c5f02fccd40f89b999ee16a1f5ddced56e6182370f8affe494bcf8a28cf07e",
+        "size": 98063064,
+        "prefix": "ziglang/"
+      }
+    ],
+    "macos-x86_64": [
+      {
+        "url": "https://files.pythonhosted.org/packages/17/f6/f4dfc8cf0e510980fda251a8edf99823b9446f5d7a2a6a24801e55e09c28/ziglang-0.17.1-py3-none-macosx_13_0_x86_64.whl",
+        "checksum": "4e0b4b9c02b8d0d220e9948010f860b62ff11d96abb39762eca5fa2ef3f7bc97",
+        "size": 104485232,
+        "prefix": "ziglang/"
+      }
+    ],
+    "macos-aarch64": [
+      {
+        "url": "https://files.pythonhosted.org/packages/ea/e1/4a9a97324fcf2d292c14a2e0121ea0df86c01d0c307ea24fa35aebaccd15/ziglang-0.17.1-py3-none-macosx_13_0_arm64.whl",
+        "checksum": "09953b6af7f64168b915180a42774f520f92d86ef6331b28e33915c7e1f0bb23",
+        "size": 100390379,
+        "prefix": "ziglang/"
+      }
+    ],
+    "windows-x86_64": [
+      {
+        "url": "https://files.pythonhosted.org/packages/c8/6c/2013114fa780f0cf490cdc98bdd5bf7dce706a5dbd86e50ec4132cf7d4b1/ziglang-0.17.1-py3-none-win_amd64.whl",
+        "checksum": "69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce27526fb",
+        "size": 101924940,
+        "prefix": "ziglang/"
+      }
+    ]
+  }
+}

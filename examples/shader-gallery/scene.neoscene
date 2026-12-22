@@ -1,0 +1,2633 @@
+{
+  "name": "Shader Gallery",
+  "kind": "3d",
+  "background": [
+    17,
+    24,
+    44,
+    255
+  ],
+  "entities": [
+    {
+      "id": 1,
+      "name": "Twilight",
+      "x": 0,
+      "y": 0,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Environment3D",
+          "props": [
+            {
+              "name": "top_color",
+              "label": "Top Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  23,
+                  33,
+                  56,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "bottom_color",
+              "label": "Bottom Color",
+              "value": {
+                "t": "Color",
+                "v": [
+                  3,
+                  6,
+                  15,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "ao_enabled",
+              "label": "Ao Enabled",
+              "value": {
+                "t": "Bool",
+                "v": true
+              }
+            },
+            {
+              "name": "ao_radius",
+              "label": "Ao Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.72
+              }
+            },
+            {
+              "name": "ao_intensity",
+              "label": "Ao Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Gallery camera",
+      "x": 0,
+      "y": 1.76,
+      "position_z": 8,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Camera3D",
+          "props": [
+            {
+              "name": "fov",
+              "label": "Fov",
+              "value": {
+                "t": "Number",
+                "v": 45
+              }
+            }
+          ]
+        },
+        {
+          "kind": "Script",
+          "path": "gallery.luau",
+          "variables": []
+        }
+      ],
+      "rotation_x": -10
+    },
+    {
+      "id": 3,
+      "name": "Warm key",
+      "x": 0,
+      "y": 4,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "directional",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 2.6
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  228,
+                  196,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": true
+              }
+            },
+            {
+              "name": "shadow_bias",
+              "label": "Shadow Bias",
+              "value": {
+                "t": "Number",
+                "v": 0.012
+              }
+            }
+          ]
+        }
+      ],
+      "rotation_x": -53,
+      "rotation_y": -42
+    },
+    {
+      "id": 4,
+      "name": "Cool fill",
+      "x": 0,
+      "y": 4,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "directional",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.74
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  107,
+                  161,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "shadow_bias",
+              "label": "Shadow Bias",
+              "value": {
+                "t": "Number",
+                "v": 0.012
+              }
+            }
+          ]
+        }
+      ],
+      "rotation_x": -12,
+      "rotation_y": 53
+    },
+    {
+      "id": 5,
+      "name": "Edge light",
+      "x": 0,
+      "y": 4,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "directional",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 2.2
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  143,
+                  194,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "shadow_bias",
+              "label": "Shadow Bias",
+              "value": {
+                "t": "Number",
+                "v": 0.012
+              }
+            }
+          ]
+        }
+      ],
+      "rotation_x": -18,
+      "rotation_y": 153
+    },
+    {
+      "id": 6,
+      "name": "Stage",
+      "x": 0,
+      "y": -0.87,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cube",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  3,
+                  5,
+                  10,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.34
+              }
+            },
+            {
+              "name": "primitive_size_x",
+              "label": "Primitive Size X",
+              "value": {
+                "t": "Number",
+                "v": 95
+              }
+            },
+            {
+              "name": "primitive_size_y",
+              "label": "Primitive Size Y",
+              "value": {
+                "t": "Number",
+                "v": 0.2
+              }
+            },
+            {
+              "name": "primitive_size_z",
+              "label": "Primitive Size Z",
+              "value": {
+                "t": "Number",
+                "v": 78
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "Backdrop",
+      "x": 0,
+      "y": 1,
+      "position_z": -5,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cube",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  8,
+                  12,
+                  26,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_size_x",
+              "label": "Primitive Size X",
+              "value": {
+                "t": "Number",
+                "v": 44
+              }
+            },
+            {
+              "name": "primitive_size_y",
+              "label": "Primitive Size Y",
+              "value": {
+                "t": "Number",
+                "v": 20
+              }
+            },
+            {
+              "name": "primitive_size_z",
+              "label": "Primitive Size Z",
+              "value": {
+                "t": "Number",
+                "v": 0.1
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.65
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "Backdrop light -6",
+      "x": -6,
+      "y": -0.5,
+      "position_z": -3.9,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  90,
+                  42,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 5.7
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 5.8
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "Backdrop light 0",
+      "x": 0,
+      "y": -0.5,
+      "position_z": -3.9,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  92,
+                  85,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 5.7
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 5.8
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Backdrop light 6",
+      "x": 6,
+      "y": -0.5,
+      "position_z": -3.9,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  30,
+                  175,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 5.7
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 5.8
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "01 PBR",
+      "x": -4.3,
+      "y": 0.35,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "sphere",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  112,
+                  31,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "pbr",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.82
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 64
+              }
+            },
+            {
+              "name": "primitive_rings",
+              "label": "Primitive Rings",
+              "value": {
+                "t": "Int",
+                "v": 40
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.24
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.46
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "PBR plinth",
+      "x": -4.3,
+      "y": -0.62,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  22,
+                  28,
+                  44,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.32
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.3
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.92
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "PBR trim",
+      "x": -4.3,
+      "y": -0.67,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  112,
+                  31,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.036
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.926
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "receives_shadows",
+              "label": "Receives Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "PBR glow",
+      "x": -4.3,
+      "y": -0.56,
+      "position_z": 1.02,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  112,
+                  31,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 1.76
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.78
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "02 Toon",
+      "x": -2.15,
+      "y": 0.35,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "sphere",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  246,
+                  61,
+                  39,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "toon",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.82
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 64
+              }
+            },
+            {
+              "name": "primitive_rings",
+              "label": "Primitive Rings",
+              "value": {
+                "t": "Int",
+                "v": 40
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "Toon plinth",
+      "x": -2.15,
+      "y": -0.62,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  22,
+                  28,
+                  44,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.32
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.3
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.92
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "Toon trim",
+      "x": -2.15,
+      "y": -0.67,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  246,
+                  61,
+                  39,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.036
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.926
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "receives_shadows",
+              "label": "Receives Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "Toon glow",
+      "x": -2.15,
+      "y": -0.56,
+      "position_z": 1.02,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  246,
+                  61,
+                  39,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 1.76
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.78
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "03 Rim",
+      "x": 0.0,
+      "y": 0.35,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "sphere",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  42,
+                  34,
+                  203,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "rim",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.82
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 64
+              }
+            },
+            {
+              "name": "primitive_rings",
+              "label": "Primitive Rings",
+              "value": {
+                "t": "Int",
+                "v": 40
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.55
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "Rim plinth",
+      "x": 0.0,
+      "y": -0.62,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  22,
+                  28,
+                  44,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.32
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.3
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.92
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "Rim trim",
+      "x": 0.0,
+      "y": -0.67,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  42,
+                  34,
+                  203,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.036
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.926
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "receives_shadows",
+              "label": "Receives Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "Rim glow",
+      "x": 0.0,
+      "y": -0.56,
+      "position_z": 1.02,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  42,
+                  34,
+                  203,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 1.76
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.78
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "04 Unlit",
+      "x": 2.15,
+      "y": 0.35,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "sphere",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  32,
+                  178,
+                  113,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.82
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 64
+              }
+            },
+            {
+              "name": "primitive_rings",
+              "label": "Primitive Rings",
+              "value": {
+                "t": "Int",
+                "v": 40
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 1
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "Unlit plinth",
+      "x": 2.15,
+      "y": -0.62,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  22,
+                  28,
+                  44,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.32
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.3
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.92
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 25,
+      "name": "Unlit trim",
+      "x": 2.15,
+      "y": -0.67,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  32,
+                  178,
+                  113,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.036
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.926
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "receives_shadows",
+              "label": "Receives Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 26,
+      "name": "Unlit glow",
+      "x": 2.15,
+      "y": -0.56,
+      "position_z": 1.02,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  32,
+                  178,
+                  113,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 1.76
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.78
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 27,
+      "name": "05 Tide",
+      "x": 4.3,
+      "y": 0.35,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "sphere",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "pbr",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.82
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 64
+              }
+            },
+            {
+              "name": "primitive_rings",
+              "label": "Primitive Rings",
+              "value": {
+                "t": "Int",
+                "v": 40
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 1
+              }
+            },
+            {
+              "name": "shader",
+              "label": "Shader",
+              "value": {
+                "t": "Shader",
+                "v": "shaders/tide.frag"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 28,
+      "name": "Tide plinth",
+      "x": 4.3,
+      "y": -0.62,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  22,
+                  28,
+                  44,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "metallic",
+              "label": "Metallic",
+              "value": {
+                "t": "Number",
+                "v": 0.32
+              }
+            },
+            {
+              "name": "roughness",
+              "label": "Roughness",
+              "value": {
+                "t": "Number",
+                "v": 0.56
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.3
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.92
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 29,
+      "name": "Tide trim",
+      "x": 4.3,
+      "y": -0.67,
+      "position_z": 0,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "MeshRenderer3D",
+          "props": [
+            {
+              "name": "primitive",
+              "label": "Primitive",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "cylinder",
+                  "options": [
+                    "none",
+                    "cube",
+                    "sphere",
+                    "plane",
+                    "cylinder",
+                    "capsule",
+                    "cone"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "primitive_height",
+              "label": "Primitive Height",
+              "value": {
+                "t": "Number",
+                "v": 0.036
+              }
+            },
+            {
+              "name": "primitive_radius",
+              "label": "Primitive Radius",
+              "value": {
+                "t": "Number",
+                "v": 0.926
+              }
+            },
+            {
+              "name": "primitive_segments",
+              "label": "Primitive Segments",
+              "value": {
+                "t": "Int",
+                "v": 48
+              }
+            },
+            {
+              "name": "surface_shader",
+              "label": "Surface Shader",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "unlit",
+                  "options": [
+                    "pbr",
+                    "toon",
+                    "rim",
+                    "unlit"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            },
+            {
+              "name": "receives_shadows",
+              "label": "Receives Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "name": "Tide glow",
+      "x": 4.3,
+      "y": -0.56,
+      "position_z": 1.02,
+      "size_x": 1,
+      "size_y": 1,
+      "rotation": 0,
+      "enabled": true,
+      "components": [
+        {
+          "kind": "Core",
+          "name": "Light3D",
+          "props": [
+            {
+              "name": "kind",
+              "label": "Kind",
+              "value": {
+                "t": "Enum",
+                "v": {
+                  "value": "point",
+                  "options": [
+                    "directional",
+                    "spot",
+                    "point"
+                  ]
+                }
+              }
+            },
+            {
+              "name": "color",
+              "label": "Tint",
+              "value": {
+                "t": "Color",
+                "v": [
+                  255,
+                  255,
+                  255,
+                  255
+                ]
+              }
+            },
+            {
+              "name": "range",
+              "label": "Range",
+              "value": {
+                "t": "Number",
+                "v": 1.76
+              }
+            },
+            {
+              "name": "intensity",
+              "label": "Intensity",
+              "value": {
+                "t": "Number",
+                "v": 0.78
+              }
+            },
+            {
+              "name": "casts_shadows",
+              "label": "Casts Shadows",
+              "value": {
+                "t": "Bool",
+                "v": false
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "post_process": {
+    "enabled": true,
+    "effects": [
+      {
+        "enabled": true,
+        "effect": {
+          "type": "bloom",
+          "settings": {
+            "threshold": 0.7,
+            "intensity": 0.42,
+            "radius": 26,
+            "soft": true
+          }
+        }
+      }
+    ]
+  }
+}

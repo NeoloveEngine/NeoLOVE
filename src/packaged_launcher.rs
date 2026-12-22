@@ -164,6 +164,20 @@ fn run() -> Result<i32, String> {
     let compressed = read_compressed_runtime(&launcher)?;
     let runtime = ensure_runtime(&compressed)?;
     let mut command = Command::new(runtime);
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("SteamAppId").is_none_or(|id| id.is_empty()) {
+        // The runtime changes to the extracted project directory before Steam starts.
+        if let Ok(contents) = fs::read_to_string(launcher.with_file_name("steam_appid.txt")) {
+            let app_id = contents.trim();
+            if app_id.parse::<u32>().is_ok_and(|id| id != 0) {
+                for key in ["SteamAppId", "SteamGameId", "SteamOverlayGameId"] {
+                    if std::env::var_os(key).is_none_or(|value| value.is_empty()) {
+                        command.env(key, app_id);
+                    }
+                }
+            }
+        }
+    }
     command.env("NEOLOVE_LAUNCHER_PATH", launcher);
     command.args(std::env::args_os().skip(1));
     #[cfg(unix)]

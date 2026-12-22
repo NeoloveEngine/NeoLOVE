@@ -22,6 +22,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev xvfb mesa-vulkan-drivers
 
+      - name: Install Python for language adapter tests
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install .NET for C# adapter tests
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Node.js for V8 language adapter tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -34,11 +49,16 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check generated language bindings
+        run: python3 tools/generate_apis.py --check
+
       - name: Lint
-        run: cargo clippy --all-targets --all-features -- -D clippy::dbg_macro -D clippy::todo -D clippy::unwrap_used
+        # Native Node needs matching shared libnode development files; setup-node
+        # provides the standalone executable used by the worker tests instead.
+        run: cargo clippy --all-targets --features embedded-python,embedded-csharp,vulkan,packaged-launcher -- -D clippy::dbg_macro -D clippy::todo -D clippy::unwrap_used
 
       - name: Test
-        run: cargo test --all-targets --all-features
+        run: cargo test --all-targets --features embedded-python,embedded-csharp,vulkan,packaged-launcher
 
       - name: Build 3D visual parity runner
         if: runner.os == 'Linux'
@@ -48,14 +68,14 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          fixture=test-artifacts/projects/3d-parity-pbr
-          baseline="$fixture/baseline/software-320x180.png"
+          fixture=examples/3d-lighting
+          baseline="$fixture/baseline/software-640x360.png"
           xvfb-run -a target/debug/neolove validate-3d "$fixture" \
-            --baseline "$baseline" --backend software --width 320 --height 180 \
+            --baseline "$baseline" --backend software --width 640 --height 360 \
             --report "$RUNNER_TEMP/3d-software-report.json" \
             --diff "$RUNNER_TEMP/3d-software-diff.png"
           xvfb-run -a target/debug/neolove validate-3d "$fixture" \
-            --baseline "$baseline" --backend vulkan --width 320 --height 180 \
+            --baseline "$baseline" --backend vulkan --width 640 --height 360 \
             --report "$RUNNER_TEMP/3d-vulkan-report.json" \
             --diff "$RUNNER_TEMP/3d-vulkan-diff.png"
 

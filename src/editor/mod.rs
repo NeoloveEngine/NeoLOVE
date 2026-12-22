@@ -12,15 +12,24 @@
 //! font, tooltip, overlay, and autosave preferences, and defaults to a Visual
 //! Studio Code "Dark+" palette.
 
+mod ambientcg;
 mod app;
+mod docs;
+mod frame_pacer;
+#[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
+mod canvas;
+mod surface;
+use surface::EditorSurface;
+use std::sync::Arc;
 mod hub;
 mod inspector;
+mod language_icon;
 mod logger;
+mod native_designer;
 mod parity3d;
 mod ui;
 pub(crate) mod visual_regression3d;
 
-use std::num::NonZeroU32;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -30,13 +39,41 @@ use winit::dpi::LogicalSize;
 use winit::event::{
     ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
 };
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
 use winit::window::{Window, WindowBuilder};
 
 use crate::scene::{Scene, SceneKind};
 use app::{EditorApp, EditorWidget};
-use logger::LoggerWindow;
-use ui::{Fonts, FrameInput, Painter, Theme, Ui};
+use frame_pacer::FramePacer;
+use ui::{Fonts, FrameInput, Ui};
+
+// The Wayland app ID and X11 WM_CLASS must match the persistent desktop entry,
+// independent of the executable path, build profile, project or panel title.
+fn editor_window_builder() -> WindowBuilder {
+    let builder = WindowBuilder::new();
+    #[cfg(target_os = "linux")]
+    let builder = winit::platform::wayland::WindowBuilderExtWayland::with_name(
+        builder,
+        crate::NEOLOVE_DESKTOP_ID,
+        crate::NEOLOVE_DESKTOP_ID,
+    );
+    let icon = image::load_from_memory(crate::desktop_icon::LOGO_PNG).expect("bundled NeoLOVE icon");
+    crate::desktop_icon::with_window_icons(builder, &icon)
+}
+
+/// The program to start for running games and opening more editors.
+pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
+    std::env::current_exe().map(replaced_executable)
+}
+
+/// Once NeoLOVE is rebuilt or updated while it runs, Linux says its file is
+/// `(deleted)`. The new one is in the same place.
+fn replaced_executable(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|path| path.strip_suffix(" (deleted)")) {
+        Some(new) if !path.exists() && Path::new(new).is_file() => PathBuf::from(new),
+        _ => path,
+    }
+}
 
 const DEFAULT_SCENE_FILE: &str = "scene.neoscene";
 const CONFIG_FILE: &str = "editor.json";
@@ -44,8 +81,9 @@ const RECENTS_FILE: &str = "recent_projects.json";
 const WINDOW_W: f64 = 1280.0;
 const WINDOW_H: f64 = 760.0;
 const BACKGROUND_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const EDITOR_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
-const AUXILIARY_FRAME_INTERVAL: Duration = Duration::from_millis(50);
+/// Detached panels refresh this often while they, or the editor, are in use.
+const AUXILIARY_FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+const AUXILIARY_IDLE_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_RECENT_PROJECTS: usize = 12;
 
 /// Return a future wake-up without trying to replay missed frames. Resetting
@@ -60,18 +98,6 @@ fn advance_capped_deadline(deadline: Instant, now: Instant, interval: Duration) 
     }
 }
 
-fn deadline_after_render(frame_started: Instant, now: Instant, interval: Duration) -> Instant {
-    let target = frame_started.checked_add(interval).unwrap_or(now);
-    if target > now {
-        target
-    } else {
-        // A slow frame should not be followed by another full frame interval,
-        // but still yield briefly instead of asking winit to wake on a deadline
-        // that is already in the past.
-        now.checked_add(Duration::from_millis(1)).unwrap_or(now)
-    }
-}
-
 /// Reusable logical-pixel framebuffer for the software editor. Winit exposes a
 /// physical softbuffer surface, but editor layout and pointer coordinates are
 /// intentionally logical. Rendering this smaller buffer once and expanding it
@@ -80,6 +106,7 @@ fn deadline_after_render(frame_started: Instant, now: Instant, interval: Duratio
 #[derive(Default)]
 struct EditorFrameBuffer {
     pixels: Vec<u32>,
+    canvas: Option<canvas::Canvas>,
 }
 
 impl EditorFrameBuffer {
@@ -165,38 +192,10 @@ fn blit_editor_frame(
 }
 
 fn present_editor_frame(
-    surface: &mut softbuffer::Surface,
-    frame: &[u32],
-    logical_width: u32,
-    logical_height: u32,
-    physical_width: u32,
-    physical_height: u32,
-    screenshot: Option<&Path>,
-) -> Result<(), String> {
-    surface
-        .resize(
-            NonZeroU32::new(physical_width).expect("width clamped to >= 1"),
-            NonZeroU32::new(physical_height).expect("height clamped to >= 1"),
-        )
-        .map_err(|error| format!("failed to resize editor surface: {error}"))?;
-    let mut buffer = surface
-        .buffer_mut()
-        .map_err(|error| format!("failed to acquire editor surface buffer: {error}"))?;
-    blit_editor_frame(
-        frame,
-        logical_width,
-        logical_height,
-        &mut buffer,
-        physical_width,
-        physical_height,
-    );
-    if let Some(path) = screenshot {
-        save_screenshot(&buffer, physical_width, physical_height, path);
-    }
-    buffer
-        .present()
-        .map_err(|error| format!("failed to present editor surface: {error}"))
-}
+    surface: &mut EditorSurface, frame: &mut EditorFrameBuffer,
+    _logical_width:u32, _logical_height:u32, _physical_width:u32, _physical_height:u32,
+    screenshot:Option<&Path>,
+) -> Result<(),String> { surface.present(frame,screenshot) }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct RecentProject {
@@ -239,7 +238,11 @@ pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
             }),
         Err(_) => Vec::new(),
     };
-    recents.retain(|project| project.path.is_dir() && project.path.join("main.luau").is_file());
+    recents.retain(|project| {
+        project.path.is_dir()
+            && crate::ProjectLanguage::read(&project.path)
+                .is_ok_and(|language| project.path.join(language.entry()).is_file())
+    });
     recents.sort_by(|a, b| b.last_opened.cmp(&a.last_opened));
     recents.truncate(MAX_RECENT_PROJECTS);
     recents
@@ -309,6 +312,8 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     let project_kind = match crate::parse_project_settings(&project_root).kind {
         crate::ProjectKind::TwoD => SceneKind::TwoD,
         crate::ProjectKind::ThreeD => SceneKind::ThreeD,
+        // Native apps have no scene: they open the WinForms-style designer.
+        crate::ProjectKind::Native => return native_designer::run(project_root),
     };
     let scene = load_or_default(&scene_path, project_kind);
     let config = app::load_config_with_fallback(&config_path, &legacy_config_path);
@@ -348,73 +353,31 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     }
 
     let event_loop = EventLoop::new();
-    let window = WindowBuilder::new()
+    let window = editor_window_builder()
         .with_title(editor.title())
         .with_inner_size(LogicalSize::new(WINDOW_W, WINDOW_H))
         .with_min_inner_size(LogicalSize::new(640.0, 420.0))
         .build(&event_loop)
         .map_err(|e| format!("failed to create editor window: {e}"))?;
 
-    let context = unsafe { softbuffer::Context::new(&window) }
-        .map_err(|e| format!("failed to create editor surface context: {e}"))?;
-    let mut surface = unsafe { softbuffer::Surface::new(&context, &window) }
-        .map_err(|e| format!("failed to create editor surface: {e}"))?;
+    let window=Arc::new(window);
+    let mut surface=EditorSurface::new(&event_loop,window.clone());
     let mut frame_buffer = EditorFrameBuffer::default();
 
-    // A second, initially hidden window that becomes the live logger while a
-    // scene runs. Created up front so its softbuffer surface mirrors the main
-    // window's straightforward (non-self-referential) lifetimes.
-    let logger_window = WindowBuilder::new()
-        .with_title("NeoLOVE — Logger")
-        .with_inner_size(LogicalSize::new(940.0, 620.0))
-        .with_visible(false)
-        .build(&event_loop)
-        .map_err(|e| format!("failed to create logger window: {e}"))?;
-    let logger_id = logger_window.id();
-    let logger_context = unsafe { softbuffer::Context::new(&logger_window) }
-        .map_err(|e| format!("failed to create logger surface context: {e}"))?;
-    let mut logger_surface = unsafe { softbuffer::Surface::new(&logger_context, &logger_window) }
-        .map_err(|e| format!("failed to create logger surface: {e}"))?;
-    let mut logger_frame_buffer = EditorFrameBuffer::default();
-    let mut logger_ui: Option<LoggerWindow> = None;
-    let mut logger_input = PendingInput::default();
-    let mut logger_visible = false;
 
-    let mut detached_widgets = Vec::new();
-    for widget in [
-        EditorWidget::Hierarchy,
-        EditorWidget::Inspector,
-        EditorWidget::Project,
-    ] {
-        detached_widgets.push(create_detached_widget(&event_loop, widget)?);
-    }
-
+    let mut detached_widgets = Vec::<DetachedWidgetWindow>::new();
     let mut input = PendingInput::default();
     let mut last_title = editor.title();
-    let mut next_editor_frame = Instant::now();
+    let mut pacer = FramePacer::new(Instant::now());
     let mut next_auxiliary_frame = Instant::now();
     window.request_redraw();
 
-    event_loop.run(move |event, _target, control_flow| {
+    event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
 
         if let Event::NewEvents(_) = event {
-            // A run just started: open/refresh the live logger window.
-            let embedded_game_view = editor.embedded_game_view_active();
-            if let Some(session) = editor.take_logger_session() {
-                logger_ui = Some(LoggerWindow::new(session.state));
-                logger_visible = !embedded_game_view;
-                logger_window.set_visible(logger_visible);
-                if logger_visible {
-                    logger_window.focus_window();
-                    logger_window.request_redraw();
-                }
-            }
             if editor.poll_run() {
                 window.request_redraw();
-                if logger_visible {
-                    logger_window.request_redraw();
-                }
             }
             if editor.poll_build() {
                 window.request_redraw();
@@ -425,15 +388,6 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
         }
 
         match event {
-            // Logger window: a small, self-contained input + close handler.
-            Event::WindowEvent { window_id, event } if window_id == logger_id => {
-                handle_logger_event(
-                    event,
-                    &logger_window,
-                    &mut logger_input,
-                    &mut logger_visible,
-                );
-            }
             Event::WindowEvent { window_id, event }
                 if detached_widgets
                     .iter()
@@ -445,14 +399,14 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                 {
                     handle_detached_widget_event(event, widget, &mut editor);
                 }
+                pacer.wake(Instant::now());
                 window.request_redraw();
                 for widget in &detached_widgets {
-                    if widget.visible {
-                        widget.window.request_redraw();
-                    }
+                    widget.window.request_redraw();
                 }
             }
-            Event::WindowEvent { event, .. } => {
+            Event::WindowEvent { window_id, event } if window_id == window.id() => {
+                pacer.wake(Instant::now());
                 match event {
                     WindowEvent::CloseRequested => {
                         if editor.request_close() {
@@ -533,13 +487,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                         }
                     }
                     WindowEvent::MouseWheel { delta, .. } => {
-                        let display_scale = window.scale_factor().max(1.0) as f32;
-                        input.scroll += match delta {
-                            MouseScrollDelta::LineDelta(_, y) => y,
-                            MouseScrollDelta::PixelDelta(pos) => {
-                                (pos.y as f32) / (32.0 * display_scale)
-                            }
-                        };
+                        input.turn_wheel(delta, &window);
                     }
                     WindowEvent::ReceivedCharacter(ch) => {
                         if !ch.is_control() {
@@ -610,6 +558,17 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                                     input.unparent_selection = true
                                 }
                                 VirtualKeyCode::G if input.ctrl => input.group_selection = true,
+                                VirtualKeyCode::Key1 if input.ctrl => input.tool_shortcut = 1,
+                                VirtualKeyCode::Key2 if input.ctrl => input.tool_shortcut = 2,
+                                VirtualKeyCode::Key3 if input.ctrl => input.tool_shortcut = 3,
+                                VirtualKeyCode::Key4 if input.ctrl => input.tool_shortcut = 4,
+                                VirtualKeyCode::R if input.ctrl => input.command_key = 'r',
+                                VirtualKeyCode::T if input.ctrl => input.command_key = 't',
+                                VirtualKeyCode::L if input.ctrl => input.command_key = 'l',
+                                VirtualKeyCode::E if input.ctrl => input.command_key = 'e',
+                                VirtualKeyCode::F1 => input.command_key = '?',
+                                VirtualKeyCode::F5 if input.shift => input.command_key = 's',
+                                VirtualKeyCode::F5 => input.command_key = 'p',
                                 VirtualKeyCode::H if input.shift => input.show_all = true,
                                 VirtualKeyCode::H => input.hide_selection = true,
                                 VirtualKeyCode::L if input.shift => input.unlock_all = true,
@@ -665,46 +624,24 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
             }
             Event::MainEventsCleared if !smoke_test => {
                 let now = Instant::now();
-                if now >= next_editor_frame {
+                if pacer.due(now) {
                     window.request_redraw();
-                    next_editor_frame =
-                        advance_capped_deadline(next_editor_frame, now, EDITOR_FRAME_INTERVAL);
                 }
-                // Detached tools and the live logger do not need the full scene
-                // viewport's cadence. Refreshing visible auxiliary windows at
-                // 20 Hz keeps logs and shared editor state live without making
-                // several software surfaces compete with the main viewport.
+                // Detached tools do not need the full scene viewport's
+                // cadence, so several of them don't compete with it.
                 if now >= next_auxiliary_frame {
-                    if logger_visible {
-                        logger_window.request_redraw();
-                    }
                     for widget in &detached_widgets {
-                        if widget.visible {
-                            widget.window.request_redraw();
-                        }
+                        widget.window.request_redraw();
                     }
                     next_auxiliary_frame = advance_capped_deadline(
                         next_auxiliary_frame,
                         now,
-                        AUXILIARY_FRAME_INTERVAL,
+                        if pacer.busy(now) {
+                            AUXILIARY_FRAME_INTERVAL
+                        } else {
+                            AUXILIARY_IDLE_INTERVAL
+                        },
                     );
-                }
-            }
-            Event::RedrawRequested(id) if id == logger_id => {
-                if logger_visible {
-                    if let Some(logger) = logger_ui.as_mut() {
-                        if let Err(error) = redraw_logger(
-                            &logger_window,
-                            &mut logger_surface,
-                            &mut logger_frame_buffer,
-                            logger,
-                            &mut logger_input,
-                            &fonts,
-                            editor.theme(),
-                        ) {
-                            eprintln!("logger render error: {error}");
-                        }
-                    }
                 }
             }
             Event::RedrawRequested(id)
@@ -715,21 +652,20 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                 if let Some(widget) = detached_widgets
                     .iter_mut()
                     .find(|widget| widget.window.id() == id)
-                    && widget.visible
                 {
                     if let Err(error) = redraw_detached_widget(widget, &mut editor, &fonts) {
                         eprintln!("detached widget render error: {error}");
                     }
                 }
             }
-            Event::RedrawRequested(_) => {
+            Event::RedrawRequested(id) if id == window.id() => {
                 let frame_started = Instant::now();
                 let shot = if smoke_test {
                     smoke_png.as_deref()
                 } else {
                     None
                 };
-                if let Err(error) = redraw(
+                let animating = match redraw(
                     &window,
                     &mut surface,
                     &mut frame_buffer,
@@ -738,10 +674,13 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                     &fonts,
                     shot,
                 ) {
-                    eprintln!("editor render error: {error}");
-                    *control_flow = ControlFlow::Exit;
-                    return;
-                }
+                    Ok(animating) => animating,
+                    Err(error) => {
+                        eprintln!("editor render error: {error}");
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    }
+                };
                 if let Some(path) = editor.take_font_reload_request() {
                     let next_fonts = if path.is_empty() {
                         ui::load_fonts()
@@ -753,12 +692,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                             fonts = next_fonts;
                             window.request_redraw();
                             for widget in &detached_widgets {
-                                if widget.visible {
-                                    widget.window.request_redraw();
-                                }
-                            }
-                            if logger_visible {
-                                logger_window.request_redraw();
+                                widget.window.request_redraw();
                             }
                         }
                         Err(error) => eprintln!("warning: editor font reload failed: {error}"),
@@ -781,22 +715,26 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                     // Input-triggered redraws are allowed for responsiveness,
                     // but restart the timer so continuous rendering cannot
                     // immediately request a second frame and busy-spin.
-                    let now = Instant::now();
-                    next_editor_frame =
-                        deadline_after_render(frame_started, now, EDITOR_FRAME_INTERVAL);
+                    pacer.follow_display(&window, editor.frame_limit());
+                    let active = animating || input.held() || editor.run_pending();
+                    pacer.drawn(frame_started, Instant::now(), active);
                 }
             }
             _ => {}
         }
 
-        sync_detached_widgets(&mut detached_widgets, &editor);
+        if *control_flow != ControlFlow::Exit
+            && sync_detached_widgets(target, &surface, &mut detached_widgets, &mut editor)
+        {
+            window.request_redraw();
+        }
 
         if *control_flow != ControlFlow::Exit {
             // `WaitUntil` lets the OS put the editor to sleep between frames;
             // MainEventsCleared requests one redraw when the deadline arrives.
             // Background work is polled by the same cadence (and never later
             // than the previous 250 ms polling interval).
-            let mut wake = next_editor_frame.min(next_auxiliary_frame);
+            let mut wake = pacer.next_frame().min(next_auxiliary_frame);
             if editor.run_pending() || editor.build_pending() {
                 wake = wake.min(Instant::now() + BACKGROUND_POLL_INTERVAL);
             }
@@ -823,6 +761,7 @@ struct PendingInput {
     forward_pressed: bool,
     double_click: bool,
     scroll: f32,
+    wheel: ui::Wheel,
     typed: String,
     backspace: bool,
     enter: bool,
@@ -854,6 +793,8 @@ struct PendingInput {
     maximize_view: bool,
     toggle_grid: bool,
     toggle_snap: bool,
+    tool_shortcut: u8,
+    command_key: char,
     focus_selection: bool,
     rename: bool,
     reset_view: bool,
@@ -890,6 +831,7 @@ impl Default for PendingInput {
             forward_pressed: false,
             double_click: false,
             scroll: 0.0,
+            wheel: ui::Wheel::default(),
             typed: String::new(),
             backspace: false,
             enter: false,
@@ -921,6 +863,8 @@ impl Default for PendingInput {
             maximize_view: false,
             toggle_grid: false,
             toggle_snap: false,
+            tool_shortcut: 0,
+            command_key: '\0',
             focus_selection: false,
             rename: false,
             reset_view: false,
@@ -941,8 +885,31 @@ impl Default for PendingInput {
 }
 
 impl PendingInput {
+    /// A mouse button or a camera key is down, so the view may be moving.
+    fn held(&self) -> bool {
+        self.mouse_down
+            || self.middle_down
+            || self.right_down
+            || self.key_w
+            || self.key_a
+            || self.key_s
+            || self.key_d
+            || self.key_q
+            || self.key_e
+    }
+
+    fn turn_wheel(&mut self, delta: MouseScrollDelta, window: &Window) {
+        match delta {
+            MouseScrollDelta::LineDelta(_, y) => self.wheel.turn(y),
+            MouseScrollDelta::PixelDelta(position) => {
+                self.scroll += position.y as f32 / (32.0 * window.scale_factor().max(1.0) as f32);
+            }
+        }
+    }
+
     /// Build the frame's input snapshot and clear the one-shot edge events.
     fn take_frame(&mut self) -> FrameInput {
+        let (glide, steps) = self.wheel.take();
         let frame = FrameInput {
             mouse_x: self.mouse_x,
             mouse_y: self.mouse_y,
@@ -957,7 +924,9 @@ impl PendingInput {
             middle_pressed: self.middle_pressed,
             back_pressed: self.back_pressed,
             forward_pressed: self.forward_pressed,
-            scroll: self.scroll,
+            scroll: self.scroll + glide,
+            wheel: self.scroll + steps,
+            scroll_gliding: self.wheel.gliding(),
             typed: std::mem::take(&mut self.typed),
             backspace: self.backspace,
             enter: self.enter,
@@ -986,6 +955,8 @@ impl PendingInput {
             maximize_view: self.maximize_view,
             toggle_grid: self.toggle_grid,
             toggle_snap: self.toggle_snap,
+            tool_shortcut: self.tool_shortcut,
+            command_key: self.command_key,
             ctrl: self.ctrl,
             shift: self.shift,
             alt: self.alt,
@@ -1042,6 +1013,8 @@ impl PendingInput {
         self.maximize_view = false;
         self.toggle_grid = false;
         self.toggle_snap = false;
+        self.tool_shortcut = 0;
+        self.command_key = '\0';
         self.focus_selection = false;
         self.rename = false;
         self.reset_view = false;
@@ -1053,51 +1026,72 @@ impl PendingInput {
 
 struct DetachedWidgetWindow {
     widget: EditorWidget,
-    window: Window,
-    _context: softbuffer::Context,
-    surface: softbuffer::Surface,
+    window: Arc<Window>,
+    surface: EditorSurface,
     frame_buffer: EditorFrameBuffer,
     input: PendingInput,
-    visible: bool,
+    docs_input: Option<docs::InputState>,
 }
 
 fn create_detached_widget(
-    event_loop: &EventLoop<()>,
+    event_loop: &EventLoopWindowTarget<()>,
+    editor_surface: &EditorSurface,
     widget: EditorWidget,
 ) -> Result<DetachedWidgetWindow, String> {
-    let window = WindowBuilder::new()
-        .with_title(EditorApp::widget_title(widget))
-        .with_inner_size(LogicalSize::new(420.0, 620.0))
-        .with_visible(false)
+    let builder = editor_window_builder().with_title(EditorApp::widget_title(widget));
+    let builder = if widget == EditorWidget::Docs {
+        builder
+            .with_inner_size(LogicalSize::new(1000.0, 720.0))
+            .with_min_inner_size(LogicalSize::new(650.0, 420.0))
+    } else {
+        builder.with_inner_size(LogicalSize::new(420.0, 620.0))
+    };
+    let window = builder
         .build(event_loop)
         .map_err(|e| format!("failed to create detached widget window: {e}"))?;
-    let context = unsafe { softbuffer::Context::new(&window) }
-        .map_err(|e| format!("failed to create detached widget context: {e}"))?;
-    let surface = unsafe { softbuffer::Surface::new(&context, &window) }
-        .map_err(|e| format!("failed to create detached widget surface: {e}"))?;
+    let window = Arc::new(window);
+    let surface = editor_surface.auxiliary(window.clone());
+    window.focus_window();
+    window.request_redraw();
     Ok(DetachedWidgetWindow {
         widget,
         window,
-        _context: context,
         surface,
         frame_buffer: EditorFrameBuffer::default(),
         input: PendingInput::default(),
-        visible: false,
+        docs_input: (widget == EditorWidget::Docs).then(docs::InputState::default),
     })
 }
 
-fn sync_detached_widgets(widgets: &mut [DetachedWidgetWindow], editor: &EditorApp) {
-    for widget in widgets {
-        let should_show = editor.widget_undocked(widget.widget);
-        if should_show != widget.visible {
-            widget.visible = should_show;
-            widget.window.set_visible(should_show);
-            if should_show {
-                widget.window.focus_window();
-                widget.window.request_redraw();
+fn sync_detached_widgets(
+    target: &EventLoopWindowTarget<()>,
+    editor_surface: &EditorSurface,
+    windows: &mut Vec<DetachedWidgetWindow>,
+    editor: &mut EditorApp,
+) -> bool {
+    // Wayland cannot hide a native window with set_visible. Drop its surface
+    // and window when docking, then create a fresh window on the next undock.
+    let previous_count = windows.len();
+    windows.retain(|window| editor.widget_undocked(window.widget));
+    let mut changed = windows.len() != previous_count;
+    for widget in [
+        EditorWidget::Hierarchy,
+        EditorWidget::Inspector,
+        EditorWidget::Project,
+        EditorWidget::Docs,
+    ] {
+        if editor.widget_undocked(widget) && !windows.iter().any(|window| window.widget == widget) {
+            match create_detached_widget(target, editor_surface, widget) {
+                Ok(window) => windows.push(window),
+                Err(error) => {
+                    editor.close_detached_widget(widget);
+                    eprintln!("{error}");
+                }
             }
+            changed = true;
         }
     }
+    changed
 }
 
 fn handle_detached_widget_event(
@@ -1108,8 +1102,6 @@ fn handle_detached_widget_event(
     match event {
         WindowEvent::CloseRequested => {
             editor.close_detached_widget(widget.widget);
-            widget.visible = false;
-            widget.window.set_visible(false);
         }
         WindowEvent::ModifiersChanged(state) => {
             widget.input.ctrl = state.ctrl() || state.logo();
@@ -1159,11 +1151,7 @@ fn handle_detached_widget_event(
             widget.window.request_redraw();
         }
         WindowEvent::MouseWheel { delta, .. } => {
-            let display_scale = widget.window.scale_factor().max(1.0) as f32;
-            widget.input.scroll += match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / (32.0 * display_scale),
-            };
+            widget.input.turn_wheel(delta, &widget.window);
             widget.window.request_redraw();
         }
         WindowEvent::ReceivedCharacter(ch) => {
@@ -1182,6 +1170,13 @@ fn handle_detached_widget_event(
             ..
         } => {
             match key {
+                VirtualKeyCode::F if widget.widget == EditorWidget::Docs && widget.input.ctrl => {
+                    widget.input.focus_selection = true;
+                }
+                VirtualKeyCode::Up if widget.widget == EditorWidget::Docs => widget.input.nudge_y = -1.0,
+                VirtualKeyCode::Down if widget.widget == EditorWidget::Docs => widget.input.nudge_y = 1.0,
+                VirtualKeyCode::PageUp if widget.widget == EditorWidget::Docs => widget.input.nudge_y = -10.0,
+                VirtualKeyCode::PageDown if widget.widget == EditorWidget::Docs => widget.input.nudge_y = 10.0,
                 VirtualKeyCode::Back => widget.input.backspace = true,
                 VirtualKeyCode::Delete => widget.input.delete = true,
                 VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter => widget.input.enter = true,
@@ -1210,40 +1205,42 @@ fn redraw_detached_widget(
     editor: &mut EditorApp,
     fonts: &Fonts,
 ) -> Result<(), String> {
+    let size=widget.window.inner_size();
+    if size.width==0 || size.height==0 { return Ok(()); }
     let (physical_width, physical_height, logical_width, logical_height) =
         editor_surface_dimensions(&widget.window);
-    let frame = widget.frame_buffer.resize(logical_width, logical_height);
-    let painter = Painter::new(
-        frame,
-        logical_width as usize,
-        logical_height as usize,
-        fonts.clone(),
-    );
+    let painter=widget.surface.painter(&mut widget.frame_buffer,logical_width,logical_height,fonts.clone())?;
     let mut frame_input = widget.input.take_frame();
     frame_input.display_scale = 1.0;
-    let mut ctx = Ui::new(
-        painter,
-        frame_input,
-        editor.theme(),
-        editor.take_focus(),
-        editor.take_edit_buffer(),
-        editor.take_edit_cursor(),
-        editor.take_edit_selection_anchor(),
-        editor.take_pointer_capture(),
-    );
-    editor.frame_detached_widget(&mut ctx, widget.widget);
-    let (focus, edit_buffer, edit_cursor, edit_selection_anchor, pointer_capture) =
-        ctx.into_focus_state();
-    editor.set_focus(
-        focus,
-        edit_buffer,
-        edit_cursor,
-        edit_selection_anchor,
-        pointer_capture,
-    );
+    if let Some(docs_input) = widget.docs_input.as_mut() {
+        docs_input.frame(painter, frame_input, editor.theme(), |ui| {
+            editor.frame_detached_widget(ui, widget.widget);
+        });
+    } else {
+        let mut ctx = Ui::new(
+            painter,
+            frame_input,
+            editor.theme(),
+            editor.take_focus(),
+            editor.take_edit_buffer(),
+            editor.take_edit_cursor(),
+            editor.take_edit_selection_anchor(),
+            editor.take_pointer_capture(),
+        );
+        editor.frame_detached_widget(&mut ctx, widget.widget);
+        let (focus, edit_buffer, edit_cursor, edit_selection_anchor, pointer_capture) =
+            ctx.into_focus_state();
+        editor.set_focus(
+            focus,
+            edit_buffer,
+            edit_cursor,
+            edit_selection_anchor,
+            pointer_capture,
+        );
+    }
     present_editor_frame(
         &mut widget.surface,
-        &widget.frame_buffer.pixels,
+        &mut widget.frame_buffer,
         logical_width,
         logical_height,
         physical_width,
@@ -1253,112 +1250,21 @@ fn redraw_detached_widget(
     Ok(())
 }
 
-/// Feed input to the logger window. It needs only pointer interaction plus
-/// close (which hides rather than exits, so the next run can reopen it).
-fn handle_logger_event(
-    event: WindowEvent,
-    window: &Window,
-    input: &mut PendingInput,
-    visible: &mut bool,
-) {
-    match event {
-        WindowEvent::CloseRequested => {
-            *visible = false;
-            window.set_visible(false);
-        }
-        WindowEvent::CursorMoved { position, .. } => {
-            let display_scale = window.scale_factor().max(1.0);
-            input.mouse_x = (position.x / display_scale) as f32;
-            input.mouse_y = (position.y / display_scale) as f32;
-            window.request_redraw();
-        }
-        WindowEvent::MouseInput {
-            state,
-            button: MouseButton::Left,
-            ..
-        } => {
-            let pressed = state == ElementState::Pressed;
-            input.mouse_down = pressed;
-            if pressed {
-                input.mouse_pressed = true;
-            }
-            window.request_redraw();
-        }
-        WindowEvent::MouseWheel { delta, .. } => {
-            let display_scale = window.scale_factor().max(1.0) as f32;
-            input.scroll += match delta {
-                MouseScrollDelta::LineDelta(_, y) => y,
-                MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) / (32.0 * display_scale),
-            };
-            window.request_redraw();
-        }
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => window.request_redraw(),
-        _ => {}
-    }
-}
-
-/// Render one logger-window frame from the shared live state.
-fn redraw_logger(
-    window: &Window,
-    surface: &mut softbuffer::Surface,
-    frame_buffer: &mut EditorFrameBuffer,
-    logger: &mut LoggerWindow,
-    input: &mut PendingInput,
-    fonts: &Fonts,
-    theme: Theme,
-) -> Result<(), String> {
-    let (physical_width, physical_height, logical_width, logical_height) =
-        editor_surface_dimensions(window);
-    let frame = frame_buffer.resize(logical_width, logical_height);
-    let painter = Painter::new(
-        frame,
-        logical_width as usize,
-        logical_height as usize,
-        fonts.clone(),
-    );
-    let mut frame_input = input.take_frame();
-    frame_input.display_scale = 1.0;
-    let mut ctx = Ui::new(
-        painter,
-        frame_input,
-        theme,
-        None,
-        String::new(),
-        0,
-        None,
-        None,
-    );
-    logger.frame(&mut ctx);
-
-    present_editor_frame(
-        surface,
-        &frame_buffer.pixels,
-        logical_width,
-        logical_height,
-        physical_width,
-        physical_height,
-        None,
-    )
-}
-
+/// Draw the editor. Returns whether it is in the middle of an animation.
 fn redraw(
     window: &winit::window::Window,
-    surface: &mut softbuffer::Surface,
+    surface: &mut EditorSurface,
     frame_buffer: &mut EditorFrameBuffer,
     editor: &mut EditorApp,
     input: &mut PendingInput,
     fonts: &Fonts,
     screenshot: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let size=window.inner_size();
+    if size.width==0 || size.height==0 { return Ok(false); }
     let (physical_width, physical_height, logical_width, logical_height) =
         editor_surface_dimensions(window);
-    let frame = frame_buffer.resize(logical_width, logical_height);
-    let painter = Painter::new(
-        frame,
-        logical_width as usize,
-        logical_height as usize,
-        fonts.clone(),
-    );
+    let painter=surface.painter(frame_buffer,logical_width,logical_height,fonts.clone())?;
     let mut frame_input = input.take_frame();
     frame_input.display_scale = 1.0;
     let theme = editor.theme();
@@ -1373,6 +1279,7 @@ fn redraw(
         editor.take_pointer_capture(),
     );
     editor.frame(&mut ctx);
+    let animating = ctx.wants_redraw;
     let (focus, edit_buffer, edit_cursor, edit_selection_anchor, pointer_capture) =
         ctx.into_focus_state();
     editor.set_focus(
@@ -1385,7 +1292,7 @@ fn redraw(
 
     present_editor_frame(
         surface,
-        &frame_buffer.pixels,
+        frame_buffer,
         logical_width,
         logical_height,
         physical_width,
@@ -1393,7 +1300,7 @@ fn redraw(
         screenshot,
     )?;
 
-    Ok(())
+    Ok(animating)
 }
 
 /// Convert the presented `0x00RRGGBB` framebuffer to a PNG for smoke testing.
@@ -1427,7 +1334,7 @@ fn load_or_default(scene_path: &Path, project_kind: SceneKind) -> Scene {
             }
         }
     }
-    Scene::new_for_kind(project_kind)
+    Scene::new_starter(project_kind)
 }
 
 #[cfg(test)]
@@ -1455,27 +1362,128 @@ mod high_dpi_tests {
     }
 
     #[test]
-    fn editor_frame_cadence_stays_capped_and_skips_catch_up_spins() {
+    fn a_replaced_program_is_found_again() {
+        let path = std::env::temp_dir().join(format!("neolove-replaced-{}", std::process::id()));
+        let deleted = PathBuf::from(format!("{} (deleted)", path.display()));
+        assert_eq!(replaced_executable(deleted.clone()), deleted, "nothing took its place");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(replaced_executable(deleted), path);
+        assert_eq!(replaced_executable(path.clone()), path);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn detached_panels_keep_their_cadence_and_skip_catch_up_spins() {
         let now = Instant::now();
+        let interval = AUXILIARY_FRAME_INTERVAL;
         let future = now + Duration::from_millis(8);
-        assert_eq!(
-            advance_capped_deadline(future, now, EDITOR_FRAME_INTERVAL),
-            future
-        );
-
+        assert_eq!(advance_capped_deadline(future, now, interval), future);
         let overdue = now - Duration::from_secs(2);
-        let next = advance_capped_deadline(overdue, now, EDITOR_FRAME_INTERVAL);
-        assert_eq!(next.duration_since(now), EDITOR_FRAME_INTERVAL);
+        assert_eq!(advance_capped_deadline(overdue, now, interval), now + interval);
+    }
+}
 
-        let quick_frame =
-            deadline_after_render(now, now + Duration::from_millis(4), EDITOR_FRAME_INTERVAL);
-        assert_eq!(quick_frame, now + EDITOR_FRAME_INTERVAL);
-        let slow_end = now + Duration::from_millis(30);
-        assert_eq!(
-            deadline_after_render(now, slow_end, EDITOR_FRAME_INTERVAL),
-            slow_end + Duration::from_millis(1)
+#[cfg(all(test, feature = "vulkan", target_os = "linux"))]
+mod detached_window_tests {
+    use super::*;
+    use winit::event_loop::EventLoopBuilder;
+    use winit::platform::run_return::EventLoopExtRunReturn;
+    use winit::platform::wayland::EventLoopBuilderExtWayland;
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    #[test]
+    #[ignore = "requires a graphical session and a Vulkan device"]
+    fn closing_a_detached_widget_keeps_the_editor_surface_rendering() {
+        let mut builder = EventLoopBuilder::new();
+        EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
+        EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
+        let mut loop_ = builder.build();
+        let window = Arc::new(
+            editor_window_builder()
+                .with_title("NeoLOVE docking test")
+                .build(&loop_)
+                .unwrap(),
         );
-        assert!(EDITOR_FRAME_INTERVAL >= Duration::from_millis(16));
-        assert!(EDITOR_FRAME_INTERVAL < Duration::from_millis(17));
+        let mut surface = EditorSurface::new(&loop_, window.clone());
+        let mut frame = EditorFrameBuffer::default();
+        let root =
+            std::env::temp_dir().join(format!("neolove-docking-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = app::EditorConfig::default();
+        config.layout.show_project = true;
+        config.layout.undock_project = true;
+        let mut editor = EditorApp::new(
+            root.clone(),
+            root.join("scene.neoscene"),
+            Scene::default(),
+            config,
+        );
+        let mut windows = Vec::new();
+        assert!(sync_detached_widgets(
+            &loop_,
+            &surface,
+            &mut windows,
+            &mut editor
+        ));
+        let fonts = ui::load_fonts().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut frames = 0;
+        let mut detached_frames = 0;
+        loop_.run_return(|event, target, flow| {
+            assert!(
+                Instant::now() < deadline,
+                "timed out before redraw after docking"
+            );
+            *flow = ControlFlow::WaitUntil(deadline);
+            match event {
+                Event::MainEventsCleared => {
+                    window.request_redraw();
+                    for widget in &windows {
+                        widget.window.request_redraw();
+                    }
+                }
+                Event::RedrawRequested(id) if id == window.id() => {
+                    redraw(
+                        &window,
+                        &mut surface,
+                        &mut frame,
+                        &mut editor,
+                        &mut PendingInput::default(),
+                        &fonts,
+                        None,
+                    )
+                    .unwrap();
+                    if windows.is_empty() {
+                        frames += 1;
+                        if frames == 5 {
+                            *flow = ControlFlow::Exit;
+                        }
+                    }
+                }
+                Event::RedrawRequested(id) => {
+                    if let Some(widget) = windows.iter_mut().find(|widget| widget.window.id() == id)
+                    {
+                        redraw_detached_widget(widget, &mut editor, &fonts).unwrap();
+                        detached_frames += 1;
+                        if detached_frames == 3 {
+                            handle_detached_widget_event(
+                                WindowEvent::CloseRequested,
+                                widget,
+                                &mut editor,
+                            );
+                            assert!(sync_detached_widgets(
+                                target,
+                                &surface,
+                                &mut windows,
+                                &mut editor
+                            ));
+                            assert!(windows.is_empty());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(frames, 5);
     }
 }

@@ -1,0 +1,254 @@
+{
+  "date_utc": "2026-11-18T14:32:32.332045+00:00",
+  "platform": "Linux 7.2.9-arch1-1 #1 SMP PREEMPT_DYNAMIC Sat, 03 Oct 2026 11:43:28 +0000 x86_64 GNU/Linux",
+  "node_runtime": "Node v24.13.1 shared library from conda-forge",
+  "runtime_download": {
+    "url": "https://conda.anaconda.org/conda-forge/linux-64/nodejs-24.13.1-h3d65ac4_0.conda",
+    "sha256": "217a2b7c65e1900fcf16a74eb4db54cb7558942ce040ee64507ddeecec3cead0"
+  },
+  "commands": [
+    "cargo test --features embedded-node,embedded-python --bin neolove -- --test-threads=1",
+    "cargo test --release --features embedded-node,embedded-python --bin neolove --no-run",
+    "cargo build --release --features embedded-node,embedded-python --bin neolove",
+    "target/release/deps/neolove-696d1fd5fa4a04f5 node_host::tests::benchmark_native_node_calls_and_callbacks --exact --ignored --nocapture --test-threads=1",
+    "NEOLOVE_NODE_BACKEND=worker target/release/deps/neolove-696d1fd5fa4a04f5 window::tests::benchmark_node_project_component_frames --exact --ignored --nocapture --test-threads=1",
+    "NEOLOVE_NODE_BACKEND=embedded target/release/deps/neolove-696d1fd5fa4a04f5 window::tests::benchmark_node_project_component_frames --exact --ignored --nocapture --test-threads=1"
+  ],
+  "validation": {
+    "debug": {
+      "passed": 636,
+      "failed": 0,
+      "ignored": 24
+    },
+    "native_addon_debug": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 1
+    },
+    "release_native_node": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 1
+    },
+    "release_v8": {
+      "passed": 6,
+      "failed": 0,
+      "ignored": 1
+    },
+    "release_benchmarks": {
+      "passed": 3,
+      "failed": 0
+    },
+    "production_version": "0.1.0"
+  },
+  "source_sha256": {
+    "Cargo.toml": "292390f6c5eccbca775e27dbc4085f63c59ed846c403b5687607710f6b542059",
+    "build.rs": "88eba2f88cf8c01c6c17c8ebb00d0de11f3b7cdff0cc4fb26ed74ad49335cb29",
+    "src/native_runtime.rs": "b4a717d14698cae19a9cd45026c16743b00089416c108ec2590173b51fc41a9b",
+    "src/node_host.rs": "483d59b1f5f4ba2feb71c3167b287f2523303ce2e9d1291b2526a33cfde57c9d",
+    "src/node/host.cpp": "27da0c374471217f0d2ee03f2bffa155246b11f53efcd2e61946ac2f0a3d52a5",
+    "src/javascript_worker.cjs": "d30490aa9ad28c6669aa17f68417ab500bbb94a2c8c0c7b0fed30ba8f25795c7",
+    "src/script_runtime.rs": "52f7d01798be6a54ef4e9be9dff96c9ca0171b66154295a1b71225cbd5e4b2ce",
+    "src/window.rs": "5d7bfd7e4f13e94b756fbcf3cd320ca8cf1f8e347672dc7723bbdd1eaf55836b"
+  },
+  "binaries": {
+    "target/release/neolove": "f16d7af9d7d8b44208b1ee48346e0d15c277179b91b6a1b0fe32a25865640cf4",
+    "target/release/deps/neolove-696d1fd5fa4a04f5": "34588ec5ecd9c76a8c7b075e5cbfa99d2d3a47ac5876b43ece37ac256df4885f"
+  },
+  "bootstrap_sources_match": {
+    "target/release/neolove": {
+      "src/javascript_worker.cjs": true,
+      "src/csharp/Bridge.cs": true,
+      "src/csharp/Native.cs": true,
+      "src/csharp/NativeHost.cs": true,
+      "src/python_embedded.py": true
+    },
+    "target/release/deps/neolove-696d1fd5fa4a04f5": {
+      "src/javascript_worker.cjs": true,
+      "src/csharp/Bridge.cs": true,
+      "src/csharp/Native.cs": true,
+      "src/csharp/NativeHost.cs": true,
+      "src/python_embedded.py": true
+    }
+  },
+  "call_trials_ms": {
+    "Luau": [
+      0.307,
+      0.307,
+      0.309,
+      0.308,
+      0.308
+    ],
+    "Worker js": [
+      93.547,
+      83.903,
+      87.78,
+      86.965,
+      89.21
+    ],
+    "Embedded js": [
+      5.382,
+      4.227,
+      3.096,
+      3.003,
+      3.023
+    ],
+    "Worker ts": [
+      90.796,
+      91.676,
+      89.905,
+      94.063,
+      93.301
+    ],
+    "Embedded ts": [
+      4.531,
+      3.261,
+      4.219,
+      2.981,
+      2.953
+    ]
+  },
+  "callback_trials_ms": {
+    "Luau": [
+      0.151,
+      0.199,
+      0.153,
+      0.152,
+      0.149
+    ],
+    "Worker js": [
+      23.893,
+      23.225,
+      22.591,
+      23.004,
+      22.351
+    ],
+    "Embedded js": [
+      5.207,
+      5.558,
+      4.623,
+      5.764,
+      5.667
+    ],
+    "Worker ts": [
+      22.999,
+      22.822,
+      23.15,
+      24.024,
+      22.324
+    ],
+    "Embedded ts": [
+      4.93,
+      4.682,
+      4.935,
+      4.843,
+      6.183
+    ]
+  },
+  "medians_ms": {
+    "call": {
+      "Luau": 0.308,
+      "Worker js": 87.78,
+      "Embedded js": 3.096,
+      "Worker ts": 91.676,
+      "Embedded ts": 3.261
+    },
+    "callback": {
+      "Luau": 0.152,
+      "Worker js": 23.004,
+      "Embedded js": 5.558,
+      "Worker ts": 22.999,
+      "Embedded ts": 4.93
+    }
+  },
+  "frame_trials_ms": {
+    "worker": {
+      "javascript": [
+        55.185,
+        53.767,
+        51.663,
+        51.471,
+        52.466
+      ],
+      "typescript": [
+        62.053,
+        58.473,
+        57.419,
+        56.497,
+        56.947
+      ],
+      "luau_control_for_javascript": [
+        6.695,
+        6.937,
+        7.624,
+        8.32,
+        8.276
+      ],
+      "luau_control_for_typescript": [
+        5.848,
+        5.783,
+        5.77,
+        5.722,
+        5.86
+      ]
+    },
+    "embedded": {
+      "javascript": [
+        12.93,
+        13.071,
+        12.736,
+        12.573,
+        12.711
+      ],
+      "typescript": [
+        13.347,
+        13.858,
+        12.68,
+        12.952,
+        12.736
+      ],
+      "luau_control_for_javascript": [
+        5.846,
+        5.796,
+        5.756,
+        5.77,
+        5.776
+      ],
+      "luau_control_for_typescript": [
+        6.708,
+        6.235,
+        6.245,
+        6.466,
+        6.367
+      ]
+    }
+  },
+  "frame_medians_ms": {
+    "worker": {
+      "javascript": 52.466,
+      "typescript": 57.419,
+      "luau_control_for_javascript": 7.624,
+      "luau_control_for_typescript": 5.783
+    },
+    "embedded": {
+      "javascript": 12.736,
+      "typescript": 12.952,
+      "luau_control_for_javascript": 5.776,
+      "luau_control_for_typescript": 6.367
+    }
+  },
+  "limits": [
+    "Only Linux x86_64 was executed. The embedded-node feature is optional and needs matching Node headers/shared runtime. The produced local binary enables Node and Python embedding plus default C# embedding.",
+    "Benchmarks ran after the production compile, without another engine build or suite running concurrently. Dependent calls validate all 10000 results; callback trials validate all 2000 results. Five trials after warmup; startup and compilation excluded.",
+    "Frame benchmark includes full Runtime.update and draining 1000 Rect commands for 1000 script components. All entity positions and component counters are checked after each trial. Rasterization, GPU work and presentation are excluded.",
+    "Each backend/frame-language process has its own Luau control. Control drift limits cross-run comparisons. Native Node still trails Luau.",
+    "Native Node packages, compatible N-API addons, fs, crypto, zlib, timers, nextTick, promises, error recovery, process.exit, concurrent module caches, reload and shutdown were checked. This is representative ecosystem validation, not a guarantee for every Node addon.",
+    "Standalone desktop exports do not yet bundle libnode or CPython automatically. Native hosting shares process-global state and cwd.",
+    "The release test binary precedes formatting-only changes to the update hook and frame benchmark in src/window.rs; the production binary was built afterward. Behavior and measured work are unchanged."
+  ],
+  "raw_logs": {
+    "calls": "\nrunning 1 test\ntest node_host::tests::benchmark_native_node_calls_and_callbacks ... Luau call trial 0: 0.307 ms / 10000 calls\nLuau call trial 1: 0.307 ms / 10000 calls\nLuau call trial 2: 0.309 ms / 10000 calls\nLuau call trial 3: 0.308 ms / 10000 calls\nLuau call trial 4: 0.308 ms / 10000 calls\nLuau callback trial 1: 0.151 ms / 2000 callbacks\nLuau callback trial 2: 0.199 ms / 2000 callbacks\nLuau callback trial 3: 0.153 ms / 2000 callbacks\nLuau callback trial 4: 0.152 ms / 2000 callbacks\nLuau callback trial 5: 0.149 ms / 2000 callbacks\nWorker js call trial 0: 93.547 ms / 10000 calls\nWorker js call trial 1: 83.903 ms / 10000 calls\nWorker js call trial 2: 87.780 ms / 10000 calls\nWorker js call trial 3: 86.965 ms / 10000 calls\nWorker js call trial 4: 89.210 ms / 10000 calls\nWorker js callback trial 1: 23.893 ms / 2000 callbacks\nWorker js callback trial 2: 23.225 ms / 2000 callbacks\nWorker js callback trial 3: 22.591 ms / 2000 callbacks\nWorker js callback trial 4: 23.004 ms / 2000 callbacks\nWorker js callback trial 5: 22.351 ms / 2000 callbacks\nEmbedded js call trial 0: 5.382 ms / 10000 calls\nEmbedded js call trial 1: 4.227 ms / 10000 calls\nEmbedded js call trial 2: 3.096 ms / 10000 calls\nEmbedded js call trial 3: 3.003 ms / 10000 calls\nEmbedded js call trial 4: 3.023 ms / 10000 calls\nEmbedded js callback trial 1: 5.207 ms / 2000 callbacks\nEmbedded js callback trial 2: 5.558 ms / 2000 callbacks\nEmbedded js callback trial 3: 4.623 ms / 2000 callbacks\nEmbedded js callback trial 4: 5.764 ms / 2000 callbacks\nEmbedded js callback trial 5: 5.667 ms / 2000 callbacks\nWorker ts call trial 0: 90.796 ms / 10000 calls\nWorker ts call trial 1: 91.676 ms / 10000 calls\nWorker ts call trial 2: 89.905 ms / 10000 calls\nWorker ts call trial 3: 94.063 ms / 10000 calls\nWorker ts call trial 4: 93.301 ms / 10000 calls\nWorker ts callback trial 1: 22.999 ms / 2000 callbacks\nWorker ts callback trial 2: 22.822 ms / 2000 callbacks\nWorker ts callback trial 3: 23.150 ms / 2000 callbacks\nWorker ts callback trial 4: 24.024 ms / 2000 callbacks\nWorker ts callback trial 5: 22.324 ms / 2000 callbacks\nEmbedded ts call trial 0: 4.531 ms / 10000 calls\nEmbedded ts call trial 1: 3.261 ms / 10000 calls\nEmbedded ts call trial 2: 4.219 ms / 10000 calls\nEmbedded ts call trial 3: 2.981 ms / 10000 calls\nEmbedded ts call trial 4: 2.953 ms / 10000 calls\nEmbedded ts callback trial 1: 4.930 ms / 2000 callbacks\nEmbedded ts callback trial 2: 4.682 ms / 2000 callbacks\nEmbedded ts callback trial 3: 4.935 ms / 2000 callbacks\nEmbedded ts callback trial 4: 4.843 ms / 2000 callbacks\nEmbedded ts callback trial 5: 6.183 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 659 filtered out; finished in 1.48s\n\n",
+    "worker_frames": "\nrunning 1 test\ntest window::tests::benchmark_node_project_component_frames ... luau project frame trial 1: 6.695 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.937 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 7.624 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 8.320 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 8.276 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 1: 55.185 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 2: 53.767 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 3: 51.663 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 4: 51.471 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 5: 52.466 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 1: 5.848 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.783 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.770 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.722 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.860 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 1: 62.053 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 2: 58.473 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 3: 57.419 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 4: 56.497 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 5: 56.947 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 659 filtered out; finished in 7.96s\n\n",
+    "embedded_frames": "\nrunning 1 test\ntest window::tests::benchmark_node_project_component_frames ... luau project frame trial 1: 5.846 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 5.796 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 5.756 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 5.770 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 5.776 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 1: 12.930 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 2: 13.071 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 3: 12.736 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 4: 12.573 ms/frame; 1000 components + 1000 rectangles\njavascript project frame trial 5: 12.711 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 1: 6.708 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 2: 6.235 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 3: 6.245 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 4: 6.466 ms/frame; 1000 components + 1000 rectangles\nluau project frame trial 5: 6.367 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 1: 13.347 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 2: 13.858 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 3: 12.680 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 4: 12.952 ms/frame; 1000 components + 1000 rectangles\ntypescript project frame trial 5: 12.736 ms/frame; 1000 components + 1000 rectangles\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 659 filtered out; finished in 2.63s\n\n"
+  }
+}

@@ -758,16 +758,85 @@ fn editor_value_to_lua(lua: &Lua, value: &JsonValue, path: &str) -> mlua::Result
                 .ok_or_else(|| prefab_json_error(path, "invalid enum component property"))?;
             Ok(Some(Value::String(lua.create_string(value)?)))
         }
-        "Image" => {
-            let image_path = payload
-                .as_str()
-                .ok_or_else(|| prefab_json_error(path, "invalid image component property"))?;
-            if image_path.is_empty() {
+        "StringList" => {
+            let values = payload
+                .as_array()
+                .ok_or_else(|| prefab_json_error(path, "invalid string list component property"))?;
+            let table = lua.create_table()?;
+            for value in values {
+                let value = value.as_str().ok_or_else(|| {
+                    prefab_json_error(path, "string list entries must be strings")
+                })?;
+                table.push(value)?;
+            }
+            Ok(Some(Value::Table(table)))
+        }
+        // Asset properties mirror `PropValue::to_luau` in the editor, so a
+        // prefab gets exactly the runtime value a scene would. Empty paths
+        // are skipped so the component keeps its default.
+        "Image" | "Font" | "Sound" | "Mesh" | "Material" | "PhysicsMaterial" | "Shader"
+        | "Animation" => {
+            let asset_path = payload.as_str().ok_or_else(|| {
+                prefab_json_error(path, format!("invalid {kind} component property"))
+            })?;
+            if asset_path.is_empty() {
                 return Ok(None);
             }
-            let assets: Table = lua.globals().get("assets")?;
-            let load_image: Function = assets.get("loadImage")?;
-            load_image.call::<Value>(image_path).map(Some)
+            let (module, loader) = match kind {
+                // Fonts and meshes are consumed as project-relative paths.
+                "Font" | "Mesh" => {
+                    return Ok(Some(Value::String(lua.create_string(asset_path)?)));
+                }
+                "Image" => ("assets", "loadImage"),
+                "Sound" => ("assets", "loadSound"),
+                "Material" => ("assets", "loadMaterial3D"),
+                "PhysicsMaterial" => ("assets", "loadPhysicsMaterial3D"),
+                "Shader" => ("shaders", "loadFragment"),
+                _ => ("animation", "load"),
+            };
+            let module: Table = lua.globals().get(module)?;
+            let load: Function = module.get(loader)?;
+            load.call::<Value>(asset_path).map(Some).map_err(|error| {
+                prefab_json_error(
+                    path,
+                    format!("failed to load {kind} '{asset_path}': {error}"),
+                )
+            })
+        }
+        "ColorSequence" | "NumberSequence" => {
+            let keypoints = payload.as_array().ok_or_else(|| {
+                prefab_json_error(path, format!("invalid {kind} component property"))
+            })?;
+            let table = lua.create_table()?;
+            for keypoint in keypoints {
+                let entry = lua.create_table()?;
+                entry.set("time", json_number(keypoint, "time", 0.0))?;
+                if kind == "ColorSequence" {
+                    let channels = keypoint
+                        .get("color")
+                        .and_then(JsonValue::as_array)
+                        .filter(|channels| channels.len() == 4)
+                        .ok_or_else(|| {
+                            prefab_json_error(path, "color keypoint needs four channels")
+                        })?;
+                    let channel = |index: usize| {
+                        channels[index]
+                            .as_u64()
+                            .and_then(|value| u8::try_from(value).ok())
+                            .ok_or_else(|| {
+                                prefab_json_error(path, "color channel must be between 0 and 255")
+                            })
+                    };
+                    entry.set(
+                        "color",
+                        color4(lua, channel(0)?, channel(1)?, channel(2)?, channel(3)?)?,
+                    )?;
+                } else {
+                    entry.set("value", json_number(keypoint, "value", 0.0))?;
+                }
+                table.push(entry)?;
+            }
+            Ok(Some(Value::Table(table)))
         }
         other => Err(prefab_json_error(
             path,

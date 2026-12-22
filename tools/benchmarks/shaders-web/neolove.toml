@@ -1,0 +1,5 @@
+[project]
+language = "luau"
+[package]
+name = "shader-bench"
+version = "0.1.0"

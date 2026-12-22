@@ -378,6 +378,12 @@ pub(crate) struct Material3DFile {
     pub metallic_roughness_texture: Option<MaterialTextureFile>,
     #[serde(default)]
     pub emissive_texture: Option<MaterialTextureFile>,
+    /// Optional procedural world-space grid (see `MaterialGrid`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<crate::mesh::MaterialGrid>,
+    /// Optional box projection of the textures (see `MaterialBoxMapping`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_mapping: Option<crate::mesh::MaterialBoxMapping>,
 }
 
 impl Default for Material3DFile {
@@ -396,6 +402,8 @@ impl Default for Material3DFile {
             normal_texture: None,
             metallic_roughness_texture: None,
             emissive_texture: None,
+            grid: None,
+            box_mapping: None,
         }
     }
 }
@@ -1676,6 +1684,40 @@ impl UserData for MeshHandle {
                 .map_err(mlua::Error::external)
             },
         );
+        // mesh:displace(heightmap: Image | path | (u, v) -> number, strength, midlevel?)
+        methods.add_method(
+            "displace",
+            |lua, this, (source, strength, midlevel): (Value, f32, Option<f32>)| {
+                let midlevel = midlevel.unwrap_or(0.0);
+                let revision = match height_source_from_value(lua, source)? {
+                    ScriptHeightSource::Field(field) => {
+                        this.displace(|_, u, v| field.sample(u, v), strength, midlevel)
+                    }
+                    ScriptHeightSource::Function(function) => {
+                        // Sample before taking the mesh lock so the callback may
+                        // freely read this mesh.
+                        let uvs = this
+                            .with_read(|mesh, _| {
+                                mesh.vertices
+                                    .iter()
+                                    .map(|vertex| vertex.uv)
+                                    .collect::<Vec<_>>()
+                            })
+                            .map_err(mlua::Error::external)?;
+                        let samples = uvs
+                            .into_iter()
+                            .map(|[u, v]| function.call::<f32>((u, v)))
+                            .collect::<mlua::Result<Vec<_>>>()?;
+                        this.displace(
+                            |index, _, _| samples.get(index).copied().unwrap_or(f32::NAN),
+                            strength,
+                            midlevel,
+                        )
+                    }
+                };
+                revision.map_err(mlua::Error::external)
+            },
+        );
         methods.add_method("cloneDetached", |lua, this, ()| {
             lua.create_userdata(this.detached_clone().map_err(mlua::Error::external)?)
         });
@@ -1704,6 +1746,23 @@ impl UserData for MeshHandle {
                     .map_err(mlua::Error::external)
             },
         );
+        methods.add_method(
+            "crossFadeAnimation",
+            |_lua,
+             this,
+             (name, duration, looped, speed): (String, f32, Option<bool>, Option<f32>)| {
+                this.cross_fade_animation(
+                    &name,
+                    looped.unwrap_or(true),
+                    speed.unwrap_or(1.0),
+                    duration,
+                )
+                .map_err(mlua::Error::external)
+            },
+        );
+        methods.add_method("animationBlendWeight", |_lua, this, ()| {
+            this.animation_blend_weight().map_err(mlua::Error::external)
+        });
         methods.add_method("updateAnimation", |_lua, this, delta: f32| {
             this.advance_animation(delta).map_err(mlua::Error::external)
         });
@@ -1724,6 +1783,94 @@ impl UserData for MeshHandle {
             .map_err(mlua::Error::external)
         });
     }
+}
+
+enum ScriptHeightSource {
+    Field(crate::mesh::HeightField),
+    Function(mlua::Function),
+}
+
+/// Accept an Image handle, an image path, or a `(u, v) -> number` function.
+fn height_source_from_value(lua: &Lua, value: Value) -> mlua::Result<ScriptHeightSource> {
+    let image = match value {
+        Value::Function(function) => return Ok(ScriptHeightSource::Function(function)),
+        Value::UserData(userdata) => userdata.borrow::<ImageHandle>()?.clone(),
+        Value::String(path) => {
+            let assets: Table = lua.globals().get("assets")?;
+            let userdata: AnyUserData = assets.get::<mlua::Function>("loadImage")?.call(path)?;
+            userdata.borrow::<ImageHandle>()?.clone()
+        }
+        other => {
+            return Err(mlua::Error::external(format!(
+                "heightmap must be an Image, an image path, or a function(u, v), got {}",
+                other.type_name()
+            )));
+        }
+    };
+    let field = image
+        .with_image(crate::mesh::HeightField::from_rgba)?
+        .map_err(mlua::Error::external)?;
+    Ok(ScriptHeightSource::Field(field))
+}
+
+/// Options for `assets.terrainMesh`. Without a `heightmap`, heights come from
+/// seeded fractal noise.
+pub(crate) fn terrain_options_from_table(
+    lua: &Lua,
+    table: Option<Table>,
+) -> mlua::Result<crate::mesh::TerrainOptions> {
+    use crate::mesh::{TerrainNoise, TerrainOptions, TerrainSource};
+    let table = match table {
+        Some(table) => table,
+        None => lua.create_table()?,
+    };
+    let size = table.get::<Option<f32>>("size")?.unwrap_or(64.0);
+    let resolution = table.get::<Option<u32>>("resolution")?.unwrap_or(128);
+    let defaults = TerrainNoise::default();
+    let source = match table.get::<Value>("heightmap")? {
+        Value::Nil => TerrainSource::Noise(TerrainNoise {
+            seed: table.get::<Option<u32>>("seed")?.unwrap_or(defaults.seed),
+            frequency: table
+                .get::<Option<f32>>("frequency")?
+                .unwrap_or(defaults.frequency),
+            octaves: table
+                .get::<Option<u32>>("octaves")?
+                .unwrap_or(defaults.octaves),
+            persistence: table
+                .get::<Option<f32>>("persistence")?
+                .unwrap_or(defaults.persistence),
+            lacunarity: table
+                .get::<Option<f32>>("lacunarity")?
+                .unwrap_or(defaults.lacunarity),
+        }),
+        value => match height_source_from_value(lua, value)? {
+            ScriptHeightSource::Field(field) => TerrainSource::Heightmap(field),
+            ScriptHeightSource::Function(_) => {
+                return Err(mlua::Error::external(
+                    "terrainMesh heightmap must be an Image or path; use mesh:displace(function) for custom heights",
+                ));
+            }
+        },
+    };
+    Ok(TerrainOptions {
+        width: table
+            .get::<Option<f32>>("width")?
+            .or(table.get::<Option<f32>>("size_x")?)
+            .unwrap_or(size),
+        depth: table
+            .get::<Option<f32>>("depth")?
+            .or(table.get::<Option<f32>>("size_z")?)
+            .unwrap_or(size),
+        resolution_x: table
+            .get::<Option<u32>>("resolution_x")?
+            .unwrap_or(resolution),
+        resolution_z: table
+            .get::<Option<u32>>("resolution_z")?
+            .unwrap_or(resolution),
+        height: table.get::<Option<f32>>("height")?.unwrap_or(8.0),
+        midlevel: table.get::<Option<f32>>("midlevel")?.unwrap_or(0.0),
+        source,
+    })
 }
 
 fn primitive_options_from_table(table: Option<Table>) -> mlua::Result<PrimitiveOptions> {
@@ -1934,6 +2081,19 @@ impl AssetManager {
     }
 
     pub(crate) fn load_material(&mut self, user_path: &str) -> mlua::Result<MaterialHandle> {
+        if user_path
+            .trim()
+            .eq_ignore_ascii_case(MeshMaterial::BUILTIN_GRID_PATH)
+        {
+            let key = PathBuf::from(MeshMaterial::BUILTIN_GRID_PATH);
+            if let Some(material) = self.materials.get(&key) {
+                return Ok(material.clone());
+            }
+            let handle =
+                MaterialHandle::new(MeshMaterial::builtin_grid()).map_err(mlua::Error::external)?;
+            self.materials.insert(key, handle.clone());
+            return Ok(handle);
+        }
         let resolved = self.resolve_path(user_path);
         let cache_key = Self::canonical_for_cache(&resolved);
         if let Some(material) = self.materials.get(&cache_key) {
@@ -1992,6 +2152,8 @@ impl AssetManager {
             alpha_mode,
             alpha_cutoff: file.alpha_cutoff,
             double_sided: file.double_sided,
+            grid: file.grid,
+            box_mapping: file.box_mapping,
         };
         MaterialHandle::new(material).map_err(mlua::Error::external)
     }
@@ -2042,6 +2204,8 @@ impl AssetManager {
             normal_texture: texture(&snapshot.material.normal_texture),
             metallic_roughness_texture: texture(&snapshot.material.metallic_roughness_texture),
             emissive_texture: texture(&snapshot.material.emissive_texture),
+            grid: snapshot.material.grid,
+            box_mapping: snapshot.material.box_mapping,
         };
         let path = resolve_export_path(&self.data_root, user_path, "neomaterial")?;
         ensure_parent_dir(&path).map_err(|error| {
@@ -2563,6 +2727,16 @@ pub(crate) fn add_assets_module_with_data_root(
 
     #[cfg(not(neolove_2d))]
     assets.set(
+        "terrainMesh",
+        lua.create_function(move |lua, options: Option<Table>| {
+            let options = terrain_options_from_table(lua, options)?;
+            let handle = crate::mesh::terrain_mesh(&options).map_err(mlua::Error::external)?;
+            lua.create_userdata(handle)
+        })?,
+    )?;
+
+    #[cfg(not(neolove_2d))]
+    assets.set(
         "primitiveMesh",
         lua.create_function(move |lua, (kind, options): (String, Option<Table>)| {
             let options = primitive_options_from_table(options)?;
@@ -2570,6 +2744,45 @@ pub(crate) fn add_assets_module_with_data_root(
                 crate::mesh::primitive_mesh(&kind, options).map_err(mlua::Error::external)?;
             lua.create_userdata(handle)
         })?,
+    )?;
+
+    #[cfg(not(neolove_2d))]
+    assets.set(
+        "booleanMesh",
+        lua.create_function(
+            |lua,
+             (left, right, operation, options): (
+                mlua::AnyUserData,
+                mlua::AnyUserData,
+                String,
+                Option<Table>,
+            )| {
+                use crate::render3d::Vec3;
+                let left = left.borrow::<MeshHandle>()?;
+                let right = right.borrow::<MeshHandle>()?;
+                let vector = |key: &str, fallback: Vec3| -> mlua::Result<Vec3> {
+                    let Some(options) = &options else {
+                        return Ok(fallback);
+                    };
+                    let Some(value) = options.get::<Option<Table>>(key)? else {
+                        return Ok(fallback);
+                    };
+                    Ok(Vec3::new(value.get("x")?, value.get("y")?, value.get("z")?))
+                };
+                let operation = crate::mesh::csg::Operation::parse(&operation)
+                    .map_err(mlua::Error::external)?;
+                let mesh = crate::mesh::csg::boolean(
+                    &left,
+                    &right,
+                    operation,
+                    vector("position", Vec3::ZERO)?,
+                    vector("rotation", Vec3::ZERO)?,
+                    vector("scale", Vec3::new(1.0, 1.0, 1.0))?,
+                )
+                .map_err(mlua::Error::external)?;
+                lua.create_userdata(mesh)
+            },
+        )?,
     )?;
 
     #[cfg(not(neolove_2d))]
@@ -2638,9 +2851,15 @@ pub(crate) fn add_assets_module_with_data_root(
                             "snapPhoto is unavailable before the first frame is rendered",
                         )
                     })?;
+                let hud_start = render_state
+                    .lock()
+                    .map_err(|_| mlua::Error::external("render state lock poisoned"))?
+                    .hud_start();
+                let (scene, hud) =
+                    crate::renderer::split_hud_commands(commands.as_ref(), hud_start);
                 let mut renderer = SoftwareRenderer::new(screen_width, screen_height);
                 renderer
-                    .render_commands(&platform, commands.as_ref())
+                    .render_commands(&platform, scene)
                     .map_err(|error| {
                         mlua::Error::external(format!("snapPhoto failed to render frame: {error}"))
                     })?;
@@ -2649,6 +2868,9 @@ pub(crate) fn add_assets_module_with_data_root(
                     crate::renderer::last_frame_lighting(&render_state)
                         .map_err(mlua::Error::external)?;
                 renderer.apply_lighting_pass(&lighting_config, &lights, &occluders);
+                renderer
+                    .draw_2d_overlay(hud.iter())
+                    .map_err(mlua::Error::external)?;
 
                 let photo_width = right - left;
                 let photo_height = bottom - top;
@@ -2961,6 +3183,60 @@ mod tests {
     }
 
     #[test]
+    fn terrain_and_displacement_api_work_from_lua() -> mlua::Result<()> {
+        let root = temp_root("terrain_api");
+        fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        // 2x2 heightmap: black on the left, white on the right.
+        image::RgbaImage::from_fn(2, 2, |x, _| {
+            let value = if x == 0 { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        })
+        .save(root.join("ramp.png"))
+        .map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        add_assets_module_with_data_root(
+            &lua,
+            root.clone(),
+            root.clone(),
+            crate::platform::new_shared_platform_state(),
+            crate::renderer::new_shared_render_state(),
+        )?;
+        lua.load(
+            r#"
+            local noise = assets.terrainMesh({ size = 20, resolution = 10, height = 4, seed = 3 })
+            assert(noise:vertexCount() == 121, "10x10 cells should have 121 vertices")
+            local b = noise:bounds()
+            assert(b.min_y >= 0 and b.max_y <= 4 and b.max_y - b.min_y > 0.5, "noise relief")
+            assert(math.abs(b.max_x - 10) < 1e-4 and math.abs(b.min_z + 10) < 1e-4, "centered size")
+
+            local ramp = assets.terrainMesh({ heightmap = "ramp.png", width = 10, depth = 4,
+                resolution = 4, height = 2 })
+            local rb = ramp:bounds()
+            assert(math.abs(rb.min_y) < 1e-4 and math.abs(rb.max_y - 2) < 1e-4, "heightmap range")
+            local image = assets.loadImage("ramp.png")
+            local fromImage = assets.terrainMesh({ heightmap = image, resolution = 4, height = 2 })
+            assert(math.abs(fromImage:bounds().max_y - 2) < 1e-4, "Image handles work too")
+
+            local plane = assets.primitiveMesh("plane"):cloneDetached()
+            plane:displace(function(u, v) return 1 end, 0.25)
+            assert(math.abs(plane:bounds().min_y - 0.25) < 1e-4, "function displacement")
+            plane:displace(image, 1, 0.5)
+            local pb = plane:bounds()
+            assert(math.abs(pb.min_y + 0.25) < 1e-4 and math.abs(pb.max_y - 0.75) < 1e-4,
+                "image displacement with midlevel")
+
+            assert(not pcall(assets.terrainMesh, { resolution = 0 }), "resolution validated")
+            assert(not pcall(assets.terrainMesh, { heightmap = 5 }), "heightmap type validated")
+            assert(not pcall(function() plane:displace(function() return 0/0 end, 1) end),
+                "non-finite samples rejected")
+            "#,
+        )
+        .exec()?;
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
     fn primitive_mesh_api_is_cached_and_detachable_from_lua() -> mlua::Result<()> {
         let root = temp_root("primitive_mesh_api");
         fs::create_dir_all(&root).map_err(mlua::Error::external)?;
@@ -3111,10 +3387,7 @@ mod tests {
             .globals()
             .get::<mlua::AnyUserData>("sharedMaterialTest")?;
         let material = material.borrow::<MaterialHandle>()?;
-        assert_eq!(
-            material.snapshot().map_err(mlua::Error::external)?.revision,
-            3
-        );
+        assert_eq!(material.revision().map_err(mlua::Error::external)?, 3);
         fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
     }
@@ -3232,6 +3505,41 @@ mod tests {
             .map_err(mlua::Error::external)?;
         assert!(json.contains("\"version\": 1"));
         assert!(json.contains("\"source\": \"albedo.png\""));
+        fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
+    fn builtin_grid_material_loads_without_a_file_and_round_trips_its_grid() -> mlua::Result<()> {
+        let root = temp_root("builtin_grid_material");
+        fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        add_assets_module_with_data_root(
+            &lua,
+            root.clone(),
+            root.clone(),
+            crate::platform::new_shared_platform_state(),
+            crate::renderer::new_shared_render_state(),
+        )?;
+        let material: mlua::AnyUserData = lua
+            .load(
+                r#"
+                    local grid = assets.loadMaterial3D("builtin:grid")
+                    assert(grid:identity() == assets.loadMaterial3D("BUILTIN:GRID"):identity())
+                    assets.saveMaterial3D(grid, "assets/materials/my_grid")
+                    return assets.loadMaterial3D("assets/materials/my_grid.neomaterial")
+                "#,
+            )
+            .eval()?;
+        let snapshot = material
+            .borrow::<MaterialHandle>()?
+            .snapshot()
+            .map_err(mlua::Error::external)?;
+        assert_eq!(
+            snapshot.material.grid,
+            Some(crate::mesh::MaterialGrid::default()),
+            "a saved copy of the grid keeps its grid"
+        );
         fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
     }

@@ -1,5 +1,11 @@
 #![allow(dead_code)]
 
+mod opaque_cache;
+mod raster_3d;
+mod shaded_2d;
+mod texture_mips;
+pub(crate) use shaded_2d::Shaded2D;
+
 use crate::assets::ImageHandle;
 use crate::platform::{Antialiasing, Color, SharedPlatformState, lock_platform_state};
 use fontdue::Font;
@@ -16,7 +22,7 @@ pub(crate) struct Vec2 {
     pub y: f32,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rect {
     pub x: f32,
     pub y: f32,
@@ -24,10 +30,37 @@ pub(crate) struct Rect {
     pub h: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TextureFilter {
+    /// Crisp pixel-art scaling.
     Nearest,
+    /// Bilinear filtering of the full-size image.
     Linear,
+    /// High-quality scaling: alpha-correct bilinear filtering plus mipmaps
+    /// (trilinear, anisotropic where available) so sprites drawn smaller than
+    /// their source stay smooth instead of shimmering or turning jagged.
+    Smooth,
+}
+
+impl TextureFilter {
+    /// Parses a user-facing filter name. Returns `None` for "inherit" and
+    /// unknown values so callers can fall back to the app-wide setting.
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "nearest" | "pixel" | "point" | "crisp" => Some(Self::Nearest),
+            "linear" | "bilinear" => Some(Self::Linear),
+            "smooth" | "trilinear" | "mipmap" | "mipmaps" | "high" | "best" => Some(Self::Smooth),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Nearest => "nearest",
+            Self::Linear => "linear",
+            Self::Smooth => "smooth",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -126,7 +159,28 @@ pub(crate) struct TextMetrics {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct CanvasDraw {
+    pub image: ImageHandle,
+    pub vertices: Vec<CanvasVertex>,
+}
+
+/// Batched screen-space drawing through the engine. Parameters and clipping
+/// travel with vertices, so different widgets/gizmos share one GPU draw.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CanvasVertex {
+    pub position: [f32; 4],
+    pub color: [f32; 4],
+    pub uv: [f32; 2],
+    pub clip: [f32; 4],
+    pub shape: [f32; 4],
+    pub line: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum DrawCommand {
+    #[cfg(not(target_os = "emscripten"))]
+    Canvas(CanvasDraw),
     Rect {
         x: f32,
         y: f32,
@@ -136,6 +190,13 @@ pub(crate) enum DrawCommand {
         offset: Vec2,
         color: Color,
         shader: Option<crate::shader::ShaderHandle>,
+    },
+    RoundedRect {
+        bounds: Rect,
+        pivot: Vec2,
+        rotation: f32,
+        color: Color,
+        radius: f32,
     },
     Triangle {
         a: Vec2,
@@ -163,6 +224,21 @@ pub(crate) enum DrawCommand {
     Mesh3D(crate::render3d::Mesh3DCommand),
     Particles3D(crate::particles3d::ParticleSystem3DCommand),
     Text(TextRenderRequest),
+    /// Limits the 2D commands after it to a rectangle, until the next `Clip`.
+    Clip(Option<Rect>),
+}
+
+impl Rect {
+    pub(crate) fn intersection(self, other: Rect) -> Rect {
+        let x = self.x.max(other.x);
+        let y = self.y.max(other.y);
+        Rect {
+            x,
+            y,
+            w: ((self.x + self.w).min(other.x + other.w) - x).max(0.0),
+            h: ((self.y + self.h).min(other.y + other.h) - y).max(0.0),
+        }
+    }
 }
 
 struct InteractionSurfaceId(usize);
@@ -185,6 +261,9 @@ pub(crate) struct RenderState {
     interaction_surface: InteractionSurfaceId,
     commands: Vec<DrawCommand>,
     overlay_commands: Vec<DrawCommand>,
+    hud_commands: Vec<DrawCommand>,
+    hud_start: Option<usize>,
+    screen_space: bool,
     last_frame_commands: Option<Arc<[DrawCommand]>>,
     // Lighting: `config` persists across frames; lights and occluders are
     // re-queued every frame by their components and drained with the commands.
@@ -216,6 +295,13 @@ pub(crate) struct RenderState {
 }
 
 pub(crate) type SharedRenderState = Arc<Mutex<RenderState>>;
+
+pub(crate) fn split_hud_commands(
+    commands: &[DrawCommand],
+    start: Option<usize>,
+) -> (&[DrawCommand], &[DrawCommand]) {
+    commands.split_at(start.unwrap_or(commands.len()).min(commands.len()))
+}
 
 pub(crate) fn new_shared_render_state() -> SharedRenderState {
     Arc::new(Mutex::new(RenderState::default()))
@@ -274,15 +360,79 @@ struct TextSpriteCacheKey {
     antialiasing: TextAntialiasing,
 }
 
-const TEXT_SPRITE_CACHE_LIMIT: usize = 256;
+/// Bytes of rasterized text kept for reuse. Enough for a screen full of
+/// labels: one missing from the cache is rasterized again every frame.
+const TEXT_SPRITE_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// Laid out letters kept for reuse.
+const TEXT_LAYOUT_CACHE_LETTERS: usize = 256 * 1024;
 
 impl RenderState {
-    pub(crate) fn queue(&mut self, command: DrawCommand) {
-        self.commands.push(command);
+    pub(crate) fn queue(&mut self, mut command: DrawCommand) {
+        Self::prepare_command(&mut command);
+        if self.screen_space
+            && !matches!(
+                command,
+                DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
+            )
+        {
+            self.hud_commands.push(command);
+        } else {
+            self.commands.push(command);
+        }
+    }
+
+    /// How many commands [`Self::queue`] has added to so far.
+    pub(crate) fn queued(&self) -> usize {
+        if self.screen_space {
+            self.hud_commands.len()
+        } else {
+            self.commands.len()
+        }
+    }
+
+    /// The commands queued since there were `count`.
+    pub(crate) fn queued_since(&self, count: usize) -> &[DrawCommand] {
+        let commands = if self.screen_space {
+            &self.hud_commands
+        } else {
+            &self.commands
+        };
+        commands.get(count..).unwrap_or_default()
     }
 
     pub(crate) fn queue_all(&mut self, commands: impl IntoIterator<Item = DrawCommand>) {
-        self.commands.extend(commands);
+        self.commands
+            .extend(commands.into_iter().map(|mut command| {
+                Self::prepare_command(&mut command);
+                command
+            }));
+    }
+
+    /// Backend-independent preparation shared by every queued draw.
+    fn prepare_command(command: &mut DrawCommand) {
+        #[cfg(not(neolove_2d))]
+        if let DrawCommand::Mesh3D(mesh) = command {
+            crate::render3d::box_mapping::apply_box_mapping(mesh);
+        }
+        #[cfg(neolove_2d)]
+        let _ = command;
+    }
+
+    pub(crate) fn set_screen_space(&mut self, enabled: bool) {
+        self.screen_space = enabled;
+    }
+
+    /// Start of the screen-space UI in the last drained frame.
+    pub(crate) fn hud_start(&self) -> Option<usize> {
+        self.hud_start
+    }
+
+    pub(crate) fn draw_camera_offset(&self) -> Vec2 {
+        if self.screen_space {
+            Vec2::default()
+        } else {
+            self.camera_offset
+        }
     }
 
     pub(crate) fn extend_overlay(&mut self, commands: Vec<DrawCommand>) {
@@ -303,16 +453,23 @@ impl RenderState {
     }
 
     fn drain_without_remembering(&mut self) -> Vec<DrawCommand> {
-        let mut out = Vec::with_capacity(self.commands.len() + self.overlay_commands.len());
-        let commands = std::mem::take(&mut self.commands);
-        if self.camera_offset.x == 0.0 && self.camera_offset.y == 0.0 {
-            out.extend(commands);
+        let mut out = Vec::with_capacity(
+            self.commands.len() + self.hud_commands.len() + self.overlay_commands.len(),
+        );
+        let Vec2 { x, y } = self.camera_offset;
+        if x == 0.0 && y == 0.0 {
+            out.append(&mut self.commands);
         } else {
-            out.extend(translate_commands(
-                commands,
-                self.camera_offset.x,
-                self.camera_offset.y,
-            ));
+            out.extend(
+                self.commands
+                    .drain(..)
+                    .map(|command| translate_command(command, x, y)),
+            );
+        }
+        self.hud_start = (!self.hud_commands.is_empty()).then_some(out.len());
+        if self.hud_start.is_some() {
+            out.push(DrawCommand::Clip(None));
+            out.append(&mut self.hud_commands);
         }
         out.append(&mut self.overlay_commands);
         out
@@ -334,6 +491,10 @@ impl RenderState {
         self.lights_3d.push(light);
     }
 
+    pub(crate) fn queued_lights_3d(&self) -> &[crate::render3d::Light3D] {
+        &self.lights_3d
+    }
+
     pub(crate) fn queue_reflection_probe_3d(&mut self, probe: crate::render3d::ReflectionProbe3D) {
         self.reflection_probes_3d.push(probe.sanitized());
     }
@@ -344,6 +505,7 @@ impl RenderState {
     pub(crate) fn begin_camera_frame(&mut self) {
         self.camera_seen_this_frame = false;
         self.fallback_camera = None;
+        self.screen_space = false;
         self.camera_offset = Vec2::default();
         self.camera_3d_seen_this_frame = false;
         self.fallback_camera_3d = None;
@@ -446,6 +608,19 @@ impl RenderState {
 
     pub(crate) fn camera_3d(&self) -> crate::render3d::Camera3D {
         self.camera_3d
+    }
+
+    pub(crate) fn override_editor_camera(
+        &mut self,
+        camera: Option<crate::render3d::Camera3D>,
+        offset: Option<Vec2>,
+    ) {
+        if let Some(camera) = camera {
+            self.camera_3d = camera;
+        }
+        if let Some(offset) = offset {
+            self.camera_offset = offset;
+        }
     }
 
     pub(crate) fn set_environment_3d(
@@ -578,16 +753,24 @@ fn font_warning_cache() -> &'static Mutex<HashSet<String>> {
     CACHE.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
-fn text_sprite_cache() -> &'static Mutex<HashMap<TextSpriteCacheKey, CachedRasterizedTextSprite>> {
-    static CACHE: OnceLock<Mutex<HashMap<TextSpriteCacheKey, CachedRasterizedTextSprite>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+type TextCache<V> = Mutex<crate::generation_cache::GenerationCache<TextSpriteCacheKey, V>>;
+
+fn text_sprite_cache() -> &'static TextCache<CachedRasterizedTextSprite> {
+    static CACHE: OnceLock<TextCache<CachedRasterizedTextSprite>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(crate::generation_cache::GenerationCache::new(
+            TEXT_SPRITE_CACHE_BYTES,
+        ))
+    })
 }
 
-fn text_layout_cache() -> &'static Mutex<HashMap<TextSpriteCacheKey, Arc<PreparedTextLayout>>> {
-    static CACHE: OnceLock<Mutex<HashMap<TextSpriteCacheKey, Arc<PreparedTextLayout>>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn text_layout_cache() -> &'static TextCache<Arc<PreparedTextLayout>> {
+    static CACHE: OnceLock<TextCache<Arc<PreparedTextLayout>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        Mutex::new(crate::generation_cache::GenerationCache::new(
+            TEXT_LAYOUT_CACHE_LETTERS,
+        ))
+    })
 }
 
 fn f32_cache_key(value: f32) -> u32 {
@@ -675,6 +858,27 @@ pub(crate) fn text_render_request_cache_id(request: &TextRenderRequest) -> u64 {
     hasher.finish()
 }
 
+// Camera translation changes placement, not glyph pixels. Keep the public
+// layout cache position-aware (caret/letter bounds are world coordinates),
+// while raster images and their GPU textures share a local-space identity.
+fn local_text_sprite_request(request: &TextRenderRequest) -> TextRenderRequest {
+    let mut local = request.clone();
+    local.bounds.x = 0.0;
+    local.bounds.y = 0.0;
+    local.pivot = Vec2::default();
+    // The raster only needs to know if it must leave room for rotation.
+    local.rotation = if text_is_rotated(request) { 1.0 } else { 0.0 };
+    local
+}
+
+fn text_is_rotated(request: &TextRenderRequest) -> bool {
+    request.rotation.abs() > 0.0001
+}
+
+pub(crate) fn text_sprite_cache_id(request: &TextRenderRequest) -> u64 {
+    text_render_request_cache_id(&local_text_sprite_request(request))
+}
+
 fn warn_font_once(key: &str, message: impl FnOnce() -> String) {
     if let Ok(mut warned) = font_warning_cache().lock() {
         if warned.insert(key.to_string()) {
@@ -685,13 +889,13 @@ fn warn_font_once(key: &str, message: impl FnOnce() -> String) {
 
 fn load_font(source: &FontHandle) -> Option<Arc<Font>> {
     let cache_key = match source {
-        FontHandle::Default => DEFAULT_FONT_CACHE_KEY.to_string(),
-        FontHandle::Path(path) if !path.trim().is_empty() => path.clone(),
-        FontHandle::Path(_) => DEFAULT_FONT_CACHE_KEY.to_string(),
+        FontHandle::Default => DEFAULT_FONT_CACHE_KEY,
+        FontHandle::Path(path) if !path.trim().is_empty() => path.as_str(),
+        FontHandle::Path(_) => DEFAULT_FONT_CACHE_KEY,
     };
 
     if let Ok(cache) = font_cache().lock() {
-        if let Some(font) = cache.get(&cache_key) {
+        if let Some(font) = cache.get(cache_key) {
             return Some(font.clone());
         }
     }
@@ -704,7 +908,7 @@ fn load_font(source: &FontHandle) -> Option<Arc<Font>> {
             let bytes = match std::fs::read(path) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    warn_font_once(&cache_key, || {
+                    warn_font_once(cache_key, || {
                         format!(
                             "font warning: failed to read '{}': {}. Falling back to the built-in default font.",
                             path, error
@@ -717,7 +921,7 @@ fn load_font(source: &FontHandle) -> Option<Arc<Font>> {
             match Font::from_bytes(bytes, fontdue::FontSettings::default()) {
                 Ok(font) => Arc::new(font),
                 Err(error) => {
-                    warn_font_once(&cache_key, || {
+                    warn_font_once(cache_key, || {
                         format!(
                             "font warning: failed to parse '{}': {}. Falling back to the built-in default font.",
                             path, error
@@ -735,7 +939,7 @@ fn load_font(source: &FontHandle) -> Option<Arc<Font>> {
         }
     };
     if let Ok(mut cache) = font_cache().lock() {
-        cache.insert(cache_key, font.clone());
+        cache.insert(cache_key.to_owned(), font.clone());
     }
     Some(font)
 }
@@ -802,13 +1006,15 @@ pub(crate) fn last_frame_lighting(
 
 pub(crate) fn command_uses_custom_shader(command: &DrawCommand) -> bool {
     match command {
+        #[cfg(not(target_os = "emscripten"))]
+        DrawCommand::Canvas(_) => true,
         DrawCommand::Rect { shader, .. }
         | DrawCommand::Triangle { shader, .. }
         | DrawCommand::Circle { shader, .. }
         | DrawCommand::Image { shader, .. } => shader.is_some(),
         DrawCommand::Mesh3D(command) => command.shader.is_some(),
         DrawCommand::Particles3D(_) => false,
-        DrawCommand::Text(_) => false,
+        DrawCommand::Text(_) | DrawCommand::RoundedRect { .. } | DrawCommand::Clip(_) => false,
     }
 }
 
@@ -960,29 +1166,16 @@ fn wrap_paragraph_char(
     lines
 }
 
-fn whitespace_preserving_tokens(text: &str) -> Vec<&str> {
-    let mut tokens = Vec::new();
-    let mut start = 0usize;
-    let mut current_is_whitespace = None;
-
-    for (byte_index, ch) in text.char_indices() {
-        let is_whitespace = ch.is_whitespace();
-        match current_is_whitespace {
-            Some(previous) if previous != is_whitespace => {
-                tokens.push(&text[start..byte_index]);
-                start = byte_index;
-                current_is_whitespace = Some(is_whitespace);
-            }
-            Some(_) => {}
-            None => current_is_whitespace = Some(is_whitespace),
-        }
-    }
-
-    if start < text.len() {
-        tokens.push(&text[start..]);
-    }
-
-    tokens
+fn whitespace_preserving_tokens(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let whitespace = text.chars().next()?.is_whitespace();
+        let end = text
+            .find(|ch: char| ch.is_whitespace() != whitespace)
+            .unwrap_or(text.len());
+        let (token, rest) = text.split_at(end);
+        text = rest;
+        Some(token)
+    })
 }
 
 fn wrap_paragraph_word(
@@ -998,7 +1191,7 @@ fn wrap_paragraph_word(
     }
 
     let tokens = whitespace_preserving_tokens(text);
-    if tokens.is_empty() {
+    if text.is_empty() {
         return vec![String::new()];
     }
 
@@ -1013,12 +1206,13 @@ fn wrap_paragraph_word(
         candidate.extend(font, token, px, letter_spacing, tab_size);
         if !current.is_empty() && candidate.width.max(0.0) > limit {
             lines.push(std::mem::take(&mut current));
+            candidate = TextWidthAccumulator::default();
+            candidate.extend(font, token, px, letter_spacing, tab_size);
         }
 
+        measured = candidate;
         if current.is_empty() {
-            measured = TextWidthAccumulator::default();
-            measured.extend(font, token, px, letter_spacing, tab_size);
-            let token_is_word = token.chars().any(|ch| !ch.is_whitespace());
+            let token_is_word = !token.starts_with(char::is_whitespace);
             if token_is_word && measured.width.max(0.0) > limit {
                 let mut wrapped =
                     wrap_paragraph_char(font, token, px, limit, letter_spacing, tab_size);
@@ -1028,8 +1222,6 @@ fn wrap_paragraph_word(
                 measured.extend(font, &current, px, letter_spacing, tab_size);
                 continue;
             }
-        } else {
-            measured = candidate;
         }
         current.push_str(token);
     }
@@ -1253,17 +1445,26 @@ fn prepare_text_layout_uncached(request: &TextRenderRequest) -> Option<PreparedT
         for (char_index, ch) in line.text.chars().enumerate() {
             let global_index = glyphs.len();
             let style = style_for_index(request, global_index, used_scale);
-            let glyph_font = load_font(&style.font).unwrap_or_else(|| font.clone());
+            let override_font = if style.font == request.font {
+                None
+            } else {
+                load_font(&style.font)
+            };
+            let glyph_font = override_font.as_deref().unwrap_or(&font);
             let glyph_px = style.scale.max(1.0);
             if char_index > 0 {
                 pen_x += spacing;
             }
             if let Some(prev) = previous {
-                pen_x += horizontal_kern(&glyph_font, prev, ch, glyph_px);
+                pen_x += horizontal_kern(glyph_font, prev, ch, glyph_px);
             }
             let render_ch = if ch == '\t' { ' ' } else { ch };
             let metrics = glyph_font.metrics(render_ch, glyph_px);
-            let advance_width = glyph_advance_width(&glyph_font, ch, glyph_px, request.tab_size);
+            let advance_width = if ch == '\t' {
+                metrics.advance_width * normalize_tab_size(request.tab_size)
+            } else {
+                metrics.advance_width
+            };
             let italic_slant = if style.italic { glyph_px * 0.18 } else { 0.0 };
             let cell_x = line_start_x + pen_x + style.offset_x;
             let cell_y = start_y + line_advance * line_index as f32 + style.offset_y;
@@ -1329,18 +1530,17 @@ fn prepare_text_layout_uncached(request: &TextRenderRequest) -> Option<PreparedT
 
 fn prepare_text_layout(request: &TextRenderRequest) -> Option<Arc<PreparedTextLayout>> {
     let cache_key = text_sprite_cache_key(request);
-    if let Ok(cache) = text_layout_cache().lock() {
-        if let Some(layout) = cache.get(&cache_key) {
-            return Some(layout.clone());
-        }
+    if let Ok(mut cache) = text_layout_cache().lock()
+        && let Some(layout) = cache.get(&cache_key)
+    {
+        return Some(layout);
     }
 
     let layout = Arc::new(prepare_text_layout_uncached(request)?);
     if let Ok(mut cache) = text_layout_cache().lock() {
-        if cache.len() >= TEXT_SPRITE_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(cache_key, layout.clone());
+        // Even an empty layout takes some space.
+        let letters = layout.glyphs.len() + 16;
+        cache.insert(cache_key, layout.clone(), letters);
     }
     Some(layout)
 }
@@ -1449,12 +1649,26 @@ fn downsample_text_image(source: &RgbaImage, factor: u32, width: u32, height: u3
 }
 
 pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<RasterizedTextSprite> {
+    let local = local_text_sprite_request(request);
+    let mut sprite = rasterize_local_text_sprite(&local)?;
+    sprite.dest.x += request.bounds.x;
+    sprite.dest.y += request.bounds.y;
+    if sprite.filter == TextureFilter::Nearest || !text_is_rotated(request) {
+        sprite.dest.x = sprite.dest.x.round();
+        sprite.dest.y = sprite.dest.y.round();
+    }
+    sprite.pivot = request.pivot;
+    sprite.rotation = request.rotation;
+    Some(sprite)
+}
+
+fn rasterize_local_text_sprite(request: &TextRenderRequest) -> Option<RasterizedTextSprite> {
     if cfg!(target_os = "emscripten") {
         return None;
     }
 
     let cache_key = text_sprite_cache_key(request);
-    if let Ok(cache) = text_sprite_cache().lock() {
+    if let Ok(mut cache) = text_sprite_cache().lock() {
         if let Some(sprite) = cache.get(&cache_key) {
             return Some(RasterizedTextSprite {
                 image: sprite.image.clone(),
@@ -1469,15 +1683,9 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
     let layout = prepare_text_layout(request)?;
     let (min_x, min_y, max_x, max_y) = layout.pixel_bounds?;
     let font = load_font(&request.font)?;
-    let _px = layout.metrics.used_scale.max(1.0);
-    let border = if request.rotation.abs() > 0.0001
-        && request.stretch_width <= 0.0
-        && request.stretch_height <= 0.0
-    {
-        1u32
-    } else {
-        0u32
-    };
+    let stretched = request.stretch_width > 0.0 && request.stretch_height > 0.0;
+    let rotated = text_is_rotated(request);
+    let border = u32::from(rotated && !stretched);
     let width = (max_x - min_x).ceil().max(1.0) as u32 + border * 2;
     let height = (max_y - min_y).ceil().max(1.0) as u32 + border * 2;
     let supersample = match request.antialiasing {
@@ -1490,11 +1698,40 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
         Rgba([0, 0, 0, 0]),
     );
 
+    // Reuse coverage across repeated letters and different paint styles.
+    // Bound temporary storage even for text with many distinct sizes.
+    let mut masks = std::collections::HashMap::new();
+    let mut mask_bytes = 0;
     for glyph in &layout.glyphs {
-        let glyph_font = load_font(&glyph.style.font).unwrap_or_else(|| font.clone());
-        let layout_metrics = glyph_font.metrics(glyph.ch, glyph.style.scale.max(1.0));
-        let (metrics, bitmap) =
-            glyph_font.rasterize(glyph.ch, glyph.style.scale.max(1.0) * supersample as f32);
+        let px = glyph.style.scale.max(1.0);
+        let key = (&glyph.style.font, glyph.ch, px.to_bits());
+        let uncached;
+        let (layout_metrics, metrics, bitmap) = match masks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => &*entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let override_font = if glyph.style.font == request.font {
+                    None
+                } else {
+                    load_font(&glyph.style.font)
+                };
+                let glyph_font = override_font.as_deref().unwrap_or(&font);
+                let (metrics, bitmap) = glyph_font.rasterize(glyph.ch, px * supersample as f32);
+                let layout_metrics = if supersample == 1 {
+                    metrics
+                } else {
+                    glyph_font.metrics(glyph.ch, px)
+                };
+                let cost = bitmap.len() + 256;
+                let mask = (layout_metrics, metrics, bitmap);
+                if mask_bytes + cost <= 1024 * 1024 {
+                    mask_bytes += cost;
+                    &*entry.insert(mask)
+                } else {
+                    uncached = mask;
+                    &uncached
+                }
+            }
+        };
         let glyph_origin_x = glyph.x - layout_metrics.xmin as f32;
         let glyph_baseline_y = glyph.y + layout_metrics.height as f32 + layout_metrics.ymin as f32;
         let base_x = ((glyph_origin_x - min_x) * supersample as f32 + metrics.xmin as f32).round()
@@ -1570,31 +1807,29 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
         }
     }
 
-    let text_image = if supersample > 1 {
-        downsample_text_image(&text_image, supersample, width, height)
-    } else {
-        text_image
-    };
+    let transformed = rotated || stretched;
+    if supersample > 1 && !transformed {
+        text_image = downsample_text_image(&text_image, supersample, width, height);
+    }
 
-    let filter = if (request.stretch_width > 0.0 && request.stretch_height > 0.0)
-        || (request.rotation.abs() > 0.0001 && matches!(request.font, FontHandle::Default))
-    {
+    let filter = if matches!(request.antialiasing, TextAntialiasing::Off) {
         TextureFilter::Nearest
     } else {
+        extend_glyph_colors(&mut text_image, request);
         TextureFilter::Linear
     };
 
     let sprite = RasterizedTextSprite {
         image: Arc::new(text_image),
         dest: Rect {
-            x: min_x.round() - border as f32,
-            y: min_y.round() - border as f32,
-            w: if request.stretch_width > 0.0 && request.stretch_height > 0.0 {
+            x: min_x - border as f32,
+            y: min_y - border as f32,
+            w: if stretched {
                 request.stretch_width.max(1.0)
             } else {
                 width as f32
             },
-            h: if request.stretch_width > 0.0 && request.stretch_height > 0.0 {
+            h: if stretched {
                 request.stretch_height.max(1.0)
             } else {
                 height as f32
@@ -1606,9 +1841,7 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
     };
 
     if let Ok(mut cache) = text_sprite_cache().lock() {
-        if cache.len() >= TEXT_SPRITE_CACHE_LIMIT {
-            cache.clear();
-        }
+        let bytes = sprite.image.as_raw().len() + 512;
         cache.insert(
             cache_key,
             CachedRasterizedTextSprite {
@@ -1618,21 +1851,61 @@ pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<Raste
                 rotation: sprite.rotation,
                 filter: sprite.filter,
             },
+            bytes,
         );
     }
 
     Some(sprite)
 }
 
+// Linear samplers interpolate straight RGBA. Give transparent texels beside
+// a glyph its RGB so that interpolation doesn't darken the outline.
+fn extend_glyph_colors(image: &mut RgbaImage, request: &TextRenderRequest) {
+    if request.rich_text.iter().all(|range| range.color.is_none()) {
+        for pixel in image.pixels_mut().filter(|pixel| pixel[3] == 0) {
+            pixel.0 = [request.color.r, request.color.g, request.color.b, 0];
+        }
+        return;
+    }
+    for y in 0..image.height() {
+        for x in 0..image.width() {
+            if image.get_pixel(x, y)[3] != 0 {
+                continue;
+            }
+            let mut closest = [0; 4];
+            for ny in y.saturating_sub(1)..=(y + 1).min(image.height() - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(image.width() - 1) {
+                    let neighbor = image.get_pixel(nx, ny).0;
+                    if neighbor[3] > closest[3] {
+                        closest = neighbor;
+                    }
+                }
+            }
+            if closest[3] != 0 {
+                closest[3] = 0;
+                image.put_pixel(x, y, Rgba(closest));
+            }
+        }
+    }
+}
+
 fn blend(dest: &mut [u8], src: Color) {
-    let src_a = src.a as f32 / 255.0;
-    let inv = 1.0 - src_a;
-    dest[0] = (src.r as f32 * src_a + dest[0] as f32 * inv).round() as u8;
-    dest[1] = (src.g as f32 * src_a + dest[1] as f32 * inv).round() as u8;
-    dest[2] = (src.b as f32 * src_a + dest[2] as f32 * inv).round() as u8;
-    dest[3] = ((src.a as f32) + dest[3] as f32 * inv)
-        .round()
-        .clamp(0.0, 255.0) as u8;
+    if src.a == 255 {
+        dest.copy_from_slice(&[src.r, src.g, src.b, 255]);
+        return;
+    }
+    if src.a == 0 {
+        return;
+    }
+    // Integer source-over. The weights sum to 255, so the rounded
+    // numerator fits in u16 even for two full-intensity channels.
+    let alpha = src.a as u16;
+    let inverse = 255 - alpha;
+    let mix = |from: u8, to: u8| ((from as u16 * alpha + to as u16 * inverse + 127) / 255) as u8;
+    dest[0] = mix(src.r, dest[0]);
+    dest[1] = mix(src.g, dest[1]);
+    dest[2] = mix(src.b, dest[2]);
+    dest[3] = mix(255, dest[3]);
 }
 
 fn modulate_alpha(mask: u8, alpha: u8) -> u8 {
@@ -1659,18 +1932,30 @@ fn world_point(x: f32, y: f32, pivot_x: f32, pivot_y: f32, rotation: f32) -> Vec
     }
 }
 
-fn rotated_rect_corners(bounds: Rect, pivot: Vec2, rotation: f32) -> [Vec2; 4] {
+pub(crate) fn rotated_rect_corners(bounds: Rect, pivot: Vec2, rotation: f32) -> [Vec2; 4] {
+    let Rect { x, y, w, h } = bounds;
+    if rotation.abs() <= 0.0001 {
+        return [
+            Vec2 { x, y },
+            Vec2 { x: x + w, y },
+            Vec2 { x: x + w, y: y + h },
+            Vec2 { x, y: y + h },
+        ];
+    }
+    let (sin, cos) = rotation.sin_cos();
+    let rotate = |x, y| {
+        let dx = x - pivot.x;
+        let dy = y - pivot.y;
+        Vec2 {
+            x: pivot.x + dx * cos - dy * sin,
+            y: pivot.y + dx * sin + dy * cos,
+        }
+    };
     [
-        world_point(bounds.x, bounds.y, pivot.x, pivot.y, rotation),
-        world_point(bounds.x + bounds.w, bounds.y, pivot.x, pivot.y, rotation),
-        world_point(
-            bounds.x + bounds.w,
-            bounds.y + bounds.h,
-            pivot.x,
-            pivot.y,
-            rotation,
-        ),
-        world_point(bounds.x, bounds.y + bounds.h, pivot.x, pivot.y, rotation),
+        rotate(x, y),
+        rotate(x + w, y),
+        rotate(x + w, y + h),
+        rotate(x, y + h),
     ]
 }
 
@@ -1716,6 +2001,28 @@ pub(crate) struct DirtyBounds {
 
 fn command_bounds(command: &DrawCommand) -> Option<Rect> {
     match command {
+        #[cfg(not(target_os = "emscripten"))]
+        DrawCommand::Canvas(canvas) => {
+            let first = canvas.vertices.first()?;
+            let (mut left, mut top, mut right, mut bottom) = (
+                first.position[0],
+                first.position[1],
+                first.position[0],
+                first.position[1],
+            );
+            for vertex in &canvas.vertices[1..] {
+                left = left.min(vertex.position[0]);
+                top = top.min(vertex.position[1]);
+                right = right.max(vertex.position[0]);
+                bottom = bottom.max(vertex.position[1]);
+            }
+            Some(Rect {
+                x: left,
+                y: top,
+                w: right - left,
+                h: bottom - top,
+            })
+        }
         DrawCommand::Rect {
             x,
             y,
@@ -1743,6 +2050,14 @@ fn command_bounds(command: &DrawCommand) -> Option<Rect> {
                 *rotation,
             )))
         }
+        DrawCommand::RoundedRect {
+            bounds,
+            pivot,
+            rotation,
+            ..
+        } => Some(bounds_from_points(&rotated_rect_corners(
+            *bounds, *pivot, *rotation,
+        ))),
         DrawCommand::Triangle { a, b, c, .. } => Some(bounds_from_points(&[*a, *b, *c])),
         DrawCommand::Circle { center, radius, .. } => {
             if *radius <= 0.0 {
@@ -1768,7 +2083,7 @@ fn command_bounds(command: &DrawCommand) -> Option<Rect> {
                 *dest, *pivot, *rotation,
             )))
         }
-        DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) => None,
+        DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) | DrawCommand::Clip(_) => None,
         DrawCommand::Text(request) => {
             if request.bounds.w <= 0.0 || request.bounds.h <= 0.0 {
                 return Some(request.bounds);
@@ -1826,15 +2141,23 @@ pub(crate) fn commands_dirty_bounds<'a>(
     })
 }
 
-pub(crate) fn translate_commands(commands: Vec<DrawCommand>, dx: f32, dy: f32) -> Vec<DrawCommand> {
-    commands
-        .into_iter()
-        .map(|command| translate_command(command, dx, dy))
-        .collect()
-}
-
 pub(crate) fn translate_command(command: DrawCommand, dx: f32, dy: f32) -> DrawCommand {
     match command {
+        DrawCommand::Clip(clip) => DrawCommand::Clip(clip.map(|clip| Rect {
+            x: clip.x + dx,
+            y: clip.y + dy,
+            ..clip
+        })),
+        #[cfg(not(target_os = "emscripten"))]
+        DrawCommand::Canvas(mut canvas) => {
+            for vertex in &mut canvas.vertices {
+                vertex.position[0] += dx;
+                vertex.position[1] += dy;
+                vertex.position[2] += dx;
+                vertex.position[3] += dy;
+            }
+            DrawCommand::Canvas(canvas)
+        }
         DrawCommand::Rect {
             x,
             y,
@@ -1853,6 +2176,26 @@ pub(crate) fn translate_command(command: DrawCommand, dx: f32, dy: f32) -> DrawC
             offset,
             color,
             shader,
+        },
+        DrawCommand::RoundedRect {
+            bounds,
+            pivot,
+            rotation,
+            color,
+            radius,
+        } => DrawCommand::RoundedRect {
+            bounds: Rect {
+                x: bounds.x + dx,
+                y: bounds.y + dy,
+                ..bounds
+            },
+            pivot: Vec2 {
+                x: pivot.x + dx,
+                y: pivot.y + dy,
+            },
+            rotation,
+            color,
+            radius,
         },
         DrawCommand::Triangle {
             a,
@@ -1979,9 +2322,15 @@ fn perspective_correct_weights(
 }
 
 pub(crate) struct SoftwareRenderer {
+    opaque_cache: opaque_cache::Cache,
+    /// Environment3D shadow colour, linear RGB (black: plain shadows).
+    shadow_tint_3d: [f32; 3],
     width: u32,
     height: u32,
     pixels: Vec<u8>,
+    /// Pixels 2D drawing may touch: left, top, right, bottom.
+    clip: [i32; 4],
+    shader_registers: Vec<u32>,
     depth: Vec<f32>,
     three_d_aa_scratch: Vec<u8>,
     three_d_aa_bounds: Option<(u32, u32, u32, u32)>,
@@ -1992,7 +2341,16 @@ pub(crate) struct SoftwareRenderer {
     texture_alpha_cache: HashMap<usize, (std::sync::Weak<RgbaImage>, bool)>,
 }
 
-struct TransparentTriangle {
+struct MeshFragment {
+    shader: crate::shader::ShaderHandle,
+    texture: Option<ImageHandle>,
+    filter: TextureFilter,
+}
+
+struct PreparedTriangle {
+    receives_shadows: bool,
+    fragment: Option<Arc<MeshFragment>>,
+    surface: crate::render3d::SurfaceShader,
     triangle: crate::render3d::ProjectedTriangle,
     texture: Option<Arc<RgbaImage>>,
     material: Option<Arc<SoftwarePbrMaterial>>,
@@ -2002,6 +2360,7 @@ struct TransparentTriangle {
     ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
     occluders: Arc<Vec<crate::render3d::AmbientOccluder3D>>,
     lit: bool,
+    grid_frame: Option<crate::render3d::GridFrame3D>,
 }
 
 struct SoftwarePbrMaterial {
@@ -2053,7 +2412,9 @@ impl SoftwarePbrTexture {
     }
 }
 
-fn software_image_pixels(image: Option<&ImageHandle>) -> Result<Option<Arc<RgbaImage>>, String> {
+pub(crate) fn software_image_pixels(
+    image: Option<&ImageHandle>,
+) -> Result<Option<Arc<RgbaImage>>, String> {
     image
         .map(|image| {
             image
@@ -2064,14 +2425,54 @@ fn software_image_pixels(image: Option<&ImageHandle>) -> Result<Option<Arc<RgbaI
         .transpose()
 }
 
-fn sample_software_texture(texture: &RgbaImage, uv: [f32; 2]) -> [f32; 4] {
+pub(crate) fn sample_software_texture(texture: &RgbaImage, uv: [f32; 2]) -> [f32; 4] {
     if texture.width() == 0 || texture.height() == 0 {
         return [1.0; 4];
     }
     let x = (uv[0].rem_euclid(1.0) * texture.width().saturating_sub(1) as f32).round() as u32;
-    let y =
-        ((1.0 - uv[1]).clamp(0.0, 1.0) * texture.height().saturating_sub(1) as f32).round() as u32;
+    // V repeats like U outside [0, 1] (tiled and box-mapped materials);
+    // inside that range the long-standing edge mapping is kept.
+    let v = if (0.0..=1.0).contains(&uv[1]) {
+        uv[1]
+    } else {
+        uv[1].rem_euclid(1.0)
+    };
+    let y = ((1.0 - v) * texture.height().saturating_sub(1) as f32).round() as u32;
     texture.get_pixel(x, y).0.map(|value| value as f32 / 255.0)
+}
+
+struct TriangleEdge {
+    origin: Vec2,
+    dx: f32,
+    dy: f32,
+    max_corner_x: f32,
+    max_corner_y: f32,
+}
+
+impl TriangleEdge {
+    fn new(a: Vec2, b: Vec2, winding: f32) -> Self {
+        let dx = (b.x - a.x) * winding;
+        let dy = (b.y - a.y) * winding;
+        Self {
+            origin: a,
+            dx,
+            dy,
+            max_corner_x: if dy > 0.0 { 1.0 } else { 0.0 },
+            max_corner_y: if dx < 0.0 { 1.0 } else { 0.0 },
+        }
+    }
+
+    fn distance(&self, x: f32, y: f32) -> f32 {
+        (x - self.origin.x) * self.dy - (y - self.origin.y) * self.dx
+    }
+
+    fn minimum(&self, x: f32, y: f32) -> f32 {
+        self.distance(x + (1.0 - self.max_corner_x), y + (1.0 - self.max_corner_y))
+    }
+
+    fn maximum(&self, x: f32, y: f32) -> f32 {
+        self.distance(x + self.max_corner_x, y + self.max_corner_y)
+    }
 }
 
 impl SoftwareRenderer {
@@ -2080,6 +2481,8 @@ impl SoftwareRenderer {
             width: width.max(1),
             height: height.max(1),
             pixels: vec![0; width.max(1) as usize * height.max(1) as usize * 4],
+            clip: [0, 0, i32::MAX, i32::MAX],
+            shader_registers: Vec::new(),
             // Most NeoLOVE projects and editor panels only submit 2D commands.
             // Allocate the four-byte-per-pixel depth surface on the first 3D
             // frame instead of making every high-resolution renderer pay for it.
@@ -2094,6 +2497,8 @@ impl SoftwareRenderer {
             environment_cache_key: None,
             environment_cache_pixels: Vec::new(),
             texture_alpha_cache: HashMap::new(),
+            opaque_cache: Default::default(),
+            shadow_tint_3d: [0.0; 3],
         }
     }
 
@@ -2110,6 +2515,7 @@ impl SoftwareRenderer {
         // A future 3D frame recreates this at the new dimensions. Dropping it
         // here also releases an old high-resolution allocation when a project
         // switches back to a resized 2D viewport.
+        self.opaque_cache = Default::default();
         self.depth = Vec::new();
         self.three_d_aa_scratch = Vec::new();
         self.three_d_aa_bounds = None;
@@ -2122,7 +2528,7 @@ impl SoftwareRenderer {
         &self.pixels
     }
 
-    #[cfg(target_os = "emscripten")]
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn pixels_mut(&mut self) -> &mut [u8] {
         &mut self.pixels
     }
@@ -2138,6 +2544,11 @@ impl SoftwareRenderer {
         }
     }
 
+    #[cfg(target_os = "emscripten")]
+    pub(crate) fn antialiasing(&self) -> Antialiasing {
+        self.antialiasing
+    }
+
     pub(crate) fn render(
         &mut self,
         platform: &SharedPlatformState,
@@ -2145,6 +2556,7 @@ impl SoftwareRenderer {
     ) -> Result<(), String> {
         let (
             commands,
+            hud_start,
             lighting,
             lights,
             occluders,
@@ -2164,6 +2576,7 @@ impl SoftwareRenderer {
             let camera_3d = state.camera_3d();
             (
                 commands,
+                state.hud_start(),
                 lighting,
                 lights,
                 occluders,
@@ -2173,9 +2586,10 @@ impl SoftwareRenderer {
                 camera_3d,
             )
         };
+        let (scene, hud) = split_hud_commands(&commands, hud_start);
         self.render_command_slice(
             platform,
-            &commands,
+            scene,
             &lights_3d,
             &reflection_probes_3d,
             Some((&environment, camera_3d)),
@@ -2186,6 +2600,7 @@ impl SoftwareRenderer {
             .map_err(|_| "render state lock poisoned".to_string())?
             .apply_post_process(self.width as usize, self.height as usize, &mut self.pixels)
             .map_err(|error| error.to_string())?;
+        self.draw_2d_overlay(hud.iter())?;
         render_state
             .lock()
             .map_err(|_| "render state lock poisoned".to_string())?
@@ -2257,19 +2672,6 @@ impl SoftwareRenderer {
             crate::render3d::Camera3D,
         )>,
     ) -> Result<(), String> {
-        if commands.iter().any(command_uses_custom_shader) {
-            #[cfg(target_os = "emscripten")]
-            let shader_error =
-                "custom shaders require the browser WebGL path, but a shader command reached the software fallback unexpectedly.".to_string();
-            #[cfg(all(not(target_os = "emscripten"), feature = "vulkan"))]
-            let shader_error =
-                "custom shaders require the Vulkan renderer; NeoLOVE is currently using the software fallback because Vulkan initialization failed earlier. Check the Vulkan warning above for the exact driver or surface error.".to_string();
-            #[cfg(all(not(target_os = "emscripten"), not(feature = "vulkan")))]
-            let shader_error =
-                "custom shaders require the Vulkan renderer, but this NeoLOVE binary was built without Vulkan support. Rebuild or reinstall with `--features vulkan` so NeoLOVE can use your installed Vulkan driver.".to_string();
-            return Err(shader_error);
-        }
-
         let state = lock_platform_state(platform);
         let clear = state.clear_color();
         self.set_antialiasing(state.antialiasing());
@@ -2279,25 +2681,24 @@ impl SoftwareRenderer {
         } else {
             self.clear_to_color(clear);
         }
-        self.draw_unshaded_commands_with_lights(
+        self.draw_commands_with_lights(
             commands,
             lights_3d,
             reflection_probes_3d,
             environment.map(|(environment, _)| environment),
+            environment.map(|(_, camera)| camera).unwrap_or_default(),
         )
     }
 
     pub(crate) fn clear_to_color(&mut self, clear: Color) {
-        for pixel in self.pixels.chunks_exact_mut(4) {
-            pixel[0] = clear.r;
-            pixel[1] = clear.g;
-            pixel[2] = clear.b;
-            pixel[3] = clear.a;
-        }
+        self.pixels
+            .as_chunks_mut::<4>()
+            .0
+            .fill([clear.r, clear.g, clear.b, clear.a]);
     }
 
     pub(crate) fn clear_transparent(&mut self) {
-        self.clear_to_color(Color::rgba(0, 0, 0, 0));
+        self.pixels.fill(0);
     }
 
     pub(crate) fn draw_environment_background(
@@ -2360,20 +2761,13 @@ impl SoftwareRenderer {
         }
     }
 
-    pub(crate) fn draw_unshaded_commands(
-        &mut self,
-        commands: &[DrawCommand],
-    ) -> Result<(), String> {
-        self.draw_unshaded_commands_with_lights(commands, &[], &[], None)
-    }
-
     pub(crate) fn draw_commands_with_3d_lights(
         &mut self,
         commands: &[DrawCommand],
         lights_3d: &[crate::render3d::Light3D],
         environment: Option<&crate::environment3d::Environment3D>,
     ) -> Result<(), String> {
-        self.draw_unshaded_commands_with_lights(commands, lights_3d, &[], environment)
+        self.draw_commands_with_lights(commands, lights_3d, &[], environment, Default::default())
     }
 
     pub(crate) fn draw_commands_with_3d_scene(
@@ -2382,38 +2776,52 @@ impl SoftwareRenderer {
         lights_3d: &[crate::render3d::Light3D],
         reflection_probes_3d: &[crate::render3d::ReflectionProbe3D],
         environment: Option<&crate::environment3d::Environment3D>,
+        camera: crate::render3d::Camera3D,
     ) -> Result<(), String> {
-        self.draw_unshaded_commands_with_lights(
+        self.draw_commands_with_lights(
             commands,
             lights_3d,
             reflection_probes_3d,
             environment,
+            camera,
         )
     }
 
-    fn draw_unshaded_commands_with_lights(
+    fn draw_commands_with_lights(
         &mut self,
         commands: &[DrawCommand],
         lights_3d: &[crate::render3d::Light3D],
         reflection_probes_3d: &[crate::render3d::ReflectionProbe3D],
         environment: Option<&crate::environment3d::Environment3D>,
+        camera: crate::render3d::Camera3D,
     ) -> Result<(), String> {
-        if commands.iter().any(command_uses_custom_shader) {
-            return Err("draw_unshaded_commands received a shader command".to_string());
-        }
-        let has_3d = commands.iter().any(|command| {
+        self.draw_command_iter_with_lights(
+            commands.iter(),
+            lights_3d,
+            reflection_probes_3d,
+            environment,
+            camera,
+        )
+    }
+
+    pub(crate) fn draw_command_iter_with_lights<'a>(
+        &mut self,
+        commands: impl Iterator<Item = &'a DrawCommand> + Clone,
+        lights_3d: &[crate::render3d::Light3D],
+        reflection_probes_3d: &[crate::render3d::ReflectionProbe3D],
+        environment: Option<&crate::environment3d::Environment3D>,
+        camera: crate::render3d::Camera3D,
+    ) -> Result<(), String> {
+        let has_3d = commands.clone().any(|command| {
             matches!(
                 command,
                 DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
             )
         });
-        if has_3d {
-            self.prepare_depth_buffer();
-        } else if !self.three_d_aa_scratch.is_empty() {
-            // Switching back to a 2D-only scene releases the optional
-            // full-resolution copy instead of permanently raising its memory
-            // floor after one 3D frame.
+        if !has_3d {
             self.three_d_aa_scratch = Vec::new();
+            self.opaque_cache = Default::default();
+            return self.draw_2d_overlay(commands);
         }
         let pbr_environment = if let Some(environment) = environment.filter(|value| value.enabled) {
             match environment.mode {
@@ -2454,6 +2862,11 @@ impl SoftwareRenderer {
         } else {
             None
         };
+        let pbr_environment = if let Some(environment) = environment.filter(|value| value.enabled) {
+            crate::render3d::PbrEnvironment::with_ambient(pbr_environment, environment.ambient)
+        } else {
+            pbr_environment
+        };
         let prepared_probe_environments = reflection_probes_3d
             .iter()
             .map(|probe| {
@@ -2476,18 +2889,61 @@ impl SoftwareRenderer {
         let ambient_occlusion = environment
             .filter(|value| value.enabled && value.ambient_occlusion.enabled)
             .map(|value| value.ambient_occlusion.sanitized());
+        let shadow_tint = environment
+            .filter(|value| value.enabled)
+            .map_or([0.0; 3], |value| {
+                crate::environment3d::linear_rgb(value.shadow_color)
+            });
+        if shadow_tint != self.shadow_tint_3d {
+            // Cached opaque pixels were shaded with the old shadow colour.
+            self.opaque_cache = Default::default();
+            self.shadow_tint_3d = shadow_tint;
+        }
+        // Populate only after a second identical frame. Camera motion and
+        // animated geometry should not pay for repeated framebuffer copies.
+        let key = if pbr_environment.is_none()
+            && reflection_probes_3d.is_empty()
+            && (65_536..=4_194_304).contains(&(self.pixels.len() / 4))
+        {
+            opaque_cache::Key::capture(commands.clone(), lights_3d, fog, ambient_occlusion)
+        } else {
+            None
+        };
+        let stable = key.is_some() && key == self.opaque_cache.key;
+        if !stable {
+            self.opaque_cache = Default::default();
+            self.opaque_cache.key = key;
+        }
+        let reused = stable && self.restore_opaque();
+        let shadow = if reused {
+            None
+        } else {
+            self.prepare_depth_buffer();
+            crate::render3d::SoftwareShadow::build(
+                commands.clone(),
+                lights_3d,
+                camera,
+                self.width.max(1) as f32 / self.height.max(1) as f32,
+            )?
+        };
         let ambient_occluders = ambient_occlusion
-            .map(|_| crate::render3d::gather_ambient_occluders_3d(commands.iter()))
+            .map(|_| crate::render3d::gather_ambient_occluders_3d(commands.clone()))
             .unwrap_or_default();
+        let mut opaque = Vec::new();
         let mut transparent = Vec::new();
         // Opaque 3D geometry owns the depth buffer and is rendered before the
         // existing 2D command stream. This makes canvas/UI components natural
         // overlays without changing their long-standing z/order behavior.
-        for (source_index, command) in commands.iter().enumerate() {
+        for (source_index, command) in commands.clone().enumerate() {
             let DrawCommand::Mesh3D(mesh) = command else {
                 continue;
             };
-            let selected_probe =
+            if reused && mesh.shader.is_none() {
+                continue;
+            }
+            let selected_probe = if reflection_probes_3d.is_empty() {
+                None
+            } else {
                 crate::render3d::mesh_world_bounds_3d(mesh)
                     .ok()
                     .and_then(|receiver| {
@@ -2495,7 +2951,8 @@ impl SoftwareRenderer {
                             receiver.center,
                             reflection_probes_3d,
                         )
-                    });
+                    })
+            };
             let blended_environment = selected_probe.map(|selection| {
                 crate::render3d::PbrEnvironment::blended(
                     prepared_probe_environments[selection.index].clone(),
@@ -2503,7 +2960,7 @@ impl SoftwareRenderer {
                     selection.weight,
                 )
             });
-            self.draw_mesh_3d(
+            self.prepare_mesh_3d(
                 mesh,
                 lights_3d,
                 blended_environment.as_ref().or(pbr_environment.as_ref()),
@@ -2511,28 +2968,45 @@ impl SoftwareRenderer {
                 ambient_occlusion,
                 &ambient_occluders,
                 source_index,
+                &mut opaque,
                 &mut transparent,
             )?;
         }
+        // Vertex alpha can still put an untextured mesh in the blended queue.
+        // Only custom fragments are replayed on a cache hit.
+        let can_save = stable
+            && !reused
+            && !opaque.is_empty()
+            && transparent.iter().all(|draw| draw.fragment.is_some());
         // Include billboards in the same ordering as translucent meshes.
-        for command in commands {
+        for command in commands.clone() {
             if let DrawCommand::Particles3D(particles) = command {
                 self.prepare_particles_3d(particles, &mut transparent)?;
             }
         }
         transparent.sort_by(|a, b| b.triangle.depth.total_cmp(&a.triangle.depth));
-        for draw in transparent {
-            self.rasterize_projected_triangle(
-                &draw.triangle, draw.texture.as_deref(), draw.material.as_deref(),
-                draw.tint, draw.camera, if draw.lit { lights_3d } else { &[] },
-                draw.environment.as_deref(), fog, draw.ambient_occlusion,
-                &draw.occluders, false,
-            );
+        if can_save {
+            self.rasterize_3d(&opaque, &[], lights_3d, fog, shadow.as_ref())?;
+            self.save_opaque();
+            opaque.clear();
         }
-        if has_3d {
-            self.apply_3d_antialiasing();
+        if !opaque.is_empty() || !transparent.is_empty() {
+            self.rasterize_3d(&opaque, &transparent, lights_3d, fog, shadow.as_ref())?;
         }
+        self.apply_3d_antialiasing();
+        self.draw_2d_overlay(commands)
+    }
+
+    pub(crate) fn draw_2d_overlay<'a>(
+        &mut self,
+        commands: impl Iterator<Item = &'a DrawCommand>,
+    ) -> Result<(), String> {
+        self.set_clip(None);
         for command in commands {
+            if let DrawCommand::Clip(clip) = command {
+                self.set_clip(*clip);
+                continue;
+            }
             if matches!(
                 command,
                 DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_)
@@ -2544,7 +3018,19 @@ impl SoftwareRenderer {
             }
             self.draw_command(command)?;
         }
+        self.set_clip(None);
         Ok(())
+    }
+
+    fn set_clip(&mut self, clip: Option<Rect>) {
+        self.clip = clip.map_or([0, 0, i32::MAX, i32::MAX], |clip| {
+            [
+                clip.x.round().max(0.0) as i32,
+                clip.y.round().max(0.0) as i32,
+                (clip.x + clip.w).round().max(0.0) as i32,
+                (clip.y + clip.h).round().max(0.0) as i32,
+            ]
+        });
     }
 
     fn prepare_depth_buffer(&mut self) {
@@ -2555,18 +3041,6 @@ impl SoftwareRenderer {
             self.depth = vec![f32::INFINITY; pixel_count];
         }
         self.three_d_aa_bounds = None;
-    }
-
-    fn include_3d_aa_bounds(&mut self, min_x: u32, min_y: u32, max_x: u32, max_y: u32) {
-        self.three_d_aa_bounds = Some(match self.three_d_aa_bounds {
-            Some((old_min_x, old_min_y, old_max_x, old_max_y)) => (
-                old_min_x.min(min_x),
-                old_min_y.min(min_y),
-                old_max_x.max(max_x),
-                old_max_y.max(max_y),
-            ),
-            None => (min_x, min_y, max_x, max_y),
-        });
     }
 
     /// Smooth software-rendered 3D silhouette and high-contrast material
@@ -2581,8 +3055,9 @@ impl SoftwareRenderer {
             }
             Antialiasing::Standard => 0.38,
             Antialiasing::High => 0.62,
+            Antialiasing::Ultra => 0.75,
         };
-        let high_quality = matches!(self.antialiasing, Antialiasing::High);
+        let high_quality = matches!(self.antialiasing, Antialiasing::High | Antialiasing::Ultra);
         let width = self.width as usize;
         let height = self.height as usize;
         if width < 3 || height < 3 || self.depth.len() != width * height {
@@ -2626,100 +3101,109 @@ impl SoftwareRenderer {
                 / 256.0
         };
 
-        for y in start_y..=end_y {
-            for x in start_x..=end_x {
-                let center = y * width + x;
-                let west = center - 1;
-                let east = center + 1;
-                let north = center - width;
-                let south = center + width;
-                let neighbors = [west, east, north, south];
+        crate::post_process::frame_bands(pixels, width, |first, band| {
+            for y in start_y.max(first)..(end_y + 1).min(first + band.len() / (width * 4)) {
+                for x in start_x..=end_x {
+                    let center = y * width + x;
+                    let west = center - 1;
+                    let east = center + 1;
+                    let north = center - width;
+                    let south = center + width;
+                    let neighbors = [west, east, north, south];
 
-                // Ignore sky/environment-only pixels. At least one sample in
-                // the cross must belong to rasterized 3D geometry.
-                if !depth[center].is_finite()
-                    && neighbors.iter().all(|index| !depth[*index].is_finite())
-                {
-                    continue;
-                }
+                    // Ignore sky/environment-only pixels. At least one sample in
+                    // the cross must belong to rasterized 3D geometry.
+                    if !depth[center].is_finite()
+                        && neighbors.iter().all(|index| !depth[*index].is_finite())
+                    {
+                        continue;
+                    }
 
-                let center_luma = luma(center);
-                let west_luma = luma(west);
-                let east_luma = luma(east);
-                let north_luma = luma(north);
-                let south_luma = luma(south);
-                let minimum_luma = center_luma
-                    .min(west_luma)
-                    .min(east_luma)
-                    .min(north_luma)
-                    .min(south_luma);
-                let maximum_luma = center_luma
-                    .max(west_luma)
-                    .max(east_luma)
-                    .max(north_luma)
-                    .max(south_luma);
-                let luma_range = maximum_luma - minimum_luma;
+                    let center_luma = luma(center);
+                    let west_luma = luma(west);
+                    let east_luma = luma(east);
+                    let north_luma = luma(north);
+                    let south_luma = luma(south);
+                    let minimum_luma = center_luma
+                        .min(west_luma)
+                        .min(east_luma)
+                        .min(north_luma)
+                        .min(south_luma);
+                    let maximum_luma = center_luma
+                        .max(west_luma)
+                        .max(east_luma)
+                        .max(north_luma)
+                        .max(south_luma);
+                    let luma_range = maximum_luma - minimum_luma;
 
-                let center_is_geometry = depth[center].is_finite();
-                let depth_edge = neighbors.iter().any(|index| {
-                    let neighbor_is_geometry = depth[*index].is_finite();
-                    center_is_geometry != neighbor_is_geometry
-                        || (center_is_geometry
-                            && neighbor_is_geometry
-                            && (depth[center] - depth[*index]).abs()
-                                > 0.002 * (1.0 + depth[center].abs()))
-                });
-                let threshold = (maximum_luma * 0.08).max(10.0);
-                if !depth_edge && luma_range <= threshold {
-                    continue;
-                }
+                    let center_is_geometry = depth[center].is_finite();
+                    let depth_edge = neighbors.iter().any(|index| {
+                        let neighbor_is_geometry = depth[*index].is_finite();
+                        center_is_geometry != neighbor_is_geometry
+                            || (center_is_geometry
+                                && neighbor_is_geometry
+                                && (depth[center] - depth[*index]).abs()
+                                    > 0.002 * (1.0 + depth[center].abs()))
+                    });
+                    let threshold = (maximum_luma * 0.08).max(10.0);
+                    if !depth_edge && luma_range <= threshold {
+                        continue;
+                    }
 
-                // Blend across the strongest luminance gradient. Standard is
-                // intentionally lighter; High also includes the perpendicular
-                // pair for a more stable diagonal silhouette.
-                let horizontal_gradient = (west_luma - east_luma).abs();
-                let vertical_gradient = (north_luma - south_luma).abs();
-                let primary = if horizontal_gradient >= vertical_gradient {
-                    [west, east]
-                } else {
-                    [north, south]
-                };
-                let secondary = if horizontal_gradient >= vertical_gradient {
-                    [north, south]
-                } else {
-                    [west, east]
-                };
-                let edge_factor = if depth_edge {
-                    1.0
-                } else {
-                    ((luma_range - threshold) / (255.0 - threshold).max(1.0)).clamp(0.2, 1.0)
-                };
-                let blend_strength = base_strength * edge_factor;
-                let destination_offset = center * 4;
-                for channel in 0..4 {
-                    let primary_average = (source[primary[0] * 4 + channel] as f32
-                        + source[primary[1] * 4 + channel] as f32)
-                        * 0.5;
-                    let target = if high_quality {
-                        let secondary_average = (source[secondary[0] * 4 + channel] as f32
-                            + source[secondary[1] * 4 + channel] as f32)
-                            * 0.5;
-                        primary_average * 0.75 + secondary_average * 0.25
+                    // Blend across the strongest luminance gradient. Standard is
+                    // intentionally lighter; High also includes the perpendicular
+                    // pair for a more stable diagonal silhouette.
+                    let horizontal_gradient = (west_luma - east_luma).abs();
+                    let vertical_gradient = (north_luma - south_luma).abs();
+                    let primary = if horizontal_gradient >= vertical_gradient {
+                        [west, east]
                     } else {
-                        primary_average
+                        [north, south]
                     };
-                    let current = source[destination_offset + channel] as f32;
-                    pixels[destination_offset + channel] =
-                        (current + (target - current) * blend_strength)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
+                    let secondary = if horizontal_gradient >= vertical_gradient {
+                        [north, south]
+                    } else {
+                        [west, east]
+                    };
+                    let edge_factor = if depth_edge {
+                        1.0
+                    } else {
+                        ((luma_range - threshold) / (255.0 - threshold).max(1.0)).clamp(0.2, 1.0)
+                    };
+                    let blend_strength = base_strength * edge_factor;
+                    let destination_offset = center * 4;
+                    for channel in 0..4 {
+                        let primary_average = (source[primary[0] * 4 + channel] as f32
+                            + source[primary[1] * 4 + channel] as f32)
+                            * 0.5;
+                        let target = if high_quality {
+                            let secondary_average = (source[secondary[0] * 4 + channel] as f32
+                                + source[secondary[1] * 4 + channel] as f32)
+                                * 0.5;
+                            primary_average * 0.75 + secondary_average * 0.25
+                        } else {
+                            primary_average
+                        };
+                        let current = source[destination_offset + channel] as f32;
+                        band[destination_offset + channel - first * width * 4] =
+                            (current + (target - current) * blend_strength)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                    }
                 }
             }
-        }
+        });
     }
 
     fn draw_command(&mut self, command: &DrawCommand) -> Result<(), String> {
+        if let Some(shaded) = Shaded2D::from_command(command)? {
+            return self.draw_shaded_2d(shaded, (0, 0), self.height);
+        }
         match command {
+            #[cfg(not(target_os = "emscripten"))]
+            DrawCommand::Canvas(_) => {
+                return Err("GPU canvas requires the native game GPU renderer".into());
+            }
             DrawCommand::Rect {
                 x,
                 y,
@@ -2736,14 +3220,20 @@ impl SoftwareRenderer {
                     self.fill_axis_aligned_rect(x, y, w, h, color);
                     return Ok(());
                 }
-                let pivot_x = x + w * offset.x;
-                let pivot_y = y + h * offset.y;
-                let p0 = self.to_world(x, y, pivot_x, pivot_y, rotation);
-                let p1 = self.to_world(x + w, y, pivot_x, pivot_y, rotation);
-                let p2 = self.to_world(x + w, y + h, pivot_x, pivot_y, rotation);
-                let p3 = self.to_world(x, y + h, pivot_x, pivot_y, rotation);
-                self.fill_triangle(p0, p1, p2, color);
-                self.fill_triangle(p0, p2, p3, color);
+                let pivot = Vec2 {
+                    x: x + w * offset.x,
+                    y: y + h * offset.y,
+                };
+                self.fill_rounded_rect(Rect { x, y, w, h }, pivot, rotation, color, 0.0);
+            }
+            DrawCommand::RoundedRect {
+                bounds,
+                pivot,
+                rotation,
+                color,
+                radius,
+            } => {
+                self.fill_rounded_rect(*bounds, *pivot, *rotation, *color, *radius);
             }
             DrawCommand::Triangle { a, b, c, color, .. } => self.fill_triangle(*a, *b, *c, *color),
             DrawCommand::Circle {
@@ -2770,7 +3260,7 @@ impl SoftwareRenderer {
                 *tint,
                 *filter,
             )?,
-            DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) => {}
+            DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) | DrawCommand::Clip(_) => {}
             DrawCommand::Text(request) => self.draw_text(&request)?,
         }
         Ok(())
@@ -2779,19 +3269,26 @@ impl SoftwareRenderer {
     fn texture_has_alpha(&mut self, image: &Arc<RgbaImage>) -> bool {
         let key = Arc::as_ptr(image) as usize;
         if let Some((owner, alpha)) = self.texture_alpha_cache.get(&key)
-            && owner.upgrade().is_some_and(|owner| Arc::ptr_eq(&owner, image)) {
+            && owner
+                .upgrade()
+                .is_some_and(|owner| Arc::ptr_eq(&owner, image))
+        {
             return *alpha;
         }
         if self.texture_alpha_cache.len() >= 1024 {
-            self.texture_alpha_cache.retain(|_, (owner, _)| owner.strong_count() > 0);
-            if self.texture_alpha_cache.len() >= 1024 { self.texture_alpha_cache.clear(); }
+            self.texture_alpha_cache
+                .retain(|_, (owner, _)| owner.strong_count() > 0);
+            if self.texture_alpha_cache.len() >= 1024 {
+                self.texture_alpha_cache.clear();
+            }
         }
         let alpha = image.pixels().any(|pixel| pixel[3] < 255);
-        self.texture_alpha_cache.insert(key, (Arc::downgrade(image), alpha));
+        self.texture_alpha_cache
+            .insert(key, (Arc::downgrade(image), alpha));
         alpha
     }
 
-    fn draw_mesh_3d(
+    fn prepare_mesh_3d(
         &mut self,
         command: &crate::render3d::Mesh3DCommand,
         lights: &[crate::render3d::Light3D],
@@ -2800,23 +3297,90 @@ impl SoftwareRenderer {
         ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
         ambient_occluders: &[crate::render3d::AmbientOccluder3D],
         source_index: usize,
-        transparent: &mut Vec<TransparentTriangle>,
+        opaque: &mut Vec<PreparedTriangle>,
+        transparent: &mut Vec<PreparedTriangle>,
     ) -> Result<(), String> {
         let triangles = crate::render3d::project_mesh(command, lights)?;
+        if triangles.is_empty() {
+            return Ok(());
+        }
         let selected_occluders = if command.receives_shadows {
             ambient_occlusion
-                .and_then(|_| crate::render3d::mesh_world_bounds_3d(command).ok())
-                .map(|receiver| {
+                .and_then(|settings| {
+                    let receiver = crate::render3d::mesh_world_bounds_3d(command).ok()?;
+                    Some((receiver, settings.radius))
+                })
+                .map(|(receiver, radius)| {
                     crate::render3d::select_ambient_occluders_3d(
                         source_index,
                         receiver,
                         ambient_occluders,
+                        radius,
                     )
                 })
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
+        if let Some(shader) = &command.shader {
+            // Match the projected-vertex shader path on Vulkan. Custom fragments
+            // receive lit vertex color and sample the base texture themselves.
+            let mut triangles = triangles;
+            if let Some(settings) = ambient_occlusion {
+                crate::render3d::apply_ambient_occlusion_to_projected_triangles(
+                    &mut triangles,
+                    settings,
+                    &selected_occluders,
+                );
+            }
+            if let Some(fog) = fog {
+                crate::render3d::apply_fog_to_projected_triangles(
+                    &mut triangles,
+                    command.camera_position,
+                    fog,
+                );
+            }
+            let binding = |texture| {
+                Arc::new(MeshFragment {
+                    shader: shader.clone(),
+                    texture,
+                    filter: command.filter.unwrap_or(TextureFilter::Linear),
+                })
+            };
+            let fallback = binding(command.texture.clone());
+            let slots: Vec<_> = if command.texture.is_none() {
+                command
+                    .material_base_color_textures()?
+                    .into_iter()
+                    .map(binding)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let empty = Arc::new(Vec::new());
+            for triangle in triangles {
+                let fragment = triangle
+                    .material
+                    .and_then(|i| slots.get(i))
+                    .unwrap_or(&fallback);
+                transparent.push(PreparedTriangle {
+                    receives_shadows: false,
+                    fragment: Some(fragment.clone()),
+                    triangle,
+                    surface: Default::default(),
+                    texture: None,
+                    material: None,
+                    tint: [1.0; 4],
+                    camera: command.camera_position,
+                    environment: None,
+                    ambient_occlusion: None,
+                    occluders: empty.clone(),
+                    lit: false,
+                    grid_frame: None,
+                });
+            }
+            return Ok(());
+        }
         let texture = command
             .texture
             .as_ref()
@@ -2872,7 +3436,9 @@ impl SoftwareRenderer {
             .collect::<Result<Vec<_>, String>>()?;
         let selected_occluders = Arc::new(selected_occluders);
         let deferred_environment = environment.cloned().map(Arc::new);
-        let texture_has_alpha = texture.as_ref().is_some_and(|image| self.texture_has_alpha(image));
+        let texture_has_alpha = texture
+            .as_ref()
+            .is_some_and(|image| self.texture_has_alpha(image));
         let tint = [
             command.tint.r as f32 / 255.0,
             command.tint.g as f32 / 255.0,
@@ -2880,26 +3446,39 @@ impl SoftwareRenderer {
             command.tint.a as f32 / 255.0,
         ];
         for triangle in triangles {
-            let material = triangle.material.and_then(|index| materials.get(index)).and_then(Option::as_ref);
-            let base_texture = texture.as_ref().or_else(|| material.and_then(|material| material.base_color.as_ref()));
+            let material = triangle
+                .material
+                .and_then(|index| materials.get(index))
+                .and_then(Option::as_ref);
+            let base_texture = texture
+                .as_ref()
+                .or_else(|| material.and_then(|material| material.base_color.as_ref()));
             let blended = if let Some(material) = material {
-                material.material.alpha_mode == crate::mesh::AlphaMode::Blend || command.tint.a < 255
+                material.material.alpha_mode == crate::mesh::AlphaMode::Blend
+                    || command.tint.a < 255
             } else {
                 texture_has_alpha || triangle.vertices.iter().any(|vertex| vertex.color[3] < 1.0)
             };
-            if blended {
-                transparent.push(TransparentTriangle {
-                    triangle, texture: base_texture.cloned(), material: material.cloned(),
-                    tint, camera: command.camera_position, environment: deferred_environment.clone(),
-                    ambient_occlusion, occluders: selected_occluders.clone(), lit: true,
-                });
+            let queue = if blended {
+                &mut *transparent
             } else {
-                self.rasterize_projected_triangle(
-                    &triangle, base_texture.map(AsRef::as_ref), material.map(AsRef::as_ref),
-                    tint, command.camera_position, lights, environment, fog, ambient_occlusion,
-                    &selected_occluders, true,
-                );
-            }
+                &mut *opaque
+            };
+            queue.push(PreparedTriangle {
+                receives_shadows: command.receives_shadows,
+                fragment: None,
+                surface: command.surface_shader,
+                triangle,
+                texture: base_texture.cloned(),
+                material: material.cloned(),
+                tint,
+                camera: command.camera_position,
+                environment: deferred_environment.clone(),
+                ambient_occlusion,
+                occluders: selected_occluders.clone(),
+                lit: true,
+                grid_frame: Some(crate::render3d::GridFrame3D::from_model(command.model)),
+            });
         }
         Ok(())
     }
@@ -2907,7 +3486,7 @@ impl SoftwareRenderer {
     fn prepare_particles_3d(
         &mut self,
         command: &crate::particles3d::ParticleSystem3DCommand,
-        transparent: &mut Vec<TransparentTriangle>,
+        transparent: &mut Vec<PreparedTriangle>,
     ) -> Result<(), String> {
         let triangles = crate::render3d::project_particles(command)?;
         let texture = command
@@ -2922,215 +3501,23 @@ impl SoftwareRenderer {
             .transpose()?;
         let occluders = Arc::new(Vec::new());
         for triangle in triangles {
-            transparent.push(TransparentTriangle {
-                triangle, texture: texture.clone(), material: None, tint: [1.0; 4],
-                camera: command.camera_position, environment: None, ambient_occlusion: None,
-                occluders: occluders.clone(), lit: false,
+            transparent.push(PreparedTriangle {
+                receives_shadows: false,
+                fragment: None,
+                surface: Default::default(),
+                triangle,
+                texture: texture.clone(),
+                material: None,
+                tint: [1.0; 4],
+                camera: command.camera_position,
+                environment: None,
+                ambient_occlusion: None,
+                occluders: occluders.clone(),
+                lit: false,
+                grid_frame: None,
             });
         }
         Ok(())
-    }
-
-    fn rasterize_projected_triangle(
-        &mut self,
-        triangle: &crate::render3d::ProjectedTriangle,
-        texture: Option<&RgbaImage>,
-        pbr: Option<&SoftwarePbrMaterial>,
-        tint: [f32; 4],
-        camera_position: crate::render3d::Vec3,
-        lights: &[crate::render3d::Light3D],
-        environment: Option<&crate::render3d::PbrEnvironment>,
-        fog: Option<crate::environment3d::Fog3D>,
-        ambient_occlusion: Option<crate::environment3d::AmbientOcclusion3D>,
-        ambient_occluders: &[crate::render3d::AmbientOccluder3D],
-        write_depth: bool,
-    ) {
-        let to_screen = |ndc: [f32; 3]| -> [f32; 3] {
-            [
-                (ndc[0] * 0.5 + 0.5) * self.width as f32,
-                (0.5 - ndc[1] * 0.5) * self.height as f32,
-                ndc[2],
-            ]
-        };
-        let points = [
-            to_screen(triangle.vertices[0].ndc),
-            to_screen(triangle.vertices[1].ndc),
-            to_screen(triangle.vertices[2].ndc),
-        ];
-        let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
-            (x - a[0]) * (b[1] - a[1]) - (y - a[1]) * (b[0] - a[0])
-        };
-        let area = edge(points[0], points[1], points[2][0], points[2][1]);
-        if area.abs() <= f32::EPSILON || !area.is_finite() {
-            return;
-        }
-        let min_x = points
-            .iter()
-            .map(|point| point[0])
-            .fold(f32::INFINITY, f32::min)
-            .floor()
-            .max(0.0) as u32;
-        let max_x = points
-            .iter()
-            .map(|point| point[0])
-            .fold(f32::NEG_INFINITY, f32::max)
-            .ceil()
-            .min(self.width.saturating_sub(1) as f32) as u32;
-        let min_y = points
-            .iter()
-            .map(|point| point[1])
-            .fold(f32::INFINITY, f32::min)
-            .floor()
-            .max(0.0) as u32;
-        let max_y = points
-            .iter()
-            .map(|point| point[1])
-            .fold(f32::NEG_INFINITY, f32::max)
-            .ceil()
-            .min(self.height.saturating_sub(1) as f32) as u32;
-        if min_x > max_x || min_y > max_y {
-            return;
-        }
-        self.include_3d_aa_bounds(min_x, min_y, max_x, max_y);
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let sample_x = x as f32 + 0.5;
-                let sample_y = y as f32 + 0.5;
-                let w0 = edge(points[1], points[2], sample_x, sample_y) / area;
-                let w1 = edge(points[2], points[0], sample_x, sample_y) / area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < -0.0001 || w1 < -0.0001 || w2 < -0.0001 {
-                    continue;
-                }
-                let depth = points[0][2] * w0 + points[1][2] * w1 + points[2][2] * w2;
-                if !(0.0..=1.0).contains(&depth) {
-                    continue;
-                }
-                let pixel_index = y as usize * self.width as usize + x as usize;
-                if depth >= self.depth[pixel_index] {
-                    continue;
-                }
-
-                let Some(attribute_weights) =
-                    perspective_correct_weights(&triangle.vertices, [w0, w1, w2])
-                else {
-                    continue;
-                };
-                let mut color = [0.0; 4];
-                let mut uv = [0.0; 2];
-                let mut world_position = [0.0; 3];
-                let mut world_normal = [0.0; 3];
-                let mut world_tangent = [0.0; 3];
-                let mut tangent_sign = 0.0;
-                for corner in 0..3 {
-                    let weight = attribute_weights[corner];
-                    for channel in 0..4 {
-                        color[channel] += triangle.vertices[corner].color[channel] * weight;
-                    }
-                    for axis in 0..2 {
-                        uv[axis] += triangle.vertices[corner].uv[axis] * weight;
-                    }
-                    for axis in 0..3 {
-                        world_position[axis] +=
-                            triangle.vertices[corner].world_position[axis] * weight;
-                        world_normal[axis] += triangle.vertices[corner].world_normal[axis] * weight;
-                        world_tangent[axis] +=
-                            triangle.vertices[corner].world_tangent[axis] * weight;
-                    }
-                    tangent_sign += triangle.vertices[corner].tangent_sign * weight;
-                }
-                // Match Vulkan's gl_FrontFacing behavior for two-sided PBR
-                // materials so normal maps illuminate the back face from the
-                // physically opposite side.
-                if area < 0.0 {
-                    for axis in 0..3 {
-                        world_normal[axis] = -world_normal[axis];
-                        world_tangent[axis] = -world_tangent[axis];
-                    }
-                }
-                let ambient_visibility = ambient_occlusion.map_or(1.0, |settings| {
-                    crate::render3d::ambient_occlusion_visibility_3d(
-                        settings,
-                        crate::render3d::Vec3::new(
-                            world_position[0],
-                            world_position[1],
-                            world_position[2],
-                        ),
-                        crate::render3d::Vec3::new(
-                            world_normal[0],
-                            world_normal[1],
-                            world_normal[2],
-                        ),
-                        ambient_occluders,
-                    )
-                });
-                if let Some(pbr) = pbr {
-                    let base = texture
-                        .map(|texture| sample_software_texture(texture, uv))
-                        .unwrap_or([1.0; 4]);
-                    let normal = pbr.normal.as_ref().map(|texture| {
-                        let sample = texture.sample(uv);
-                        [sample[0], sample[1], sample[2]]
-                    });
-                    let orm = pbr.metallic_roughness.as_ref().map(|texture| {
-                        let sample = texture.sample(uv);
-                        [sample[1], sample[2]]
-                    });
-                    let emissive = pbr.emissive.as_ref().map(|texture| {
-                        let sample = texture.sample(uv);
-                        [sample[0], sample[1], sample[2]]
-                    });
-                    let Some(shaded) = crate::render3d::shade_pbr_pixel(
-                        &pbr.material,
-                        tint,
-                        base,
-                        normal,
-                        orm,
-                        emissive,
-                        world_position,
-                        world_normal,
-                        world_tangent,
-                        tangent_sign,
-                        camera_position,
-                        lights,
-                        environment,
-                        ambient_visibility,
-                    ) else {
-                        continue;
-                    };
-                    color = shaded;
-                } else if let Some(texture) = texture {
-                    let texel = sample_software_texture(texture, uv);
-                    for channel in 0..4 {
-                        color[channel] *= texel[channel];
-                    }
-                }
-                if pbr.is_none() && ambient_visibility < 1.0 {
-                    color =
-                        crate::render3d::apply_ambient_occlusion_srgb(color, ambient_visibility);
-                }
-                if let Some(fog) = fog {
-                    color = crate::render3d::apply_fog_srgb(
-                        color,
-                        world_position,
-                        camera_position,
-                        fog,
-                    );
-                }
-                let source = Color::rgba(
-                    (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (color[3].clamp(0.0, 1.0) * 255.0).round() as u8,
-                );
-                let offset = pixel_index * 4;
-                blend(&mut self.pixels[offset..offset + 4], source);
-                if write_depth && source.a > 0 {
-                    self.depth[pixel_index] = depth;
-                }
-            }
-        }
     }
 
     fn to_world(&self, x: f32, y: f32, pivot_x: f32, pivot_y: f32, rotation: f32) -> Vec2 {
@@ -3144,20 +3531,15 @@ impl SoftwareRenderer {
     }
 
     fn fill_axis_aligned_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        if w <= 0.0 || h <= 0.0 {
+        if w <= 0.0 || h <= 0.0 || color.a == 0 {
             return;
         }
 
-        if color.a == 255
-            && x.fract() == 0.0
-            && y.fract() == 0.0
-            && w.fract() == 0.0
-            && h.fract() == 0.0
-        {
-            let min_x = x.max(0.0) as i32;
-            let max_x = (x + w).min(self.width as f32) as i32;
-            let min_y = y.max(0.0) as i32;
-            let max_y = (y + h).min(self.height as f32) as i32;
+        if x.fract() == 0.0 && y.fract() == 0.0 && w.fract() == 0.0 && h.fract() == 0.0 {
+            let min_x = (x.max(0.0) as i32).max(self.clip[0]);
+            let max_x = ((x + w).min(self.width as f32) as i32).min(self.clip[2]);
+            let min_y = (y.max(0.0) as i32).max(self.clip[1]);
+            let max_y = ((y + h).min(self.height as f32) as i32).min(self.clip[3]);
             if max_x <= min_x || max_y <= min_y {
                 return;
             }
@@ -3165,20 +3547,22 @@ impl SoftwareRenderer {
                 let row_start = py as usize * self.width as usize * 4;
                 let row = &mut self.pixels
                     [row_start + min_x as usize * 4..row_start + max_x as usize * 4];
-                for pixel in row.chunks_exact_mut(4) {
-                    pixel[0] = color.r;
-                    pixel[1] = color.g;
-                    pixel[2] = color.b;
-                    pixel[3] = 255;
+                let (pixels, _) = row.as_chunks_mut::<4>();
+                if color.a == 255 {
+                    pixels.fill([color.r, color.g, color.b, 255]);
+                } else {
+                    for pixel in pixels {
+                        blend(pixel, color);
+                    }
                 }
             }
             return;
         }
 
-        let min_x = x.floor().max(0.0) as i32;
-        let max_x = (x + w).ceil().min(self.width as f32) as i32;
-        let min_y = y.floor().max(0.0) as i32;
-        let max_y = (y + h).ceil().min(self.height as f32) as i32;
+        let min_x = (x.floor().max(0.0) as i32).max(self.clip[0]);
+        let max_x = ((x + w).ceil().min(self.width as f32) as i32).min(self.clip[2]);
+        let min_y = (y.floor().max(0.0) as i32).max(self.clip[1]);
+        let max_y = ((y + h).ceil().min(self.height as f32) as i32).min(self.clip[3]);
         for py in min_y..max_y {
             for px in min_x..max_x {
                 let coverage = if matches!(self.antialiasing, Antialiasing::Off) {
@@ -3205,22 +3589,114 @@ impl SoftwareRenderer {
         }
     }
 
-    fn fill_circle(&mut self, center: Vec2, radius: f32, color: Color) {
-        let min_x = (center.x - radius).floor().max(0.0) as i32;
-        let max_x = (center.x + radius).ceil().min(self.width as f32 - 1.0) as i32;
-        let min_y = (center.y - radius).floor().max(0.0) as i32;
-        let max_y = (center.y + radius).ceil().min(self.height as f32 - 1.0) as i32;
+    fn fill_rounded_rect(
+        &mut self,
+        bounds: Rect,
+        pivot: Vec2,
+        rotation: f32,
+        color: Color,
+        radius: f32,
+    ) {
+        if bounds.w <= 0.0 || bounds.h <= 0.0 || color.a == 0 {
+            return;
+        }
+        let extent = bounds_from_points(&rotated_rect_corners(bounds, pivot, rotation));
+        let left = extent.x.floor().max(0.0) as u32;
+        let top = extent.y.floor().max(0.0) as u32;
+        let right = (extent.x + extent.w).ceil().min(self.width as f32) as u32;
+        let bottom = (extent.y + extent.h).ceil().min(self.height as f32) as u32;
+        let (sin, cos) = rotation.sin_cos();
+        let half_width = bounds.w * 0.5;
+        let half_height = bounds.h * 0.5;
+        let center = world_point(
+            bounds.x + half_width,
+            bounds.y + half_height,
+            pivot.x,
+            pivot.y,
+            rotation,
+        );
+        let distance = |x: f32, y: f32| {
+            let dx = x * cos + y * sin;
+            let dy = y * cos - x * sin;
+            let qx = dx.abs() - (half_width - radius);
+            let qy = dy.abs() - (half_height - radius);
+            if qx > 0.0 && qy > 0.0 {
+                qx.hypot(qy) - radius
+            } else {
+                qx.max(qy) - radius
+            }
+        };
         let samples = match self.antialiasing {
             Antialiasing::Off => 1,
             Antialiasing::Standard => 2,
             Antialiasing::High => 4,
+            Antialiasing::Ultra => 6,
+        };
+        let edge = if samples == 1 {
+            0.0
+        } else {
+            std::f32::consts::FRAC_1_SQRT_2
+        };
+        for y in top..bottom {
+            for x in left..right {
+                let dx = x as f32 + 0.5 - center.x;
+                let dy = y as f32 + 0.5 - center.y;
+                let center_distance = distance(dx, dy);
+                if center_distance <= -edge {
+                    self.put_pixel(x, y, color);
+                } else if center_distance < edge {
+                    let mut covered = 0;
+                    for sy in 0..samples {
+                        for sx in 0..samples {
+                            let ox = (sx as f32 + 0.5) / samples as f32 - 0.5;
+                            let oy = (sy as f32 + 0.5) / samples as f32 - 0.5;
+                            covered += u32::from(distance(dx + ox, dy + oy) <= 0.0);
+                        }
+                    }
+                    let alpha = ((color.a as u32 * covered + samples * samples / 2)
+                        / (samples * samples)) as u8;
+                    if alpha > 0 {
+                        self.put_pixel(x, y, Color { a: alpha, ..color });
+                    }
+                }
+            }
+        }
+    }
+
+    fn fill_circle(&mut self, center: Vec2, radius: f32, color: Color) {
+        if color.a == 0 {
+            return;
+        }
+        let min_x = ((center.x - radius).floor().max(0.0) as i32).max(self.clip[0]);
+        let max_x =
+            ((center.x + radius).ceil().min(self.width as f32 - 1.0) as i32).min(self.clip[2] - 1);
+        let min_y = ((center.y - radius).floor().max(0.0) as i32).max(self.clip[1]);
+        let max_y =
+            ((center.y + radius).ceil().min(self.height as f32 - 1.0) as i32).min(self.clip[3] - 1);
+        let rr = radius * radius;
+        if self.antialiasing == Antialiasing::Off && radius >= 0.0 && rr.is_finite() {
+            for py in min_y..=max_y {
+                let dy = py as f32 + 0.5 - center.y;
+                for px in min_x..=max_x {
+                    let dx = px as f32 + 0.5 - center.x;
+                    if dx * dx + dy * dy <= rr {
+                        self.put_pixel(px as u32, py as u32, color);
+                    }
+                }
+            }
+            return;
+        }
+        let samples = match self.antialiasing {
+            Antialiasing::Off => 1,
+            Antialiasing::Standard => 2,
+            Antialiasing::High => 4,
+            Antialiasing::Ultra => 6,
         };
         let total_samples = (samples * samples) as u32;
-        let rr = radius * radius;
         for py in min_y..=max_y {
+            let center_dy = py as f32 + 0.5 - center.y;
             for px in min_x..=max_x {
                 let center_dx = px as f32 + 0.5 - center.x;
-                let center_dy = py as f32 + 0.5 - center.y;
                 let center_distance = (center_dx * center_dx + center_dy * center_dy).sqrt();
                 if center_distance <= radius - std::f32::consts::FRAC_1_SQRT_2 {
                     self.put_pixel(px as u32, py as u32, color);
@@ -3253,87 +3729,68 @@ impl SoftwareRenderer {
     }
 
     fn fill_triangle(&mut self, a: Vec2, b: Vec2, c: Vec2, color: Color) {
-        let min_x = a.x.min(b.x).min(c.x).floor().max(0.0) as i32;
-        let max_x = a.x.max(b.x).max(c.x).ceil().min(self.width as f32 - 1.0) as i32;
-        let min_y = a.y.min(b.y).min(c.y).floor().max(0.0) as i32;
-        let max_y = a.y.max(b.y).max(c.y).ceil().min(self.height as f32 - 1.0) as i32;
         let area = Self::edge(a, b, c);
-        if area.abs() < 0.0001 {
+        if color.a == 0 || area.is_nan() || area.abs() < 0.0001 {
             return;
         }
-        let samples = match self.antialiasing {
-            Antialiasing::Off => 1,
-            Antialiasing::Standard => 2,
-            Antialiasing::High => 4,
+        let min_x = (a.x.min(b.x).min(c.x).floor() as i32).max(self.clip[0]);
+        let max_x = (a.x.max(b.x).max(c.x).ceil() as i32)
+            .min(self.width as i32 - 1)
+            .min(self.clip[2] - 1);
+        let min_y = (a.y.min(b.y).min(c.y).floor() as i32).max(self.clip[1]);
+        let max_y = (a.y.max(b.y).max(c.y).ceil() as i32)
+            .min(self.height as i32 - 1)
+            .min(self.clip[3] - 1);
+        let winding = area.signum();
+        let edges = [
+            TriangleEdge::new(b, c, winding),
+            TriangleEdge::new(c, a, winding),
+            TriangleEdge::new(a, b, winding),
+        ];
+        let inside = |x, y| {
+            edges[0].distance(x, y) >= 0.0
+                && edges[1].distance(x, y) >= 0.0
+                && edges[2].distance(x, y) >= 0.0
         };
-        let total_samples = (samples * samples) as u32;
-        for py in min_y..=max_y {
-            for px in min_x..=max_x {
-                let corners = [
-                    Vec2 {
-                        x: px as f32,
-                        y: py as f32,
-                    },
-                    Vec2 {
-                        x: px as f32 + 1.0,
-                        y: py as f32,
-                    },
-                    Vec2 {
-                        x: px as f32,
-                        y: py as f32 + 1.0,
-                    },
-                    Vec2 {
-                        x: px as f32 + 1.0,
-                        y: py as f32 + 1.0,
-                    },
-                ];
-                let inside = |point: Vec2| {
-                    let w0 = Self::edge(b, c, point);
-                    let w1 = Self::edge(c, a, point);
-                    let w2 = Self::edge(a, b, point);
-                    (area > 0.0 && w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0)
-                        || (area < 0.0 && w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0)
-                };
-                if corners.iter().copied().all(inside) {
-                    self.put_pixel(px as u32, py as u32, color);
-                    continue;
-                }
-                let fully_outside_edge = |edge_a: Vec2, edge_b: Vec2| {
-                    if area > 0.0 {
-                        corners
-                            .iter()
-                            .all(|point| Self::edge(edge_a, edge_b, *point) < 0.0)
-                    } else {
-                        corners
-                            .iter()
-                            .all(|point| Self::edge(edge_a, edge_b, *point) > 0.0)
-                    }
-                };
-                if fully_outside_edge(b, c) || fully_outside_edge(c, a) || fully_outside_edge(a, b)
-                {
-                    continue;
-                }
-                let mut covered = 0u32;
-                for sample_y in 0..samples {
-                    for sample_x in 0..samples {
-                        let point = Vec2 {
-                            x: px as f32 + (sample_x as f32 + 0.5) / samples as f32,
-                            y: py as f32 + (sample_y as f32 + 0.5) / samples as f32,
-                        };
-                        let w0 = Self::edge(b, c, point);
-                        let w1 = Self::edge(c, a, point);
-                        let w2 = Self::edge(a, b, point);
-                        if (area > 0.0 && w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0)
-                            || (area < 0.0 && w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0)
-                        {
-                            covered += 1;
+        let samples = match self.antialiasing {
+            Antialiasing::Off => {
+                for py in min_y..=max_y {
+                    for px in min_x..=max_x {
+                        if inside(px as f32 + 0.5, py as f32 + 0.5) {
+                            self.put_pixel(px as u32, py as u32, color);
                         }
                     }
                 }
+                return;
+            }
+            Antialiasing::Standard => 2,
+            Antialiasing::High => 4,
+            Antialiasing::Ultra => 6,
+        };
+        let total_samples = (samples * samples) as u32;
+        for py in min_y..=max_y {
+            let y = py as f32;
+            for px in min_x..=max_x {
+                let x = px as f32;
+                // A linear edge function reaches its extrema at opposite pixel corners.
+                if edges.iter().any(|edge| edge.maximum(x, y) < 0.0) {
+                    continue;
+                }
+                if edges.iter().all(|edge| edge.minimum(x, y) >= 0.0) {
+                    self.put_pixel(px as u32, py as u32, color);
+                    continue;
+                }
+                let mut covered = 0;
+                for sample_y in 0..samples {
+                    for sample_x in 0..samples {
+                        let sx = x + (sample_x as f32 + 0.5) / samples as f32;
+                        let sy = y + (sample_y as f32 + 0.5) / samples as f32;
+                        covered += u32::from(inside(sx, sy));
+                    }
+                }
                 if covered > 0 {
-                    let mut sampled = color;
-                    sampled.a = ((color.a as u32 * covered) / total_samples) as u8;
-                    self.put_pixel(px as u32, py as u32, sampled);
+                    let a = ((color.a as u32 * covered) / total_samples) as u8;
+                    self.put_pixel(px as u32, py as u32, Color { a, ..color });
                 }
             }
         }
@@ -3358,7 +3815,16 @@ impl SoftwareRenderer {
         });
         image
             .with_image(|source_image| {
-                self.draw_image_pixels(source_image, dest, source, rotation, pivot, tint, filter)
+                self.draw_image_pixels(
+                    source_image,
+                    dest,
+                    source,
+                    rotation,
+                    pivot,
+                    tint,
+                    filter,
+                    true,
+                )
             })
             .map_err(|e| e.to_string())?
     }
@@ -3372,6 +3838,7 @@ impl SoftwareRenderer {
         pivot: Vec2,
         tint: Color,
         filter: TextureFilter,
+        allow_smooth_edges: bool,
     ) -> Result<(), String> {
         if dest.w <= 0.0 || dest.h <= 0.0 || source.w <= 0.0 || source.h <= 0.0 || tint.a == 0 {
             return Ok(());
@@ -3413,6 +3880,24 @@ impl SoftwareRenderer {
             .ceil()
             .min(self.height as f32 - 1.0) as i32;
 
+        // Source texels covered by one destination pixel, per axis. Rotation
+        // does not change the scale, so the footprint is constant.
+        let footprint_x = source.w / dest.w;
+        let footprint_y = source.h / dest.h;
+        // With anti-aliasing on, rotated edges get fractional coverage from
+        // the distance to the quad's edge, and nearest-filtered textures
+        // blend only across texel boundaries ("sharp bilinear"). Pixel art
+        // then rotates without stair-stepped edges or crawling texels while
+        // each texel stays crisp.
+        let smooth_edges = allow_smooth_edges && !matches!(self.antialiasing, Antialiasing::Off);
+        let (sin, cos) = rotation.sin_cos();
+        let spread = cos.abs() + sin.abs();
+        let texel_width_x = (footprint_x * spread).max(1e-4);
+        let texel_width_y = (footprint_y * spread).max(1e-4);
+        let margin = if smooth_edges { 1 } else { 0 };
+        let (min_x, min_y) = ((min_x - margin).max(0), (min_y - margin).max(0));
+        let max_x = (max_x + margin).min(self.width as i32 - 1);
+        let max_y = (max_y + margin).min(self.height as i32 - 1);
         for py in min_y..=max_y {
             for px in min_x..=max_x {
                 let local_x = px as f32 + 0.5 - pivot.x;
@@ -3420,15 +3905,56 @@ impl SoftwareRenderer {
                 let (rx, ry) = inverse_rotate(local_x, local_y, rotation);
                 let image_x = rx + pivot.x;
                 let image_y = ry + pivot.y;
-                let u = (image_x - dest.x) / dest.w;
-                let v = (image_y - dest.y) / dest.h;
-                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                let coverage = if smooth_edges {
+                    // Signed distance (in destination pixels) inside each
+                    // pair of edges, turned into a one-pixel coverage ramp.
+                    let inside_x = (image_x - dest.x).min(dest.x + dest.w - image_x);
+                    let inside_y = (image_y - dest.y).min(dest.y + dest.h - image_y);
+                    (inside_x + 0.5).clamp(0.0, 1.0) * (inside_y + 0.5).clamp(0.0, 1.0)
+                } else {
+                    let u = (image_x - dest.x) / dest.w;
+                    let v = (image_y - dest.y) / dest.h;
+                    if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                };
+                if coverage <= 0.0 {
                     continue;
                 }
+                let u = ((image_x - dest.x) / dest.w).clamp(0.0, 1.0);
+                let v = ((image_y - dest.y) / dest.h).clamp(0.0, 1.0);
                 let src_x = source.x + source.w * u;
                 let src_y = source.y + source.h * v;
-                let sample = sample_rgba(source_image, src_x, src_y, filter);
-                let color = modulate(sample, tint);
+                let sample = match filter {
+                    TextureFilter::Smooth => {
+                        sample_rgba_smooth(source_image, src_x, src_y, footprint_x, footprint_y)
+                    }
+                    TextureFilter::Nearest if smooth_edges => {
+                        let sharpen = |x: f32, width: f32, min: f32, max: f32| {
+                            let seam = (x + 0.5).floor();
+                            let x = seam + ((x - seam) / width).clamp(-0.5, 0.5);
+                            // Stay inside the source rect so sprite-sheet
+                            // neighbours never bleed in.
+                            x.clamp(min + 0.5, (max - 0.5).max(min + 0.5))
+                        };
+                        sample_rgba(
+                            source_image,
+                            sharpen(src_x, texel_width_x, source.x, source.x + source.w),
+                            sharpen(src_y, texel_width_y, source.y, source.y + source.h),
+                            TextureFilter::Linear,
+                        )
+                    }
+                    _ => sample_rgba(source_image, src_x, src_y, filter),
+                };
+                let mut color = modulate(sample, tint);
+                if coverage < 1.0 {
+                    color.a = (color.a as f32 * coverage).round() as u8;
+                    if color.a == 0 {
+                        continue;
+                    }
+                }
                 self.put_pixel(px as u32, py as u32, color);
             }
         }
@@ -3443,17 +3969,57 @@ impl SoftwareRenderer {
         tint: Color,
         filter: TextureFilter,
     ) {
-        let start_x = dest.x.floor().max(0.0) as i32;
-        let end_x = (dest.x + dest.w).ceil().min(self.width as f32) as i32;
-        let start_y = dest.y.floor().max(0.0) as i32;
-        let end_y = (dest.y + dest.h).ceil().min(self.height as f32) as i32;
+        let start_x = (dest.x.floor().max(0.0) as i32).max(self.clip[0]);
+        let end_x = ((dest.x + dest.w).ceil().min(self.width as f32) as i32).min(self.clip[2]);
+        let start_y = (dest.y.floor().max(0.0) as i32).max(self.clip[1]);
+        let end_y = ((dest.y + dest.h).ceil().min(self.height as f32) as i32).min(self.clip[3]);
         if end_x <= start_x || end_y <= start_y {
+            return;
+        }
+
+        // At 1:1 scale pixel centers coincide with texel centers for all
+        // filters. Keep fractional positions and out-of-bounds UVs on the
+        // sampler path so clamping and subpixel scrolling still work.
+        if tint == Color::WHITE
+            && source.w == dest.w
+            && source.h == dest.h
+            && [dest.x, dest.y, source.x, source.y, source.w, source.h]
+                .iter()
+                .all(|v| v.fract() == 0.0 && v.abs() <= 16384.0)
+            && source.x >= 0.0
+            && source.y >= 0.0
+            && source.x + source.w <= source_image.width() as f32
+            && source.y + source.h <= source_image.height() as f32
+        {
+            let src_stride = source_image.width() as usize * 4;
+            let dst_stride = self.width as usize * 4;
+            let sx = (start_x - dest.x as i32 + source.x as i32) as usize;
+            let sy = (start_y - dest.y as i32 + source.y as i32) as usize;
+            let bytes = (end_x - start_x) as usize * 4;
+            let mut src = sy * src_stride + sx * 4;
+            let mut dst = start_y as usize * dst_stride + start_x as usize * 4;
+            for _ in start_y..end_y {
+                let input = &source_image.as_raw()[src..src + bytes];
+                let output = &mut self.pixels[dst..dst + bytes];
+                let texels = input.as_chunks::<4>().0;
+                if texels.iter().all(|pixel| pixel[3] == 255) {
+                    output.copy_from_slice(input);
+                } else {
+                    for (&[r, g, b, a], pixel) in texels.iter().zip(output.as_chunks_mut::<4>().0) {
+                        blend(pixel, Color::rgba(r, g, b, a));
+                    }
+                }
+                src += src_stride;
+                dst += dst_stride;
+            }
             return;
         }
 
         let src_max_x = source_image.width().saturating_sub(1) as f32;
         let src_max_y = source_image.height().saturating_sub(1) as f32;
         let tint_is_white = tint == Color::WHITE;
+        let footprint_x = source.w / dest.w;
+        let footprint_y = source.h / dest.h;
 
         for py in start_y..end_y {
             let v = (py as f32 + 0.5 - dest.y) / dest.h;
@@ -3477,6 +4043,9 @@ impl SoftwareRenderer {
                         Color::rgba(r, g, b, a)
                     }
                     TextureFilter::Linear => sample_rgba(source_image, src_x, src_y, filter),
+                    TextureFilter::Smooth => {
+                        sample_rgba_smooth(source_image, src_x, src_y, footprint_x, footprint_y)
+                    }
                 };
                 let color = if tint_is_white {
                     sample
@@ -3518,11 +4087,19 @@ impl SoftwareRenderer {
             sprite.pivot,
             Color::WHITE,
             sprite.filter,
+            !matches!(request.antialiasing, TextAntialiasing::Off),
         )
     }
 
     fn put_pixel(&mut self, x: u32, y: u32, color: Color) {
-        if x >= self.width || y >= self.height {
+        let [left, top, right, bottom] = self.clip;
+        if x >= self.width
+            || y >= self.height
+            || (x as i32) < left
+            || (y as i32) < top
+            || x as i32 >= right
+            || y as i32 >= bottom
+        {
             return;
         }
         let index = ((y * self.width + x) * 4) as usize;
@@ -3538,6 +4115,81 @@ impl SoftwareRenderer {
     }
 }
 
+/// High-quality sample for `TextureFilter::Smooth`.
+///
+/// Colors are weighted by alpha, so transparent texels (often stored as black
+/// or white) cannot bleed a dark or light halo into a sprite's edge. When the
+/// image is drawn smaller than its source (`footprint` > 1 texel per pixel),
+/// the whole footprint is box-averaged instead of point-sampled, which is the
+/// software equivalent of mipmapping and keeps downscaled sprites from turning
+/// jagged.
+fn sample_rgba_smooth(
+    image: &RgbaImage,
+    x: f32,
+    y: f32,
+    footprint_x: f32,
+    footprint_y: f32,
+) -> Color {
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return Color::rgba(0, 0, 0, 0);
+    }
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let footprint_x = footprint_x.abs().max(1.0);
+    let footprint_y = footprint_y.abs().max(1.0);
+    // Taps per axis: enough to cover every texel of the footprint, bounded so
+    // tiny draws of huge images stay cheap.
+    let taps_x = (footprint_x.ceil() as u32).clamp(1, 8);
+    let taps_y = (footprint_y.ceil() as u32).clamp(1, 8);
+
+    let mut premultiplied = [0.0f32; 3];
+    let mut alpha = 0.0f32;
+    let mut weight = 0.0f32;
+    for ty in 0..taps_y {
+        let sy = y + ((ty as f32 + 0.5) / taps_y as f32 - 0.5) * footprint_y;
+        let sy = (sy - 0.5).clamp(0.0, max_y);
+        let y0 = sy.floor();
+        let y1 = (y0 + 1.0).min(max_y);
+        let fy = sy - y0;
+        for tx in 0..taps_x {
+            let sx = x + ((tx as f32 + 0.5) / taps_x as f32 - 0.5) * footprint_x;
+            let sx = (sx - 0.5).clamp(0.0, max_x);
+            let x0 = sx.floor();
+            let x1 = (x0 + 1.0).min(max_x);
+            let fx = sx - x0;
+            for (px, py, w) in [
+                (x0, y0, (1.0 - fx) * (1.0 - fy)),
+                (x1, y0, fx * (1.0 - fy)),
+                (x0, y1, (1.0 - fx) * fy),
+                (x1, y1, fx * fy),
+            ] {
+                if w <= 0.0 {
+                    continue;
+                }
+                let [r, g, b, a] = image.get_pixel(px as u32, py as u32).0;
+                let a = a as f32 * w;
+                premultiplied[0] += r as f32 * a;
+                premultiplied[1] += g as f32 * a;
+                premultiplied[2] += b as f32 * a;
+                alpha += a;
+                weight += w;
+            }
+        }
+    }
+    if alpha <= 0.0 || weight <= 0.0 {
+        return Color::rgba(0, 0, 0, 0);
+    }
+    let channel = |value: f32| (value / alpha).round().clamp(0.0, 255.0) as u8;
+    Color::rgba(
+        channel(premultiplied[0]),
+        channel(premultiplied[1]),
+        channel(premultiplied[2]),
+        (alpha / weight).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
 fn sample_rgba(image: &RgbaImage, x: f32, y: f32, filter: TextureFilter) -> Color {
     match filter {
         TextureFilter::Nearest => {
@@ -3548,22 +4200,28 @@ fn sample_rgba(image: &RgbaImage, x: f32, y: f32, filter: TextureFilter) -> Colo
             let [r, g, b, a] = image.get_pixel(sx, sy).0;
             Color::rgba(r, g, b, a)
         }
-        TextureFilter::Linear => {
+        TextureFilter::Linear | TextureFilter::Smooth => {
+            // Source coordinates address texel boundaries, while linear
+            // interpolation weights are measured from each texel's center.
+            let max_x = image.width().saturating_sub(1) as f32;
+            let max_y = image.height().saturating_sub(1) as f32;
+            let x = (x - 0.5).clamp(0.0, max_x);
+            let y = (y - 0.5).clamp(0.0, max_y);
             let x0 = x.floor();
             let y0 = y.floor();
-            let x1 = (x0 + 1.0).min(image.width().saturating_sub(1) as f32);
-            let y1 = (y0 + 1.0).min(image.height().saturating_sub(1) as f32);
-            let tx = (x - x0).clamp(0.0, 1.0);
-            let ty = (y - y0).clamp(0.0, 1.0);
-            let c00 = image.get_pixel(x0.max(0.0) as u32, y0.max(0.0) as u32).0;
-            let c10 = image.get_pixel(x1 as u32, y0.max(0.0) as u32).0;
-            let c01 = image.get_pixel(x0.max(0.0) as u32, y1 as u32).0;
+            let x1 = (x0 + 1.0).min(max_x);
+            let y1 = (y0 + 1.0).min(max_y);
+            let tx = x - x0;
+            let ty = y - y0;
+            let c00 = image.get_pixel(x0 as u32, y0 as u32).0;
+            let c10 = image.get_pixel(x1 as u32, y0 as u32).0;
+            let c01 = image.get_pixel(x0 as u32, y1 as u32).0;
             let c11 = image.get_pixel(x1 as u32, y1 as u32).0;
-            let lerp = |a: u8, b: u8, t: f32| a as f32 + (b as f32 - a as f32) * t;
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
             let bilerp = |c00: u8, c10: u8, c01: u8, c11: u8| {
-                let top = lerp(c00, c10, tx);
-                let bottom = lerp(c01, c11, tx);
-                lerp(top as u8, bottom as u8, ty).round() as u8
+                let top = lerp(c00 as f32, c10 as f32, tx);
+                let bottom = lerp(c01 as f32, c11 as f32, tx);
+                lerp(top, bottom, ty).round() as u8
             };
             Color::rgba(
                 bilerp(c00[0], c10[0], c01[0], c11[0]),
@@ -3598,6 +4256,193 @@ mod tests {
             offset: Vec2::default(),
             color: Color::WHITE,
             shader: None,
+        }
+    }
+
+    #[test]
+    #[ignore = "run with --release -- --ignored --nocapture"]
+    fn benchmark_software_shapes() {
+        let mut renderer = SoftwareRenderer::new(960, 540);
+        renderer.clip = [3, 5, 934, 518];
+        let workloads = [
+            ("triangles", Antialiasing::Off),
+            ("triangles", Antialiasing::Standard),
+            ("triangles", Antialiasing::High),
+            ("triangles", Antialiasing::Ultra),
+            ("rectangles", Antialiasing::Off),
+            ("circles", Antialiasing::Off),
+            ("circles", Antialiasing::High),
+        ];
+        for (shape, aa) in workloads {
+            renderer.set_antialiasing(aa);
+            let mut samples = Vec::with_capacity(100);
+            for frame in 0..125 {
+                renderer.clear_transparent();
+                let start = std::time::Instant::now();
+                for i in 0..std::hint::black_box(250) {
+                    let x = (i * 131 % 1060) as f32 - 50.0;
+                    let y = (i * 179 % 600) as f32 - 30.0;
+                    let color = Color::rgba((i * 17) as u8, (i * 71) as u8, (i * 31) as u8, 190);
+                    match std::hint::black_box(shape) {
+                        "triangles" => renderer.fill_triangle(
+                            Vec2 { x, y },
+                            Vec2 {
+                                x: x + 72.0,
+                                y: y + 53.0,
+                            },
+                            Vec2 {
+                                x: x + 3.0,
+                                y: y + 48.0,
+                            },
+                            color,
+                        ),
+                        "rectangles" => renderer.fill_axis_aligned_rect(x, y, 96.0, 81.0, color),
+                        "circles" => renderer.fill_circle(Vec2 { x, y }, 36.0, color),
+                        _ => unreachable!(),
+                    }
+                }
+                std::hint::black_box(renderer.pixels());
+                if frame >= 25 {
+                    samples.push(start.elapsed().as_secs_f64() * 1_000.0);
+                }
+            }
+            samples.sort_by(f64::total_cmp);
+            let median = (samples[49] + samples[50]) / 2.0;
+            let hash = renderer
+                .pixels()
+                .iter()
+                .fold(2_166_136_261u32, |hash, &value| {
+                    (hash ^ u32::from(value)).wrapping_mul(16_777_619)
+                });
+            eprintln!(
+                "{shape} {aa:?}: {median:.4} ms median, {:.4} ms p95, {hash:08x}",
+                samples[94]
+            );
+        }
+    }
+
+    #[test]
+    fn software_triangle_coverage_matches_direct_sampling_in_both_windings() {
+        let mut renderer = SoftwareRenderer::new(32, 24);
+        let color = Color::rgba(83, 221, 37, 187);
+        let background = Color::rgba(9, 11, 17, 73);
+        let triangles = [
+            [(-10.0, 1.0), (31.0, 16.0), (18.0, 28.0)],
+            [(2.25, 14.5), (21.875, 3.5), (30.0, 14.5)],
+            [(4.0, 3.0), (24.0, 22.0), (23.875, 22.0)],
+        ];
+        for (aa, samples) in [
+            (Antialiasing::Off, 1),
+            (Antialiasing::Standard, 2),
+            (Antialiasing::High, 4),
+            (Antialiasing::Ultra, 6),
+        ] {
+            renderer.set_antialiasing(aa);
+            for vertices in triangles {
+                let [a, b, c] = vertices.map(|(x, y)| Vec2 { x, y });
+                for (b, c) in [(b, c), (c, b)] {
+                    renderer.clear_to_color(background);
+                    renderer.clip = [3, 4, 29, 20];
+                    renderer.fill_triangle(a, b, c, color);
+                    let winding = SoftwareRenderer::edge(a, b, c).signum();
+                    for (i, pixel) in renderer.pixels.chunks_exact(4).enumerate() {
+                        let x = i % 32;
+                        let y = i / 32;
+                        let mut expected = [background.r, background.g, background.b, background.a];
+                        if (3..29).contains(&x) && (4..20).contains(&y) {
+                            let mut covered = 0;
+                            for sy in 0..samples {
+                                for sx in 0..samples {
+                                    let p = Vec2 {
+                                        x: x as f32 + (sx as f32 + 0.5) / samples as f32,
+                                        y: y as f32 + (sy as f32 + 0.5) / samples as f32,
+                                    };
+                                    covered += u32::from([(a, b), (b, c), (c, a)].into_iter().all(
+                                        |(from, to)| {
+                                            winding * SoftwareRenderer::edge(from, to, p) >= 0.0
+                                        },
+                                    ));
+                                }
+                            }
+                            let a = (color.a as u32 * covered / (samples * samples)) as u8;
+                            blend(&mut expected, Color { a, ..color });
+                        }
+                        assert_eq!(pixel, expected, "{aa:?} at ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_sprite_blit_matches_source_over() {
+        let image = RgbaImage::from_fn(13, 9, |x, y| {
+            Rgba([
+                x as u8 * 19,
+                y as u8 * 29,
+                128,
+                [0, 1, 127, 254, 255][x as usize % 5],
+            ])
+        });
+        let source = Rect {
+            x: 2.0,
+            y: 1.0,
+            w: 10.0,
+            h: 8.0,
+        };
+        let dest = Rect {
+            x: -1.0,
+            y: -2.0,
+            ..source
+        };
+        for filter in [
+            TextureFilter::Nearest,
+            TextureFilter::Linear,
+            TextureFilter::Smooth,
+        ] {
+            let mut renderer = SoftwareRenderer::new(10, 8);
+            renderer.clear_to_color(Color::rgba(7, 30, 120, 67));
+            renderer.clip = [1, 1, 8, 6];
+            renderer.draw_axis_aligned_image_pixels(&image, dest, source, Color::WHITE, filter);
+            for (i, pixel) in renderer.pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (i as u32 % 10, i as u32 / 10);
+                let mut expected = [7, 30, 120, 67];
+                if (1..8).contains(&x) && (1..6).contains(&y) {
+                    let [r, g, b, a] = image.get_pixel(x + 3, y + 3).0;
+                    let alpha = a as f32 / 255.0;
+                    for (out, src) in expected.iter_mut().zip([r, g, b, 255]) {
+                        *out = (src as f32 * alpha + *out as f32 * (1.0 - alpha)).round() as u8;
+                    }
+                }
+                assert_eq!(pixel, expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "render performance diagnostic"]
+    fn benchmark_sprite_pixels() {
+        let mut renderer = SoftwareRenderer::new(800, 600);
+        let image = RgbaImage::from_fn(800, 600, |x, y| {
+            Rgba([x as u8, y as u8, 130, if x % 8 == 0 { 130 } else { 255 }])
+        });
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 800.0,
+            h: 600.0,
+        };
+        for filter in [
+            TextureFilter::Nearest,
+            TextureFilter::Linear,
+            TextureFilter::Smooth,
+        ] {
+            let start = std::time::Instant::now();
+            for _ in 0..5 {
+                renderer.draw_axis_aligned_image_pixels(&image, rect, rect, Color::WHITE, filter);
+                std::hint::black_box(&renderer.pixels);
+            }
+            eprintln!("800x600 {filter:?}: {:?}/frame", start.elapsed() / 5);
         }
     }
 
@@ -4093,6 +4938,178 @@ mod tests {
     }
 
     #[test]
+    fn rotating_high_quality_text_reuses_smoothed_glyphs() {
+        let mut request = TextRenderRequest {
+            text: "Schach".to_string(),
+            bounds: Rect {
+                x: 18.25,
+                y: 12.75,
+                w: 0.0,
+                h: 0.0,
+            },
+            rotation: 0.02,
+            pivot: Vec2 { x: 22.0, y: 20.0 },
+            color: Color::WHITE,
+            font: FontHandle::Default,
+            scale: 38.0,
+            min_scale: 38.0,
+            text_scale: TextScaleMode::None,
+            align_x: TextAlignX::Left,
+            align_y: TextAlignY::Top,
+            wrap: TextWrapMode::None,
+            padding_x: 0.0,
+            padding_y: 0.0,
+            line_spacing: 1.0,
+            letter_spacing: 0.0,
+            tab_size: 4.0,
+            stretch_width: 0.0,
+            stretch_height: 0.0,
+            rich_text: Vec::new(),
+            antialiasing: TextAntialiasing::High,
+        };
+
+        let first = rasterize_text_sprite(&request).unwrap();
+        assert_eq!(first.filter, TextureFilter::Linear);
+        assert_eq!(first.image.width() as f32, first.dest.w * 2.0);
+        assert_eq!(first.dest.x.fract(), 0.25);
+        let key = text_sprite_cache_id(&request);
+        request.rotation = -0.035;
+        let rotated = rasterize_text_sprite(&request).unwrap();
+        assert_eq!(rotated.rotation, request.rotation);
+        assert_eq!(text_sprite_cache_id(&request), key);
+        assert!(Arc::ptr_eq(&first.image, &rotated.image));
+
+        let mut renderer = SoftwareRenderer::new(160, 80);
+        renderer.draw_text(&request).unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .any(|pixel| (1..255).contains(&pixel[3]))
+        );
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| pixel[0] == pixel[3])
+        );
+
+        request.antialiasing = TextAntialiasing::Off;
+        renderer.pixels.fill(0);
+        renderer.draw_text(&request).unwrap();
+        assert!(
+            renderer
+                .pixels()
+                .chunks_exact(4)
+                .all(|pixel| matches!(pixel[3], 0 | 255))
+        );
+    }
+
+    #[test]
+    fn rotated_nearest_sprites_get_smooth_edges_and_crisp_texels() {
+        // A 2x2 red/blue checker scaled to 40x40 and rotated 30 degrees.
+        let mut image = RgbaImage::new(2, 2);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = if (x + y) % 2 == 0 {
+                image::Rgba([255, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 255, 255])
+            };
+        }
+        let draw = |antialiasing| {
+            let mut renderer = SoftwareRenderer::new(80, 80);
+            renderer.antialiasing = antialiasing;
+            renderer
+                .draw_image_pixels(
+                    &image,
+                    Rect {
+                        x: 20.0,
+                        y: 20.0,
+                        w: 40.0,
+                        h: 40.0,
+                    },
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 2.0,
+                        h: 2.0,
+                    },
+                    30f32.to_radians(),
+                    Vec2 { x: 40.0, y: 40.0 },
+                    Color::WHITE,
+                    TextureFilter::Nearest,
+                    true,
+                )
+                .unwrap();
+            renderer.pixels().to_vec()
+        };
+
+        let hard = draw(Antialiasing::Off);
+        assert!(
+            hard.chunks_exact(4)
+                .all(|pixel| matches!(pixel[3], 0 | 255))
+        );
+
+        let smooth = draw(Antialiasing::High);
+        let partial_edges = smooth
+            .chunks_exact(4)
+            .filter(|pixel| (1..255).contains(&pixel[3]))
+            .count();
+        assert!(
+            partial_edges > 40,
+            "edges should be anti-aliased: {partial_edges}"
+        );
+        // Texel interiors keep their exact colour; only a thin seam blends.
+        let opaque: Vec<_> = smooth
+            .chunks_exact(4)
+            .filter(|pixel| pixel[3] == 255)
+            .collect();
+        let pure = opaque
+            .iter()
+            .filter(|pixel| matches!(pixel[..3], [255, 0, 0] | [0, 0, 255]))
+            .count();
+        assert!(pure * 10 >= opaque.len() * 8, "{pure} of {}", opaque.len());
+    }
+
+    #[test]
+    fn software_rounded_rect_blends_coverage_once() {
+        let mut renderer = SoftwareRenderer::new(64, 64);
+        let bounds = Rect {
+            x: 12.5,
+            y: 12.5,
+            w: 39.0,
+            h: 39.0,
+        };
+        let pivot = Vec2 { x: 32.0, y: 32.0 };
+        let color = Color::rgba(255, 255, 255, 128);
+
+        // Both square and rounded panels should have a uniform interior,
+        // including along what used to be internal triangle edges.
+        for radius in [0.0, 6.0] {
+            renderer.pixels.fill(0);
+            renderer.fill_rounded_rect(bounds, pivot, 0.05, color, radius);
+            let alpha = |x: usize, y: usize| renderer.pixels()[(y * 64 + x) * 4 + 3];
+            for y in 18..46 {
+                for x in 18..46 {
+                    assert_eq!(alpha(x, y), 128);
+                }
+            }
+            assert!(
+                renderer
+                    .pixels()
+                    .chunks_exact(4)
+                    .any(|pixel| (1..128).contains(&pixel[3]))
+            );
+            assert!(
+                renderer
+                    .pixels()
+                    .chunks_exact(4)
+                    .all(|pixel| pixel[3] <= 128)
+            );
+        }
+    }
+
+    #[test]
     fn rich_text_character_offsets_move_visual_and_letter_bounds() {
         let base = TextRenderRequest {
             text: "AB".to_string(),
@@ -4136,6 +5153,80 @@ mod tests {
         assert!((moved.letter_bounds[0].y - original.letter_bounds[0].y).abs() < 0.01);
         assert!((moved.letter_bounds[1].x - original.letter_bounds[1].x - 6.0).abs() < 0.01);
         assert!((moved.letter_bounds[1].y - original.letter_bounds[1].y + 4.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn smooth_sampling_averages_footprint_without_transparent_halos() {
+        // A 4x4 checkerboard of white opaque texels and transparent black ones.
+        let mut image = RgbaImage::new(4, 4);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            *pixel = if (x + y) % 2 == 0 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            };
+        }
+        // Drawn at 1/4 size, one pixel covers the whole image: half coverage,
+        // and the color stays white instead of turning gray.
+        let sample = sample_rgba_smooth(&image, 2.0, 2.0, 4.0, 4.0);
+        assert_eq!((sample.r, sample.g, sample.b), (255, 255, 255));
+        assert!((120..=135).contains(&sample.a), "alpha {}", sample.a);
+        // Point sampling the same spot lands on a single texel.
+        let point = sample_rgba(&image, 2.0, 2.0, TextureFilter::Nearest);
+        assert!(matches!(point.a, 0 | 255));
+    }
+
+    #[test]
+    fn clip_limits_the_commands_after_it() {
+        let mut renderer = SoftwareRenderer::new(8, 8);
+        renderer.clear_transparent();
+        let rect = |x: f32, w: f32| DrawCommand::Rect {
+            x,
+            y: 0.0,
+            w,
+            h: 8.0,
+            rotation: 0.0,
+            offset: Vec2::default(),
+            color: Color::WHITE,
+            shader: None,
+        };
+        let commands = [
+            DrawCommand::Clip(Some(Rect {
+                x: 2.0,
+                y: 3.0,
+                w: 2.0,
+                h: 2.0,
+            })),
+            rect(0.0, 5.5),
+            DrawCommand::Clip(None),
+            rect(6.0, 2.0),
+        ];
+        renderer
+            .draw_commands_with_lights(&commands, &[], &[], None, Default::default())
+            .expect("draw");
+        for y in 0..8usize {
+            for x in 0..8usize {
+                let drawn = renderer.pixels()[(y * 8 + x) * 4 + 3] != 0;
+                let expected = x >= 6 || ((2..4).contains(&x) && (3..5).contains(&y));
+                assert_eq!(drawn, expected, "{x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn texture_filter_names_parse_and_round_trip() {
+        for filter in [
+            TextureFilter::Nearest,
+            TextureFilter::Linear,
+            TextureFilter::Smooth,
+        ] {
+            assert_eq!(TextureFilter::parse(filter.as_str()), Some(filter));
+        }
+        assert_eq!(TextureFilter::parse("inherit"), None);
+        assert_eq!(
+            TextureFilter::parse(" Mipmap "),
+            Some(TextureFilter::Smooth)
+        );
     }
 
     #[test]
@@ -4198,18 +5289,45 @@ mod tests {
     #[test]
     fn translucent_meshes_blend_after_opaque_independent_of_submission_order() {
         use crate::mesh::{MeshData, MeshHandle, Submesh, Vertex};
-        let mesh = MeshHandle::new(MeshData::new("layers", vec![
-            Vertex::from_position([-1.0, -1.0, 0.0]),
-            Vertex::from_position([1.0, -1.0, 0.0]),
-            Vertex::from_position([0.0, 1.0, 0.0]),
-        ], vec![0, 1, 2], vec![Submesh { name: "layer".into(), first_index: 0, index_count: 3, material: None }], Vec::new(), true).unwrap()).unwrap();
+        let mesh = MeshHandle::new(
+            MeshData::new(
+                "layers",
+                vec![
+                    Vertex::from_position([-1.0, -1.0, 0.0]),
+                    Vertex::from_position([1.0, -1.0, 0.0]),
+                    Vertex::from_position([0.0, 1.0, 0.0]),
+                ],
+                vec![0, 1, 2],
+                vec![Submesh {
+                    name: "layer".into(),
+                    first_index: 0,
+                    index_count: 3,
+                    material: None,
+                }],
+                Vec::new(),
+                true,
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let camera = crate::render3d::Camera3D::default();
-        let layer = |z, tint| DrawCommand::Mesh3D(crate::render3d::Mesh3DCommand {
-            mesh: mesh.clone(), model: crate::render3d::Mat4::translation(crate::render3d::Vec3::new(0.0, 0.0, z)),
-            view_projection: camera.view_projection(1.0), camera_position: camera.position,
-            tint, texture: None, materials: Vec::new(), shader: None, double_sided: true,
-            casts_shadows: false, receives_shadows: false,
-        });
+        let layer = |z, tint| {
+            DrawCommand::Mesh3D(crate::render3d::Mesh3DCommand {
+                mesh: mesh.clone(),
+                model: crate::render3d::Mat4::translation(crate::render3d::Vec3::new(0.0, 0.0, z)),
+                view_projection: camera.view_projection(1.0),
+                camera_position: camera.position,
+                tint,
+                texture: None,
+                materials: Vec::new(),
+                surface_shader: Default::default(),
+                shader: None,
+                double_sided: true,
+                casts_shadows: false,
+                receives_shadows: false,
+                filter: None,
+            })
+        };
         let platform = crate::platform::new_shared_platform_state();
         lock_platform_state(&platform).set_clear_color(Color::rgba(0, 0, 0, 0));
         lock_platform_state(&platform).set_antialiasing(Antialiasing::Off);
@@ -4218,15 +5336,30 @@ mod tests {
         let far = layer(0.0, Color::rgba(0, 255, 0, 255));
         let mut a = SoftwareRenderer::new(64, 64);
         let mut b = SoftwareRenderer::new(64, 64);
-        a.render_commands(&platform, &[near.clone(), far.clone(), middle.clone()]).unwrap();
-        b.render_commands(&platform, &[middle.clone(), far.clone(), near.clone()]).unwrap();
-        assert_eq!(a.pixels(), b.pixels(), "layer ordering must not depend on entity creation order");
+        a.render_commands(&platform, &[near.clone(), far.clone(), middle.clone()])
+            .unwrap();
+        b.render_commands(&platform, &[middle.clone(), far.clone(), near.clone()])
+            .unwrap();
+        assert_eq!(
+            a.pixels(),
+            b.pixels(),
+            "layer ordering must not depend on entity creation order"
+        );
         let pixel = &a.pixels()[(32 * 64 + 32) * 4..(32 * 64 + 32) * 4 + 4];
-        assert!(pixel[0] > pixel[2] && pixel[2] > 0 && pixel[1] > 0, "all three layers must contribute: {pixel:?}");
+        assert!(
+            pixel[0] > pixel[2] && pixel[2] > 0 && pixel[1] > 0,
+            "all three layers must contribute: {pixel:?}"
+        );
         assert_eq!(pixel[3], 255);
         a.render_commands(&platform, &[near, middle]).unwrap();
-        assert!((190..=193).contains(&a.pixels()[(32 * 64 + 32) * 4 + 3]), "two half-alpha layers have three-quarter coverage");
-        assert!(a.depth[32 * 64 + 32].is_infinite(), "translucent fragments must not write opaque depth");
+        assert!(
+            (190..=193).contains(&a.pixels()[(32 * 64 + 32) * 4 + 3]),
+            "two half-alpha layers have three-quarter coverage"
+        );
+        assert!(
+            a.depth[32 * 64 + 32].is_infinite(),
+            "translucent fragments must not write opaque depth"
+        );
     }
 
     #[test]
@@ -4264,10 +5397,12 @@ mod tests {
                 tint,
                 texture: None,
                 materials: Vec::new(),
+                surface_shader: Default::default(),
                 shader: None,
                 double_sided: true,
                 casts_shadows: true,
                 receives_shadows: true,
+                filter: None,
             })
         };
         let near = command(2.0, Color::rgba(255, 0, 0, 255));
@@ -4321,10 +5456,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         });
         let platform = crate::platform::new_shared_platform_state();
         {
@@ -4447,10 +5584,12 @@ mod tests {
             tint: Color::WHITE,
             texture: Some(texture.clone()),
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         });
         let platform = crate::platform::new_shared_platform_state();
         lock_platform_state(&platform).set_clear_color(Color::rgba(0, 0, 0, 255));
@@ -4527,10 +5666,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: Vec::new(),
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         });
         let platform = crate::platform::new_shared_platform_state();
         lock_platform_state(&platform).set_clear_color(Color::rgba(0, 0, 0, 255));
@@ -4603,10 +5744,12 @@ mod tests {
             tint: Color::WHITE,
             texture: None,
             materials: vec![Some(material.clone())],
+            surface_shader: Default::default(),
             shader: None,
             double_sided: true,
             casts_shadows: true,
             receives_shadows: true,
+            filter: None,
         });
         let platform = crate::platform::new_shared_platform_state();
         lock_platform_state(&platform).set_clear_color(Color::rgba(0, 0, 0, 255));
@@ -4675,6 +5818,46 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &changed_layout));
         rasterize_text_sprite(&request).expect("render shared layout");
         assert!(Arc::ptr_eq(&first, &prepare_text_layout(&request).unwrap()));
+
+        let original = rasterize_text_sprite(&request).unwrap();
+        let mut translated = request.clone();
+        translated.bounds.x = -1234.25;
+        translated.bounds.y = 345.75;
+        translated.pivot = Vec2 {
+            x: -1200.0,
+            y: 350.0,
+        };
+        let moved = rasterize_text_sprite(&translated).unwrap();
+        assert!(
+            Arc::ptr_eq(&original.image, &moved.image),
+            "camera movement must reuse glyph pixels"
+        );
+        assert_eq!(
+            moved.dest.x,
+            (original.dest.x + translated.bounds.x).round()
+        );
+        assert_eq!(
+            moved.dest.y,
+            (original.dest.y + translated.bounds.y).round()
+        );
+        assert_eq!(moved.pivot.x, translated.pivot.x);
+        assert_eq!(moved.pivot.y, translated.pivot.y);
+        assert_eq!(
+            text_sprite_cache_id(&request),
+            text_sprite_cache_id(&translated),
+            "camera movement must reuse the GPU texture"
+        );
+        assert_ne!(
+            text_render_request_cache_id(&request),
+            text_render_request_cache_id(&translated),
+            "caret layout must retain world positions"
+        );
+        translated.scale += 1.0;
+        assert_ne!(
+            text_sprite_cache_id(&request),
+            text_sprite_cache_id(&translated),
+            "font edits must invalidate the GPU texture"
+        );
     }
     fn wrap_paragraph_word_reference(
         font: &Font,
@@ -4689,7 +5872,7 @@ mod tests {
         }
 
         let tokens = whitespace_preserving_tokens(text);
-        if tokens.is_empty() {
+        if text.is_empty() {
             return vec![String::new()];
         }
 
@@ -4781,6 +5964,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn screen_space_hud_is_drawn_after_post_processing() {
+        use crate::post_process::{Effect, InvertConfig};
+        let platform = crate::platform::new_shared_platform_state();
+        let state = new_shared_render_state();
+        lock_platform_state(&platform).set_clear_color(Color::rgba(100, 20, 10, 255));
+        {
+            let mut state = state.lock().unwrap();
+            state.edit_post_process(|stack| {
+                stack.push(Effect::Invert(InvertConfig::default()));
+            });
+            state.set_screen_space(true);
+            state.queue(DrawCommand::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+                rotation: 0.0,
+                offset: Vec2::default(),
+                color: Color::rgba(220, 40, 10, 255),
+                shader: None,
+            });
+            state.set_screen_space(false);
+        }
+        let mut renderer = SoftwareRenderer::new(2, 2);
+        renderer.render(&platform, &state).unwrap();
+        assert_eq!(&renderer.pixels()[0..4], &[220, 40, 10, 255]);
+        assert_eq!(&renderer.pixels()[4..8], &[155, 235, 245, 255]);
     }
 
     #[test]

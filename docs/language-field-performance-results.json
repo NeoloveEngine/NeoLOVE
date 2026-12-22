@@ -1,0 +1,161 @@
+{
+  "date": "2026-09-12",
+  "command": "cargo test --release --bin neolove script_runtime::tests -- --include-ignored --nocapture --test-threads=1",
+  "platform": "Linux-7.1.8-arch1-3-x86_64-with-glibc2.44",
+  "versions": {
+    "python3": "Python 3.14.7",
+    "node": "v24.13.1",
+    "dotnet": "10.0.111",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)"
+  },
+  "source_sha256": {
+    "src/script_runtime.rs": "c7a103f30257bf8a92416f7a1ece96e254ed68ac6fad5ef97ffb91013cf85f38",
+    "src/python_worker.py": "3d8bb1b0b340ec01d72e745db3f7a1070b04e384efbeb7efd8799467574548ea",
+    "src/javascript_worker.cjs": "ca4af670ab00b067c86e5cddff96c697a01a7fe6988e0cf277514eb927afeb8e",
+    "src/csharp/Bridge.cs": "85106a56e36523e8d975db24e5ae7bbe1e9283b93d2edc2a5d53285bc44b5623",
+    "src/csharp_runtime.rs": "96e41b8c8a7e4df70db751fa768f60363d54e77683dbdc4ab129a5e694aabfc4",
+    "src/window.rs": "61fc22e4a1794628ddf48d5dbaebe0ff5361a2bac00d39669917afc240454277",
+    "Cargo.toml": "5f3d504731ed00c365ab605bd2c8bcbcfc9689b2b87fa1b1b55698ca0275ac3e"
+  },
+  "entity_updates": {
+    "entities": 1000,
+    "frames_per_trial": 10,
+    "warmup_frames_per_mode": 3,
+    "dt": 0.015625,
+    "fields_read": [
+      "x",
+      "y",
+      "vx",
+      "vy"
+    ],
+    "fields_written": [
+      "x",
+      "y"
+    ],
+    "trials": {
+      "Python": [
+        {
+          "trial": 0,
+          "direct_ms_per_frame": 75.727,
+          "fields_ms_per_frame": 3.567
+        },
+        {
+          "trial": 1,
+          "direct_ms_per_frame": 73.639,
+          "fields_ms_per_frame": 3.629
+        },
+        {
+          "trial": 2,
+          "direct_ms_per_frame": 75.725,
+          "fields_ms_per_frame": 3.612
+        },
+        {
+          "trial": 3,
+          "direct_ms_per_frame": 73.808,
+          "fields_ms_per_frame": 3.468
+        },
+        {
+          "trial": 4,
+          "direct_ms_per_frame": 75.044,
+          "fields_ms_per_frame": 3.394
+        }
+      ],
+      "JavaScript": [
+        {
+          "trial": 0,
+          "direct_ms_per_frame": 54.135,
+          "fields_ms_per_frame": 2.361
+        },
+        {
+          "trial": 1,
+          "direct_ms_per_frame": 54.591,
+          "fields_ms_per_frame": 2.11
+        },
+        {
+          "trial": 2,
+          "direct_ms_per_frame": 53.021,
+          "fields_ms_per_frame": 2.263
+        },
+        {
+          "trial": 3,
+          "direct_ms_per_frame": 54.56,
+          "fields_ms_per_frame": 2.79
+        },
+        {
+          "trial": 4,
+          "direct_ms_per_frame": 54.48,
+          "fields_ms_per_frame": 2.146
+        }
+      ],
+      "TypeScript": [
+        {
+          "trial": 0,
+          "direct_ms_per_frame": 55.152,
+          "fields_ms_per_frame": 2.352
+        },
+        {
+          "trial": 1,
+          "direct_ms_per_frame": 54.577,
+          "fields_ms_per_frame": 3.276
+        },
+        {
+          "trial": 2,
+          "direct_ms_per_frame": 54.78,
+          "fields_ms_per_frame": 2.32
+        },
+        {
+          "trial": 3,
+          "direct_ms_per_frame": 54.688,
+          "fields_ms_per_frame": 2.044
+        },
+        {
+          "trial": 4,
+          "direct_ms_per_frame": 55.359,
+          "fields_ms_per_frame": 1.997
+        }
+      ],
+      "C#": [
+        {
+          "trial": 0,
+          "direct_ms_per_frame": 73.982,
+          "fields_ms_per_frame": 3.508
+        },
+        {
+          "trial": 1,
+          "direct_ms_per_frame": 55.095,
+          "fields_ms_per_frame": 2.96
+        },
+        {
+          "trial": 2,
+          "direct_ms_per_frame": 54.666,
+          "fields_ms_per_frame": 2.922
+        },
+        {
+          "trial": 3,
+          "direct_ms_per_frame": 53.414,
+          "fields_ms_per_frame": 2.584
+        },
+        {
+          "trial": 4,
+          "direct_ms_per_frame": 54.56,
+          "fields_ms_per_frame": 2.457
+        }
+      ]
+    },
+    "luau_ms_per_frame": [
+      0.041,
+      0.029,
+      0.028,
+      0.028,
+      0.027
+    ],
+    "validation": "Every entity position checked after each trial; binary-exact timestep and velocities; initial positions reset outside timing."
+  },
+  "verification": {
+    "release_bridge": "13 passed; 0 failed; 6 ignored benchmarks included",
+    "debug_bridge": "7 passed; 0 failed",
+    "debug_ecs_lifecycle": "Python and C# passed",
+    "debug_scene_loading": "JavaScript and TypeScript passed",
+    "debug_dodge_gameplay": "Python and C# passed"
+  }
+}

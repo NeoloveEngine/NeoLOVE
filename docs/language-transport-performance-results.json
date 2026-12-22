@@ -1,0 +1,145 @@
+{
+  "date": "2026-09-12",
+  "command": "cargo test --release --bin neolove script_runtime::tests -- --include-ignored --nocapture --test-threads=1",
+  "platform": "Linux-7.1.8-arch1-3-x86_64-with-glibc2.44",
+  "versions": {
+    "python3": "Python 3.14.7",
+    "node": "v24.13.1",
+    "dotnet": "10.0.111",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)"
+  },
+  "source_sha256": {
+    "src/script_runtime.rs": "63629a640397d5506a73643a1021e76b9bde8755a83b74f91851393a067dc48d",
+    "src/python_worker.py": "d7f091c58052e385669a0517b5a6e9ac5c9b404d96891b0b86d0cf069694d8b7",
+    "src/javascript_worker.cjs": "1e6c4e4ceaf7422a9c3e6bf29ff244fc5ee946c36a9af264283c2a175e09c979",
+    "src/csharp/Bridge.cs": "31d147b4940f530dddddbfa3cabe76a43b1f1dc0f910683ed5f213c7cc6a4876",
+    "src/csharp_runtime.rs": "96e41b8c8a7e4df70db751fa768f60363d54e77683dbdc4ab129a5e694aabfc4",
+    "src/window.rs": "61fc22e4a1794628ddf48d5dbaebe0ff5361a2bac00d39669917afc240454277",
+    "Cargo.toml": "5f3d504731ed00c365ab605bd2c8bcbcfc9689b2b87fa1b1b55698ca0275ac3e"
+  },
+  "baseline_source_sha256": {
+    "src/script_runtime.rs": "c7a103f30257bf8a92416f7a1ece96e254ed68ac6fad5ef97ffb91013cf85f38",
+    "src/python_worker.py": "3d8bb1b0b340ec01d72e745db3f7a1070b04e384efbeb7efd8799467574548ea",
+    "src/javascript_worker.cjs": "ca4af670ab00b067c86e5cddff96c697a01a7fe6988e0cf277514eb927afeb8e",
+    "src/csharp/Bridge.cs": "85106a56e36523e8d975db24e5ae7bbe1e9283b93d2edc2a5d53285bc44b5623"
+  },
+  "native_calls": {
+    "calls_per_trial": 10000,
+    "before_ms": {
+      "Luau": [
+        0.257,
+        0.253,
+        0.302,
+        0.303,
+        0.302
+      ],
+      "Python": [
+        124.151,
+        122.403,
+        125.178,
+        128.402,
+        125.141
+      ],
+      "JavaScript": [
+        98.124,
+        95.893,
+        90.902,
+        94.736,
+        93.248
+      ],
+      "TypeScript": [
+        99.196,
+        94.731,
+        102.364,
+        102.897,
+        97.437
+      ],
+      "C#": [
+        137.043,
+        127.663,
+        146.776,
+        157.127,
+        147.451
+      ]
+    },
+    "after_ms": {
+      "Luau": [
+        0.276,
+        0.294,
+        0.339,
+        0.342,
+        0.334
+      ],
+      "Python": [
+        116.552,
+        115.069,
+        112.296,
+        114.291,
+        119.855
+      ],
+      "JavaScript": [
+        80.588,
+        80.203,
+        79.676,
+        81.484,
+        79.358
+      ],
+      "TypeScript": [
+        84.533,
+        75.789,
+        78.814,
+        80.292,
+        78.197
+      ],
+      "C#": [
+        121.151,
+        113.072,
+        134.654,
+        144.807,
+        139.12
+      ]
+    }
+  },
+  "component_callbacks": {
+    "callbacks_per_trial": 2000,
+    "warmup_callbacks": 1000,
+    "trials_ms": {
+      "Luau": [
+        0.133,
+        0.132,
+        0.145,
+        0.142,
+        0.14
+      ],
+      "Python": [
+        30.171,
+        30.026,
+        30.806,
+        30.547,
+        28.947
+      ],
+      "JavaScript": [
+        24.068,
+        22.91,
+        26.043,
+        31.264,
+        26.839
+      ],
+      "TypeScript": [
+        25.242,
+        23.998,
+        23.423,
+        28.462,
+        27.987
+      ],
+      "C#": [
+        32.788,
+        34.006,
+        39.194,
+        54.164,
+        41.183
+      ]
+    }
+  },
+  "release_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\n    Finished `release` profile [optimized] target(s) in 2m 21s\n     Running unittests src/main.rs (target/release/deps/neolove-dcf02edd01413039)\n\nrunning 16 tests\ntest script_runtime::tests::benchmark_bulk_transfer ... Python 20 x 1000-element reads, bulk: 0.0047s\nPython 2 x 1000-element reads, per element: 0.0241s\nPython 20 x 256 KiB buffer reads: 0.0331s\nJavaScript 20 x 1000-element reads, bulk: 0.0074s\nJavaScript 2 x 1000-element reads, per element: 0.0197s\nJavaScript 20 x 256 KiB buffer reads: 0.0258s\nok\ntest script_runtime::tests::benchmark_component_callback_dispatch ... Luau callback trial 0: 0.133 ms / 2000 callbacks\nLuau callback trial 1: 0.132 ms / 2000 callbacks\nLuau callback trial 2: 0.145 ms / 2000 callbacks\nLuau callback trial 3: 0.142 ms / 2000 callbacks\nLuau callback trial 4: 0.140 ms / 2000 callbacks\nPython callback trial 0: 30.171 ms / 2000 callbacks\nPython callback trial 1: 30.026 ms / 2000 callbacks\nPython callback trial 2: 30.806 ms / 2000 callbacks\nPython callback trial 3: 30.547 ms / 2000 callbacks\nPython callback trial 4: 28.947 ms / 2000 callbacks\nJavaScript callback trial 0: 24.068 ms / 2000 callbacks\nJavaScript callback trial 1: 22.910 ms / 2000 callbacks\nJavaScript callback trial 2: 26.043 ms / 2000 callbacks\nJavaScript callback trial 3: 31.264 ms / 2000 callbacks\nJavaScript callback trial 4: 26.839 ms / 2000 callbacks\nTypeScript callback trial 0: 25.242 ms / 2000 callbacks\nTypeScript callback trial 1: 23.998 ms / 2000 callbacks\nTypeScript callback trial 2: 23.423 ms / 2000 callbacks\nTypeScript callback trial 3: 28.462 ms / 2000 callbacks\nTypeScript callback trial 4: 27.987 ms / 2000 callbacks\nC# callback trial 0: 32.788 ms / 2000 callbacks\nC# callback trial 1: 34.006 ms / 2000 callbacks\nC# callback trial 2: 39.194 ms / 2000 callbacks\nC# callback trial 3: 54.164 ms / 2000 callbacks\nC# callback trial 4: 41.183 ms / 2000 callbacks\nok\ntest script_runtime::tests::benchmark_entity_updates ... Luau entity updates trial 0: direct 0.026 ms/frame\nLuau entity updates trial 1: direct 0.036 ms/frame\nLuau entity updates trial 2: direct 0.029 ms/frame\nLuau entity updates trial 3: direct 0.027 ms/frame\nLuau entity updates trial 4: direct 0.028 ms/frame\nPython entity updates trial 0: direct 76.761 ms/frame, fields 3.353 ms/frame\nPython entity updates trial 1: direct 79.350 ms/frame, fields 3.022 ms/frame\nPython entity updates trial 2: direct 87.437 ms/frame, fields 3.280 ms/frame\nPython entity updates trial 3: direct 76.813 ms/frame, fields 3.373 ms/frame\nPython entity updates trial 4: direct 76.610 ms/frame, fields 3.024 ms/frame\nJavaScript entity updates trial 0: direct 53.592 ms/frame, fields 2.168 ms/frame\nJavaScript entity updates trial 1: direct 48.830 ms/frame, fields 1.753 ms/frame\nJavaScript entity updates trial 2: direct 50.420 ms/frame, fields 1.820 ms/frame\nJavaScript entity updates trial 3: direct 47.711 ms/frame, fields 1.775 ms/frame\nJavaScript entity updates trial 4: direct 47.859 ms/frame, fields 1.848 ms/frame\nTypeScript entity updates trial 0: direct 47.975 ms/frame, fields 1.802 ms/frame\nTypeScript entity updates trial 1: direct 47.323 ms/frame, fields 1.994 ms/frame\nTypeScript entity updates trial 2: direct 47.920 ms/frame, fields 1.804 ms/frame\nTypeScript entity updates trial 3: direct 47.391 ms/frame, fields 1.745 ms/frame\nTypeScript entity updates trial 4: direct 47.590 ms/frame, fields 1.841 ms/frame\nC# entity updates trial 0: direct 62.036 ms/frame, fields 3.656 ms/frame\nC# entity updates trial 1: direct 48.293 ms/frame, fields 3.087 ms/frame\nC# entity updates trial 2: direct 48.276 ms/frame, fields 2.517 ms/frame\nC# entity updates trial 3: direct 46.057 ms/frame, fields 2.284 ms/frame\nC# entity updates trial 4: direct 46.022 ms/frame, fields 2.132 ms/frame\nok\ntest script_runtime::tests::benchmark_external_method_dispatch ... Python: 2000 calls, legacy 0.0987s, optimized 0.0255s, 3.88x\nC#: 2000 calls, legacy 0.0970s, optimized 0.0256s, 3.79x\nok\ntest script_runtime::tests::benchmark_language_bulk_calls ... Luau trial 0: 0.213 ms\nLuau trial 1: 0.215 ms\nLuau trial 2: 0.290 ms\nLuau trial 3: 0.262 ms\nLuau trial 4: 0.249 ms\nPython trial 0: direct 135.655 ms, bulk 5.530 ms\nPython trial 1: direct 128.915 ms, bulk 6.186 ms\nPython trial 2: direct 136.365 ms, bulk 5.214 ms\nPython trial 3: direct 133.420 ms, bulk 5.193 ms\nPython trial 4: direct 131.639 ms, bulk 5.253 ms\nJavaScript trial 0: direct 85.992 ms, bulk 3.649 ms\nJavaScript trial 1: direct 88.971 ms, bulk 2.816 ms\nJavaScript trial 2: direct 99.502 ms, bulk 3.343 ms\nJavaScript trial 3: direct 98.885 ms, bulk 3.722 ms\nJavaScript trial 4: direct 88.037 ms, bulk 3.000 ms\nTypeScript trial 0: direct 92.742 ms, bulk 3.499 ms\nTypeScript trial 1: direct 84.432 ms, bulk 2.915 ms\nTypeScript trial 2: direct 84.210 ms, bulk 2.556 ms\nTypeScript trial 3: direct 78.407 ms, bulk 2.571 ms\nTypeScript trial 4: direct 77.195 ms, bulk 2.606 ms\nC# trial 0: direct 116.022 ms, bulk 16.543 ms\nC# trial 1: direct 127.196 ms, bulk 6.478 ms\nC# trial 2: direct 131.895 ms, bulk 8.922 ms\nC# trial 3: direct 127.832 ms, bulk 7.175 ms\nC# trial 4: direct 106.368 ms, bulk 4.658 ms\nok\ntest script_runtime::tests::benchmark_language_calls ... Luau trial 0: 0.276 ms / 10000 native calls\nLuau trial 1: 0.294 ms / 10000 native calls\nLuau trial 2: 0.339 ms / 10000 native calls\nLuau trial 3: 0.342 ms / 10000 native calls\nLuau trial 4: 0.334 ms / 10000 native calls\nPython trial 0: 116.552 ms / 10000 native calls\nPython trial 1: 115.069 ms / 10000 native calls\nPython trial 2: 112.296 ms / 10000 native calls\nPython trial 3: 114.291 ms / 10000 native calls\nPython trial 4: 119.855 ms / 10000 native calls\nJavaScript trial 0: 80.588 ms / 10000 native calls\nJavaScript trial 1: 80.203 ms / 10000 native calls\nJavaScript trial 2: 79.676 ms / 10000 native calls\nJavaScript trial 3: 81.484 ms / 10000 native calls\nJavaScript trial 4: 79.358 ms / 10000 native calls\nTypeScript trial 0: 84.533 ms / 10000 native calls\nTypeScript trial 1: 75.789 ms / 10000 native calls\nTypeScript trial 2: 78.814 ms / 10000 native calls\nTypeScript trial 3: 80.292 ms / 10000 native calls\nTypeScript trial 4: 78.197 ms / 10000 native calls\nC# trial 0: 121.151 ms / 10000 native calls\nC# trial 1: 113.072 ms / 10000 native calls\nC# trial 2: 134.654 ms / 10000 native calls\nC# trial 3: 144.807 ms / 10000 native calls\nC# trial 4: 139.120 ms / 10000 native calls\nok\ntest script_runtime::tests::benchmark_v8_transport ... V8 10000 reads: 88.23519ms\nV8 10000 reads: 88.45794000000001ms\nok\ntest script_runtime::tests::bulk_calls_preserve_order_callbacks_errors_and_leases ... ok\ntest script_runtime::tests::compact_error_result_releases_temporary_handles ... ok\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::field_batches_preserve_values_setters_callbacks_and_errors ... ok\ntest script_runtime::tests::method_fast_path_never_captures_data_fields ... ok\ntest script_runtime::tests::python_bridge_preserves_objects_callbacks_and_nested_calls ... ok\ntest script_runtime::tests::python_errors_include_source_tracebacks ... ok\ntest script_runtime::tests::v8_javascript_and_typescript_preserve_bridge_semantics ... ok\ntest script_runtime::tests::v8_transport_handles_large_unicode_and_nested_replies ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 607 filtered out; finished in 40.67s\n\nV8 bridge passed\nV8 bridge passed\n"
+}

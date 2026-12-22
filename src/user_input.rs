@@ -154,6 +154,33 @@ pub(crate) fn add_user_input_module(lua: &Lua, platform: SharedPlatformState) ->
     {
         let platform = platform.clone();
         input.set(
+            "setInvertMouse",
+            lua.create_function(move |_lua, (invert_x, invert_y): (bool, bool)| {
+                let mut platform = lock_platform_state(&platform);
+                platform.input_mut().invert_mouse_x = invert_x;
+                platform.input_mut().invert_mouse_y = invert_y;
+                Ok(())
+            })?,
+        )?;
+    }
+
+    {
+        let platform = platform.clone();
+        input.set(
+            "getInvertMouse",
+            lua.create_function(move |_lua, ()| {
+                let platform = lock_platform_state(&platform);
+                Ok((
+                    platform.input().invert_mouse_x,
+                    platform.input().invert_mouse_y,
+                ))
+            })?,
+        )?;
+    }
+
+    {
+        let platform = platform.clone();
+        input.set(
             "isMouseLocked",
             lua.create_function(move |_lua, ()| {
                 let platform = lock_platform_state(&platform);

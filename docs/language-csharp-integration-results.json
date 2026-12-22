@@ -1,0 +1,220 @@
+{
+  "date": "2026-11-18",
+  "platform": "Linux-7.2.9-arch1-1-x86_64-with-glibc2.44",
+  "versions": {
+    "python": "Python 3.14.8",
+    "node": "v24.13.1",
+    "dotnet": "10.0.112",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11)"
+  },
+  "command": "cargo test --release --bin neolove script_runtime::tests -- --include-ignored --nocapture --test-threads=1",
+  "source_sha256": {
+    "src/csharp/Bridge.cs": "df8aba544d11c12495af2f392ca0378a7bcf594e68df30faaf11367cdbc9e126",
+    "src/csharp_runtime.rs": "96e41b8c8a7e4df70db751fa768f60363d54e77683dbdc4ab129a5e694aabfc4",
+    "src/script_runtime.rs": "0e70db50b70d45c113927c7930a18d97e8e411612aa4c766cb3315dbd80fbe81",
+    "src/window.rs": "c4b5c2dfe9458feddb0d51c6fc1673ffbbac48a3cae30263d3cbdf466a5a21fe",
+    "src/project_template/Script.cs": "96f2de878a1aa44ee98701448f52b1867044707cba6e7655da487f70e5f4bf83",
+    "src/project_template/Engine.cs": "f433ad5c1e712527879146e7ccb91c443748232f0fce78749f8c7e58a86ff4c6",
+    "src/python_worker.py": "d7f091c58052e385669a0517b5a6e9ac5c9b404d96891b0b86d0cf069694d8b7",
+    "src/javascript_worker.cjs": "1e6c4e4ceaf7422a9c3e6bf29ff244fc5ee946c36a9af264283c2a175e09c979",
+    "Cargo.toml": "b65f158d499944ce02cd7a234ac30b2aa4591e0a31d81ac37aad9885f6601475",
+    "Cargo.lock": "39a674ee420d735d4c2c519dc5e017404584eaa90d20da2a1579770de648213d"
+  },
+  "test_binary_sha256": "73cf8de8dc2372969124c922ff9bd785e880396a7a49f9e7f54e81e9d0121fd6",
+  "bridge_source_verified_embedded_exactly": true,
+  "baseline": {
+    "binary": "target/release/deps/neolove-7b95fc5c9b965930",
+    "binary_sha256": "a759d7b2324450113fb99bebbfb4815c1e54bdd4a85a52f8ff91fd9a2bf12d96",
+    "bridge_source_sha256": "31d147b4940f530dddddbfa3cabe76a43b1f1dc0f910683ed5f213c7cc6a4876",
+    "command": "target/release/deps/neolove-7b95fc5c9b965930 script_runtime::tests::benchmark_component_callback_dispatch --ignored --nocapture --test-threads=1",
+    "component_callback_trials_ms": {
+      "Luau": [
+        0.155,
+        0.165,
+        0.149,
+        0.134,
+        0.129
+      ],
+      "Python": [
+        30.405,
+        29.338,
+        29.822,
+        29.261,
+        29.894
+      ],
+      "JavaScript": [
+        22.822,
+        21.822,
+        24.302,
+        22.634,
+        22.64
+      ],
+      "TypeScript": [
+        23.158,
+        22.38,
+        21.838,
+        21.392,
+        22.12
+      ],
+      "C#": [
+        33.559,
+        32.395,
+        30.92,
+        48.679,
+        48.406
+      ]
+    },
+    "raw_output": "\nrunning 1 test\ntest script_runtime::tests::benchmark_component_callback_dispatch ... Luau callback trial 0: 0.155 ms / 2000 callbacks\nLuau callback trial 1: 0.165 ms / 2000 callbacks\nLuau callback trial 2: 0.149 ms / 2000 callbacks\nLuau callback trial 3: 0.134 ms / 2000 callbacks\nLuau callback trial 4: 0.129 ms / 2000 callbacks\nPython callback trial 0: 30.405 ms / 2000 callbacks\nPython callback trial 1: 29.338 ms / 2000 callbacks\nPython callback trial 2: 29.822 ms / 2000 callbacks\nPython callback trial 3: 29.261 ms / 2000 callbacks\nPython callback trial 4: 29.894 ms / 2000 callbacks\nJavaScript callback trial 0: 22.822 ms / 2000 callbacks\nJavaScript callback trial 1: 21.822 ms / 2000 callbacks\nJavaScript callback trial 2: 24.302 ms / 2000 callbacks\nJavaScript callback trial 3: 22.634 ms / 2000 callbacks\nJavaScript callback trial 4: 22.640 ms / 2000 callbacks\nTypeScript callback trial 0: 23.158 ms / 2000 callbacks\nTypeScript callback trial 1: 22.380 ms / 2000 callbacks\nTypeScript callback trial 2: 21.838 ms / 2000 callbacks\nTypeScript callback trial 3: 21.392 ms / 2000 callbacks\nTypeScript callback trial 4: 22.120 ms / 2000 callbacks\nC# callback trial 0: 33.559 ms / 2000 callbacks\nC# callback trial 1: 32.395 ms / 2000 callbacks\nC# callback trial 2: 30.920 ms / 2000 callbacks\nC# callback trial 3: 48.679 ms / 2000 callbacks\nC# callback trial 4: 48.406 ms / 2000 callbacks\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 634 filtered out; finished in 3.31s\n\n"
+  },
+  "trials_ms": {
+    "component_callbacks": {
+      "Luau": [
+        0.195,
+        0.136,
+        0.13,
+        0.13,
+        0.131
+      ],
+      "Python": [
+        29.145,
+        28.809,
+        28.744,
+        31.326,
+        28.959
+      ],
+      "JavaScript": [
+        22.087,
+        21.01,
+        21.58,
+        21.689,
+        24.666
+      ],
+      "TypeScript": [
+        22.212,
+        22.574,
+        22.647,
+        22.011,
+        26.536
+      ],
+      "C#": [
+        30.501,
+        30.315,
+        30.324,
+        36.825,
+        38.707
+      ]
+    },
+    "idle_components": {
+      "C# explicit idle": [
+        30.548,
+        31.28,
+        34.982,
+        40.862,
+        38.357
+      ],
+      "C# inherited idle": [
+        0.298,
+        0.302,
+        0.407,
+        0.356,
+        0.283
+      ]
+    },
+    "native_calls": {
+      "Luau": [
+        0.373,
+        0.308,
+        0.307,
+        0.31,
+        0.251
+      ],
+      "Python": [
+        116.555,
+        118.13,
+        119.055,
+        119.723,
+        122.35
+      ],
+      "JavaScript": [
+        83.1,
+        83.456,
+        79.299,
+        79.733,
+        81.696
+      ],
+      "TypeScript": [
+        85.882,
+        80.484,
+        82.39,
+        79.989,
+        80.036
+      ],
+      "C#": [
+        126.957,
+        142.462,
+        136.892,
+        140.433,
+        129.608
+      ]
+    }
+  },
+  "medians_ms": {
+    "component_callbacks": {
+      "Luau": 0.131,
+      "Python": 28.959,
+      "JavaScript": 21.689,
+      "TypeScript": 22.574,
+      "C#": 30.501
+    },
+    "idle_components": {
+      "C# explicit idle": 34.982,
+      "C# inherited idle": 0.302
+    },
+    "native_calls": {
+      "Luau": 0.308,
+      "Python": 119.055,
+      "JavaScript": 81.696,
+      "TypeScript": 80.484,
+      "C#": 136.892
+    }
+  },
+  "notes": [
+    "Before/after callback runs are separate diagnostic runs, subject to scheduling, tiered compilation and GC. No concurrent build/test job from this task ran during the recorded final benchmark timings.",
+    "The baseline is identified by its retained test executable and its embedded Bridge.cs source. It is an earlier engine build, not a randomized same-build control.",
+    "The idle comparison alternates order within one build and compares inherited host-local no-op callbacks with explicitly empty worker callbacks. Both check nil returns with the same real entity/component arguments.",
+    "These are CPU bridge microbenchmarks, not whole-game frame rates. Active calls and callbacks still use JSON IPC and do not achieve Luau parity."
+  ],
+  "raw_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\nwarning: method `uses_game_renderer` is never used\n   --> src/editor/ui.rs:491:12\n    |\n458 | impl<'a> Painter<'a> {\n    | -------------------- method in this implementation\n...\n491 |     pub fn uses_game_renderer(&self) -> bool {\n    |            ^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `neolove` (bin \"neolove\" test) generated 1 warning\n    Finished `release` profile [optimized] target(s) in 2m 14s\n     Running unittests src/main.rs (target/release/deps/neolove-dcf02edd01413039)\n\nrunning 19 tests\ntest script_runtime::tests::benchmark_bulk_transfer ... Python 20 x 1000-element reads, bulk: 0.0038s\nPython 2 x 1000-element reads, per element: 0.0219s\nPython 20 x 256 KiB buffer reads: 0.0343s\nJavaScript 20 x 1000-element reads, bulk: 0.0036s\nJavaScript 2 x 1000-element reads, per element: 0.0175s\nJavaScript 20 x 256 KiB buffer reads: 0.0233s\nok\ntest script_runtime::tests::benchmark_component_callback_dispatch ... Luau callback trial 0: 0.195 ms / 2000 callbacks\nLuau callback trial 1: 0.136 ms / 2000 callbacks\nLuau callback trial 2: 0.130 ms / 2000 callbacks\nLuau callback trial 3: 0.130 ms / 2000 callbacks\nLuau callback trial 4: 0.131 ms / 2000 callbacks\nPython callback trial 0: 29.145 ms / 2000 callbacks\nPython callback trial 1: 28.809 ms / 2000 callbacks\nPython callback trial 2: 28.744 ms / 2000 callbacks\nPython callback trial 3: 31.326 ms / 2000 callbacks\nPython callback trial 4: 28.959 ms / 2000 callbacks\nJavaScript callback trial 0: 22.087 ms / 2000 callbacks\nJavaScript callback trial 1: 21.010 ms / 2000 callbacks\nJavaScript callback trial 2: 21.580 ms / 2000 callbacks\nJavaScript callback trial 3: 21.689 ms / 2000 callbacks\nJavaScript callback trial 4: 24.666 ms / 2000 callbacks\nTypeScript callback trial 0: 22.212 ms / 2000 callbacks\nTypeScript callback trial 1: 22.574 ms / 2000 callbacks\nTypeScript callback trial 2: 22.647 ms / 2000 callbacks\nTypeScript callback trial 3: 22.011 ms / 2000 callbacks\nTypeScript callback trial 4: 26.536 ms / 2000 callbacks\nC# callback trial 0: 30.501 ms / 2000 callbacks\nC# callback trial 1: 30.315 ms / 2000 callbacks\nC# callback trial 2: 30.324 ms / 2000 callbacks\nC# callback trial 3: 36.825 ms / 2000 callbacks\nC# callback trial 4: 38.707 ms / 2000 callbacks\nok\ntest script_runtime::tests::benchmark_csharp_idle_components ... C# explicit idle trial 1: 30.548 ms / 2000 callbacks\nC# inherited idle trial 1: 0.298 ms / 2000 callbacks\nC# inherited idle trial 2: 0.302 ms / 2000 callbacks\nC# explicit idle trial 2: 31.280 ms / 2000 callbacks\nC# explicit idle trial 3: 34.982 ms / 2000 callbacks\nC# inherited idle trial 3: 0.407 ms / 2000 callbacks\nC# inherited idle trial 4: 0.356 ms / 2000 callbacks\nC# explicit idle trial 4: 40.862 ms / 2000 callbacks\nC# explicit idle trial 5: 38.357 ms / 2000 callbacks\nC# inherited idle trial 5: 0.283 ms / 2000 callbacks\nok\ntest script_runtime::tests::benchmark_entity_updates ... Luau entity updates trial 0: direct 0.027 ms/frame\nLuau entity updates trial 1: direct 0.027 ms/frame\nLuau entity updates trial 2: direct 0.031 ms/frame\nLuau entity updates trial 3: direct 0.033 ms/frame\nLuau entity updates trial 4: direct 0.029 ms/frame\nPython entity updates trial 0: direct 69.671 ms/frame, fields 3.302 ms/frame\nPython entity updates trial 1: direct 70.813 ms/frame, fields 3.304 ms/frame\nPython entity updates trial 2: direct 70.625 ms/frame, fields 3.591 ms/frame\nPython entity updates trial 3: direct 68.016 ms/frame, fields 2.999 ms/frame\nPython entity updates trial 4: direct 69.492 ms/frame, fields 3.457 ms/frame\nJavaScript entity updates trial 0: direct 49.999 ms/frame, fields 2.052 ms/frame\nJavaScript entity updates trial 1: direct 48.465 ms/frame, fields 1.866 ms/frame\nJavaScript entity updates trial 2: direct 49.191 ms/frame, fields 2.012 ms/frame\nJavaScript entity updates trial 3: direct 48.047 ms/frame, fields 2.158 ms/frame\nJavaScript entity updates trial 4: direct 49.102 ms/frame, fields 2.076 ms/frame\nTypeScript entity updates trial 0: direct 49.024 ms/frame, fields 2.106 ms/frame\nTypeScript entity updates trial 1: direct 48.394 ms/frame, fields 1.984 ms/frame\nTypeScript entity updates trial 2: direct 49.540 ms/frame, fields 1.996 ms/frame\nTypeScript entity updates trial 3: direct 49.328 ms/frame, fields 2.590 ms/frame\nTypeScript entity updates trial 4: direct 49.492 ms/frame, fields 2.070 ms/frame\nC# entity updates trial 0: direct 68.351 ms/frame, fields 4.864 ms/frame\nC# entity updates trial 1: direct 48.255 ms/frame, fields 3.982 ms/frame\nC# entity updates trial 2: direct 51.848 ms/frame, fields 2.811 ms/frame\nC# entity updates trial 3: direct 47.651 ms/frame, fields 2.621 ms/frame\nC# entity updates trial 4: direct 47.427 ms/frame, fields 2.808 ms/frame\nok\ntest script_runtime::tests::benchmark_external_method_dispatch ... Python: 2000 calls, legacy 0.0987s, optimized 0.0283s, 3.49x\nC#: 2000 calls, legacy 0.1065s, optimized 0.0267s, 3.99x\nok\ntest script_runtime::tests::benchmark_language_bulk_calls ... Luau trial 0: 0.230 ms\nLuau trial 1: 0.205 ms\nLuau trial 2: 0.205 ms\nLuau trial 3: 0.205 ms\nLuau trial 4: 0.210 ms\nPython trial 0: direct 116.485 ms, bulk 5.495 ms\nPython trial 1: direct 117.465 ms, bulk 5.346 ms\nPython trial 2: direct 119.009 ms, bulk 4.970 ms\nPython trial 3: direct 118.670 ms, bulk 4.936 ms\nPython trial 4: direct 116.814 ms, bulk 5.320 ms\nJavaScript trial 0: direct 85.035 ms, bulk 3.084 ms\nJavaScript trial 1: direct 80.398 ms, bulk 2.682 ms\nJavaScript trial 2: direct 83.107 ms, bulk 2.759 ms\nJavaScript trial 3: direct 79.901 ms, bulk 2.862 ms\nJavaScript trial 4: direct 80.253 ms, bulk 2.668 ms\nTypeScript trial 0: direct 86.248 ms, bulk 2.936 ms\nTypeScript trial 1: direct 81.285 ms, bulk 2.892 ms\nTypeScript trial 2: direct 82.375 ms, bulk 2.484 ms\nTypeScript trial 3: direct 82.019 ms, bulk 2.483 ms\nTypeScript trial 4: direct 82.163 ms, bulk 2.384 ms\nC# trial 0: direct 115.163 ms, bulk 8.971 ms\nC# trial 1: direct 112.468 ms, bulk 7.168 ms\nC# trial 2: direct 140.030 ms, bulk 12.677 ms\nC# trial 3: direct 132.723 ms, bulk 10.929 ms\nC# trial 4: direct 113.543 ms, bulk 4.498 ms\nok\ntest script_runtime::tests::benchmark_language_calls ... Luau trial 0: 0.373 ms / 10000 native calls\nLuau trial 1: 0.308 ms / 10000 native calls\nLuau trial 2: 0.307 ms / 10000 native calls\nLuau trial 3: 0.310 ms / 10000 native calls\nLuau trial 4: 0.251 ms / 10000 native calls\nPython trial 0: 116.555 ms / 10000 native calls\nPython trial 1: 118.130 ms / 10000 native calls\nPython trial 2: 119.055 ms / 10000 native calls\nPython trial 3: 119.723 ms / 10000 native calls\nPython trial 4: 122.350 ms / 10000 native calls\nJavaScript trial 0: 83.100 ms / 10000 native calls\nJavaScript trial 1: 83.456 ms / 10000 native calls\nJavaScript trial 2: 79.299 ms / 10000 native calls\nJavaScript trial 3: 79.733 ms / 10000 native calls\nJavaScript trial 4: 81.696 ms / 10000 native calls\nTypeScript trial 0: 85.882 ms / 10000 native calls\nTypeScript trial 1: 80.484 ms / 10000 native calls\nTypeScript trial 2: 82.390 ms / 10000 native calls\nTypeScript trial 3: 79.989 ms / 10000 native calls\nTypeScript trial 4: 80.036 ms / 10000 native calls\nC# trial 0: 126.957 ms / 10000 native calls\nC# trial 1: 142.462 ms / 10000 native calls\nC# trial 2: 136.892 ms / 10000 native calls\nC# trial 3: 140.433 ms / 10000 native calls\nC# trial 4: 129.608 ms / 10000 native calls\nok\ntest script_runtime::tests::benchmark_v8_transport ... V8 10000 reads: 80.26035999999999ms\nV8 10000 reads: 82.227229ms\nok\ntest script_runtime::tests::bulk_calls_preserve_order_callbacks_errors_and_leases ... ok\ntest script_runtime::tests::compact_error_result_releases_temporary_handles ... ok\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::csharp_callbacks_preserve_typed_arguments_delegates_and_errors ... ok\ntest script_runtime::tests::field_batches_preserve_values_setters_callbacks_and_errors ... ok\ntest script_runtime::tests::method_fast_path_never_captures_data_fields ... ok\ntest script_runtime::tests::python_bridge_preserves_objects_callbacks_and_nested_calls ... ok\ntest script_runtime::tests::python_errors_include_source_tracebacks ... ok\ntest script_runtime::tests::repeated_object_handles_release_only_after_the_final_lease ... ok\ntest script_runtime::tests::v8_javascript_and_typescript_preserve_bridge_semantics ... ok\ntest script_runtime::tests::v8_transport_handles_large_unicode_and_nested_replies ... ok\n\ntest result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 621 filtered out; finished in 31.66s\n\nV8 bridge passed\nV8 bridge passed\n",
+  "validation": {
+    "release_bridge": {
+      "passed": 19,
+      "ignored": 0
+    },
+    "release_csharp_integration": {
+      "command": "target/release/deps/neolove-dcf02edd01413039 csharp_ --test-threads=1",
+      "passed": 8,
+      "ignored": 1,
+      "raw_output": "\nrunning 9 tests\ntest csharp_runtime::tests::unchanged_sources_skip_the_dotnet_build ... ok\ntest editor::app::tests::csharp_editor_exports_and_protects_the_selected_entry ... ok\ntest editor::inspector::tests::csharp_inspector_reads_literals_without_executing_code ... ok\ntest language_project_tests::csharp_project_creation_and_language_validation ... ok\ntest script_runtime::tests::benchmark_csharp_idle_components ... ignored, manual C# inherited idle-hook benchmark; requires .NET\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::csharp_callbacks_preserve_typed_arguments_delegates_and_errors ... ok\ntest window::tests::csharp_runtime_runs_the_shared_ecs_lifecycle ... ok\ntest window::tests::csharp_typed_components_use_live_state_and_engine_lifecycle ... ok\n\ntest result: ok. 8 passed; 0 failed; 1 ignored; 0 measured; 631 filtered out; finished in 8.54s\n\n"
+    },
+    "debug_csharp_integration": {
+      "passed": 8,
+      "ignored": 1,
+      "raw_output": "warning: method `uses_game_renderer` is never used\n   --> src/editor/ui.rs:491:12\n    |\n458 | impl<'a> Painter<'a> {\n    | -------------------- method in this implementation\n...\n491 |     pub fn uses_game_renderer(&self) -> bool {\n    |            ^^^^^^^^^^^^^^^^^^\n    |\n    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `neolove` (bin \"neolove\" test) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.10s\n     Running unittests src/main.rs (target/debug/deps/neolove-8106623000eb5bbf)\n\nrunning 9 tests\ntest csharp_runtime::tests::unchanged_sources_skip_the_dotnet_build ... ok\ntest editor::app::tests::csharp_editor_exports_and_protects_the_selected_entry ... ok\ntest editor::inspector::tests::csharp_inspector_reads_literals_without_executing_code ... ok\ntest language_project_tests::csharp_project_creation_and_language_validation ... ok\ntest script_runtime::tests::benchmark_csharp_idle_components ... ignored, manual C# inherited idle-hook benchmark; requires .NET\ntest script_runtime::tests::csharp_bridge_preserves_objects_callbacks_and_binary_data ... ok\ntest script_runtime::tests::csharp_callbacks_preserve_typed_arguments_delegates_and_errors ... ok\ntest window::tests::csharp_runtime_runs_the_shared_ecs_lifecycle ... ok\ntest window::tests::csharp_typed_components_use_live_state_and_engine_lifecycle ... ok\n\ntest result: ok. 8 passed; 0 failed; 1 ignored; 0 measured; 631 filtered out; finished in 7.53s\n\n"
+    },
+    "debug_dodge_ports": {
+      "passed": 1,
+      "languages": [
+        "Python",
+        "C#"
+      ],
+      "raw_output": "\nrunning 1 test\ntest window::tests::dodge_language_ports_run_gameplay ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 639 filtered out; finished in 1.28s\n\n"
+    }
+  },
+  "release_build": {
+    "command": "cargo build --release --bin neolove",
+    "binary": "target/release/neolove",
+    "binary_sha256": "75a52a3b840b6c4bab65918219d4e3ea09c7eefcf4c996ff1de4fbb08184a029",
+    "bridge_source_verified_embedded_exactly": true,
+    "raw_output": "   Compiling neolove v0.1.0 (~/Documents/apps/NeoLOVE)\n    Finished `release` profile [optimized] target(s) in 2m 04s\n"
+  }
+}

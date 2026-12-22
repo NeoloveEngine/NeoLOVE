@@ -1,0 +1,6 @@
+[project]
+language = "python"
+[package]
+name = "dodge-python"
+version = "0.1.0"
+[dependencies]

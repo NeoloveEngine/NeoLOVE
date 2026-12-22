@@ -8,7 +8,7 @@ use crate::renderer::{
     TextAntialiasing, TextRenderRequest, TextScaleMode, TextStyleRange, TextWrapMode,
     TextureFilter, Vec2,
 };
-use mlua::{AnyUserData, Function, Lua, Table, UserData, Value};
+use mlua::{AnyUserData, Function, IntoLua, Lua, Table, UserData, Value};
 use std::path::{Component, Path, PathBuf};
 
 fn color4(lua: &Lua, r: u8, g: u8, b: u8, a: u8) -> mlua::Result<Table> {
@@ -21,10 +21,15 @@ fn color4(lua: &Lua, r: u8, g: u8, b: u8, a: u8) -> mlua::Result<Table> {
 }
 
 fn color4_to_color(color4: Table) -> mlua::Result<Color> {
-    let r: f32 = color4.get("r")?;
-    let g: f32 = color4.get("g")?;
-    let b: f32 = color4.get("b")?;
-    let a: f32 = color4.get("a")?;
+    color4_to_color_keyed(&color4, ["r", "g", "b", "a"])
+}
+
+/// `color4_to_color` with caller-supplied (possibly pre-interned) keys.
+fn color4_to_color_keyed<K: IntoLua>(color4: &Table, [r, g, b, a]: [K; 4]) -> mlua::Result<Color> {
+    let r: f32 = color4.get(r)?;
+    let g: f32 = color4.get(g)?;
+    let b: f32 = color4.get(b)?;
+    let a: f32 = color4.get(a)?;
     Ok(Color::rgba(
         r.clamp(0.0, 255.0) as u8,
         g.clamp(0.0, 255.0) as u8,
@@ -97,30 +102,88 @@ fn shader_from_component(component: &Table) -> mlua::Result<Option<crate::shader
     Ok(Some(shader.clone()))
 }
 
+/// Field names read when resolving a MeshRenderer3D's materials.
+#[derive(Clone, Copy)]
+struct MaterialFieldKeys<K> {
+    materials: K,
+    material: K,
+    inline_cache: K,
+    metallic: K,
+    roughness: K,
+    normal_texture: K,
+}
+
+const MATERIAL_FIELD_NAMES: MaterialFieldKeys<&str> = MaterialFieldKeys {
+    materials: "materials",
+    material: "material",
+    inline_cache: "__inline_material_cache",
+    metallic: "metallic",
+    roughness: "roughness",
+    normal_texture: "normal_texture",
+};
+
 fn resolved_component_materials(
-    component: &Table, mesh: &crate::mesh::MeshHandle, textured: bool,
+    component: &Table,
+    mesh: &crate::mesh::MeshHandle,
+    textured: bool,
 ) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
-    let mut materials = materials_from_component(component)?;
-    let cache = match component.raw_get::<AnyUserData>("__inline_material_cache") {
+    resolved_component_materials_keyed(component, MATERIAL_FIELD_NAMES, mesh, textured)
+}
+
+fn resolved_component_materials_keyed<K: IntoLua + Copy>(
+    component: &Table,
+    keys: MaterialFieldKeys<K>,
+    mesh: &crate::mesh::MeshHandle,
+    textured: bool,
+) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
+    let mut materials = materials_from_component_keyed(component, keys)?;
+    let cache = match component.raw_get::<AnyUserData>(keys.inline_cache) {
         Ok(cache) => cache,
         Err(_) => {
-            component.raw_set("__inline_material_cache", crate::render3d::InlineMeshMaterialCache::default())?;
-            component.raw_get::<AnyUserData>("__inline_material_cache")?
+            component.raw_set(
+                keys.inline_cache,
+                crate::render3d::InlineMeshMaterialCache::default(),
+            )?;
+            component.raw_get::<AnyUserData>(keys.inline_cache)?
         }
     };
-    cache.borrow_mut::<crate::render3d::InlineMeshMaterialCache>()?.apply(
-        mesh, &mut materials, component.get::<f32>("metallic").unwrap_or(0.0),
-        component.get::<f32>("roughness").unwrap_or(1.0),
-        get_image_field(component, "normal_texture")?, textured,
-    ).map_err(mlua::Error::external)?;
+    let normal = match component
+        .get::<Option<AnyUserData>>(keys.normal_texture)
+        .unwrap_or(None)
+    {
+        Some(image) => {
+            let image = image.borrow::<ImageHandle>()?;
+            image.ensure_uploaded()?;
+            Some(image.clone())
+        }
+        None => None,
+    };
+    cache
+        .borrow_mut::<crate::render3d::InlineMeshMaterialCache>()?
+        .apply(
+            mesh,
+            &mut materials,
+            component.get::<f32>(keys.metallic).unwrap_or(0.0),
+            component.get::<f32>(keys.roughness).unwrap_or(1.0),
+            normal,
+            textured,
+        )
+        .map_err(mlua::Error::external)?;
     Ok(materials)
 }
 
 fn materials_from_component(
     component: &Table,
 ) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
+    materials_from_component_keyed(component, MATERIAL_FIELD_NAMES)
+}
+
+fn materials_from_component_keyed<K: IntoLua + Copy>(
+    component: &Table,
+    keys: MaterialFieldKeys<K>,
+) -> mlua::Result<Vec<Option<crate::mesh::MaterialHandle>>> {
     let mut materials = Vec::new();
-    if let Ok(table) = component.get::<Table>("materials") {
+    if let Ok(table) = component.get::<Table>(keys.materials) {
         let length = table.raw_len();
         materials.reserve(length);
         for index in 1..=length {
@@ -139,7 +202,7 @@ fn materials_from_component(
         }
     }
     if materials.is_empty()
-        && let Value::UserData(material) = component.get::<Value>("material")?
+        && let Value::UserData(material) = component.get::<Value>(keys.material)?
     {
         materials.push(Some(
             material.borrow::<crate::mesh::MaterialHandle>()?.clone(),
@@ -224,10 +287,11 @@ fn entity_renders_for_camera_3d(entity: &Table, camera_mask: u32) -> mlua::Resul
     Ok(policy.effective_visible && policy.layer_match)
 }
 
-fn translate_entity_world_3d(
-    entity: &Table,
+/// A movement in world space, as seen from inside `parent`.
+fn world_to_local_translation_3d(
+    parent: Option<&crate::window::GlobalTransform3D>,
     world_delta: crate::render3d::Vec3,
-) -> mlua::Result<()> {
+) -> mlua::Result<crate::render3d::Vec3> {
     use crate::render3d::Vec3;
 
     if !world_delta.x.is_finite() || !world_delta.y.is_finite() || !world_delta.z.is_finite() {
@@ -235,10 +299,8 @@ fn translate_entity_world_3d(
             "3D world translation must contain finite values",
         ));
     }
-    let local_delta = if let Some(parent) = entity.get::<Option<Table>>("parent")? {
-        let model = crate::window::get_global_transform_3d(&parent)?
-            .model
-            .values;
+    Ok(if let Some(parent) = parent {
+        let model = parent.model.values;
         let determinant = model[0][0] * (model[1][1] * model[2][2] - model[1][2] * model[2][1])
             - model[0][1] * (model[1][0] * model[2][2] - model[1][2] * model[2][0])
             + model[0][2] * (model[1][0] * model[2][1] - model[1][1] * model[2][0]);
@@ -264,7 +326,18 @@ fn translate_entity_world_3d(
         )
     } else {
         world_delta
+    })
+}
+
+fn translate_entity_world_3d(
+    entity: &Table,
+    world_delta: crate::render3d::Vec3,
+) -> mlua::Result<()> {
+    let parent = match entity.get::<Option<Table>>("parent")? {
+        Some(parent) => Some(crate::window::get_global_transform_3d(&parent)?),
+        None => None,
     };
+    let local_delta = world_to_local_translation_3d(parent.as_ref(), world_delta)?;
     entity.set("x", entity.get::<f32>("x").unwrap_or(0.0) + local_delta.x)?;
     entity.set("y", entity.get::<f32>("y").unwrap_or(0.0) + local_delta.y)?;
     entity.set(
@@ -274,9 +347,384 @@ fn translate_entity_world_3d(
     Ok(())
 }
 
-type ColliderRegistry3D = std::sync::Arc<
-    std::sync::Mutex<std::collections::HashMap<usize, crate::physics3d::Collider3D>>,
->;
+type ColliderRegistry3D = std::sync::Arc<std::sync::Mutex<crate::physics3d::ColliderRegistry>>;
+
+#[cfg(not(neolove_2d))]
+fn body_positive_value(body: &Table, field: &str, default: f32) -> f32 {
+    positive_or(body.get::<f32>(field).unwrap_or(default), default)
+}
+
+#[cfg(not(neolove_2d))]
+fn positive_or(value: f32, default: f32) -> f32 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        default
+    }
+    .max(1e-6)
+}
+
+#[cfg(not(neolove_2d))]
+fn body_immovable(body: &Table) -> bool {
+    !body.get::<bool>("enabled").unwrap_or(true)
+        || body.get::<bool>("is_static").unwrap_or(false)
+        || body.get::<bool>("is_kinematic").unwrap_or(false)
+}
+
+#[cfg(not(neolove_2d))]
+fn limit_body_motion(limit: f32, dt: f32, velocity: &mut [f32; 3], motion: &mut [f32; 3]) {
+    if !limit.is_finite() || limit <= 0.0 {
+        return;
+    }
+    let clamp = |vector: &mut [f32; 3], limit: f32| {
+        let length = vector.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if length > limit {
+            for value in vector {
+                *value *= limit / length;
+            }
+        }
+    };
+    clamp(velocity, limit);
+    clamp(motion, limit * dt);
+}
+
+#[cfg(not(neolove_2d))]
+impl crate::physics3d_fields::ContactBody {
+    /// Whether contacts can't move the body.
+    fn immovable(&self) -> bool {
+        !self.enabled || self.is_static || self.is_kinematic
+    }
+
+    fn inverse_mass(&self) -> crate::render3d::Vec3 {
+        use crate::render3d::Vec3;
+        if self.immovable() {
+            return Vec3::ZERO;
+        }
+        let mass = positive_or(self.mass, 1.0).recip();
+        let axis = |frozen| if frozen { 0.0 } else { mass };
+        Vec3::new(
+            axis(self.freeze_x),
+            axis(self.freeze_y),
+            axis(self.freeze_z),
+        )
+    }
+
+    /// How much of a contact's penetration this body gives way to.
+    fn correction_share(&self, other: &Self, normal: crate::render3d::Vec3) -> f32 {
+        let weighted = |inverse: crate::render3d::Vec3| {
+            normal.x * normal.x * inverse.x
+                + normal.y * normal.y * inverse.y
+                + normal.z * normal.z * inverse.z
+        };
+        let own = weighted(self.inverse_mass());
+        let total = own + weighted(other.inverse_mass());
+        if total > 0.0 { own / total } else { 0.0 }
+    }
+}
+
+/// Sequential linear contact impulse: the velocity of the body, and of the
+/// other if that changes. A separating pair produces no second impulse when
+/// the other Rigidbody3D resolves its own contacts later.
+#[cfg(not(neolove_2d))]
+fn resolve_body_contact_3d(
+    body: &crate::physics3d_fields::ContactBody,
+    other: Option<&crate::physics3d_fields::ContactBody>,
+    velocity: crate::render3d::Vec3,
+    normal: crate::render3d::Vec3,
+    restitution: f32,
+    friction: f32,
+) -> (crate::render3d::Vec3, Option<crate::render3d::Vec3>) {
+    use crate::render3d::Vec3;
+    let fixed = || {
+        (
+            crate::physics3d::resolve_contact_velocity(velocity, normal, restitution, friction),
+            None,
+        )
+    };
+    let Some(other) = other else { return fixed() };
+    if other.immovable() && !other.is_kinematic {
+        return fixed();
+    }
+    let own_inverse = body.inverse_mass();
+    let other_inverse = other.inverse_mass();
+    let inverse_sum = own_inverse.add(other_inverse);
+    let multiply = |a: Vec3, b: Vec3| Vec3::new(a.x * b.x, a.y * b.y, a.z * b.z);
+    let other_velocity = Vec3::new(other.velocity_x, other.velocity_y, other.velocity_z);
+    let relative = velocity.sub(other_velocity);
+    let closing = relative.dot(normal);
+    let effective = normal.dot(multiply(normal, inverse_sum));
+    if closing <= 0.0 || effective <= 1e-8 {
+        return (velocity, None);
+    }
+    let normal_impulse = closing * (1.0 + restitution.clamp(0.0, 1.0)) / effective;
+    let mut impulse = normal.scale(normal_impulse);
+    let remaining = relative.sub(multiply(impulse, inverse_sum));
+    let tangent = remaining
+        .sub(normal.scale(remaining.dot(normal)))
+        .normalized();
+    let effective = tangent.dot(multiply(tangent, inverse_sum));
+    if effective > 1e-8 {
+        let friction_impulse = (remaining.dot(tangent) / effective)
+            .clamp(0.0, normal_impulse * friction.clamp(0.0, 1.0));
+        impulse = impulse.add(tangent.scale(friction_impulse));
+    }
+    let next = (!other.immovable()).then(|| other_velocity.add(multiply(impulse, other_inverse)));
+    (velocity.sub(multiply(impulse, own_inverse)), next)
+}
+
+/// One step of a body by itself: how fast it moves and turns, and how far it
+/// moved and turned.
+#[cfg(not(neolove_2d))]
+struct BodyMotion3D {
+    velocity: [f32; 3],
+    movement: [f32; 3],
+    angular_velocity: [f32; 3],
+    angular_motion: [f32; 3],
+}
+
+#[cfg(not(neolove_2d))]
+fn integrate_body_3d(body: &crate::physics3d_fields::BodyFields, dt: f32) -> BodyMotion3D {
+    use crate::physics3d::integrate_damped_axis;
+    let kinematic = body.is_kinematic;
+    let mass = positive_or(body.mass, 1.0);
+    let inertia = positive_or(body.angular_inertia, 1.0);
+    let mut velocity = [body.velocity_x, body.velocity_y, body.velocity_z];
+    let mut movement = [0.0; 3];
+    let gravity = [body.gravity_x, body.gravity_y, body.gravity_z];
+    let force = [body.__force_x, body.__force_y, body.__force_z];
+    let frozen = [body.freeze_x, body.freeze_y, body.freeze_z];
+    for axis in 0..3 {
+        (velocity[axis], movement[axis]) = integrate_damped_axis(
+            velocity[axis],
+            if kinematic {
+                0.0
+            } else {
+                gravity[axis] * body.gravity_scale + force[axis] / mass
+            },
+            if kinematic {
+                0.0
+            } else {
+                body.linear_damping.max(0.0)
+            },
+            dt,
+        );
+        if frozen[axis] {
+            velocity[axis] = 0.0;
+            movement[axis] = 0.0;
+        }
+    }
+    limit_body_motion(body.max_linear_speed, dt, &mut velocity, &mut movement);
+
+    let turning = [
+        body.angular_velocity_x,
+        body.angular_velocity_y,
+        body.angular_velocity_z,
+    ];
+    let torque = [body.__torque_x, body.__torque_y, body.__torque_z];
+    let frozen = [
+        body.freeze_rotation_x,
+        body.freeze_rotation_y,
+        body.freeze_rotation_z,
+    ];
+    let mut angular_velocity = [0.0; 3];
+    let mut angular_motion = [0.0; 3];
+    for axis in 0..3 {
+        if !frozen[axis] {
+            (angular_velocity[axis], angular_motion[axis]) = integrate_damped_axis(
+                turning[axis],
+                if kinematic {
+                    0.0
+                } else {
+                    (torque[axis] / inertia).to_degrees()
+                },
+                if kinematic {
+                    0.0
+                } else {
+                    body.angular_damping.max(0.0)
+                },
+                dt,
+            );
+        }
+    }
+    limit_body_motion(
+        body.max_angular_speed,
+        dt,
+        &mut angular_velocity,
+        &mut angular_motion,
+    );
+    BodyMotion3D {
+        velocity,
+        movement,
+        angular_velocity,
+        angular_motion,
+    }
+}
+
+/// Update a body and resolve its contacts, reading and writing its fields once.
+/// Gives what the general way gives a body without callbacks and continuous
+/// collision, except the description of its contacts.
+#[cfg(not(neolove_2d))]
+fn step_body_3d(
+    access: &crate::physics3d_fields::PhysicsAccess3D,
+    registry: &ColliderRegistry3D,
+    body: &crate::physics3d_fields::BodyRead,
+    dt: f32,
+) -> mlua::Result<crate::physics3d_fields::BodyWrite> {
+    use crate::render3d::Vec3;
+    let fields = &body.fields;
+    let immovable = fields.immovable();
+    let motion = integrate_body_3d(fields, dt);
+    let parent =
+        crate::window::compose_levels_3d(body.levels[1..].iter().rev().map(|level| level.0));
+    // A place that isn't set counts as zero.
+    let mut place: [f32; 6] = std::array::from_fn(|index| {
+        if body.levels[0].0[index].is_nan() {
+            0.0
+        } else {
+            body.levels[0].0[index]
+        }
+    });
+    let move_by = |place: &mut [f32; 6], delta: Vec3| -> mlua::Result<()> {
+        let delta = world_to_local_translation_3d(parent.as_ref(), delta)?;
+        place[0] += delta.x;
+        place[1] += delta.y;
+        place[2] += delta.z;
+        Ok(())
+    };
+    let world = |place: &[f32; 6]| {
+        let mut own = body.levels[0].0;
+        own[..6].copy_from_slice(place);
+        for scale in own[6..].iter_mut().filter(|scale| !scale.is_finite()) {
+            *scale = 1.0;
+        }
+        crate::window::compose_transform_3d(own, parent)
+    };
+    move_by(
+        &mut place,
+        Vec3::new(motion.movement[0], motion.movement[1], motion.movement[2]),
+    )?;
+    for axis in 0..3 {
+        place[3 + axis] += motion.angular_motion[axis];
+    }
+
+    let transform = world(&place);
+    let last = body.fields.last_place();
+    // Everything since the last step, also when a script moved the body.
+    let movement = Vec3::new(
+        transform.position.x - last[0].unwrap_or(transform.position.x),
+        transform.position.y - last[1].unwrap_or(transform.position.y),
+        transform.position.z - last[2].unwrap_or(transform.position.z),
+    );
+    let slop = if fields.contact_slop.is_finite() {
+        fields.contact_slop.max(0.0)
+    } else {
+        0.001
+    };
+    let mut colliders = colliders_near_body_3d(
+        registry,
+        body.id,
+        movement,
+        transform.euler,
+        transform.scale,
+    )?;
+    for collider in colliders
+        .iter_mut()
+        .filter(|collider| collider.id == body.id)
+    {
+        collider.transform.position.x += movement.x;
+        collider.transform.position.y += movement.y;
+        collider.transform.position.z += movement.z;
+        collider.transform.euler = transform.euler;
+        collider.transform.scale = transform.scale;
+        collider.body_is_static = immovable;
+    }
+    let mut velocity = Vec3::new(motion.velocity[0], motion.velocity[1], motion.velocity[2]);
+    let mut correction = Vec3::ZERO;
+    let contacts = crate::physics3d::contacts_for(&colliders, |_, collider| collider.id == body.id)
+        .map_err(mlua::Error::external)?;
+    for contact in contacts {
+        if immovable
+            || contact.first_id == contact.second_id
+            || contact.has_trigger
+            || contact.quality != crate::physics3d::ContactQuality3D::Exact
+        {
+            continue;
+        }
+        let first = contact.first_id == body.id;
+        let (own, other, normal) = if first {
+            (contact.first_index, contact.second_index, contact.normal)
+        } else {
+            (
+                contact.second_index,
+                contact.first_index,
+                contact.normal.scale(-1.0),
+            )
+        };
+        let (own, other) = (&colliders[own], &colliders[other]);
+        if !own.response_enabled || !other.response_enabled {
+            continue;
+        }
+        let own_body = fields.contact([velocity.x, velocity.y, velocity.z]);
+        let other_body = access.read_contact(other.id)?;
+        let share = match &other_body {
+            Some(other_body) => own_body.correction_share(other_body, normal),
+            None if other.body_is_static => 1.0,
+            None => 0.5,
+        };
+        let distance = (contact.penetration - slop).max(0.0) * share;
+        let kept = |frozen: bool, value: f32| if frozen { 0.0 } else { value };
+        correction.x += kept(fields.freeze_x, -normal.x * distance);
+        correction.y += kept(fields.freeze_y, -normal.y * distance);
+        correction.z += kept(fields.freeze_z, -normal.z * distance);
+        let restitution = own.restitution.max(other.restitution);
+        let friction = (own.friction * other.friction).sqrt();
+        let (next, other_velocity) = resolve_body_contact_3d(
+            &own_body,
+            other_body.as_ref(),
+            velocity,
+            normal,
+            restitution,
+            friction,
+        );
+        velocity = next;
+        if let Some(next) = other_velocity {
+            access.write_velocity(other.id, [next.x, next.y, next.z])?;
+        }
+    }
+
+    move_by(&mut place, correction)?;
+    if fields.freeze_x {
+        velocity.x = 0.0;
+    }
+    if fields.freeze_y {
+        velocity.y = 0.0;
+    }
+    if fields.freeze_z {
+        velocity.z = 0.0;
+    }
+    let transform = world(&place);
+    registry
+        .lock()
+        .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
+        .update_entity(body.id, |collider| {
+            collider.transform.position.x += movement.x + correction.x;
+            collider.transform.position.y += movement.y + correction.y;
+            collider.transform.position.z += movement.z + correction.z;
+            collider.transform.euler = transform.euler;
+            collider.transform.scale = transform.scale;
+            collider.body_is_static = immovable;
+        });
+    Ok(crate::physics3d_fields::BodyWrite {
+        place,
+        velocity: [velocity.x, velocity.y, velocity.z],
+        angular_velocity: motion.angular_velocity,
+        world: [
+            transform.position.x,
+            transform.position.y,
+            transform.position.z,
+        ],
+    })
+}
 
 fn collider_surface_material_3d(lua: &Lua, component: &Table) -> mlua::Result<(f32, f32)> {
     let fallback = || {
@@ -383,7 +831,7 @@ fn sync_character_controller_collider_3d(
         registry
             .lock()
             .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
-            .remove(&key);
+            .remove(key);
         return Ok(());
     }
     let (radius, half_height) = character_controller_dimensions_3d(component);
@@ -414,27 +862,100 @@ fn sync_character_controller_collider_3d(
     Ok(())
 }
 
-fn character_controller_registry_snapshot_3d(
+fn collider_registry_snapshot_3d(
     registry: &ColliderRegistry3D,
 ) -> mlua::Result<Vec<crate::physics3d::Collider3D>> {
     let mut registry = registry
         .lock()
         .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-    for collider in registry.values_mut() {
-        collider
-            .refresh_mesh_if_changed()
+    registry
+        .all()
+        .map(<[_]>::to_vec)
+        .map_err(mlua::Error::external)
+}
+
+/// The collider an entity and its Collider3D describe, unless it is disabled.
+#[cfg(not(neolove_2d))]
+fn collider_from_fields_3d(
+    read: &crate::physics3d_fields::ColliderRead,
+) -> Option<crate::physics3d::Collider3D> {
+    use crate::physics3d::{Collider3D, ColliderShape3D, CollisionFilter3D, Transform3D};
+    use crate::render3d::Vec3;
+    let fields = read.fields();
+    if !fields.enabled {
+        return None;
+    }
+    let shape = match read.shape() {
+        1 => ColliderShape3D::Sphere {
+            radius: fields.radius.max(0.0001),
+        },
+        2 => ColliderShape3D::Capsule {
+            radius: fields.radius.max(0.0001),
+            half_height: fields.height.max(0.0) * 0.5,
+        },
+        _ => ColliderShape3D::Box {
+            half_extents: Vec3::new(
+                fields.size_x.max(0.0001) * 0.5,
+                fields.size_y.max(0.0001) * 0.5,
+                fields.size_z.max(0.0001) * 0.5,
+            ),
+        },
+    };
+    let transform =
+        crate::window::compose_levels_3d(read.levels().iter().rev().map(|level| level.0))?;
+    let offset = transform.model.transform_direction(Vec3::new(
+        fields.offset_x,
+        fields.offset_y,
+        fields.offset_z,
+    ));
+    let mut collider = Collider3D::new(read.id(), shape);
+    collider.transform = Transform3D {
+        position: transform.position.add(offset),
+        euler: transform.euler,
+        scale: transform.scale,
+    };
+    collider.is_trigger = fields.is_trigger;
+    collider.filter = CollisionFilter3D::new(fields.layer, fields.mask);
+    collider.friction = fields.friction.clamp(0.0, 1.0);
+    collider.restitution = fields.restitution.clamp(0.0, 1.0);
+    collider.response_enabled = !fields.non_physics;
+    collider.body_is_static = read.body_is_static();
+    Some(collider)
+}
+
+/// The colliders a body may meet while it moves, and its own, in order.
+fn colliders_near_body_3d(
+    registry: &ColliderRegistry3D,
+    entity_id: u64,
+    movement: crate::render3d::Vec3,
+    euler: crate::render3d::Vec3,
+    scale: crate::render3d::Vec3,
+) -> mlua::Result<Vec<crate::physics3d::Collider3D>> {
+    let mut registry = registry
+        .lock()
+        .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
+    let mut reach = crate::physics3d::Reach::default();
+    for own in registry.entity(entity_id).map_err(mlua::Error::external)? {
+        if !own.enabled {
+            continue;
+        }
+        reach.add(own, movement).map_err(mlua::Error::external)?;
+        // The body may have turned since its collider was last placed.
+        let mut turned = own.clone();
+        turned.transform.euler = euler;
+        turned.transform.scale = scale;
+        reach
+            .add(&turned, movement)
             .map_err(mlua::Error::external)?;
     }
-    let mut colliders = registry
-        .iter()
-        .map(|(key, collider)| (*key, collider.clone()))
-        .collect::<Vec<_>>();
-    drop(registry);
-    colliders.sort_unstable_by_key(|(key, collider)| (collider.id, *key));
-    Ok(colliders
-        .into_iter()
-        .map(|(_, collider)| collider)
-        .collect())
+    let near = match reach.area(0.0).map_err(mlua::Error::external)? {
+        Some(area) => registry
+            .near(entity_id, area)
+            .map_err(mlua::Error::external)?,
+        // Nothing of the body can touch anything.
+        None => Vec::new(),
+    };
+    Ok(near.into_iter().map(|(_, collider)| collider).collect())
 }
 
 fn move_character_controller_3d(
@@ -503,7 +1024,38 @@ fn move_character_controller_3d(
         },
         exclude_entity_id: entity_id,
     };
-    let colliders = character_controller_registry_snapshot_3d(registry)?;
+    // A step up, a slide and a snap to the ground can each add to the move.
+    let extent = crate::render3d::Vec3::new(radius, radius + half_height, radius);
+    let mut reach = crate::physics3d::Reach::default();
+    reach.add_bounds(crate::physics3d::Aabb3D {
+        min: crate::render3d::Vec3::new(
+            center.x - extent.x,
+            center.y - extent.y,
+            center.z - extent.z,
+        ),
+        max: crate::render3d::Vec3::new(
+            center.x + extent.x,
+            center.y + extent.y,
+            center.z + extent.z,
+        ),
+    });
+    let length = (displacement.x.powi(2) + displacement.y.powi(2) + displacement.z.powi(2)).sqrt();
+    let margin =
+        length + settings.step_height + settings.ground_snap_distance + settings.skin_width * 4.0;
+    let colliders: Vec<_> = {
+        let mut registry = registry
+            .lock()
+            .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
+        match reach.area(margin).map_err(mlua::Error::external)? {
+            Some(area) => registry
+                .near(entity_id.unwrap_or(u64::MAX), area)
+                .map_err(mlua::Error::external)?
+                .into_iter()
+                .map(|(_, collider)| collider)
+                .collect(),
+            None => Vec::new(),
+        }
+    };
     let movement = move_character_capsule(&colliders, center, displacement, settings)
         .map_err(mlua::Error::external)?;
     translate_entity_world_3d(&entity, movement.displacement)?;
@@ -584,90 +1136,526 @@ pub(crate) enum StaticMeshRenderer3DUpdate {
     Handled(Option<DrawCommand>),
 }
 
+/// Read `primitive = "terrain"` fields. Missing fields use the same defaults
+/// as `awake` so script-created components behave like authored ones.
+fn component_terrain_settings(component: &Table) -> mlua::Result<crate::mesh::ComponentTerrain> {
+    let defaults = crate::mesh::TerrainNoise::default();
+    Ok(crate::mesh::ComponentTerrain {
+        size: [
+            component
+                .get::<Option<f32>>("terrain_size_x")?
+                .unwrap_or(64.0),
+            component
+                .get::<Option<f32>>("terrain_size_z")?
+                .unwrap_or(64.0),
+        ],
+        resolution: component
+            .get::<Option<u32>>("terrain_resolution")?
+            .unwrap_or(128),
+        height: component
+            .get::<Option<f32>>("terrain_height")?
+            .unwrap_or(8.0),
+        midlevel: component
+            .get::<Option<f32>>("displacement_midlevel")?
+            .unwrap_or(0.0),
+        noise: crate::mesh::TerrainNoise {
+            seed: component
+                .get::<Option<u32>>("terrain_seed")?
+                .unwrap_or(defaults.seed),
+            frequency: component
+                .get::<Option<f32>>("terrain_frequency")?
+                .unwrap_or(defaults.frequency),
+            octaves: component
+                .get::<Option<u32>>("terrain_octaves")?
+                .unwrap_or(defaults.octaves),
+            ..defaults
+        },
+        heightmap: heightmap_field_key(component, "terrain_heightmap")?,
+    })
+}
+
+/// Editor-authored image fields arrive as Image handles while scripts may
+/// assign plain paths. Returns a cache identity: the trimmed path, or
+/// `image:<id>:<revision>` for a handle (empty when unset).
+fn heightmap_field_key(component: &Table, field: &str) -> mlua::Result<String> {
+    Ok(match component.get::<Value>(field)? {
+        Value::String(path) => path.to_str()?.trim().to_string(),
+        Value::UserData(userdata) => {
+            let image = userdata.borrow::<ImageHandle>()?;
+            format!("image:{}:{}", image.id()?, image.revision()?)
+        }
+        _ => String::new(),
+    })
+}
+
+/// Resolve a heightmap field (path or Image handle) to height samples.
+fn component_heightfield(
+    lua: &Lua,
+    component: &Table,
+    field: &str,
+) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
+    let image = match component.get::<Value>(field) {
+        Ok(Value::UserData(userdata)) => userdata
+            .borrow::<ImageHandle>()
+            .map(|image| image.clone())
+            .map_err(|error| crate::mesh::MeshError::InvalidData(error.to_string()))?,
+        Ok(Value::String(path)) => {
+            let path = path.to_string_lossy();
+            return runtime_heightfield(lua, path.trim());
+        }
+        _ => {
+            return Err(crate::mesh::MeshError::InvalidData(format!(
+                "MeshRenderer3D {field} is not set"
+            )));
+        }
+    };
+    image
+        .with_image(crate::mesh::HeightField::from_rgba)
+        .map_err(|error| crate::mesh::MeshError::InvalidData(error.to_string()))?
+}
+
+fn component_displacement_settings(
+    component: &Table,
+) -> mlua::Result<crate::mesh::ComponentDisplacement> {
+    Ok(crate::mesh::ComponentDisplacement {
+        map: heightmap_field_key(component, "displacement_map")?,
+        strength: component
+            .get::<Option<f32>>("displacement_strength")?
+            .unwrap_or(0.0),
+        midlevel: component
+            .get::<Option<f32>>("displacement_midlevel")?
+            .unwrap_or(0.0),
+    })
+}
+
+/// The mesh userdata of the entity's first enabled MeshRenderer3D, if any.
+/// Only an explicit `enabled = false` disables the renderer.
+fn sibling_rendered_mesh(entity: &Table) -> mlua::Result<Option<AnyUserData>> {
+    let Ok(components) = entity.get::<Table>("components") else {
+        return Ok(None);
+    };
+    for component in components.sequence_values::<Table>() {
+        let component = component?;
+        let is_renderer = component
+            .get::<Option<mlua::String>>("__neolove_component")?
+            .is_some_and(|name| name.as_bytes() == b"MeshRenderer3D");
+        if !is_renderer || matches!(component.get::<Value>("enabled")?, Value::Boolean(false)) {
+            continue;
+        }
+        if let Value::UserData(userdata) = component.get::<Value>("mesh")?
+            && userdata.is::<crate::mesh::MeshHandle>()
+        {
+            return Ok(Some(userdata));
+        }
+    }
+    Ok(None)
+}
+
+#[path = "core/component_scan.rs"]
+pub(crate) mod component_scan;
+#[path = "core/drawable_cache.rs"]
+pub(crate) mod drawable_cache;
+#[path = "core/look_cache.rs"]
+mod look_cache;
+#[cfg(not(neolove_2d))]
+#[path = "core/static_mesh_cache.rs"]
+pub(crate) mod static_mesh_cache;
+
+/// Load a heightmap through `assets.loadImage`, so project-relative paths,
+/// packaged builds, and the Web filesystem all resolve the same way.
+fn runtime_heightfield(lua: &Lua, path: &str) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
+    let load = || -> mlua::Result<ImageHandle> {
+        let assets: Table = lua.globals().get("assets")?;
+        let userdata: AnyUserData = assets.get::<Function>("loadImage")?.call(path)?;
+        Ok(userdata.borrow::<ImageHandle>()?.clone())
+    };
+    let image = load().map_err(|error| {
+        crate::mesh::MeshError::InvalidData(format!("heightmap '{path}' failed to load: {error}"))
+    })?;
+    image
+        .with_image(crate::mesh::HeightField::from_rgba)
+        .map_err(|error| crate::mesh::MeshError::InvalidData(error.to_string()))?
+}
+
+/// Field keys interned once per Lua state. Looking a field up with a
+/// pre-created Lua string skips re-hashing and interning the key on every
+/// access, which dominates the per-entity cost of static mesh preparation.
+struct StaticMeshKeys {
+    mesh_source: mlua::String,
+    animation_clip: mlua::String,
+    active_animation: mlua::String,
+    play_requested: mlua::String,
+    visible: mlua::String,
+    components: mlua::String,
+    parent: mlua::String,
+    component_name: mlua::String,
+    enabled: mlua::String,
+    inherit_parent: mlua::String,
+    effective_visible: mlua::String,
+    mask: mlua::String,
+    mesh_path: mlua::String,
+    primitive: mlua::String,
+    animation: mlua::String,
+    mesh: mlua::String,
+    mesh_identity: mlua::String,
+    animation_detached: mlua::String,
+    animation_paused: mlua::String,
+    animation_time: mlua::String,
+    animation_playing: mlua::String,
+    texture: mlua::String,
+    color: mlua::String,
+    shader: mlua::String,
+    surface_shader: mlua::String,
+    double_sided: mlua::String,
+    casts_shadows: mlua::String,
+    receives_shadows: mlua::String,
+    filter: mlua::String,
+    rgba: [mlua::String; 4],
+    materials: mlua::String,
+    material: mlua::String,
+    inline_cache: mlua::String,
+    metallic: mlua::String,
+    roughness: mlua::String,
+    normal_texture: mlua::String,
+    managed_fingerprint: mlua::String,
+    /// Every field that can change which mesh a managed source produces.
+    managed_inputs: [mlua::String; 13],
+    csg_operation: mlua::String,
+}
+
+/// Fields hashed by [`managed_mesh_fingerprint`], after `mesh_path` and
+/// `primitive`, which are hashed as text.
+const MANAGED_MESH_INPUTS: [&str; 13] = [
+    "primitive_size_x",
+    "primitive_size_y",
+    "primitive_size_z",
+    "primitive_radius",
+    "primitive_height",
+    "primitive_segments",
+    "primitive_rings",
+    "displacement_map",
+    "displacement_strength",
+    "displacement_midlevel",
+    "csg_operation",
+    "mesh_path",
+    "primitive",
+];
+
+/// Identifies the inputs of a managed primitive or mesh file, so an unchanged
+/// component can skip the full update. `None` when the component uses a
+/// feature the full update must handle: terrain, displacement or a CSG brush.
+/// The result fits a Lua number exactly.
+fn managed_mesh_fingerprint(
+    component: &Table,
+    keys: &StaticMeshKeys,
+    scale: crate::render3d::Vec3,
+) -> mlua::Result<Option<f64>> {
+    use std::hash::{Hash, Hasher};
+    let plain = |value: &[u8]| value.is_empty() || value.eq_ignore_ascii_case(b"none");
+    if !raw_trimmed_is(component, &keys.csg_operation, plain)? {
+        return Ok(None);
+    }
+    let mut hasher = std::hash::DefaultHasher::new();
+    let mut capsule = false;
+    for (name, key) in MANAGED_MESH_INPUTS.iter().zip(&keys.managed_inputs) {
+        match component.raw_get::<Value>(key)? {
+            Value::Nil => 0u8.hash(&mut hasher),
+            Value::Integer(value) => (1u8, (value as f64).to_bits()).hash(&mut hasher),
+            Value::Number(value) => (1u8, value.to_bits()).hash(&mut hasher),
+            Value::String(value) => {
+                let bytes = value.as_bytes();
+                let bytes = bytes.trim_ascii();
+                if *name == "displacement_map" && !bytes.is_empty() {
+                    return Ok(None);
+                }
+                if *name == "primitive" {
+                    if bytes.eq_ignore_ascii_case(b"terrain") {
+                        return Ok(None);
+                    }
+                    capsule = bytes.eq_ignore_ascii_case(b"capsule");
+                }
+                (2u8, bytes).hash(&mut hasher);
+            }
+            _ => return Ok(None),
+        }
+    }
+    if capsule {
+        // A stretched capsule rebuilds its caps.
+        crate::mesh::capsule_cap_scale([scale.x, scale.y, scale.z])
+            .to_bits()
+            .hash(&mut hasher);
+    }
+    Ok(Some((hasher.finish() >> 12) as f64))
+}
+
+impl StaticMeshKeys {
+    /// Shared per-state keys. The app-data borrow is released before
+    /// returning so later Lua calls may freely touch app data.
+    fn get(lua: &Lua) -> mlua::Result<std::rc::Rc<Self>> {
+        let existing = lua
+            .app_data_ref::<std::rc::Rc<Self>>()
+            .map(|keys| std::rc::Rc::clone(&keys));
+        if let Some(keys) = existing {
+            return Ok(keys);
+        }
+        let keys = std::rc::Rc::new(Self::new(lua)?);
+        lua.set_app_data(std::rc::Rc::clone(&keys));
+        Ok(keys)
+    }
+
+    fn material_keys(&self) -> MaterialFieldKeys<&mlua::String> {
+        MaterialFieldKeys {
+            materials: &self.materials,
+            material: &self.material,
+            inline_cache: &self.inline_cache,
+            metallic: &self.metallic,
+            roughness: &self.roughness,
+            normal_texture: &self.normal_texture,
+        }
+    }
+
+    fn new(lua: &Lua) -> mlua::Result<Self> {
+        let key = |name: &str| lua.create_string(name);
+        Ok(Self {
+            mesh_source: key("__mesh_source")?,
+            animation_clip: key("__mesh_animation_clip")?,
+            active_animation: key("__active_mesh_animation")?,
+            play_requested: key("__mesh_animation_play_requested")?,
+            visible: key("visible")?,
+            components: key("components")?,
+            parent: key("parent")?,
+            component_name: key("__neolove_component")?,
+            enabled: key("enabled")?,
+            inherit_parent: key("inherit_parent")?,
+            effective_visible: key("effective_visible")?,
+            mask: key("mask")?,
+            mesh_path: key("mesh_path")?,
+            primitive: key("primitive")?,
+            animation: key("animation")?,
+            mesh: key("mesh")?,
+            mesh_identity: key("__mesh_identity")?,
+            animation_detached: key("__mesh_animation_detached")?,
+            animation_paused: key("__mesh_animation_paused")?,
+            animation_time: key("__mesh_animation_time")?,
+            animation_playing: key("animation_playing")?,
+            texture: key("texture")?,
+            color: key("color")?,
+            shader: key("shader")?,
+            surface_shader: key("surface_shader")?,
+            double_sided: key("double_sided")?,
+            casts_shadows: key("casts_shadows")?,
+            receives_shadows: key("receives_shadows")?,
+            filter: key("filter")?,
+            rgba: [key("r")?, key("g")?, key("b")?, key("a")?],
+            materials: key("materials")?,
+            material: key("material")?,
+            inline_cache: key("__inline_material_cache")?,
+            metallic: key("metallic")?,
+            roughness: key("roughness")?,
+            normal_texture: key("normal_texture")?,
+            managed_fingerprint: key("__managed_mesh_fingerprint")?,
+            managed_inputs: {
+                let mut inputs = Vec::with_capacity(MANAGED_MESH_INPUTS.len());
+                for name in MANAGED_MESH_INPUTS {
+                    inputs.push(key(name)?);
+                }
+                inputs.try_into().expect("one key per managed mesh input")
+            },
+            csg_operation: key("csg_operation")?,
+        })
+    }
+}
+
+/// Lua truthiness of a raw field, identical to mlua's `bool` conversion
+/// (nil and false are false; every other value is true).
+fn raw_flag(table: &Table, key: &mlua::String) -> bool {
+    !matches!(
+        table.raw_get::<Value>(key),
+        Ok(Value::Nil | Value::Boolean(false)) | Err(_)
+    )
+}
+
+/// Raw string field with surrounding whitespace trimmed, without allocating.
+fn raw_trimmed_is(
+    table: &Table,
+    key: &mlua::String,
+    accept: impl FnOnce(&[u8]) -> bool,
+) -> mlua::Result<bool> {
+    Ok(match table.raw_get::<Option<mlua::String>>(key)? {
+        Some(value) => accept(value.as_bytes().trim_ascii()),
+        None => accept(b""),
+    })
+}
+
 pub(crate) fn prepare_static_mesh_renderer_3d(
+    lua: &Lua,
     component: &Table,
     entity: Option<&Table>,
-    model: crate::render3d::Mat4,
+    transform: impl FnOnce() -> mlua::Result<crate::window::GlobalTransform3D>,
     camera: crate::render3d::Camera3D,
     aspect: f32,
 ) -> mlua::Result<StaticMeshRenderer3DUpdate> {
-    if !component.get::<bool>("visible").unwrap_or(true) {
-        return Ok(StaticMeshRenderer3DUpdate::Handled(None));
-    }
-    if let Some(entity) = entity
-        && !entity_renders_for_camera_3d(entity, camera.render_mask)?
-    {
-        return Ok(StaticMeshRenderer3DUpdate::Handled(None));
-    }
-    // LODGroup3D needs the entity's full component set and current camera
-    // distance, so it deliberately stays on the general runtime path.
-    let has_lod_group = entity
-        .and_then(|entity| entity.get::<Table>("components").ok())
-        .is_some_and(|components| {
-            components.sequence_values::<Table>().any(|value| {
-                value.is_ok_and(|component| {
-                    component
-                        .get::<String>("__neolove_component")
-                        .is_ok_and(|name| name == "LODGroup3D")
-                        && component.get::<bool>("enabled").unwrap_or(true)
-                })
-            })
-        });
-    if has_lod_group {
+    // Raw reads below are only equivalent to ordinary reads on plain tables.
+    if component.has_metatable() || entity.is_some_and(Table::has_metatable) {
         return Ok(StaticMeshRenderer3DUpdate::Fallback);
     }
-    let path = component
-        .get::<Option<String>>("mesh_path")?
-        .unwrap_or_default();
-    let primitive = component
-        .get::<Option<String>>("primitive")?
-        .unwrap_or_else(|| "cube".to_string());
-    let animation = component
-        .get::<Option<String>>("animation")?
-        .unwrap_or_default();
-    let managed_source = component
-        .raw_get::<Option<String>>("__mesh_source")
-        .unwrap_or(None);
-    if !path.trim().is_empty()
-        || !matches!(
-            primitive.trim().to_ascii_lowercase().as_str(),
-            "" | "none" | "off"
-        )
-        || !animation.trim().is_empty()
-        || managed_source.is_some()
+    let keys = StaticMeshKeys::get(lua)?;
+
+    // Animation, and building or replacing a managed mesh, use the full
+    // component update. It leaves a fingerprint of what it built, so a managed
+    // primitive or mesh file nobody touched stays on this path.
+    let managed = !component.raw_get::<Value>(&keys.mesh_source)?.is_nil();
+    if (managed
+        && component
+            .raw_get::<Value>(&keys.managed_fingerprint)?
+            .is_nil())
+        || !component.raw_get::<Value>(&keys.animation_clip)?.is_nil()
+        || !component.raw_get::<Value>(&keys.active_animation)?.is_nil()
+        || raw_flag(component, &keys.play_requested)
+    {
+        return Ok(StaticMeshRenderer3DUpdate::Fallback);
+    }
+    if !raw_flag(component, &keys.visible) {
+        return Ok(StaticMeshRenderer3DUpdate::Handled(None));
+    }
+    if let Some(entity) = entity {
+        // One pass over the entity's components finds everything the render
+        // policy needs. LODGroup3D needs the full component set and camera
+        // distance, so it deliberately stays on the general runtime path.
+        let mut visibility = None;
+        let mut entity_mask = 1;
+        if let Ok(components) = entity.raw_get::<Table>(&keys.components) {
+            for sibling in components.sequence_values::<Table>() {
+                let sibling = sibling?;
+                let Ok(Some(name)) = sibling.get::<Option<mlua::String>>(&keys.component_name)
+                else {
+                    continue;
+                };
+                let name = name.as_bytes();
+                let kind = match &name[..] {
+                    b"LODGroup3D" => 0,
+                    b"Visibility3D" => 1,
+                    b"RenderLayer3D" => 2,
+                    _ => continue,
+                };
+                if !sibling.get::<bool>(&keys.enabled).unwrap_or(true) {
+                    continue;
+                }
+                match kind {
+                    0 => return Ok(StaticMeshRenderer3DUpdate::Fallback),
+                    1 if visibility.is_none() => visibility = Some(sibling),
+                    2 if entity_mask == 1 => {
+                        if let Ok(mask) = sibling.get::<i64>(&keys.mask) {
+                            entity_mask = crate::render3d::sanitize_render_mask_3d(mask);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let has_parent = !entity.raw_get::<Value>(&keys.parent)?.is_nil();
+        let visible = if has_parent {
+            // Inherited visibility walks ancestors; use the shared policy.
+            effective_visibility_3d(entity)?
+        } else if let Some(component) = visibility {
+            let visible = component.get::<bool>(&keys.visible).unwrap_or(true);
+            component.set(&keys.effective_visible, visible)?;
+            visible
+        } else {
+            true
+        };
+        if !visible || !crate::render3d::render_layers_intersect_3d(camera.render_mask, entity_mask)
+        {
+            return Ok(StaticMeshRenderer3DUpdate::Handled(None));
+        }
+    }
+    if !managed
+        && (!raw_trimmed_is(component, &keys.mesh_path, <[u8]>::is_empty)?
+            || !match component.raw_get::<Option<mlua::String>>(&keys.primitive)? {
+                Some(value) => {
+                    let value = value.as_bytes();
+                    let value = value.trim_ascii();
+                    value.is_empty()
+                        || value.eq_ignore_ascii_case(b"none")
+                        || value.eq_ignore_ascii_case(b"off")
+                }
+                // A nil primitive means the legacy implicit cube.
+                None => false,
+            })
+        || !raw_trimmed_is(component, &keys.animation, <[u8]>::is_empty)?
     {
         return Ok(StaticMeshRenderer3DUpdate::Fallback);
     }
 
-    let mesh_userdata = match component.get::<Value>("mesh")? {
+    let mesh_userdata = match component.raw_get::<Value>(&keys.mesh)? {
         Value::UserData(userdata) => userdata,
+        // The full update rebuilds a managed mesh a script cleared.
+        _ if managed => return Ok(StaticMeshRenderer3DUpdate::Fallback),
         _ => return Ok(StaticMeshRenderer3DUpdate::Handled(None)),
     };
     let mesh = mesh_userdata.borrow::<crate::mesh::MeshHandle>()?.clone();
+    let transform = transform()?;
+    let model = transform.model;
     let identity = mesh.identity() as i64;
+    if managed
+        && (component
+            .raw_get::<Option<i64>>(&keys.mesh_identity)
+            .unwrap_or(None)
+            != Some(identity)
+            || component
+                .raw_get::<Option<f64>>(&keys.managed_fingerprint)
+                .unwrap_or(None)
+                != managed_mesh_fingerprint(component, &keys, transform.scale)?)
+    {
+        return Ok(StaticMeshRenderer3DUpdate::Fallback);
+    }
     if component
-        .raw_get::<Option<i64>>("__mesh_identity")
+        .raw_get::<Option<i64>>(&keys.mesh_identity)
         .unwrap_or(None)
         != Some(identity)
     {
-        component.raw_set("__mesh_identity", identity)?;
-        component.raw_set("__mesh_animation_detached", false)?;
-        component.raw_set("__active_mesh_animation", Value::Nil)?;
-        component.raw_set("__mesh_animation_paused", false)?;
-        component.raw_set("__mesh_animation_time", 0.0)?;
+        component.raw_set(&keys.mesh_identity, identity)?;
+        component.raw_set(&keys.animation_detached, false)?;
+        component.raw_set(&keys.active_animation, Value::Nil)?;
+        component.raw_set(&keys.animation_paused, false)?;
+        component.raw_set(&keys.animation_time, 0.0)?;
     }
-    component.set("animation_playing", false)?;
+    if !matches!(
+        component.raw_get::<Value>(&keys.animation_playing)?,
+        Value::Boolean(false)
+    ) {
+        component.raw_set(&keys.animation_playing, false)?;
+    }
 
-    let texture = match component.get::<Value>("texture")? {
+    let texture = match component.raw_get::<Value>(&keys.texture)? {
         Value::UserData(userdata) => Some(userdata.borrow::<ImageHandle>()?.clone()),
         _ => None,
     };
-    let materials = resolved_component_materials(component, &mesh, texture.is_some())?;
-    let color = match component.get::<Table>("color") {
-        Ok(color) => color4_to_color(color)?,
+    let materials = resolved_component_materials_keyed(
+        component,
+        keys.material_keys(),
+        &mesh,
+        texture.is_some(),
+    )?;
+    let color = match component.raw_get::<Table>(&keys.color) {
+        Ok(color) => color4_to_color_keyed(&color, keys.rgba.each_ref())?,
         Err(_) => Color::WHITE,
     };
-    let shader = shader_from_component(component)?;
+    let shader = match component.raw_get::<Option<AnyUserData>>(&keys.shader)? {
+        Some(shader) => Some(shader.borrow::<crate::shader::ShaderHandle>()?.clone()),
+        None => None,
+    };
+    let surface_shader = match component.raw_get::<Option<mlua::String>>(&keys.surface_shader) {
+        Ok(Some(value)) => crate::render3d::SurfaceShader::parse(&value.to_str()?),
+        _ => crate::render3d::SurfaceShader::parse(""),
+    };
+    let filter = match component.raw_get::<Option<mlua::String>>(&keys.filter) {
+        Ok(Some(value)) => value
+            .to_str()
+            .ok()
+            .and_then(|value| TextureFilter::parse(&value)),
+        _ => None,
+    };
     Ok(StaticMeshRenderer3DUpdate::Handled(Some(
         DrawCommand::Mesh3D(crate::render3d::Mesh3DCommand {
             mesh,
@@ -677,10 +1665,12 @@ pub(crate) fn prepare_static_mesh_renderer_3d(
             tint: color,
             texture,
             materials,
+            surface_shader,
             shader,
-            double_sided: component.get::<bool>("double_sided").unwrap_or(false),
-            casts_shadows: component.get::<bool>("casts_shadows").unwrap_or(true),
-            receives_shadows: component.get::<bool>("receives_shadows").unwrap_or(true),
+            double_sided: raw_flag(component, &keys.double_sided),
+            casts_shadows: raw_flag(component, &keys.casts_shadows),
+            receives_shadows: raw_flag(component, &keys.receives_shadows),
+            filter,
         }),
     )))
 }
@@ -1015,18 +2005,42 @@ fn uses_entity_text_bounds(component: &Table) -> bool {
     }
 }
 
-fn app_texture_filter(lua: &Lua) -> TextureFilter {
-    let nearest = lua
-        .globals()
-        .get::<Table>("app")
+/// App-wide sprite filter: `app.textureFilter` ("nearest" | "linear" |
+/// "smooth") wins; otherwise the older `app.nearestNeighborScaling` boolean
+/// picks nearest (default) or linear.
+pub(crate) fn app_texture_filter(lua: &Lua) -> TextureFilter {
+    let Ok(app) = lua.globals().get::<Table>("app") else {
+        return TextureFilter::Nearest;
+    };
+    if let Some(filter) = app
+        .get::<Option<String>>("textureFilter")
         .ok()
-        .and_then(|app| app.get::<bool>("nearestNeighborScaling").ok())
-        .unwrap_or(true);
-    if nearest {
+        .flatten()
+        .and_then(|value| TextureFilter::parse(&value))
+    {
+        return filter;
+    }
+    if app.get::<bool>("nearestNeighborScaling").unwrap_or(true) {
         TextureFilter::Nearest
     } else {
         TextureFilter::Linear
     }
+}
+
+/// A component's own `filter` ("inherit" | "nearest" | "linear" | "smooth"),
+/// falling back to the app-wide setting.
+/// The component's explicit `filter` field, or `None` for "inherit",
+/// missing or unknown values.
+pub(crate) fn component_override_filter(component: &Table) -> Option<TextureFilter> {
+    component
+        .get::<Option<String>>("filter")
+        .ok()
+        .flatten()
+        .and_then(|value| TextureFilter::parse(&value))
+}
+
+fn component_texture_filter(lua: &Lua, component: &Table) -> TextureFilter {
+    component_override_filter(component).unwrap_or_else(|| app_texture_filter(lua))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1087,7 +2101,7 @@ struct UiListItem {
 #[derive(Clone, Debug)]
 struct UiInputSnapshot {
     mouse: Vec2,
-    input: InputState,
+    input: std::sync::Arc<InputState>,
     window: WindowState,
 }
 
@@ -1107,14 +2121,14 @@ fn current_input_snapshot(
                 x: mouse.x,
                 y: mouse.y,
             },
-            input: platform.input().clone(),
+            input: platform.shared_input(),
             window: platform.window(),
         }
     };
     let camera = render_state
         .lock()
         .map_err(|_| mlua::Error::external("render state lock poisoned"))?
-        .camera_offset();
+        .draw_camera_offset();
     snapshot.mouse.x -= camera.x;
     snapshot.mouse.y -= camera.y;
     Ok(snapshot)
@@ -1233,6 +2247,13 @@ pub(crate) fn environment_3d_from_component(
         environment.bottom = color4_to_color(color)?;
     }
     environment.intensity = component.get::<f32>("intensity").unwrap_or(1.0).max(0.0);
+    environment.ambient.intensity = component.get::<f32>("ambient_intensity").unwrap_or(0.0);
+    if let Ok(color) = component.get::<Table>("ambient_sky") {
+        environment.ambient.sky = color4_to_color(color)?;
+    }
+    if let Ok(color) = component.get::<Table>("ambient_ground") {
+        environment.ambient.ground = color4_to_color(color)?;
+    }
     environment.rotation_degrees = component.get::<f32>("rotation").unwrap_or(0.0);
     environment.fog.enabled = component.get::<bool>("fog_enabled").unwrap_or(false);
     environment.fog.mode = match component
@@ -1256,7 +2277,13 @@ pub(crate) fn environment_3d_from_component(
     environment.ambient_occlusion.radius = component.get::<f32>("ao_radius").unwrap_or(2.5);
     environment.ambient_occlusion.intensity = component.get::<f32>("ao_intensity").unwrap_or(0.65);
     environment.ambient_occlusion.bias = component.get::<f32>("ao_bias").unwrap_or(0.025);
+    if let Ok(color) = component.get::<Table>("ao_color") {
+        environment.ambient_occlusion.color = color4_to_color(color)?;
+    }
     environment.ambient_occlusion = environment.ambient_occlusion.sanitized();
+    if let Ok(color) = component.get::<Table>("shadow_color") {
+        environment.shadow_color = color4_to_color(color)?;
+    }
     environment.equirectangular = get_image_field(component, "texture")?;
     if environment.equirectangular.is_none() {
         let path = component.get::<String>("texture_path").unwrap_or_default();
@@ -1506,6 +2533,7 @@ fn post_process_effect(
         "bloom" => {
             let defaults = BloomConfig::default();
             Ok(Effect::Bloom(BloomConfig {
+                soft: post_process_bool(&options, "soft", defaults.soft),
                 threshold: post_process_number(&options, "threshold", defaults.threshold),
                 intensity: post_process_number(&options, "intensity", defaults.intensity),
                 radius: post_process_number(&options, "radius", defaults.radius as f32)
@@ -1608,10 +2636,14 @@ fn post_process_effect(
 }
 
 fn get_entity_draw_context(entity: &Table) -> mlua::Result<EntityDrawContext> {
-    let (x, y, rotation) = crate::window::get_global_transform(entity)?;
-    let (w, h) = crate::window::get_global_size(entity)?;
-    let (bounds, pivot) = if crate::window::uses_middle_pivot(entity) {
-        let (px, py) = crate::window::get_global_rotation_pivot(entity)?;
+    Ok(draw_context(crate::window::get_placement(entity)?))
+}
+
+fn draw_context(placement: crate::window::Placement) -> EntityDrawContext {
+    let ((x, y, rotation), (w, h)) = (placement.transform, placement.size);
+    let (bounds, pivot) = if placement.middle_pivot {
+        let (dx, dy) = rotate_local(w * 0.5, h * 0.5, rotation);
+        let (px, py) = (x + dx, y + dy);
         (
             Rect {
                 x: px - w * 0.5,
@@ -1624,11 +2656,123 @@ fn get_entity_draw_context(entity: &Table) -> mlua::Result<EntityDrawContext> {
     } else {
         (Rect { x, y, w, h }, Vec2 { x, y })
     };
-    Ok(EntityDrawContext {
+    EntityDrawContext {
         bounds,
         pivot,
         rotation,
-    })
+    }
+}
+
+/// What a Rect2D, or a Sprite2D or Image2D, draws.
+fn prepare_drawable(
+    component: &Table,
+    entity: &Table,
+    is_image: bool,
+    default_filter: TextureFilter,
+) -> mlua::Result<drawable_cache::Drawable> {
+    let filter = if is_image {
+        component_override_filter(component)
+    } else {
+        None
+    };
+    let mut drawable = drawable_cache::Drawable {
+        command: None,
+        filter,
+        is_image,
+    };
+    if !component.get::<bool>("visible").unwrap_or(true) {
+        return Ok(drawable);
+    }
+    let draw = get_entity_draw_context(entity)?;
+    let color = color4_to_color(component.get("color")?)?;
+    let shader = shader_from_component(component)?;
+    if !is_image {
+        drawable.command = Some(DrawCommand::Rect {
+            x: draw.bounds.x,
+            y: draw.bounds.y,
+            w: draw.bounds.w,
+            h: draw.bounds.h,
+            rotation: draw.rotation,
+            offset: rect_offset(draw.bounds, draw.pivot),
+            color,
+            shader,
+        });
+        return Ok(drawable);
+    }
+    let Some(image) = component.get::<Option<AnyUserData>>("image")? else {
+        return Ok(drawable);
+    };
+    let image = image.borrow::<crate::assets::ImageHandle>()?;
+    let (image_w, image_h) = image.dimensions()?;
+    let image_bounds = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: image_w as f32,
+        h: image_h as f32,
+    };
+    let source = get_source_rect(component, "source")
+        .map(|source| clamp_rect_to_bounds(source, image_bounds))
+        .filter(|source| source.w > 0.0 && source.h > 0.0);
+    drawable.command = Some(DrawCommand::Image {
+        image: image.clone(),
+        dest: draw.bounds,
+        source,
+        rotation: draw.rotation,
+        pivot: draw.pivot,
+        tint: color,
+        filter: filter.unwrap_or(default_filter),
+        shader,
+    });
+    Ok(drawable)
+}
+
+fn queue_drawable(
+    render_state: &SharedRenderState,
+    drawable: drawable_cache::Drawable,
+) -> mlua::Result<()> {
+    if let Some(command) = drawable.command {
+        render_state
+            .lock()
+            .map_err(|_| mlua::Error::external("render state lock poisoned"))?
+            .queue(command);
+    }
+    Ok(())
+}
+
+/// The core components [`drawable_cache`] draws.
+pub(crate) struct DrawableUpdates {
+    rect: Function,
+    image: Function,
+}
+
+impl DrawableUpdates {
+    pub(crate) fn new(core: &Table) -> mlua::Result<Self> {
+        Ok(Self {
+            rect: core.get::<Table>("Rect2D")?.get("update")?,
+            image: core.get::<Table>("Sprite2D")?.get("update")?,
+        })
+    }
+
+    /// Whether `update` belongs to one of them.
+    pub(crate) fn contains(&self, update: usize) -> bool {
+        [&self.rect, &self.image]
+            .iter()
+            .any(|known| known.to_pointer() as usize == update)
+    }
+
+    /// What the component draws, if it is one of them.
+    pub(crate) fn prepare(
+        &self,
+        update: &Function,
+        component: &Table,
+        entity: &Table,
+        default_filter: TextureFilter,
+    ) -> Option<mlua::Result<drawable_cache::Drawable>> {
+        (self.contains(update.to_pointer() as usize)
+            && !entity.has_metatable()
+            && !component.has_metatable())
+        .then(|| prepare_drawable(component, entity, *update == self.image, default_filter))
+    }
 }
 
 fn rect_offset(bounds: Rect, pivot: Vec2) -> Vec2 {
@@ -1643,16 +2787,6 @@ fn rect_offset(bounds: Rect, pivot: Vec2) -> Vec2 {
         } else {
             (pivot.y - bounds.y) / bounds.h
         },
-    }
-}
-
-fn local_point_to_world(bounds: Rect, pivot: Vec2, rotation: f32, lx: f32, ly: f32) -> Vec2 {
-    let world_x = bounds.x + lx;
-    let world_y = bounds.y + ly;
-    let (rx, ry) = rotate_local(world_x - pivot.x, world_y - pivot.y, rotation);
-    Vec2 {
-        x: pivot.x + rx,
-        y: pivot.y + ry,
     }
 }
 
@@ -1833,64 +2967,6 @@ fn queue_rect_fill(
     });
 }
 
-fn queue_local_triangle(
-    renderer: &mut RenderState,
-    bounds: Rect,
-    pivot: Vec2,
-    rotation: f32,
-    color: Color,
-    a: (f32, f32),
-    b: (f32, f32),
-    c: (f32, f32),
-) {
-    renderer.queue(DrawCommand::Triangle {
-        a: local_point_to_world(bounds, pivot, rotation, a.0, a.1),
-        b: local_point_to_world(bounds, pivot, rotation, b.0, b.1),
-        c: local_point_to_world(bounds, pivot, rotation, c.0, c.1),
-        color,
-        shader: None,
-    });
-}
-
-fn queue_corner_fan_fill(
-    renderer: &mut RenderState,
-    bounds: Rect,
-    pivot: Vec2,
-    rotation: f32,
-    color: Color,
-    center_x: f32,
-    center_y: f32,
-    radius: f32,
-    start_angle: f32,
-    end_angle: f32,
-) {
-    let segments = ((radius * 0.85).ceil() as usize).clamp(6, 24);
-    let mut previous = (
-        center_x + start_angle.cos() * radius,
-        center_y + start_angle.sin() * radius,
-    );
-
-    for index in 1..=segments {
-        let t = index as f32 / segments as f32;
-        let angle = start_angle + (end_angle - start_angle) * t;
-        let next = (
-            center_x + angle.cos() * radius,
-            center_y + angle.sin() * radius,
-        );
-        queue_local_triangle(
-            renderer,
-            bounds,
-            pivot,
-            rotation,
-            color,
-            (center_x, center_y),
-            previous,
-            next,
-        );
-        previous = next;
-    }
-}
-
 fn queue_rounded_rect_fill(
     renderer: &mut RenderState,
     bounds: Rect,
@@ -1902,98 +2978,18 @@ fn queue_rounded_rect_fill(
     if bounds.w <= 0.0 || bounds.h <= 0.0 || color.a == 0 {
         return;
     }
-
     let radius = radius.max(0.0).min(bounds.w.min(bounds.h) * 0.5);
-    if radius <= 0.5 {
+    if radius <= 0.0 {
         queue_rect_fill(renderer, bounds, pivot, rotation, color);
-        return;
+    } else {
+        renderer.queue(DrawCommand::RoundedRect {
+            bounds,
+            pivot,
+            rotation,
+            color,
+            radius,
+        });
     }
-
-    queue_rect_fill(
-        renderer,
-        Rect {
-            x: bounds.x + radius,
-            y: bounds.y,
-            w: (bounds.w - radius * 2.0).max(0.0),
-            h: bounds.h,
-        },
-        pivot,
-        rotation,
-        color,
-    );
-    queue_rect_fill(
-        renderer,
-        Rect {
-            x: bounds.x,
-            y: bounds.y + radius,
-            w: radius,
-            h: (bounds.h - radius * 2.0).max(0.0),
-        },
-        pivot,
-        rotation,
-        color,
-    );
-    queue_rect_fill(
-        renderer,
-        Rect {
-            x: bounds.x + bounds.w - radius,
-            y: bounds.y + radius,
-            w: radius,
-            h: (bounds.h - radius * 2.0).max(0.0),
-        },
-        pivot,
-        rotation,
-        color,
-    );
-
-    queue_corner_fan_fill(
-        renderer,
-        bounds,
-        pivot,
-        rotation,
-        color,
-        radius,
-        radius,
-        radius,
-        std::f32::consts::PI,
-        std::f32::consts::FRAC_PI_2 * 3.0,
-    );
-    queue_corner_fan_fill(
-        renderer,
-        bounds,
-        pivot,
-        rotation,
-        color,
-        bounds.w - radius,
-        radius,
-        radius,
-        std::f32::consts::FRAC_PI_2 * 3.0,
-        std::f32::consts::TAU,
-    );
-    queue_corner_fan_fill(
-        renderer,
-        bounds,
-        pivot,
-        rotation,
-        color,
-        radius,
-        bounds.h - radius,
-        radius,
-        std::f32::consts::FRAC_PI_2,
-        std::f32::consts::PI,
-    );
-    queue_corner_fan_fill(
-        renderer,
-        bounds,
-        pivot,
-        rotation,
-        color,
-        bounds.w - radius,
-        bounds.h - radius,
-        radius,
-        0.0,
-        std::f32::consts::FRAC_PI_2,
-    );
 }
 
 fn inset_rect(bounds: Rect, inset: f32) -> Rect {
@@ -2966,7 +3962,7 @@ fn resolve_panel_style(
         slice_right: get_number_field(component, "slice_right", "sliceRight").unwrap_or(0.0),
         slice_top: get_number_field(component, "slice_top", "sliceTop").unwrap_or(0.0),
         slice_bottom: get_number_field(component, "slice_bottom", "sliceBottom").unwrap_or(0.0),
-        filter: app_texture_filter(ctx),
+        filter: component_texture_filter(ctx, &component),
     })
 }
 
@@ -3040,6 +4036,7 @@ fn queue_panel_fill(
 }
 
 fn build_text_request(
+    lua: &Lua,
     root: &Path,
     component: &Table,
     text: String,
@@ -3098,16 +4095,19 @@ fn build_text_request(
         stretch_width: 0.0,
         stretch_height: 0.0,
         rich_text: rich_text_ranges_from_component(root, component).unwrap_or_default(),
-        antialiasing: component
-            .get::<String>("antialiasing")
-            .ok()
-            .map(|mode| parse_text_antialiasing(&mode))
-            .unwrap_or_default(),
+        antialiasing: component_text_antialiasing(lua, component),
     }
 }
 
-fn measure_inline_text(root: &Path, component: &Table, text: &str, scale: Option<f32>) -> f32 {
+fn measure_inline_text(
+    lua: &Lua,
+    root: &Path,
+    component: &Table,
+    text: &str,
+    scale: Option<f32>,
+) -> f32 {
     let mut request = build_text_request(
+        lua,
         root,
         component,
         text.to_string(),
@@ -4022,6 +5022,41 @@ pub fn add_core_components(
                 Ok(())
             })?,
         )?;
+        let ambient_state = render_state.clone();
+        environment.set(
+            "setAmbient",
+            lua.create_function(
+                move |_lua, (sky, ground, intensity): (Table, Table, Option<f32>)| {
+                    let sky = color4_to_color(sky)?;
+                    let ground = color4_to_color(ground)?;
+                    let mut state = ambient_state
+                        .lock()
+                        .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
+                    let mut value = state.environment_3d();
+                    value.enabled = true;
+                    value.ambient = crate::environment3d::HemisphereLight3D {
+                        sky,
+                        ground,
+                        intensity: intensity.unwrap_or(0.35),
+                    };
+                    state.set_environment_3d(None, value);
+                    Ok(())
+                },
+            )?,
+        )?;
+        let clear_ambient_state = render_state.clone();
+        environment.set(
+            "clearAmbient",
+            lua.create_function(move |_lua, ()| {
+                let mut state = clear_ambient_state
+                    .lock()
+                    .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
+                let mut value = state.environment_3d();
+                value.ambient.intensity = 0.0;
+                state.set_environment_3d(None, value);
+                Ok(())
+            })?,
+        )?;
         let fog_state = render_state.clone();
         environment.set(
             "setFog",
@@ -4099,6 +5134,9 @@ pub fn add_core_components(
                     value.ambient_occlusion.bias = options
                         .get::<f32>("bias")
                         .unwrap_or(value.ambient_occlusion.bias);
+                    if let Ok(color) = options.get::<Table>("color") {
+                        value.ambient_occlusion.color = color4_to_color(color)?;
+                    }
                 }
                 value.ambient_occlusion = value.ambient_occlusion.sanitized();
                 ao_state
@@ -4211,6 +5249,29 @@ pub fn add_core_components(
             })?,
         )?;
         core_components.set("EntityScaler", entity_scaler)?;
+    }
+
+    // ScreenSpace marks a HUD/menu hierarchy whose 2D draw coordinates ignore the scene camera.
+    {
+        let component = lua.create_table()?;
+        component.set("__neolove_component", "ScreenSpace")?;
+        component.set(
+            "awake",
+            lua.create_function(|_, (entity, _component): (Table, Table)| {
+                entity.set("screen_space", true)
+            })?,
+        )?;
+        component.set(
+            "update",
+            lua.create_function(|_, (_entity, _component, _dt): (Table, Table, f32)| Ok(()))?,
+        )?;
+        component.set(
+            "destroy",
+            lua.create_function(|_, (entity, _component): (Table, Table)| {
+                entity.set("screen_space", Value::Nil)
+            })?,
+        )?;
+        core_components.set("ScreenSpace", component)?;
     }
 
     // Camera
@@ -4342,6 +5403,49 @@ pub fn add_core_components(
         camera.set("IsActive", is_active.clone())?;
         camera.set("isActive", is_active)?;
 
+        let projection_platform = platform.clone();
+        camera.set(
+            "worldToScreen",
+            lua.create_function(move |lua, (component, point): (Table, Table)| {
+                let entity: Table = component.get("entity")?;
+                let camera = camera_3d_for_entity(&entity, &component)?;
+                let point =
+                    crate::render3d::Vec3::new(point.get("x")?, point.get("y")?, point.get("z")?);
+                let window = lock_platform_state(&projection_platform).window();
+                let Some((point, visible)) =
+                    camera.world_to_screen(point, window.width, window.height)
+                else {
+                    return Ok(None);
+                };
+                let result = lua.create_table()?;
+                result.set("x", point.x)?;
+                result.set("y", point.y)?;
+                result.set("z", point.z)?;
+                result.set("visible", visible)?;
+                Ok(Some(result))
+            })?,
+        )?;
+        let projection_platform = platform.clone();
+        camera.set(
+            "screenToWorld",
+            lua.create_function(move |lua, (component, point): (Table, Table)| {
+                let entity: Table = component.get("entity")?;
+                let camera = camera_3d_for_entity(&entity, &component)?;
+                let point =
+                    crate::render3d::Vec3::new(point.get("x")?, point.get("y")?, point.get("z")?);
+                if ![point.x, point.y, point.z].iter().all(|v| v.is_finite()) {
+                    return Err(mlua::Error::external("screen point must be finite"));
+                }
+                let window = lock_platform_state(&projection_platform).window();
+                let point = camera.screen_to_world(point, window.width, window.height);
+                let result = lua.create_table()?;
+                result.set("x", point.x)?;
+                result.set("y", point.y)?;
+                result.set("z", point.z)?;
+                Ok(result)
+            })?,
+        )?;
+
         let update_render_state = render_state.clone();
         camera.set(
             "update",
@@ -4398,6 +5502,9 @@ pub fn add_core_components(
                 }
                 component.set("rotation", 0.0)?;
                 component.set("intensity", 1.0)?;
+                component.set("ambient_sky", color4(lua, 190, 210, 255, 255)?)?;
+                component.set("ambient_ground", color4(lua, 130, 110, 90, 255)?)?;
+                component.set("ambient_intensity", 0.0)?;
                 component.set("fog_enabled", false)?;
                 component.set("fog_mode", "linear")?;
                 component.set("fog_color", color4(lua, 110, 125, 145, 255)?)?;
@@ -4504,7 +5611,8 @@ pub fn add_core_components(
                     return Ok(());
                 };
                 let transform = crate::window::get_global_transform_3d(&entity)?;
-                let (bounds_min, bounds_max) = reflection_probe_bounds_3d(transform.model, &component);
+                let (bounds_min, bounds_max) =
+                    reflection_probe_bounds_3d(transform.model, &component);
                 probe_state
                     .lock()
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?
@@ -4716,6 +5824,14 @@ pub fn add_core_components(
                 component.set("primitive_height", 1.0)?;
                 component.set("primitive_segments", 24)?;
                 component.set("primitive_rings", 12)?;
+                component.set("csg_operation", "none")?;
+                component.set("csg_primitive", "cube")?;
+                for axis in ["x", "y", "z"] {
+                    component.set(format!("csg_position_{axis}"), 0.0)?;
+                    component.set(format!("csg_rotation_{axis}"), 0.0)?;
+                    component.set(format!("csg_scale_{axis}"), 1.0)?;
+                }
+
                 component.set("texture", Value::Nil)?;
                 component.set("normal_texture", Value::Nil)?;
                 component.set("material", Value::Nil)?;
@@ -4723,6 +5839,7 @@ pub fn add_core_components(
                 component.set("color", color4(lua, 255, 255, 255, 255)?)?;
                 component.set("metallic", 0.0)?;
                 component.set("roughness", 1.0)?;
+                component.set("surface_shader", "pbr")?;
                 component.set("visible", true)?;
                 component.set("casts_shadows", true)?;
                 component.set("receives_shadows", true)?;
@@ -4733,6 +5850,18 @@ pub fn add_core_components(
                 component.set("animation_looping", true)?;
                 component.set("animation_playing", true)?;
                 component.set("animation_speed", 1.0)?;
+                component.set("animation_blend_time", 0.0)?;
+                component.set("terrain_size_x", 64.0)?;
+                component.set("terrain_size_z", 64.0)?;
+                component.set("terrain_resolution", 128)?;
+                component.set("terrain_height", 8.0)?;
+                component.set("terrain_seed", 1)?;
+                component.set("terrain_frequency", 0.05)?;
+                component.set("terrain_octaves", 5)?;
+                component.set("terrain_heightmap", "")?;
+                component.set("displacement_map", "")?;
+                component.set("displacement_strength", 0.0)?;
+                component.set("displacement_midlevel", 0.0)?;
                 component.raw_set("__mesh_animation_initialized", false)?;
                 component.raw_set("__mesh_animation_play_requested", false)?;
                 component.raw_set("__mesh_animation_time", 0.0)?;
@@ -4749,11 +5878,38 @@ pub fn add_core_components(
                 component.raw_set("__active_mesh_animation", Value::Nil)?;
                 component.raw_set("__mesh_animation_paused", false)?;
                 component.raw_set("__mesh_animation_play_requested", true)?;
+                component.raw_set("__mesh_animation_fade_request", Value::Nil)?;
                 component.raw_set("__mesh_animation_time", 0.0)?;
                 Ok(())
             })?;
         mesh_renderer.set("playAnimation", play_animation.clone())?;
         mesh_renderer.set("PlayAnimation", play_animation)?;
+        // Blend from whatever is playing into `clip` over `duration` seconds
+        // (defaults to `animation_blend_time`). The previous pose keeps
+        // animating underneath while it fades out.
+        let cross_fade = lua.create_function(
+            |_lua, (component, clip, duration): (Table, String, Option<f32>)| {
+                let duration = match duration {
+                    Some(value) => value,
+                    None => component
+                        .get::<Option<f32>>("animation_blend_time")?
+                        .unwrap_or(0.0),
+                };
+                if !duration.is_finite() || duration < 0.0 {
+                    return Err(mlua::Error::external(
+                        "MeshRenderer3D crossFade duration must be a finite non-negative number",
+                    ));
+                }
+                component.set("animation", clip)?;
+                component.set("animation_playing", true)?;
+                component.raw_set("__mesh_animation_paused", false)?;
+                component.raw_set("__mesh_animation_play_requested", true)?;
+                component.raw_set("__mesh_animation_fade_request", duration)?;
+                Ok(())
+            },
+        )?;
+        mesh_renderer.set("crossFade", cross_fade.clone())?;
+        mesh_renderer.set("CrossFade", cross_fade)?;
         let pause_animation = lua.create_function(|_lua, component: Table| {
             component.set("animation_playing", false)?;
             component.raw_set("__mesh_animation_play_requested", false)?;
@@ -4783,6 +5939,7 @@ pub fn add_core_components(
             component.raw_set("__active_mesh_animation", Value::Nil)?;
             component.raw_set("__mesh_animation_paused", false)?;
             component.raw_set("__mesh_animation_play_requested", false)?;
+            component.raw_set("__mesh_animation_fade_request", Value::Nil)?;
             component.raw_set("__mesh_animation_initialized", true)?;
             component.raw_set("__mesh_animation_time", 0.0)?;
             let animation = component.get::<String>("animation").unwrap_or_default();
@@ -4901,16 +6058,35 @@ pub fn add_core_components(
                         rings: component
                             .get::<Option<u32>>("primitive_rings")?
                             .unwrap_or(12),
+                        // A stretched capsule keeps round ends: its mesh is
+                        // rebuilt to undo the stretch on the caps.
+                        cap_scale: if primitive.trim().eq_ignore_ascii_case("capsule") {
+                            crate::mesh::capsule_cap_scale([
+                                transform.scale.x,
+                                transform.scale.y,
+                                transform.scale.z,
+                            ])
+                        } else {
+                            1.0
+                        },
                     })
                 } else {
                     None
                 };
-                let managed_source = if !path.trim().is_empty() {
+                let terrain = (primitive_enabled
+                    && primitive.trim().eq_ignore_ascii_case("terrain"))
+                .then(|| component_terrain_settings(&component))
+                .transpose()?;
+                let displacement = component_displacement_settings(&component)?;
+                let displacement_active = terrain.is_none() && displacement.active();
+                let managed_source = if let Some(terrain) = terrain.as_ref() {
+                    Some(terrain.cache_key(""))
+                } else if !path.trim().is_empty() {
                     Some(format!("path:{}", path.trim()))
                 } else {
                     primitive_options.as_ref().map(|options| {
                         format!(
-                        "primitive:{}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{}:{}",
+                        "primitive:{}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{}:{}:{:08x}",
                         primitive.trim().to_ascii_lowercase(),
                         options.size[0].to_bits(),
                         options.size[1].to_bits(),
@@ -4919,9 +6095,41 @@ pub fn add_core_components(
                         options.height.to_bits(),
                         options.segments,
                         options.rings,
+                        options.cap_scale.to_bits(),
                     )
                     })
                 };
+                let csg = if managed_source.is_some() && terrain.is_none() {
+                    let operation = component.get::<String>("csg_operation").unwrap_or_default();
+                    if operation.is_empty() || operation == "none" {
+                        None
+                    } else {
+                        let vector = |prefix: &str, default: f32| -> mlua::Result<crate::render3d::Vec3> {
+                            Ok(crate::render3d::Vec3::new(
+                                component.get::<Option<f32>>(format!("{prefix}_x"))?.unwrap_or(default),
+                                component.get::<Option<f32>>(format!("{prefix}_y"))?.unwrap_or(default),
+                                component.get::<Option<f32>>(format!("{prefix}_z"))?.unwrap_or(default),
+                            ))
+                        };
+                        Some(crate::mesh::csg::Brush {
+                            operation: crate::mesh::csg::Operation::parse(&operation).map_err(mlua::Error::external)?,
+                            primitive: component.get::<String>("csg_primitive").unwrap_or_else(|_| "cube".into()),
+                            position: vector("csg_position", 0.0)?,
+                            rotation: vector("csg_rotation", 0.0)?,
+                            scale: vector("csg_scale", 1.0)?,
+                        })
+                    }
+                } else { None };
+                let managed_source = managed_source.map(|source| {
+                    if let Some(brush) = &csg { format!("{source}|{}", brush.cache_key()) } else { source }
+                });
+                let managed_source = managed_source.map(|source| {
+                    if displacement_active {
+                        format!("{source}|{}", displacement.cache_key(""))
+                    } else {
+                        source
+                    }
+                });
                 let current_source = component
                     .raw_get::<Option<String>>("__mesh_source")
                     .unwrap_or(None);
@@ -4968,7 +6176,13 @@ pub fn add_core_components(
                     let source = managed_source.as_ref().ok_or_else(|| {
                         mlua::Error::external("managed mesh source disappeared during update")
                     })?;
-                    let userdata: AnyUserData = if source.starts_with("path:") {
+                    let mut userdata: AnyUserData = if let Some(terrain) = terrain.as_ref() {
+                        let handle = crate::mesh::component_terrain_mesh(terrain, "", |_| {
+                            component_heightfield(&lua, &component, "terrain_heightmap")
+                        })
+                        .map_err(mlua::Error::external)?;
+                        lua.create_userdata(handle)?
+                    } else if source.starts_with("path:") {
                         let assets: Table = lua.globals().get("assets")?;
                         assets.get::<Function>("loadMesh")?.call(path.clone())?
                     } else {
@@ -4979,6 +6193,21 @@ pub fn add_core_components(
                             .map_err(mlua::Error::external)?;
                         lua.create_userdata(handle)?
                     };
+                    if let Some(brush) = &csg {
+                        let base = userdata.borrow::<crate::mesh::MeshHandle>()?.clone();
+                        userdata = lua.create_userdata(brush.apply(&base).map_err(mlua::Error::external)?)?;
+                    }
+                    if displacement_active {
+                        let base = userdata.borrow::<crate::mesh::MeshHandle>()?.clone();
+                        let displaced = crate::mesh::component_displaced_mesh(
+                            &base,
+                            &displacement,
+                            "",
+                            |_| component_heightfield(&lua, &component, "displacement_map"),
+                        )
+                        .map_err(mlua::Error::external)?;
+                        userdata = lua.create_userdata(displaced)?;
+                    }
                     component.set("mesh", userdata)?;
                     component.raw_set("__mesh_source", source.clone())?;
                     component.raw_set("__mesh_animation_detached", false)?;
@@ -5029,18 +6258,46 @@ pub fn add_core_components(
                     component.raw_set("__active_mesh_animation", Value::Nil)?;
                     component.raw_set("__mesh_animation_paused", false)?;
                     component.raw_set("__mesh_animation_time", 0.0)?;
+                    // Unchanged from here on: later frames skip this update.
+                    let keys = StaticMeshKeys::get(lua)?;
+                    let fingerprint = if managed_source.is_some() && lod.is_none() {
+                        managed_mesh_fingerprint(&component, &keys, transform.scale)?
+                    } else {
+                        None
+                    };
+                    component.raw_set(&keys.managed_fingerprint, fingerprint)?;
                 } else {
+                    component.raw_set("__managed_mesh_fingerprint", Value::Nil)?;
+                    let fade_request = component
+                        .raw_get::<Option<f32>>("__mesh_animation_fade_request")
+                        .unwrap_or(None);
+                    let fade_time = match fade_request {
+                        Some(value) => value,
+                        None => component
+                            .get::<Option<f32>>("animation_blend_time")?
+                            .unwrap_or(0.0),
+                    };
+                    if !fade_time.is_finite() || fade_time < 0.0 {
+                        return Err(mlua::Error::external(
+                            "MeshRenderer3D animation_blend_time must be a finite non-negative number",
+                        ));
+                    }
+                    let has_active = component
+                        .raw_get::<Option<String>>("__active_mesh_animation")
+                        .unwrap_or(None)
+                        .is_some();
+                    // With a blend time the outgoing pose stays live so the
+                    // next play call can crossfade out of it.
+                    let blend_switch = has_active && fade_time > 0.0;
                     if configured_clip.as_deref() != Some(animation) {
-                        if component
-                            .raw_get::<Option<String>>("__active_mesh_animation")
-                            .unwrap_or(None)
-                            .is_some()
-                        {
+                        if has_active && !blend_switch {
                             mesh.stop_animation().map_err(mlua::Error::external)?;
                         }
                         component.raw_set("__mesh_animation_clip", animation)?;
                         component.raw_set("__mesh_animation_initialized", false)?;
-                        component.raw_set("__active_mesh_animation", Value::Nil)?;
+                        if !blend_switch {
+                            component.raw_set("__active_mesh_animation", Value::Nil)?;
+                        }
                         component.raw_set("__mesh_animation_paused", false)?;
                         component.raw_set("__mesh_animation_time", 0.0)?;
                     }
@@ -5096,9 +6353,17 @@ pub fn add_core_components(
                             component.raw_set("__mesh_animation_paused", false)?;
                             active_signature = None;
                         }
-                        if active_signature.as_deref() != Some(animation_signature.as_str()) {
-                            mesh.play_animation(animation, looped, speed)
-                                .map_err(mlua::Error::external)?;
+                        if active_signature.as_deref() != Some(animation_signature.as_str())
+                            || fade_request.is_some()
+                        {
+                            if active_signature.is_some() && fade_time > 0.0 {
+                                mesh.cross_fade_animation(animation, looped, speed, fade_time)
+                                    .map_err(mlua::Error::external)?;
+                            } else {
+                                mesh.play_animation(animation, looped, speed)
+                                    .map_err(mlua::Error::external)?;
+                            }
+                            component.raw_set("__mesh_animation_fade_request", Value::Nil)?;
                             component.raw_set("__active_mesh_animation", animation_signature)?;
                             component.raw_set("__mesh_animation_paused", false)?;
                             component.raw_set("__mesh_animation_time", 0.0)?;
@@ -5177,12 +6442,14 @@ pub fn add_core_components(
                         tint: color,
                         texture,
                         materials,
+                        surface_shader: crate::render3d::SurfaceShader::parse(&component.get::<String>("surface_shader").unwrap_or_default()),
                         shader,
                         double_sided: component.get::<bool>("double_sided").unwrap_or(false),
                         casts_shadows: component.get::<bool>("casts_shadows").unwrap_or(true),
                         receives_shadows: component
                             .get::<bool>("receives_shadows")
                             .unwrap_or(true),
+                        filter: component_override_filter(&component),
                     }));
                 Ok(())
             })?,
@@ -5206,8 +6473,15 @@ pub fn add_core_components(
                 component.set("range", 10.0)?;
                 component.set("spot_angle", 45.0)?;
                 component.set("spot_softness", 0.15)?;
+                component.set("spot_inner_angle", -1.0)?;
+                component.set("shadow_near_clip", 0.0)?;
+                component.set("falloff", 2.0)?;
+                component.set("specular_strength", 1.0)?;
                 component.set("casts_shadows", true)?;
-                component.set("shadow_bias", 0.005)?;
+                component.set("shadow_bias", 0.0005)?;
+                component.set("shadow_distance", 100.0)?;
+                component.set("shadow_strength", 1.0)?;
+                component.set("shadow_softness", 1.0)?;
                 component.set("visible", true)?;
                 Ok(())
             })?,
@@ -5261,11 +6535,18 @@ pub fn add_core_components(
                             .get::<f32>("spot_softness")
                             .unwrap_or(0.15)
                             .clamp(0.0, 1.0),
+                        spot_inner_angle: component.get::<f32>("spot_inner_angle").unwrap_or(-1.0),
+                        shadow_near_clip: component.get::<f32>("shadow_near_clip").unwrap_or(0.0),
+                        falloff: component.get::<f32>("falloff").unwrap_or(2.0),
+                        specular_strength: component.get::<f32>("specular_strength").unwrap_or(1.0),
                         casts_shadows: component.get::<bool>("casts_shadows").unwrap_or(true),
                         shadow_bias: component
                             .get::<f32>("shadow_bias")
-                            .unwrap_or(0.005)
+                            .unwrap_or(0.0005)
                             .clamp(0.0, 0.1),
+                        shadow_distance: component.get::<f32>("shadow_distance").unwrap_or(100.0),
+                        shadow_strength: component.get::<f32>("shadow_strength").unwrap_or(1.0),
+                        shadow_softness: component.get::<f32>("shadow_softness").unwrap_or(1.0),
                     });
                 Ok(())
             })?,
@@ -5400,7 +6681,7 @@ pub fn add_core_components(
                     return Ok(());
                 }
                 let texture = get_image_field(&component, "texture")?;
-                let filter = app_texture_filter(lua);
+                let filter = component_texture_filter(lua, &component);
                 let (camera, window) = {
                     let state = particle_render_state
                         .lock()
@@ -5451,22 +6732,48 @@ pub fn add_core_components(
             Ray3D, Transform3D,
         };
 
-        let registry: ColliderRegistry3D =
-            std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-                usize,
-                NativeCollider3D,
-            >::new()));
+        let registry = ColliderRegistry3D::default();
+
+        let body_registry = lua.create_table()?;
+        let body_registry_meta = lua.create_table()?;
+        body_registry_meta.set("__mode", "v")?;
+        body_registry.set_metatable(Some(body_registry_meta))?;
+        let access = std::rc::Rc::new(crate::physics3d_fields::PhysicsAccess3D::new(
+            lua,
+            &body_registry,
+        )?);
 
         let rigidbody = lua.create_table()?;
         rigidbody.set("__neolove_component", "Rigidbody3D")?;
+        let awake_bodies = body_registry.clone();
         rigidbody.set(
             "awake",
-            lua.create_function(|_lua, (entity, component): (Table, Table)| {
+            lua.create_function(move |_lua, (entity, component): (Table, Table)| {
+                if let Ok(id) = entity.get::<u64>("id") {
+                    awake_bodies.raw_set(id, component.clone())?;
+                }
                 component.set("__neolove_component", "Rigidbody3D")?;
                 component.set("enabled", true)?;
                 component.set("is_static", false)?;
+                component.set("is_kinematic", false)?;
                 component.set("mass", 1.0)?;
                 component.set("gravity_scale", 1.0)?;
+                component.set("gravity_x", 0.0)?;
+                component.set("gravity_y", -9.81)?;
+                component.set("gravity_z", 0.0)?;
+                component.set("angular_inertia", 1.0)?;
+                component.set("max_linear_speed", 0.0)?;
+                component.set("max_angular_speed", 0.0)?;
+                for field in [
+                    "__force_x",
+                    "__force_y",
+                    "__force_z",
+                    "__torque_x",
+                    "__torque_y",
+                    "__torque_z",
+                ] {
+                    component.set(field, 0.0)?;
+                }
                 component.set("linear_damping", 0.0)?;
                 component.set("angular_damping", 0.0)?;
                 component.set("velocity_x", 0.0)?;
@@ -5502,45 +6809,75 @@ pub fn add_core_components(
                 Ok(())
             })?,
         )?;
+        let update_bodies = body_registry.clone();
+        let update_access = access.clone();
+        let step_registry = registry.clone();
         rigidbody.set(
             "update",
-            lua.create_function(|_lua, (entity, component, dt): (Table, Table, f32)| {
+            lua.create_function(move |_lua, (entity, component, dt): (Table, Table, f32)| {
+                if dt.is_finite()
+                    && dt > 0.0
+                    && let Some(body) = update_access.read_body(&entity, &component)?
+                    && body.fields.enabled
+                    && !body.fields.is_static
+                    && body.fields.auto_resolve
+                    && !body.fields.continuous_collision
+                {
+                    let step = step_body_3d(&update_access, &step_registry, &body, dt.min(0.25))?;
+                    return update_access.write_body(&entity, &component, &step);
+                }
+                if let Ok(id) = entity.get::<u64>("id") {
+                    update_bodies.raw_set(id, component.clone())?;
+                }
                 if !component.get::<bool>("enabled").unwrap_or(true)
                     || component.get::<bool>("is_static").unwrap_or(false)
                 {
+                    let transform = crate::window::get_global_transform_3d(&entity)?;
+                    component.set("__last_world_x", transform.position.x)?;
+                    component.set("__last_world_y", transform.position.y)?;
+                    component.set("__last_world_z", transform.position.z)?;
+                    for field in [
+                        "__force_x",
+                        "__force_y",
+                        "__force_z",
+                        "__torque_x",
+                        "__torque_y",
+                        "__torque_z",
+                    ] {
+                        component.set(field, 0.0)?;
+                    }
                     return Ok(());
                 }
-                let dt = dt.clamp(0.0, 0.1);
-                let linear_damping = component
-                    .get::<f32>("linear_damping")
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                let angular_damping = component
-                    .get::<f32>("angular_damping")
-                    .unwrap_or(0.0)
-                    .max(0.0);
-                let linear_decay = (1.0 - linear_damping * dt).max(0.0);
-                let angular_decay = (1.0 - angular_damping * dt).max(0.0);
-                let mut velocity = [
-                    component.get::<f32>("velocity_x").unwrap_or(0.0),
-                    component.get::<f32>("velocity_y").unwrap_or(0.0),
-                    component.get::<f32>("velocity_z").unwrap_or(0.0),
-                ];
-                velocity[1] -= 9.81 * component.get::<f32>("gravity_scale").unwrap_or(1.0) * dt;
-                for axis in &mut velocity {
-                    *axis *= linear_decay;
+                if !dt.is_finite() || dt < 0.0 {
+                    return Err(mlua::Error::external(
+                        "3D body dt must be finite and non-negative",
+                    ));
                 }
-                for axis in 0..3 {
-                    let frozen = component
-                        .get::<bool>(["freeze_x", "freeze_y", "freeze_z"][axis])
-                        .unwrap_or(false);
-                    if frozen {
-                        velocity[axis] = 0.0;
-                    }
-                    component.set(
-                        ["velocity_x", "velocity_y", "velocity_z"][axis],
-                        velocity[axis],
-                    )?;
+                let dt = dt.min(0.25);
+                if dt == 0.0 {
+                    return Ok(());
+                }
+                let BodyMotion3D {
+                    velocity,
+                    movement,
+                    angular_velocity,
+                    angular_motion,
+                } = integrate_body_3d(&update_access.read_body_fields(&component)?, dt);
+                for field in [
+                    "__force_x",
+                    "__force_y",
+                    "__force_z",
+                    "__torque_x",
+                    "__torque_y",
+                    "__torque_z",
+                ] {
+                    component.set(field, 0.0)?;
+                }
+                for (field, value) in ["velocity_x", "velocity_y", "velocity_z"]
+                    .into_iter()
+                    .zip(velocity)
+                {
+                    component.set(field, value)?;
                 }
                 // Rigidbody velocity is world-space, matching collision
                 // normals and CharacterController3D. Convert through any
@@ -5548,35 +6885,22 @@ pub fn add_core_components(
                 // fields independently under rotated/non-uniform parents.
                 translate_entity_world_3d(
                     &entity,
-                    crate::render3d::Vec3::new(
-                        velocity[0] * dt,
-                        velocity[1] * dt,
-                        velocity[2] * dt,
-                    ),
+                    crate::render3d::Vec3::new(movement[0], movement[1], movement[2]),
                 )?;
-
                 for axis in 0..3 {
-                    let velocity_field = [
-                        "angular_velocity_x",
-                        "angular_velocity_y",
-                        "angular_velocity_z",
-                    ][axis];
-                    let rotation_field = ["rotation_x", "rotation_y", "rotation_z"][axis];
-                    let freeze_field = [
-                        "freeze_rotation_x",
-                        "freeze_rotation_y",
-                        "freeze_rotation_z",
-                    ][axis];
-                    let mut angular_velocity =
-                        component.get::<f32>(velocity_field).unwrap_or(0.0) * angular_decay;
-                    if component.get::<bool>(freeze_field).unwrap_or(false) {
-                        angular_velocity = 0.0;
-                    } else {
-                        let rotation = entity.get::<f32>(rotation_field).unwrap_or(0.0)
-                            + angular_velocity * dt;
-                        entity.set(rotation_field, rotation)?;
-                    }
-                    component.set(velocity_field, angular_velocity)?;
+                    component.set(
+                        [
+                            "angular_velocity_x",
+                            "angular_velocity_y",
+                            "angular_velocity_z",
+                        ][axis],
+                        angular_velocity[axis],
+                    )?;
+                    let field = ["rotation_x", "rotation_y", "rotation_z"][axis];
+                    entity.set(
+                        field,
+                        entity.get::<f32>(field).unwrap_or(0.0) + angular_motion[axis],
+                    )?;
                 }
                 if component.get::<bool>("auto_resolve").unwrap_or(true) {
                     let physics = _lua.globals().get::<Table>("physics3d")?;
@@ -5589,6 +6913,89 @@ pub fn add_core_components(
                 Ok(())
             })?,
         )?;
+        // Forces and torques accumulate until the next nonzero simulation update.
+        // Impulses change velocity immediately. Angular inputs use SI radians;
+        // public angular velocity and entity Euler rotations are degrees.
+        for (name, fields, divisor, angular, impulse) in [
+            (
+                "addForce",
+                ["__force_x", "__force_y", "__force_z"],
+                "mass",
+                false,
+                false,
+            ),
+            (
+                "addImpulse",
+                ["velocity_x", "velocity_y", "velocity_z"],
+                "mass",
+                false,
+                true,
+            ),
+            (
+                "addTorque",
+                ["__torque_x", "__torque_y", "__torque_z"],
+                "angular_inertia",
+                true,
+                false,
+            ),
+            (
+                "addAngularImpulse",
+                [
+                    "angular_velocity_x",
+                    "angular_velocity_y",
+                    "angular_velocity_z",
+                ],
+                "angular_inertia",
+                true,
+                true,
+            ),
+        ] {
+            rigidbody.set(
+                name,
+                lua.create_function(move |_, (body, vector): (Table, Table)| {
+                    let values: [f32; 3] = [vector.get("x")?, vector.get("y")?, vector.get("z")?];
+                    if !values.iter().all(|v| v.is_finite()) {
+                        return Err(mlua::Error::external("3D force or impulse must be finite"));
+                    }
+                    if body_immovable(&body) {
+                        return Ok(());
+                    }
+                    let denominator = body_positive_value(&body, divisor, 1.0);
+                    let mut next = [0.0; 3];
+                    for axis in 0..3 {
+                        let frozen = if angular {
+                            [
+                                "freeze_rotation_x",
+                                "freeze_rotation_y",
+                                "freeze_rotation_z",
+                            ][axis]
+                        } else {
+                            ["freeze_x", "freeze_y", "freeze_z"][axis]
+                        };
+                        let value = if impulse {
+                            let value = values[axis] / denominator;
+                            if angular { value.to_degrees() } else { value }
+                        } else {
+                            values[axis]
+                        };
+                        next[axis] = if body.get::<bool>(frozen).unwrap_or(false) {
+                            0.0
+                        } else {
+                            body.get::<f32>(fields[axis]).unwrap_or(0.0) + value
+                        };
+                    }
+                    if !next.iter().all(|v| v.is_finite()) {
+                        return Err(mlua::Error::external(
+                            "3D force or impulse exceeds finite range",
+                        ));
+                    }
+                    for (field, value) in fields.into_iter().zip(next) {
+                        body.set(field, value)?;
+                    }
+                    Ok(())
+                })?,
+            )?;
+        }
         for (method_name, field_name) in
             [("setOnContact", "onContact"), ("setOnTrigger", "onTrigger")]
         {
@@ -5600,6 +7007,18 @@ pub fn add_core_components(
                 })?,
             )?;
         }
+        let destroy_bodies = body_registry.clone();
+        rigidbody.set(
+            "destroy",
+            lua.create_function(move |_, (entity, component): (Table, Table)| {
+                if let Ok(id) = entity.get::<u64>("id") {
+                    if destroy_bodies.raw_get::<Option<Table>>(id)?.as_ref() == Some(&component) {
+                        destroy_bodies.raw_set(id, Value::Nil)?;
+                    }
+                }
+                Ok(())
+            })?,
+        )?;
         core_components.set("Rigidbody3D", rigidbody)?;
 
         let collider = lua.create_table()?;
@@ -5632,15 +7051,28 @@ pub fn add_core_components(
             })?,
         )?;
         let update_registry = registry.clone();
+        let collider_access = access.clone();
         collider.set(
             "update",
             lua.create_function(move |lua, (entity, component, _dt): (Table, Table, f32)| {
                 let key = component.to_pointer() as usize;
+                if let Some(read) = collider_access.read_collider(&entity, &component)? {
+                    let mut registry = update_registry
+                        .lock()
+                        .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
+                    if !registry.is_from(key, read.source()) {
+                        match collider_from_fields_3d(&read) {
+                            Some(collider) => registry.insert_from(key, read.source(), collider),
+                            None => registry.remove(key),
+                        }
+                    }
+                    return Ok(());
+                }
                 if !component.get::<bool>("enabled").unwrap_or(true) {
                     update_registry
                         .lock()
                         .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
-                        .remove(&key);
+                        .remove(key);
                     return Ok(());
                 }
                 let (friction, restitution) = collider_surface_material_3d(lua, &component)?;
@@ -5671,14 +7103,21 @@ pub fn add_core_components(
                         _ => {
                             let path = component.get::<String>("mesh_path").unwrap_or_default();
                             if path.trim().is_empty() {
-                                registry.remove(&key);
-                                return Ok(());
+                                // Fall back to the entity's rendered mesh, so a
+                                // terrain or displaced renderer collides as drawn.
+                                if let Some(rendered) = sibling_rendered_mesh(&entity)? {
+                                    rendered
+                                } else {
+                                    registry.remove(key);
+                                    return Ok(());
+                                }
+                            } else {
+                                let assets: Table = lua.globals().get("assets")?;
+                                let userdata: AnyUserData =
+                                    assets.get::<Function>("loadMesh")?.call(path)?;
+                                component.set("mesh", userdata.clone())?;
+                                userdata
                             }
-                            let assets: Table = lua.globals().get("assets")?;
-                            let userdata: AnyUserData =
-                                assets.get::<Function>("loadMesh")?.call(path)?;
-                            component.set("mesh", userdata.clone())?;
-                            userdata
                         }
                     };
                     Some(userdata.borrow::<crate::mesh::MeshHandle>()?.clone())
@@ -5690,33 +7129,11 @@ pub fn add_core_components(
                 let reuse_mesh = mesh_identity.is_some()
                     && component.get::<Option<u64>>("__mesh_identity")? == mesh_identity
                     && matches!(
-                        registry.get(&key).map(|collider| &collider.shape),
+                        registry.get(key).map(|collider| &collider.shape),
                         Some(ColliderShape3D::TriangleMesh(_))
                     );
                 if reuse_mesh {
-                    let collider = registry
-                        .get_mut(&key)
-                        .ok_or_else(|| mlua::Error::external("3D mesh collider disappeared"))?;
-                    collider
-                        .refresh_mesh_if_changed()
-                        .map_err(mlua::Error::external)?;
-                    collider.id = entity_id;
-                    collider.transform = Transform3D {
-                        position,
-                        euler: transform.euler,
-                        scale: transform.scale,
-                    };
-                    collider.enabled = true;
-                    collider.is_trigger = component.get::<bool>("is_trigger").unwrap_or(false);
-                    collider.filter = CollisionFilter3D::new(
-                        component.get::<u32>("layer").unwrap_or(1),
-                        component.get::<u32>("mask").unwrap_or(u32::MAX),
-                    );
-                    collider.restitution = restitution;
-                    collider.friction = friction;
-                    collider.response_enabled =
-                        !component.get::<bool>("non_physics").unwrap_or(false);
-                    collider.body_is_static = entity
+                    let is_static = entity
                         .get::<Table>("components")
                         .ok()
                         .and_then(|components| {
@@ -5724,10 +7141,32 @@ pub fn add_core_components(
                                 let body = value.ok()?;
                                 (body.get::<String>("__neolove_component").ok()?.as_str()
                                     == "Rigidbody3D")
-                                    .then(|| body.get::<bool>("is_static").unwrap_or(false))
+                                    .then(|| body_immovable(&body))
                             })
                         })
                         .unwrap_or(true);
+                    let mut refreshed = Ok(false);
+                    registry.update(key, |collider| {
+                        refreshed = collider.refresh_mesh_if_changed();
+                        collider.id = entity_id;
+                        collider.transform = Transform3D {
+                            position,
+                            euler: transform.euler,
+                            scale: transform.scale,
+                        };
+                        collider.enabled = true;
+                        collider.is_trigger = component.get::<bool>("is_trigger").unwrap_or(false);
+                        collider.filter = CollisionFilter3D::new(
+                            component.get::<u32>("layer").unwrap_or(1),
+                            component.get::<u32>("mask").unwrap_or(u32::MAX),
+                        );
+                        collider.restitution = restitution;
+                        collider.friction = friction;
+                        collider.response_enabled =
+                            !component.get::<bool>("non_physics").unwrap_or(false);
+                        collider.body_is_static = is_static;
+                    });
+                    refreshed.map_err(mlua::Error::external)?;
                     return Ok(());
                 }
 
@@ -5773,7 +7212,7 @@ pub fn add_core_components(
                             let body = value.ok()?;
                             (body.get::<String>("__neolove_component").ok()?.as_str()
                                 == "Rigidbody3D")
-                                .then(|| body.get::<bool>("is_static").unwrap_or(false))
+                                .then(|| body_immovable(&body))
                         })
                     })
                     .unwrap_or(true);
@@ -5789,7 +7228,7 @@ pub fn add_core_components(
                 destroy_registry
                     .lock()
                     .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
-                    .remove(&(component.to_pointer() as usize));
+                    .remove(component.to_pointer() as usize);
                 Ok(())
             })?,
         )?;
@@ -5851,26 +7290,29 @@ pub fn add_core_components(
                 let mut registry = trigger_registry
                     .lock()
                     .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                for collider in registry.values_mut() {
-                    collider
-                        .refresh_mesh_if_changed()
-                        .map_err(mlua::Error::external)?;
-                }
-                let mut colliders = registry
-                    .iter()
-                    .map(|(key, collider)| (*key, collider.clone()))
-                    .collect::<Vec<_>>();
+                registry.all().map_err(mlua::Error::external)?;
+                let own = registry.get(target_key).map(|own| {
+                    let mut reach = crate::physics3d::Reach::default();
+                    reach.add(own, crate::render3d::Vec3::ZERO)?;
+                    reach.area(0.0)
+                });
+                let colliders = match own.transpose().map_err(mlua::Error::external)?.flatten() {
+                    Some(area) => registry
+                        .near(entity_id, area)
+                        .map_err(mlua::Error::external)?,
+                    None => Vec::new(),
+                };
                 drop(registry);
-                colliders.sort_unstable_by_key(|(key, collider)| (collider.id, *key));
                 let target_index = colliders.iter().position(|(key, _)| *key == target_key);
                 let native = colliders
-                    .iter()
-                    .map(|(_, collider)| collider.clone())
+                    .into_iter()
+                    .map(|(_, collider)| collider)
                     .collect::<Vec<_>>();
                 let mut current = std::collections::BTreeMap::new();
                 if let Some(target_index) = target_index {
                     for contact in
-                        crate::physics3d::contacts(&native).map_err(mlua::Error::external)?
+                        crate::physics3d::contacts_for(&native, |index, _| index == target_index)
+                            .map_err(mlua::Error::external)?
                     {
                         let other_index = if contact.first_index == target_index {
                             Some(contact.second_index)
@@ -6024,9 +7466,14 @@ pub fn add_core_components(
                         .get::<Option<u64>>("ground_entity_id")
                         .unwrap_or(None)
                 {
-                    let colliders =
-                        character_controller_registry_snapshot_3d(&update_character_registry)?;
-                    if let Some(ground) = colliders.iter().find(|collider| collider.id == ground_id)
+                    let ground = update_character_registry
+                        .lock()
+                        .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
+                        .entity(ground_id)
+                        .map_err(mlua::Error::external)?
+                        .first()
+                        .map(|collider| collider.transform);
+                    if let Some(ground) = ground
                         && let (Ok(last_x), Ok(last_y), Ok(last_z)) = (
                             component.get::<f32>("__ground_x"),
                             component.get::<f32>("__ground_y"),
@@ -6034,9 +7481,9 @@ pub fn add_core_components(
                         )
                     {
                         platform_delta = crate::render3d::Vec3::new(
-                            ground.transform.position.x - last_x,
-                            ground.transform.position.y - last_y,
-                            ground.transform.position.z - last_z,
+                            ground.position.x - last_x,
+                            ground.position.y - last_y,
+                            ground.position.z - last_z,
                         );
                     }
                 }
@@ -6086,7 +7533,7 @@ pub fn add_core_components(
                 destroy_character_registry
                     .lock()
                     .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?
-                    .remove(&(component.to_pointer() as usize));
+                    .remove(component.to_pointer() as usize);
                 Ok(())
             })?,
         )?;
@@ -6126,32 +7573,25 @@ pub fn add_core_components(
                         ),
                         include_triggers: options
                             .as_ref()
-                            .and_then(|table| table.get::<bool>("include_triggers").ok())
+                            .and_then(|table| {
+                                table.get::<Option<bool>>("include_triggers").ok().flatten()
+                            })
                             .unwrap_or(true),
                     };
                     let mut registry = raycast_registry
                         .lock()
                         .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                    for collider in registry.values_mut() {
-                        collider
-                            .refresh_mesh_if_changed()
-                            .map_err(mlua::Error::external)?;
-                    }
                     let excluded_entity_id = options
                         .as_ref()
                         .and_then(|table| table.get::<u64>("exclude_entity_id").ok());
-                    let colliders = registry
-                        .values()
-                        .filter(|collider| Some(collider.id) != excluded_entity_id)
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let Some(hit) = crate::physics3d::raycast_nearest(
-                        &colliders,
-                        ray,
-                        max_distance.unwrap_or(1_000_000.0).max(0.0),
-                        query,
-                    )
-                    .map_err(mlua::Error::external)?
+                    let Some(hit) = registry
+                        .raycast(
+                            ray,
+                            max_distance.unwrap_or(1_000_000.0).max(0.0),
+                            query,
+                            excluded_entity_id,
+                        )
+                        .map_err(mlua::Error::external)?
                     else {
                         return Ok(None::<Table>);
                     };
@@ -6216,7 +7656,7 @@ pub fn add_core_components(
                 let excluded = options
                     .as_ref()
                     .and_then(|table| table.get::<u64>("exclude_entity_id").ok());
-                let colliders = character_controller_registry_snapshot_3d(&sweep_registry)?;
+                let colliders = collider_registry_snapshot_3d(&sweep_registry)?;
                 let radius = radius.filter_finite().clamp(0.01, 1000.0);
                 let height = height.filter_finite().clamp(radius * 2.0, 10_000.0);
                 let Some(hit) = crate::physics3d::sweep_capsule_nearest(
@@ -6254,35 +7694,28 @@ pub fn add_core_components(
             lua.create_function(move |lua, options: Option<Table>| {
                 let include_triggers = options
                     .as_ref()
-                    .and_then(|options| options.get::<bool>("include_triggers").ok())
+                    .and_then(|options| {
+                        options
+                            .get::<Option<bool>>("include_triggers")
+                            .ok()
+                            .flatten()
+                    })
                     .unwrap_or(true);
                 let include_bounds = options
                     .as_ref()
-                    .and_then(|options| options.get::<bool>("include_bounds").ok())
+                    .and_then(|options| {
+                        options.get::<Option<bool>>("include_bounds").ok().flatten()
+                    })
                     .unwrap_or(true);
                 let entity_id = options
                     .as_ref()
                     .and_then(|options| options.get::<u64>("entity_id").ok());
-                let mut registry = contacts_registry
-                    .lock()
-                    .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                for collider in registry.values_mut() {
-                    collider
-                        .refresh_mesh_if_changed()
-                        .map_err(mlua::Error::external)?;
+                let colliders = collider_registry_snapshot_3d(&contacts_registry)?;
+                let contacts = match entity_id {
+                    Some(id) => crate::physics3d::contacts_for(&colliders, |_, c| c.id == id),
+                    None => crate::physics3d::contacts(&colliders),
                 }
-                let mut colliders = registry
-                    .iter()
-                    .map(|(key, collider)| (*key, collider.clone()))
-                    .collect::<Vec<_>>();
-                drop(registry);
-                colliders.sort_unstable_by_key(|(key, collider)| (collider.id, *key));
-                let colliders = colliders
-                    .into_iter()
-                    .map(|(_, collider)| collider)
-                    .collect::<Vec<_>>();
-                let contacts =
-                    crate::physics3d::contacts(&colliders).map_err(mlua::Error::external)?;
+                .map_err(mlua::Error::external)?;
                 let result = lua.create_table()?;
                 let mut output_index = 1usize;
                 for contact in contacts {
@@ -6326,6 +7759,8 @@ pub fn add_core_components(
         )?;
 
         let resolve_registry = registry.clone();
+        let resolve_bodies = body_registry.clone();
+        let resolve_access = access.clone();
         physics.set(
             "resolveBody",
             lua.create_function(
@@ -6333,6 +7768,7 @@ pub fn add_core_components(
                     let entity_id = entity.get::<u64>("id").map_err(|_| {
                         mlua::Error::external("3D body entity requires a numeric id")
                     })?;
+                    resolve_bodies.raw_set(entity_id, body.clone())?;
                     let transform = crate::window::get_global_transform_3d(&entity)?;
                     let previous = crate::render3d::Vec3::new(
                         body.get::<f32>("__last_world_x")
@@ -6362,31 +7798,19 @@ pub fn add_core_components(
                         .max(0.0);
                     let response_enabled = options
                         .as_ref()
-                        .and_then(|options| options.get::<bool>("response").ok())
+                        .and_then(|options| options.get::<Option<bool>>("response").ok().flatten())
                         .unwrap_or(true)
-                        && body.get::<bool>("enabled").unwrap_or(true)
-                        && !body.get::<bool>("is_static").unwrap_or(false);
+                        && !body_immovable(&body);
                     let continuous_collision = response_enabled
                         && body.get::<bool>("continuous_collision").unwrap_or(false);
 
-                    let mut registry = resolve_registry
-                        .lock()
-                        .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                    for collider in registry.values_mut() {
-                        collider
-                            .refresh_mesh_if_changed()
-                            .map_err(mlua::Error::external)?;
-                    }
-                    let mut colliders = registry
-                        .iter()
-                        .map(|(key, collider)| (*key, collider.clone()))
-                        .collect::<Vec<_>>();
-                    drop(registry);
-                    colliders.sort_unstable_by_key(|(key, collider)| (collider.id, *key));
-                    let mut colliders = colliders
-                        .into_iter()
-                        .map(|(_, collider)| collider)
-                        .collect::<Vec<_>>();
+                    let mut colliders = colliders_near_body_3d(
+                        &resolve_registry,
+                        entity_id,
+                        movement,
+                        transform.euler,
+                        transform.scale,
+                    )?;
                     let movement_length = (movement.x * movement.x
                         + movement.y * movement.y
                         + movement.z * movement.z)
@@ -6452,11 +7876,13 @@ pub fn add_core_components(
                         collider.transform.position.z += allowed_movement.z;
                         collider.transform.euler = resolved_transform.euler;
                         collider.transform.scale = resolved_transform.scale;
-                        collider.body_is_static = body.get::<bool>("is_static").unwrap_or(false);
+                        collider.body_is_static = body_immovable(&body);
                     }
 
-                    let generated =
-                        crate::physics3d::contacts(&colliders).map_err(mlua::Error::external)?;
+                    let generated = crate::physics3d::contacts_for(&colliders, |_, collider| {
+                        collider.id == entity_id
+                    })
+                    .map_err(mlua::Error::external)?;
                     let contact_values = lua.create_table()?;
                     let mut contact_count = 0usize;
                     let mut trigger_count = 0usize;
@@ -6500,12 +7926,21 @@ pub fn add_core_components(
                         }
                         if is_blocking_hit {
                             resolved_count += 1;
-                            velocity = crate::physics3d::resolve_contact_velocity(
+                            let other = resolve_access.read_contact(hit.collider_id)?;
+                            let own = resolve_access.read_contact_body(&body)?;
+                            let (next, other_velocity) = resolve_body_contact_3d(
+                                &own,
+                                other.as_ref(),
                                 velocity,
                                 normal,
                                 hit.restitution,
                                 hit.friction,
                             );
+                            velocity = next;
+                            if let Some(next) = other_velocity {
+                                resolve_access
+                                    .write_velocity(hit.collider_id, [next.x, next.y, next.z])?;
+                            }
                             grounded |= hit.normal.y > 0.5;
                         }
                         let value = lua.create_table()?;
@@ -6613,7 +8048,13 @@ pub fn add_core_components(
                         if !can_resolve {
                             continue;
                         }
-                        let correction_share = if other.body_is_static { 1.0 } else { 0.5 };
+                        let own_body = resolve_access.read_contact_body(&body)?;
+                        let other_body = resolve_access.read_contact(other.id)?;
+                        let correction_share = match &other_body {
+                            Some(other_body) => own_body.correction_share(other_body, normal),
+                            None if other.body_is_static => 1.0,
+                            None => 0.5,
+                        };
                         let correction_distance = (contact.penetration - slop).max(0.0)
                             * correction_percent
                             * correction_share;
@@ -6638,17 +8079,32 @@ pub fn add_core_components(
                         correction.z += contact_correction.z;
                         let restitution = own.restitution.max(other.restitution);
                         let friction = (own.friction * other.friction).sqrt();
-                        velocity = crate::physics3d::resolve_contact_velocity(
+                        let (next, other_velocity) = resolve_body_contact_3d(
+                            &own_body,
+                            other_body.as_ref(),
                             velocity,
                             normal,
                             restitution,
                             friction,
                         );
+                        velocity = next;
+                        if let Some(next) = other_velocity {
+                            resolve_access.write_velocity(other.id, [next.x, next.y, next.z])?;
+                        }
                         grounded |= normal.y < -0.5;
                         resolved_count += 1;
                     }
 
                     translate_entity_world_3d(&entity, correction)?;
+                    if body.get::<bool>("freeze_x").unwrap_or(false) {
+                        velocity.x = 0.0;
+                    }
+                    if body.get::<bool>("freeze_y").unwrap_or(false) {
+                        velocity.y = 0.0;
+                    }
+                    if body.get::<bool>("freeze_z").unwrap_or(false) {
+                        velocity.z = 0.0;
+                    }
                     body.set("velocity_x", velocity.x)?;
                     body.set("velocity_y", velocity.y)?;
                     body.set("velocity_z", velocity.z)?;
@@ -6690,17 +8146,15 @@ pub fn add_core_components(
                     let mut registry = resolve_registry
                         .lock()
                         .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                    for collider in registry
-                        .values_mut()
-                        .filter(|collider| collider.id == entity_id)
-                    {
+                    let is_static = body_immovable(&body);
+                    registry.update_entity(entity_id, |collider| {
                         collider.transform.position.x += allowed_movement.x + correction.x;
                         collider.transform.position.y += allowed_movement.y + correction.y;
                         collider.transform.position.z += allowed_movement.z + correction.z;
                         collider.transform.euler = final_transform.euler;
                         collider.transform.scale = final_transform.scale;
-                        collider.body_is_static = body.get::<bool>("is_static").unwrap_or(false);
-                    }
+                        collider.body_is_static = is_static;
+                    });
                     drop(registry);
 
                     let result = lua.create_table()?;
@@ -6734,28 +8188,13 @@ pub fn add_core_components(
             )?,
         )?;
 
+        access.set_resolver(&physics.get::<Function>("resolveBody")?)?;
+
         let broadphase_registry = registry.clone();
         physics.set(
             "broadphasePairs",
             lua.create_function(move |lua, ()| {
-                let mut registry = broadphase_registry
-                    .lock()
-                    .map_err(|_| mlua::Error::external("3D collider registry lock poisoned"))?;
-                for collider in registry.values_mut() {
-                    collider
-                        .refresh_mesh_if_changed()
-                        .map_err(mlua::Error::external)?;
-                }
-                let mut colliders = registry
-                    .iter()
-                    .map(|(key, collider)| (*key, collider.clone()))
-                    .collect::<Vec<_>>();
-                drop(registry);
-                colliders.sort_unstable_by_key(|(key, collider)| (collider.id, *key));
-                let colliders = colliders
-                    .into_iter()
-                    .map(|(_, collider)| collider)
-                    .collect::<Vec<_>>();
+                let colliders = collider_registry_snapshot_3d(&broadphase_registry)?;
                 let pairs = crate::physics3d::broadphase_pairs(&colliders)
                     .map_err(mlua::Error::external)?;
                 let result = lua.create_table_with_capacity(pairs.len(), 0)?;
@@ -6916,6 +8355,138 @@ pub fn add_core_components(
     }
 
     // AudioListener3D
+    // MouseLook3D turns mouse motion into entity yaw/pitch, with per-component
+    // and player-preference (`input.setInvertMouse`) inversion.
+    #[cfg(not(neolove_2d))]
+    {
+        let mouse_look = lua.create_table()?;
+        mouse_look.set("__neolove_component", "MouseLook3D")?;
+        mouse_look.set(
+            "awake",
+            lua.create_function(|_lua, (_entity, component): (Table, Table)| {
+                component.set("__neolove_component", "MouseLook3D")?;
+                component.set("enabled", true)?;
+                component.set("sensitivity", 0.15)?;
+                component.set("invert_x", false)?;
+                component.set("invert_y", false)?;
+                component.set("axes", "both")?;
+                component.set("min_pitch", -89.0)?;
+                component.set("max_pitch", 89.0)?;
+                component.set("lock_cursor", true)?;
+                Ok(())
+            })?,
+        )?;
+        let look_platform = platform.clone();
+        mouse_look.set(
+            "update",
+            lua.create_function(move |_lua, (entity, component, _dt): (Table, Table, f32)| {
+                let enabled = component.get::<bool>("enabled").unwrap_or(true);
+                let wants_lock = enabled && component.get::<bool>("lock_cursor").unwrap_or(true);
+                let owns_lock = component
+                    .raw_get::<bool>("__mouse_look_locked")
+                    .unwrap_or(false);
+                let (mouse, locked, prefer_x, prefer_y, just_locked) = {
+                    let mut platform = lock_platform_state(&look_platform);
+                    let mut just_locked = false;
+                    if wants_lock && !platform.input().mouse_locked {
+                        platform.input_mut().mouse_locked = true;
+                        just_locked = true;
+                    } else if !wants_lock && owns_lock {
+                        platform.input_mut().mouse_locked = false;
+                    }
+                    let input = platform.input();
+                    (
+                        platform.mouse(),
+                        input.mouse_locked,
+                        input.invert_mouse_x,
+                        input.invert_mouse_y,
+                        just_locked,
+                    )
+                };
+                if wants_lock && just_locked {
+                    component.raw_set("__mouse_look_locked", true)?;
+                } else if !wants_lock && owns_lock {
+                    component.raw_set("__mouse_look_locked", false)?;
+                }
+                // Locking can warp the cursor; skip that frame's jump.
+                if !enabled || just_locked || (wants_lock && !locked) {
+                    return Ok(());
+                }
+                let sensitivity = component.get::<f32>("sensitivity").unwrap_or(0.15);
+                if !sensitivity.is_finite() {
+                    return Err(mlua::Error::external(
+                        "MouseLook3D sensitivity must be a finite number",
+                    ));
+                }
+                // A per-component invert XOR the player's preference, so an
+                // options-menu toggle always flips what the designer chose.
+                let invert_x = component.get::<bool>("invert_x").unwrap_or(false) != prefer_x;
+                let invert_y = component.get::<bool>("invert_y").unwrap_or(false) != prefer_y;
+                let dx = if mouse.delta_x.is_finite() {
+                    mouse.delta_x
+                } else {
+                    0.0
+                };
+                let dy = if mouse.delta_y.is_finite() {
+                    mouse.delta_y
+                } else {
+                    0.0
+                };
+                let axes = component
+                    .get::<Option<String>>("axes")?
+                    .unwrap_or_else(|| "both".into())
+                    .to_ascii_lowercase();
+                let (yaw, pitch) = match axes.trim() {
+                    "yaw" | "horizontal" | "x" => (true, false),
+                    "pitch" | "vertical" | "y" => (false, true),
+                    _ => (true, true),
+                };
+                if yaw && dx != 0.0 {
+                    let sign = if invert_x { -1.0 } else { 1.0 };
+                    let current = entity.get::<f32>("rotation_y").unwrap_or(0.0);
+                    entity.set(
+                        "rotation_y",
+                        (current - dx * sensitivity * sign).rem_euclid(360.0),
+                    )?;
+                }
+                if pitch && dy != 0.0 {
+                    let sign = if invert_y { -1.0 } else { 1.0 };
+                    let mut low = component.get::<f32>("min_pitch").unwrap_or(-89.0);
+                    let mut high = component.get::<f32>("max_pitch").unwrap_or(89.0);
+                    if !low.is_finite() || !high.is_finite() {
+                        (low, high) = (-89.0, 89.0);
+                    }
+                    if low > high {
+                        std::mem::swap(&mut low, &mut high);
+                    }
+                    let current = entity.get::<f32>("rotation_x").unwrap_or(0.0);
+                    entity.set(
+                        "rotation_x",
+                        (current - dy * sensitivity * sign).clamp(low, high),
+                    )?;
+                }
+                Ok(())
+            })?,
+        )?;
+        let release_platform = platform.clone();
+        mouse_look.set(
+            "destroy",
+            lua.create_function(move |_lua, (_entity, component): (Table, Table)| {
+                if component
+                    .raw_get::<bool>("__mouse_look_locked")
+                    .unwrap_or(false)
+                {
+                    lock_platform_state(&release_platform)
+                        .input_mut()
+                        .mouse_locked = false;
+                    component.raw_set("__mouse_look_locked", false)?;
+                }
+                Ok(())
+            })?,
+        )?;
+        core_components.set("MouseLook3D", mouse_look)?;
+    }
+
     // Exactly one listener is active. The first enabled listener claims the
     // role automatically; SetActive provides deterministic explicit selection.
     #[cfg(not(neolove_2d))]
@@ -7265,38 +8836,10 @@ pub fn add_core_components(
         rect2d.set(
             "update",
             lua.create_function(move |_ctx, (entity, component, _dt): (Table, Table, f32)| {
-                if !component.get::<bool>("visible").unwrap_or(true) {
-                    return Ok(());
-                }
-                let (x, y, rotation) = crate::window::get_global_transform(&entity)?;
-                let (w, h) = crate::window::get_global_size(&entity)?;
-                let color = color4_to_color(component.get("color")?)?;
-                let shader = shader_from_component(&component)?;
-                let use_middle_pivot = crate::window::uses_middle_pivot(&entity);
-                let (draw_x, draw_y, offset) = if use_middle_pivot {
-                    let (px, py) = crate::window::get_global_rotation_pivot(&entity)?;
-                    // `DrawCommand::Rect` treats (x, y) as the unrotated top-left
-                    // corner and `offset` as the pivot fraction within the rect,
-                    // so the top-left must be the pivot minus half the size for
-                    // the 0.5/0.5 offset to land exactly on the center pivot.
-                    (px - w * 0.5, py - h * 0.5, Vec2 { x: 0.5, y: 0.5 })
-                } else {
-                    (x, y, Vec2 { x: 0.0, y: 0.0 })
-                };
-                let mut renderer = render_state
-                    .lock()
-                    .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
-                renderer.queue(DrawCommand::Rect {
-                    x: draw_x,
-                    y: draw_y,
-                    w,
-                    h,
-                    rotation,
-                    offset,
-                    color,
-                    shader,
-                });
-                Ok(())
+                queue_drawable(
+                    &render_state,
+                    prepare_drawable(&component, &entity, false, TextureFilter::Nearest)?,
+                )
             })?,
         )?;
 
@@ -7949,6 +9492,7 @@ pub fn add_core_components(
                 component.set("speed", 80.0)?;
                 component.set("direction", -90.0)?;
                 component.set("spread", 30.0)?;
+                component.set("spin", 0.0)?;
                 component.set("start_size", 8.0)?;
                 component.set("end_size", 2.0)?;
                 component.set("start_color", color4(ctx, 255, 184, 76, 255)?)?;
@@ -7978,7 +9522,7 @@ pub fn add_core_components(
                 component.set("gravity_x", 0.0)?;
                 component.set("gravity_y", 60.0)?;
                 component.set("particle_count", 0)?;
-                component.set("__particles", ctx.create_table()?)?;
+                component.set("__particles", crate::particles2d::ParticlePool2D::default())?;
                 component.set("__emit_accumulator", 0.0)?;
                 component.set("__elapsed", 0.0)?;
                 component.set("__manual_emit", 0)?;
@@ -7994,9 +9538,9 @@ pub fn add_core_components(
             lua.create_function(|_ctx, component: Table| component.set("playing", false))?;
         particles.set("pause", pause.clone())?;
         particles.set("Pause", pause)?;
-        let stop = lua.create_function(|ctx, component: Table| {
+        let stop = lua.create_function(|_ctx, component: Table| {
             component.set("playing", false)?;
-            component.set("__particles", ctx.create_table()?)?;
+            component.set("__particles", crate::particles2d::ParticlePool2D::default())?;
             component.set("__emit_accumulator", 0.0)?;
             component.set("__elapsed", 0.0)?;
             component.set("particle_count", 0)?;
@@ -8060,50 +9604,27 @@ pub fn add_core_components(
                 )?;
                 let shader = shader_from_component(&component)?;
                 let image = get_image_field(&component, "image")?;
-                let filter = app_texture_filter(ctx);
+                let filter = component_texture_filter(ctx, &component);
+                let spin = component
+                    .get::<f32>("spin")
+                    .unwrap_or(0.0)
+                    .abs()
+                    .to_radians();
 
-                let current = component
-                    .get::<Option<Table>>("__particles")?
-                    .unwrap_or(ctx.create_table()?);
-                let next = ctx.create_table()?;
-                let mut count = 0usize;
-                let mut draw = Vec::new();
-                for value in current.sequence_values::<Table>() {
-                    let particle = value?;
-                    let age = particle.get::<f32>("age").unwrap_or(0.0) + dt;
-                    let particle_lifetime = particle
-                        .get::<f32>("lifetime")
-                        .unwrap_or(lifetime)
-                        .max(0.001);
-                    if age >= particle_lifetime || count >= max_particles {
-                        continue;
+                let pool = match component.get::<Value>("__particles")? {
+                    Value::UserData(pool) if pool.is::<crate::particles2d::ParticlePool2D>() => {
+                        pool
                     }
-                    let mut vx = particle.get::<f32>("vx").unwrap_or(0.0);
-                    let mut vy = particle.get::<f32>("vy").unwrap_or(0.0);
-                    let mut x = particle.get::<f32>("x").unwrap_or(0.0);
-                    let mut y = particle.get::<f32>("y").unwrap_or(0.0);
-                    vx += gravity_x * dt;
-                    vy += gravity_y * dt;
-                    x += vx * dt;
-                    y += vy * dt;
-                    particle.set("age", age)?;
-                    particle.set("x", x)?;
-                    particle.set("y", y)?;
-                    particle.set("vx", vx)?;
-                    particle.set("vy", vy)?;
-                    count += 1;
-                    next.raw_set(count, particle)?;
-                    if visible {
-                        let t = age / particle_lifetime;
-                        let size = start_size + (end_size - start_size) * t;
-                        let mut color = sample_particle_color(&color_sequence, t);
-                        color.a = ((1.0
-                            - sample_particle_number(&transparency_sequence, t).clamp(0.0, 1.0))
-                            * 255.0)
-                            .round() as u8;
-                        draw.push((x, y, size, color));
+                    _ => {
+                        let pool =
+                            ctx.create_userdata(crate::particles2d::ParticlePool2D::default())?;
+                        component.set("__particles", pool.clone())?;
+                        pool
                     }
-                }
+                };
+                let mut pool = pool.borrow_mut::<crate::particles2d::ParticlePool2D>()?;
+                pool.step(dt, (gravity_x, gravity_y), max_particles);
+                let mut count = pool.0.len();
 
                 let rate = component
                     .get::<f32>("emission_rate")
@@ -8156,33 +9677,43 @@ pub fn add_core_components(
                     };
                     let (offset_x, offset_y) = rotate_local(local_x, local_y, rotation);
                     let angle = direction + rotation + (particle_random(&mut seed) - 0.5) * spread;
-                    let particle = ctx.create_table()?;
-                    particle.set("x", origin_x + offset_x)?;
-                    particle.set("y", origin_y + offset_y)?;
-                    particle.set("vx", angle.cos() * speed)?;
-                    particle.set("vy", angle.sin() * speed)?;
-                    particle.set("age", 0.0)?;
-                    particle.set("lifetime", lifetime)?;
+                    let (particle_rotation, particle_spin) = if spin > 0.0 {
+                        (
+                            particle_random(&mut seed) * std::f32::consts::TAU,
+                            (particle_random(&mut seed) * 2.0 - 1.0) * spin,
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    pool.0.push(crate::particles2d::Particle2D {
+                        x: origin_x + offset_x,
+                        y: origin_y + offset_y,
+                        vx: angle.cos() * speed,
+                        vy: angle.sin() * speed,
+                        age: 0.0,
+                        lifetime,
+                        rotation: particle_rotation,
+                        spin: particle_spin,
+                    });
                     count += 1;
-                    next.raw_set(count, particle)?;
-                    if visible {
-                        let mut color = sample_particle_color(&color_sequence, 0.0);
-                        color.a = ((1.0
-                            - sample_particle_number(&transparency_sequence, 0.0).clamp(0.0, 1.0))
-                            * 255.0)
-                            .round() as u8;
-                        draw.push((origin_x + offset_x, origin_y + offset_y, start_size, color));
-                    }
                 }
                 component.set("__rng", seed as i64)?;
-                component.set("__particles", next)?;
                 component.set("particle_count", count)?;
 
-                if visible && !draw.is_empty() {
+                if visible && !pool.0.is_empty() {
                     let mut renderer = render_state
                         .lock()
                         .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
-                    for (x, y, size, color) in draw {
+                    for particle in &pool.0 {
+                        let (x, y) = (particle.x, particle.y);
+                        let t = particle.age / particle.lifetime;
+                        let size = start_size + (end_size - start_size) * t;
+                        let mut color = sample_particle_color(&color_sequence, t);
+                        color.a = ((1.0
+                            - sample_particle_number(&transparency_sequence, t).clamp(0.0, 1.0))
+                            * 255.0)
+                            .round() as u8;
+                        let rotation = particle.rotation + particle.spin * particle.age;
                         if size > 0.0 && color.a > 0 {
                             if let Some(image) = &image {
                                 renderer.queue(DrawCommand::Image {
@@ -8194,7 +9725,7 @@ pub fn add_core_components(
                                         h: size,
                                     },
                                     source: None,
-                                    rotation: 0.0,
+                                    rotation,
                                     pivot: Vec2 { x, y },
                                     tint: color,
                                     filter,
@@ -8535,6 +10066,7 @@ pub fn add_core_components(
             })?,
         )?;
 
+        let looks = look_cache::LookCache::new(lua, look_cache::LABEL_FIELDS)?;
         textbox.set(
             "update",
             lua.create_function(move |ctx, (entity, component, _dt): (Table, Table, f32)| {
@@ -8542,7 +10074,15 @@ pub fn add_core_components(
                     return Ok(());
                 }
 
+                let placement = crate::window::get_placement(&entity)?;
+                let seen = looks.queue_unchanged(&component, placement, &render_state)?;
+                if let look_cache::Seen::Queued = seen {
+                    return Ok(());
+                }
                 let request = refresh_textbox_layout_cache(ctx, &text_root, &entity, &component)?;
+                looks.remember(ctx, &component, placement, seen, || {
+                    Ok(vec![DrawCommand::Text(request.clone())])
+                })?;
 
                 let mut renderer = render_state
                     .lock()
@@ -8679,6 +10219,7 @@ pub fn add_core_components(
             )?;
 
             install_widget_focus_methods(lua, &button, &render_state)?;
+            let looks = look_cache::LookCache::new(lua, look_cache::BUTTON_FIELDS)?;
             let button_platform = platform.clone();
             let button_root = env_root.clone();
             let render_state = render_state.clone();
@@ -8690,7 +10231,8 @@ pub fn add_core_components(
                         return Ok(());
                     }
 
-                    let draw = get_entity_draw_context(&entity)?;
+                    let placement = crate::window::get_placement(&entity)?;
+                    let draw = draw_context(placement);
                     let snapshot = current_input_snapshot(&button_platform, &render_state)?;
                     let surface = interaction_surface(&render_state);
                     let owner_key = component_owner_key(&component);
@@ -8788,6 +10330,11 @@ pub fn add_core_components(
                     }
                     component.set("pressed", pressed)?;
 
+                    let seen = looks.queue_unchanged(&component, placement, &render_state)?;
+                    if let look_cache::Seen::Queued = seen {
+                        return Ok(());
+                    }
+
                     let background_color = if !enabled {
                         get_color_field(&component, "disabled_background_color")
                     } else if pressed {
@@ -8841,6 +10388,7 @@ pub fn add_core_components(
                         resolve_widget_icon(&component, content_bounds, text_color)?,
                     );
                     let mut text_request = build_text_request(
+                        ctx,
                         &button_root,
                         &component,
                         component
@@ -8863,6 +10411,7 @@ pub fn add_core_components(
                     let mut renderer = render_state
                         .lock()
                         .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
+                    let queued = renderer.queued();
                     render_panel(
                         &mut renderer,
                         draw.bounds,
@@ -8874,6 +10423,9 @@ pub fn add_core_components(
                         queue_inline_image(&mut renderer, &draw, icon, style.filter);
                     }
                     renderer.queue(DrawCommand::Text(text_request));
+                    let commands = renderer.queued_since(queued).to_vec();
+                    drop(renderer);
+                    looks.remember(ctx, &component, placement, seen, || Ok(commands))?;
                     Ok(())
                 })?,
             )?;
@@ -9088,12 +10640,14 @@ pub fn add_core_components(
                         cursor = view_start.min(char_count(&display));
                         for index in (cursor + 1)..=char_count(&display) {
                             let previous = measure_inline_text(
+                                ctx,
                                 &text_root,
                                 &component,
                                 &slice_chars(&display, view_start, index - 1),
                                 None,
                             );
                             let current = measure_inline_text(
+                                ctx,
                                 &text_root,
                                 &component,
                                 &slice_chars(&display, view_start, index),
@@ -9244,6 +10798,7 @@ pub fn add_core_components(
                     let available_width = text_bounds.w.max(0.0);
                     while view_start < cursor
                         && measure_inline_text(
+                            ctx,
                             &text_root,
                             &component,
                             &slice_chars(&display_text, view_start, cursor),
@@ -9258,7 +10813,7 @@ pub fn add_core_components(
                     while visible_end < display_len {
                         let candidate = slice_chars(&display_text, view_start, visible_end + 1);
                         if visible_end == view_start
-                            || measure_inline_text(&text_root, &component, &candidate, None)
+                            || measure_inline_text(ctx, &text_root, &component, &candidate, None)
                                 <= available_width
                         {
                             visible_end += 1;
@@ -9288,6 +10843,7 @@ pub fn add_core_components(
                             component.get::<String>("placeholder").unwrap_or_default();
                         if !placeholder.is_empty() {
                             let mut request = build_text_request(
+                                ctx,
                                 &text_root,
                                 &component,
                                 placeholder,
@@ -9308,6 +10864,7 @@ pub fn add_core_components(
                         }
                     } else {
                         let mut request = build_text_request(
+                            ctx,
                             &text_root,
                             &component,
                             visible_text.clone(),
@@ -9343,9 +10900,9 @@ pub fn add_core_components(
                     if focused && ((blink * 1.6).floor() as i32 % 2 == 0) {
                         let caret_prefix = slice_chars(&display_text, view_start, cursor);
                         let caret_offset =
-                            measure_inline_text(&text_root, &component, &caret_prefix, None);
+                            measure_inline_text(ctx, &text_root, &component, &caret_prefix, None);
                         let visible_width =
-                            measure_inline_text(&text_root, &component, &visible_text, None);
+                            measure_inline_text(ctx, &text_root, &component, &visible_text, None);
                         let caret_origin = match get_string_field(&component, "align_x", "alignX")
                             .as_deref()
                             .map(parse_align_x)
@@ -9819,6 +11376,7 @@ pub fn add_core_components(
                         queue_inline_image(&mut renderer, &draw, icon, style.filter);
                     }
                     renderer.queue(DrawCommand::Text(build_text_request(
+                        ctx,
                         &dropdown_root,
                         &component,
                         selected_text,
@@ -9835,6 +11393,7 @@ pub fn add_core_components(
                         0.0,
                     )));
                     renderer.queue(DrawCommand::Text(build_text_request(
+                        ctx,
                         &dropdown_root,
                         &component,
                         if open {
@@ -9942,6 +11501,7 @@ pub fn add_core_components(
                                     );
                                 }
                                 overlay.queue(DrawCommand::Text(build_text_request(
+                                    ctx,
                                     &dropdown_root,
                                     &component,
                                     item.text.clone(),
@@ -10880,6 +12440,7 @@ pub fn add_core_components(
                             .unwrap_or_else(|_| "No items".to_string());
                         if !empty_text.is_empty() {
                             renderer.queue(DrawCommand::Text(build_text_request(
+                                ctx,
                                 &scroll_list_root,
                                 &component,
                                 empty_text,
@@ -10972,6 +12533,7 @@ pub fn add_core_components(
                                 queue_inline_image(&mut renderer, &draw, item_icon, style.filter);
                             }
                             renderer.queue(DrawCommand::Text(build_text_request(
+                                ctx,
                                 &scroll_list_root,
                                 &component,
                                 item.text.clone(),
@@ -11048,59 +12610,10 @@ pub fn add_core_components(
 
         let image_update =
             lua.create_function(move |ctx, (entity, component, _dt): (Table, Table, f32)| {
-                if !component.get::<bool>("visible").unwrap_or(true) {
-                    return Ok(());
-                }
-                let (x, y, rotation) = crate::window::get_global_transform(&entity)?;
-                let (w, h) = crate::window::get_global_size(&entity)?;
-                let use_middle_pivot = crate::window::uses_middle_pivot(&entity);
-
-                let tint: Color = color4_to_color(component.get("color")?)?;
-                let shader = shader_from_component(&component)?;
-                let image: Option<AnyUserData> = component.get("image")?;
-                let Some(image) = image else {
-                    return Ok(());
-                };
-
-                let image = image.borrow::<crate::assets::ImageHandle>()?;
-                image.ensure_uploaded()?;
-                let (image_w, image_h) = image.dimensions()?;
-                let image_bounds = Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: image_w as f32,
-                    h: image_h as f32,
-                };
-                let source = get_source_rect(&component, "source")
-                    .map(|source| clamp_rect_to_bounds(source, image_bounds))
-                    .filter(|source| source.w > 0.0 && source.h > 0.0);
-                let (draw_x, draw_y, pivot) = if use_middle_pivot {
-                    let (px, py) = crate::window::get_global_rotation_pivot(&entity)?;
-                    // draw_texture_ex expects the unrotated rectangle origin when pivot is provided.
-                    (px - w * 0.5, py - h * 0.5, Vec2 { x: px, y: py })
-                } else {
-                    (x, y, Vec2 { x, y })
-                };
-                let mut renderer = render_state
-                    .lock()
-                    .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
-                renderer.queue(DrawCommand::Image {
-                    image: image.clone(),
-                    dest: Rect {
-                        x: draw_x,
-                        y: draw_y,
-                        w,
-                        h,
-                    },
-                    source,
-                    rotation,
-                    pivot,
-                    tint,
-                    filter: app_texture_filter(ctx),
-                    shader,
-                });
-
-                Ok(())
+                queue_drawable(
+                    &render_state,
+                    prepare_drawable(&component, &entity, true, app_texture_filter(ctx))?,
+                )
             })?;
 
         image2d.set("update", image_update.clone())?;
@@ -11263,7 +12776,7 @@ pub fn add_core_components(
                     rotation,
                     pivot,
                     tint,
-                    filter: app_texture_filter(ctx),
+                    filter: component_texture_filter(ctx, &component),
                     shader,
                 });
                 Ok(())
@@ -11335,7 +12848,7 @@ pub fn add_core_components(
                     pivot,
                     rotation,
                     tint,
-                    app_texture_filter(ctx),
+                    component_texture_filter(ctx, &component),
                     shader,
                     source,
                     get_number_field(&component, "slice_left", "sliceLeft").unwrap_or(0.0),
@@ -11575,7 +13088,7 @@ pub fn add_core_components(
                     (((world_top - phase_anchor_y) as f64) / (tile_h as f64)).floor() as i32;
                 let iy_max =
                     (((world_bottom - phase_anchor_y) as f64) / (tile_h as f64)).ceil() as i32;
-                let filter = app_texture_filter(ctx);
+                let filter = component_texture_filter(ctx, &component);
 
                 let mut renderer = render_state
                     .lock()
@@ -11728,7 +13241,7 @@ pub fn add_core_components(
                 let camera = render_state
                     .lock()
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?
-                    .camera_offset();
+                    .draw_camera_offset();
                 let Some(visible) = visible_tile_cells(
                     base_x + camera.x,
                     base_y + camera.y,
@@ -11747,7 +13260,7 @@ pub fn add_core_components(
                     return Ok(());
                 };
                 let tint = color4_to_color(component.get("color")?)?;
-                let filter = app_texture_filter(ctx);
+                let filter = component_texture_filter(ctx, &component);
                 let shader = shader_from_component(&component)?;
                 let mut renderer = render_state
                     .lock()
@@ -11801,6 +13314,8 @@ pub fn add_core_components(
                 component.set("__neolove_component", "Collider2D")?;
                 component.set("enabled", true)?;
                 component.set("is_trigger", false)?;
+                component.set("collision_layer", 1u32)?;
+                component.set("collision_mask", u32::MAX)?;
                 component.set("non_physics", false)?;
                 component.set("offset_x", 0.0)?;
                 component.set("offset_y", 0.0)?;
@@ -11809,7 +13324,7 @@ pub fn add_core_components(
                 component.set("shape", "box")?;
                 component.set("triangle_corner", "bl")?;
                 component.set("restitution", -1.0)?;
-                component.set("friction", 0.45)?;
+                component.set("friction", -1.0)?;
                 component.set("touching", false)?;
                 component.set("last_hit_id", 0)?;
                 Ok(())
@@ -11819,11 +13334,9 @@ pub fn add_core_components(
         collider2d.set(
             "update",
             lua.create_function(
-                move |_ctx, (_entity, component, _dt): (Table, Table, f32)| {
-                    component.set("touching", false)?;
-                    component.set("last_hit_id", 0)?;
-                    Ok(())
-                },
+                // Keep the last completed physics result available to gameplay.
+                // The global solver refreshes contacts after behaviour updates.
+                move |_ctx, (_entity, _component, _dt): (Table, Table, f32)| Ok(()),
             )?,
         )?;
 
@@ -11872,11 +13385,15 @@ pub fn add_core_components(
                 component.set("restitution", 0.25)?;
                 component.set("friction", 0.45)?;
                 component.set("sleep_epsilon", 1.0)?;
+                component.set("can_sleep", true)?;
+                component.set("continuous_collision", true)?;
+                component.set("is_sleeping", false)?;
                 component.set("bounds_mode", "none")?;
                 component.set("freeze_x", false)?;
                 component.set("freeze_y", false)?;
                 component.set("freeze_rotation", false)?;
                 component.set("is_static", false)?;
+                component.set("is_kinematic", false)?;
                 component.set("collision_enabled", true)?;
                 component.set("grounded", false)?;
                 component.set("max_speed", 0.0)?;
@@ -11927,7 +13444,15 @@ pub fn add_core_components(
                 let mut inertia = component.get::<f32>("inertia").unwrap_or(0.0);
                 if inertia <= 0.0 {
                     let mass = component.get::<f32>("mass").unwrap_or(1.0).max(0.0001);
-                    inertia = mass;
+                    inertia = component.get::<f32>("__physics_inertia").unwrap_or(0.0);
+                    if inertia <= 0.0 {
+                        let (w, h) = component
+                            .get::<Table>("entity")
+                            .ok()
+                            .and_then(|entity| crate::window::get_global_size(&entity).ok())
+                            .unwrap_or((1.0, 1.0));
+                        inertia = mass * (w * w + h * h).max(1.0) / 12.0;
+                    }
                 }
                 let mut omega: f32 = component.get::<f32>("angular_velocity").unwrap_or(0.0);
                 omega += impulse / inertia.max(0.0001);
@@ -11986,7 +13511,6 @@ pub fn add_core_components(
                 let _ = entity;
                 let _ = dt;
 
-                component.set("grounded", false)?;
                 if component.get::<bool>("is_static").unwrap_or(false) {
                     component.set("velocity_x", 0.0)?;
                     component.set("velocity_y", 0.0)?;
@@ -12194,6 +13718,450 @@ mod tests {
         (lua, render_state)
     }
 
+    #[test]
+    fn labels_and_buttons_draw_alike_whether_remembered_or_not() {
+        // Two of each widget get the same edits. A metatable keeps the second
+        // from being remembered.
+        let (lua, render_state) = lua_with_core_components();
+        lua.globals()
+            .set("app", lua.create_table().unwrap())
+            .unwrap();
+        lua.load(r##"
+            local random = math.random
+            math.randomseed(7)
+            local function pick(...) return (select(random(select("#", ...)), ...)) end
+            local pairs_of = {}
+            local group = { x = 0, y = 0, size_x = 5, size_y = 5 }
+            for _, kind in { "TextLabel", "Button", "TextLabel", "Button" } do
+                local made = {}
+                for index = 1, 2 do
+                    local entity = { x = 10, y = 20, size_x = 90, size_y = 30, parent = group }
+                    local component = table.clone(core[kind])
+                    core[kind].awake(entity, component)
+                    entity.components = { component }
+                    component.__neolove_bound_methods = { function() end }
+                    made[index] = { entity = entity, component = component, kind = kind }
+                end
+                setmetatable(made[2].component, {})
+                table.insert(pairs_of, made)
+            end
+            function edit()
+                local made = pick(unpack(pairs_of))
+                local change = random(16)
+                local number, word, flag = random(1, 30), pick("one", "two\nlines", ""), random() > 0.5
+                for _, one in made do
+                    local entity, component = one.entity, one.component
+                    if change == 1 then component.text = word
+                    elseif change == 2 then component.scale = number
+                    elseif change == 3 then entity.x = number
+                    elseif change == 4 then entity.rotation = number
+                    elseif change == 5 then entity.rotation_pivot = if flag then "middle" else nil
+                    elseif change == 6 then component.text_color = { r = number, g = 1, b = 2, a = 255 }
+                    elseif change == 7 then component.color.r = number
+                    elseif change == 8 then component.color.a = number
+                    elseif change == 9 then component.visible = flag
+                    elseif change == 10 then component.enabled = flag
+                    elseif change == 11 then component.onClick = if flag then function() end else nil
+                    elseif change == 12 then component.border_width = number
+                    elseif change == 13 then component.size_mode = if flag then "entity" else nil
+                    elseif change == 14 and one.kind == "TextLabel" then
+                        core.TextLabel.setColor(component, 0, 2, { r = number, g = 0, b = 0, a = 255 })
+                    elseif change == 15 and one.kind == "TextLabel" then core.TextLabel.clearFormatting(component)
+                    elseif change == 16 then component.__letter_bounds = nil
+                    end
+                end
+                if random() > 0.8 then group.y = number end
+                if random() > 0.9 then app.antiAliasing = pick("off", "high", nil) end
+            end
+            function draw(which)
+                for _, made in pairs_of do
+                    core[made[which].kind].update(made[which].entity, made[which].component, 0.1)
+                end
+            end
+        "##).exec().unwrap();
+        let edit: Function = lua.globals().get("edit").unwrap();
+        let draw: Function = lua.globals().get("draw").unwrap();
+        let queued = |which: i32| {
+            let start = render_state.lock().unwrap().queued();
+            draw.call::<()>(which).unwrap();
+            let renderer = render_state.lock().unwrap();
+            renderer
+                .queued_since(start)
+                .iter()
+                .map(|command| match command {
+                    DrawCommand::Text(request) => format!("{request:?}"),
+                    DrawCommand::Rect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        rotation,
+                        offset,
+                        color,
+                        ..
+                    } => {
+                        format!("{x} {y} {w} {h} {rotation} {offset:?} {color:?}")
+                    }
+                    DrawCommand::RoundedRect {
+                        bounds,
+                        pivot,
+                        rotation,
+                        color,
+                        radius,
+                    } => {
+                        format!("{bounds:?} {pivot:?} {rotation} {color:?} {radius}")
+                    }
+                    _ => panic!("unexpected command"),
+                })
+                .collect::<Vec<_>>()
+        };
+        for step in 0..600 {
+            // Long enough now and then for everything to be remembered again.
+            for _ in 0..if step % 5 == 0 { 12 } else { 1 } {
+                assert_eq!(queued(1), queued(2), "after {step} edits");
+            }
+            edit.call::<()>(()).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_field_a_widget_draws_by_is_compared() {
+        use super::look_cache::{BUTTON_FIELDS, LABEL_FIELDS};
+        let (lua, _) = lua_with_core_components();
+        // A stand-in for the component notes every field that is read.
+        let read_by: Function = lua
+            .load(
+                r##"
+            local kind, edit = ...
+            local entity = { x = 10, y = 20, size_x = 90, size_y = 30 }
+            local fields = table.clone(core[kind])
+            core[kind].awake(entity, fields)
+            edit(fields)
+            local seen = {}
+            local component = setmetatable({}, {
+                __index = function(_, key) seen[key] = true return fields[key] end,
+                __newindex = fields,
+            })
+            core[kind].update(entity, component, 0.1)
+            core[kind].update(entity, component, 0.1)
+            local list = {}
+            for key in seen do table.insert(list, key) end
+            return list
+        "##,
+            )
+            .into_function()
+            .unwrap();
+        // Read before drawing, or by the edits that make drawing uncached.
+        let other = [
+            "visible",
+            "__neolove_component",
+            "onHoverEnter",
+            "onHoverLeave",
+            "onFocus",
+            "onBlur",
+            "onPress",
+            "onRelease",
+            "onClick",
+        ];
+        let mut missing = std::collections::BTreeSet::new();
+        for (kind, fields) in [("TextLabel", LABEL_FIELDS), ("Button", BUTTON_FIELDS)] {
+            for edit in [
+                "",
+                "fields.enabled = false",
+                "fields.hovered = true",
+                "fields.pressed = true",
+                "fields.size_mode = 'entity'",
+                "fields.size_mode = 'other'",
+                "fields.border_width = 2",
+                // Without their usual fields they fall back to others.
+                "for key, value in fields do if type(value) ~= 'function' and key ~= 'color' and key ~= 'visible' and key ~= '__neolove_component' then fields[key] = nil end end",
+            ] {
+                let edit: Function = lua
+                    .load(format!("return function(fields) {edit} end"))
+                    .eval()
+                    .unwrap();
+                for name in read_by.call::<Vec<String>>((kind, edit)).unwrap() {
+                    let compared = fields.concat().contains(&name.as_str());
+                    // Slices only matter with an image, which is never remembered.
+                    if !compared && !name.starts_with("slice") && !other.contains(&name.as_str()) {
+                        missing.insert(format!("{kind}.{name}"));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn a_widget_is_remembered_and_can_still_be_collected() {
+        let (lua, render_state) = lua_with_core_components();
+        let looks =
+            super::look_cache::LookCache::new(&lua, &[&["text", "color", "ranges", "extra"]])
+                .unwrap();
+        lua.load(
+            r##"
+            component = { text = "a", color = { r = 1, g = 2, b = 3, a = 4 }, ranges = {} }
+            component.onClick = function() return component, 1 end
+            local own = component
+            component.onRelease = function() return own end
+            weak = setmetatable({ component }, { __mode = "v" })
+        "##,
+        )
+        .exec()
+        .unwrap();
+        let at = |x: f32| crate::window::Placement {
+            transform: (x, 0.0, 0.0),
+            size: (1.0, 1.0),
+            middle_pivot: false,
+        };
+        let update = |placement| {
+            let component: Table = lua.globals().get("component").unwrap();
+            let seen = looks
+                .queue_unchanged(&component, placement, &render_state)
+                .unwrap();
+            let result = match &seen {
+                super::look_cache::Seen::Queued => "queued",
+                super::look_cache::Seen::Moved(_) => "moved",
+                super::look_cache::Seen::Changed => "changed",
+            };
+            looks
+                .remember(&lua, &component, placement, seen, || Ok(Vec::new()))
+                .unwrap();
+            result
+        };
+        assert_eq!(
+            [
+                update(at(0.0)),
+                update(at(0.0)),
+                update(at(1.0)),
+                update(at(1.0))
+            ],
+            ["changed", "queued", "moved", "queued"]
+        );
+        for edit in [
+            "component.text = 'b'",
+            "component.color.a = 9",
+            "component.color.a = nil",
+            "component.extra = 1",
+            "component.extra = nil",
+        ] {
+            lua.load(edit).exec().unwrap();
+            assert_eq!(update(at(1.0)), "changed", "{edit}");
+            // It is left alone for a while.
+            for _ in 0..8 {
+                assert_eq!(update(at(1.0)), "changed", "{edit}");
+            }
+            assert_eq!(update(at(1.0)), "queued", "{edit}");
+        }
+        // Contents of other tables can't be compared.
+        lua.load("table.insert(component.ranges, { bold = true })")
+            .exec()
+            .unwrap();
+        assert!((0..30).all(|_| update(at(1.0)) == "changed"));
+        lua.load("table.clear(component.ranges)").exec().unwrap();
+        assert!((0..40).any(|_| update(at(1.0)) == "queued"));
+        lua.load("component = nil").exec().unwrap();
+        for _ in 0..3 {
+            lua.gc_collect().unwrap();
+        }
+        assert!(lua.load("return weak[1] == nil").eval::<bool>().unwrap());
+    }
+
+    #[test]
+    fn rigidbody_3d_force_impulse_kinematic_and_mass_response() {
+        let (lua, _) = lua_with_core_components();
+        for (name, x, id) in [("leftBody", 0.0, 101u64), ("rightBody", 0.8, 102u64)] {
+            let entity = crate::window::create_entity_table(&lua, name, x, 0.0, None).unwrap();
+            entity.set("id", id).unwrap();
+            lua.globals().set(name, entity).unwrap();
+        }
+        lua.load(
+            r#"
+            local a, b = {}, {}
+            core.Rigidbody3D.awake(leftBody, a)
+            core.Rigidbody3D.awake(rightBody, b)
+            a.mass, b.mass = 1, 3
+            a.gravity_scale, b.gravity_scale = 0, 0
+            a.velocity_x = 4
+            local ca, cb = {}, {}
+            core.Collider3D.awake(leftBody, ca)
+            core.Collider3D.awake(rightBody, cb)
+            ca.restitution, cb.restitution = 1, 1
+            core.Collider3D.update(leftBody, ca, 0)
+            core.Collider3D.update(rightBody, cb, 0)
+            physics3d.resolveBody(leftBody, a)
+            assert(math.abs(a.velocity_x + 2) < 0.001, a.velocity_x)
+            assert(math.abs(b.velocity_x - 2) < 0.001, b.velocity_x)
+
+            a.auto_resolve = false
+            a.mass = 2
+            a.velocity_x = 0
+            core.Rigidbody3D.addImpulse(a, {x=2,y=0,z=0})
+            core.Rigidbody3D.addForce(a, {x=20,y=0,z=0})
+            core.Rigidbody3D.update(leftBody, a, 0.1)
+            assert(math.abs(a.velocity_x - 2) < 0.001)
+            core.Rigidbody3D.update(leftBody, a, 0.1)
+            assert(math.abs(a.velocity_x - 2) < 0.001)
+            a.max_linear_speed = 1
+            core.Rigidbody3D.update(leftBody, a, 0.1)
+            assert(math.abs(a.velocity_x - 1) < 0.001)
+            core.Rigidbody3D.addAngularImpulse(a, {x=0,y=1,z=0})
+            assert(math.abs(a.angular_velocity_y - math.deg(1)) < 0.001)
+            a.is_kinematic = true
+            a.gravity_scale = 1
+            core.Rigidbody3D.addImpulse(a, {x=100,y=100,z=0})
+            core.Rigidbody3D.update(leftBody, a, 0.1)
+            assert(math.abs(a.velocity_x - 1) < 0.001 and a.velocity_y == 0)
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
+    #[test]
+    fn bodies_3d_step_alike_whether_read_at_once_or_field_by_field() {
+        // Metatables make everything take the general way.
+        let run = |plain: bool, seed: u64| -> Vec<String> {
+            let (lua, _) = lua_with_core_components();
+            lua.globals().set("plain", plain).unwrap();
+            lua.globals().set("seed", seed).unwrap();
+            lua.load(r##"
+                math.randomseed(seed)
+                local random = math.random
+                local function pick(...) return (select(random(select("#", ...)), ...)) end
+                local parts = {}
+                local function add(id, x, y, z, parent)
+                    local entity = { id = id, x = x, y = y, position_z = z, parent = parent, components = {} }
+                    entity.rotation_x, entity.rotation_y = pick(nil, 0, random() * 90), pick(nil, 0, random() * 90)
+                    entity.scale_x, entity.scale_y = pick(nil, 1, 1 + random()), pick(nil, 1, 1.5)
+                    return entity
+                end
+                local function component(entity, kind)
+                    local made = {}
+                    core[kind].awake(entity, made)
+                    table.insert(entity.components, made)
+                    return made
+                end
+                local floor = add(1, 0, -1, 0)
+                floor.rotation_x, floor.rotation_y, floor.scale_x, floor.scale_y, floor.scale_z = nil, nil, 40, 1, 40
+                component(floor, "Collider3D")
+                parts[1] = floor
+                local group = add(500, 1, 0.5, 0)
+                for index = 2, 40 do
+                    local entity = add(index, random() * 6 - 3, random() * 6, random() * 6 - 3, pick(nil, nil, group))
+                    local collider = component(entity, "Collider3D")
+                    collider.shape = pick("box", "box", "Sphere", "capsule")
+                    collider.offset_x = pick(0, 0, 0.3)
+                    collider.friction, collider.restitution = random(), pick(0, random())
+                    collider.enabled = random() > 0.05
+                    collider.is_trigger = random() > 0.9
+                    collider.non_physics = random() > 0.95
+                    collider.mask = pick(0xffffffff, 0xffffffff, 1, 2)
+                    if random() > 0.15 then
+                        local body = component(entity, "Rigidbody3D")
+                        body.mass = pick(1, 2.5, 0, -1)
+                        body.velocity_x, body.velocity_z = random() * 4 - 2, random() * 4 - 2
+                        body.angular_velocity_y = random() * 90
+                        body.linear_damping, body.angular_damping = pick(0, 0.5), pick(0, 2)
+                        body.is_static, body.is_kinematic = random() > 0.95, random() > 0.9
+                        body.freeze_x, body.freeze_rotation_y = random() > 0.9, random() > 0.8
+                        body.max_linear_speed = pick(0, 0, 3)
+                        body.enabled = random() > 0.05
+                        body.auto_resolve = random() > 0.05
+                        body.continuous_collision = random() > 0.95
+                        body.contact_slop = pick(0.001, 0.01, nil)
+                    end
+                    if random() > 0.9 then component(entity, "Collider3D") end
+                    table.insert(parts, entity)
+                end
+                if not plain then
+                    for _, entity in parts do
+                        setmetatable(entity, {})
+                        for _, made in entity.components do setmetatable(made, {}) end
+                    end
+                end
+                function frame(number)
+                    if number % 7 == 0 then
+                        local entity = parts[random(2, #parts)]
+                        entity.y += 1
+                        local made = entity.components[1]
+                        made.radius = random()
+                        made.shape = pick("box", "sphere")
+                    end
+                    if number % 11 == 0 then
+                        for _, made in parts[random(2, #parts)].components do
+                            if made.__neolove_component == "Rigidbody3D" then
+                                core.Rigidbody3D.addForce(made, { x = 0, y = 300, z = 20 })
+                            end
+                        end
+                    end
+                    local report = {}
+                    for _, entity in parts do
+                        for _, made in entity.components do
+                            core[made.__neolove_component].update(entity, made, 1 / 60)
+                        end
+                    end
+                    for _, entity in parts do
+                        for _, field in { "x", "y", "position_z", "rotation_x", "rotation_y", "rotation_z" } do
+                            table.insert(report, string.format("%d %s %.17g", entity.id, field, entity[field] or 0))
+                        end
+                        for _, made in entity.components do
+                            for _, field in { "velocity_x", "velocity_y", "velocity_z", "angular_velocity_y", "__force_y",
+                                "__last_world_x", "__last_world_y", "ccd_hit", "ccd_time_fraction" } do
+                                table.insert(report, entity.id .. " " .. field .. " " .. tostring(made[field]))
+                            end
+                        end
+                    end
+                    -- What the registry holds, through a query.
+                    for _, pair in physics3d.broadphasePairs() do
+                        table.insert(report, pair.first_id .. " meets " .. pair.second_id)
+                    end
+                    return table.concat(report, "\n")
+                end
+            "##).exec().unwrap();
+            let frame: mlua::Function = lua.globals().get("frame").unwrap();
+            (1..=80)
+                .map(|number| frame.call::<String>(number).unwrap())
+                .collect()
+        };
+        for seed in 1..=6 {
+            let (fast, general) = (run(true, seed), run(false, seed));
+            for (number, (fast, general)) in fast.iter().zip(&general).enumerate() {
+                for (fast, general) in fast.lines().zip(general.lines()) {
+                    assert_eq!(fast, general, "seed {seed}, frame {number}");
+                }
+                assert_eq!(fast.lines().count(), general.lines().count());
+            }
+            assert_ne!(fast[0], fast[79]);
+        }
+    }
+
+    #[test]
+    fn csg_brush_updates_renderer_geometry_and_reuses_cache() {
+        let (lua, _) = lua_with_core_components();
+        let entity = crate::window::create_entity_table(&lua, "brush", 0.0, 0.0, None).unwrap();
+        lua.globals().set("brushEntity", entity).unwrap();
+        lua.load(
+            r#"
+            local renderer = {}
+            core.MeshRenderer3D.awake(brushEntity, renderer)
+            renderer.primitive = "cube"
+            renderer.csg_operation = "difference"
+            renderer.csg_position_x = 0.5
+            core.MeshRenderer3D.update(brushEntity, renderer, 0)
+            assert(renderer.mesh:bounds().max_x < 0.001)
+            local mesh = renderer.mesh
+            core.MeshRenderer3D.update(brushEntity, renderer, 0)
+            assert(renderer.mesh:identity() == mesh:identity())
+            renderer.csg_operation = "none"
+            core.MeshRenderer3D.update(brushEntity, renderer, 0)
+            assert(renderer.mesh:bounds().max_x > 0.49)
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
     fn animated_mesh_renderer_test_handle() -> crate::mesh::MeshHandle {
         crate::mesh::import_from_bytes(
             br#"
@@ -12325,9 +14293,10 @@ mod tests {
         let renderer = mesh_renderer_test_component(&lua, &child, mesh);
         assert!(matches!(
             prepare_static_mesh_renderer_3d(
+                &lua,
                 &renderer,
                 Some(&child),
-                crate::render3d::Mat4::identity(),
+                || Ok(crate::window::GlobalTransform3D::identity()),
                 crate::render3d::Camera3D {
                     render_mask: 0b0010,
                     ..crate::render3d::Camera3D::default()
@@ -12341,9 +14310,10 @@ mod tests {
         render_layer.set("mask", 0b0110i64).expect("matching mask");
         assert!(matches!(
             prepare_static_mesh_renderer_3d(
+                &lua,
                 &renderer,
                 Some(&child),
-                crate::render3d::Mat4::identity(),
+                || Ok(crate::window::GlobalTransform3D::identity()),
                 crate::render3d::Camera3D {
                     render_mask: 0b0010,
                     ..crate::render3d::Camera3D::default()
@@ -12765,9 +14735,10 @@ mod tests {
             .expect("renderer global");
         assert!(matches!(
             prepare_static_mesh_renderer_3d(
+                &lua,
                 &renderer,
                 Some(&entity),
-                crate::render3d::Mat4::identity(),
+                || Ok(crate::window::GlobalTransform3D::identity()),
                 crate::render3d::Camera3D::default(),
                 1.0,
             )
@@ -12857,48 +14828,97 @@ mod tests {
         let (lua, state) = lua_with_core_components();
         let entity = crate::window::create_entity_table(&lua, "inline", 0.0, 0.0, None).unwrap();
         let primitive = crate::mesh::primitive_mesh("cube", Default::default()).unwrap();
-        let mesh = crate::mesh::MeshHandle::new((*primitive.snapshot().unwrap().mesh).clone()).unwrap();
+        let mesh =
+            crate::mesh::MeshHandle::new((*primitive.snapshot().unwrap().mesh).clone()).unwrap();
         let component = mesh_renderer_test_component(&lua, &entity, mesh.clone());
-        let normal = ImageHandle::from_rgba_image(image::RgbaImage::from_pixel(2, 2, image::Rgba([128, 128, 255, 255])));
+        let normal = ImageHandle::from_rgba_image(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([128, 128, 255, 255]),
+        ));
         component.set("normal_texture", normal.clone()).unwrap();
+        component.set("surface_shader", "toon").unwrap();
         component.set("metallic", 0.7).unwrap();
         component.set("roughness", 0.2).unwrap();
         let prepare = || {
-            let result = prepare_static_mesh_renderer_3d(&component, Some(&entity),
-                crate::render3d::Mat4::identity(), crate::render3d::Camera3D::default(), 1.0).unwrap();
-            let StaticMeshRenderer3DUpdate::Handled(Some(DrawCommand::Mesh3D(command))) = result else { panic!("static command") };
+            let result = prepare_static_mesh_renderer_3d(
+                &lua,
+                &component,
+                Some(&entity),
+                || Ok(crate::window::GlobalTransform3D::identity()),
+                crate::render3d::Camera3D::default(),
+                1.0,
+            )
+            .unwrap();
+            let StaticMeshRenderer3DUpdate::Handled(Some(DrawCommand::Mesh3D(command))) = result
+            else {
+                panic!("static command")
+            };
             command
         };
         let first = prepare();
+        assert_eq!(first.surface_shader, crate::render3d::SurfaceShader::Toon);
         let handle = first.materials[0].as_ref().unwrap();
         let material = handle.snapshot().unwrap().material;
         assert!((material.metallic - 0.7).abs() < 0.001);
         assert!((material.roughness - 0.2).abs() < 0.001);
-        assert_eq!(material.normal_texture.as_ref().unwrap().image.as_ref(), Some(&normal));
-        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), handle.identity());
+        assert_eq!(
+            material.normal_texture.as_ref().unwrap().image.as_ref(),
+            Some(&normal)
+        );
+        assert_eq!(
+            prepare().materials[0].as_ref().unwrap().identity(),
+            handle.identity()
+        );
 
         component.set("roughness", 0.8).unwrap();
-        let update: Function = lua.globals().get::<Table>("core").unwrap()
-            .get::<Table>("MeshRenderer3D").unwrap().get("update").unwrap();
-        update.call::<()>((entity.clone(), component.clone(), 0.016)).unwrap();
+        let update: Function = lua
+            .globals()
+            .get::<Table>("core")
+            .unwrap()
+            .get::<Table>("MeshRenderer3D")
+            .unwrap()
+            .get("update")
+            .unwrap();
+        update
+            .call::<()>((entity.clone(), component.clone(), 0.016))
+            .unwrap();
         let commands = state.lock().unwrap().drain();
-        let DrawCommand::Mesh3D(updated) = &commands[0] else { panic!("updated mesh command") };
+        let DrawCommand::Mesh3D(updated) = &commands[0] else {
+            panic!("updated mesh command")
+        };
+        assert_eq!(updated.surface_shader, crate::render3d::SurfaceShader::Toon);
         let updated_handle = updated.materials[0].as_ref().unwrap();
         assert!((updated_handle.snapshot().unwrap().material.roughness - 0.8).abs() < 0.001);
-        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), updated_handle.identity());
+        assert_eq!(
+            prepare().materials[0].as_ref().unwrap().identity(),
+            updated_handle.identity()
+        );
 
-        let explicit = crate::mesh::MaterialHandle::new(crate::mesh::MeshMaterial::named("Authored")).unwrap();
+        let explicit =
+            crate::mesh::MaterialHandle::new(crate::mesh::MeshMaterial::named("Authored")).unwrap();
         component.set("material", explicit.clone()).unwrap();
-        assert_eq!(prepare().materials[0].as_ref().unwrap().identity(), explicit.identity());
+        assert_eq!(
+            prepare().materials[0].as_ref().unwrap().identity(),
+            explicit.identity()
+        );
         component.set("material", Value::Nil).unwrap();
         mesh.mutate(|mesh| {
-            mesh.materials.push(crate::mesh::MeshMaterial::named("Imported"));
+            mesh.materials
+                .push(crate::mesh::MeshMaterial::named("Imported"));
             mesh.submeshes[0].material = Some(0);
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         let imported = prepare();
         assert!(imported.materials.is_empty());
-        assert_eq!(imported.resolved_materials().unwrap()[0].as_ref().unwrap().name, "Imported");
+        assert_eq!(
+            imported.resolved_materials().unwrap()[0]
+                .as_ref()
+                .unwrap()
+                .name,
+            "Imported"
+        );
     }
 
     #[test]
@@ -12926,11 +14946,10 @@ mod tests {
             .expect("component material");
 
         let update = prepare_static_mesh_renderer_3d(
+            &lua,
             &component,
             Some(&entity),
-            crate::window::get_global_transform_3d(&entity)
-                .expect("global transform")
-                .model,
+            || crate::window::get_global_transform_3d(&entity),
             crate::render3d::Camera3D::default(),
             16.0 / 9.0,
         )
@@ -12959,9 +14978,10 @@ mod tests {
         component.set("primitive", "cube").expect("managed mode");
         assert!(matches!(
             prepare_static_mesh_renderer_3d(
+                &lua,
                 &component,
                 None,
-                crate::render3d::Mat4::identity(),
+                || Ok(crate::window::GlobalTransform3D::identity()),
                 crate::render3d::Camera3D::default(),
                 1.0,
             )
@@ -13078,6 +15098,272 @@ mod tests {
                 .to_string()
                 .contains("reverse component playback is not supported")
         );
+    }
+
+    #[test]
+    fn unchanged_managed_primitives_skip_the_full_update() {
+        let (lua, render_state) = lua_with_core_components();
+        let run = |entity: &Table, component: &Table| {
+            prepare_static_mesh_renderer_3d(
+                &lua,
+                component,
+                Some(entity),
+                || crate::window::get_global_transform_3d(entity),
+                crate::render3d::Camera3D::default(),
+                1.0,
+            )
+            .expect("fast path")
+        };
+        let entity =
+            crate::window::create_entity_table(&lua, "part", 0.0, 0.0, None).expect("entity");
+        let prototype: Table = lua
+            .globals()
+            .get::<Table>("core")
+            .and_then(|core| core.get("MeshRenderer3D"))
+            .expect("MeshRenderer3D");
+        let component = lua.create_table().expect("component");
+        prototype
+            .get::<Function>("awake")
+            .and_then(|awake| awake.call::<()>((&entity, &component)))
+            .expect("awake");
+        let update: Function = prototype.get("update").expect("update");
+        component.set("primitive", "cube").expect("primitive");
+        let fallback = |component: &Table| {
+            matches!(
+                run(&entity, component),
+                StaticMeshRenderer3DUpdate::Fallback
+            )
+        };
+        assert!(fallback(&component), "the first frame builds the mesh");
+        let full_update = |component: &Table| {
+            update
+                .call::<()>((&entity, component, 0.0f32))
+                .expect("full update");
+            crate::renderer::drain_commands(&render_state).expect("commands")
+        };
+        let queued = full_update(&component);
+        let StaticMeshRenderer3DUpdate::Handled(Some(DrawCommand::Mesh3D(fast))) =
+            run(&entity, &component)
+        else {
+            panic!("an unchanged primitive must stay on the fast path");
+        };
+        let DrawCommand::Mesh3D(slow) = &queued[0] else {
+            panic!("mesh command")
+        };
+        assert_eq!(fast.mesh.identity(), slow.mesh.identity());
+        assert_eq!(fast.model, slow.model);
+        assert_eq!(fast.tint, slow.tint);
+        assert_eq!(fast.casts_shadows, slow.casts_shadows);
+        assert_eq!(fast.receives_shadows, slow.receives_shadows);
+        assert_eq!(
+            fast.materials[0]
+                .as_ref()
+                .map(crate::mesh::MaterialHandle::identity),
+            slow.materials[0]
+                .as_ref()
+                .map(crate::mesh::MaterialHandle::identity),
+        );
+
+        // Anything that changes the mesh goes back through the full update once.
+        for (field, value) in [
+            ("primitive_size_x", Value::Number(2.0)),
+            (
+                "primitive",
+                Value::String(lua.create_string("sphere").unwrap()),
+            ),
+            ("primitive_segments", Value::Integer(8)),
+            (
+                "primitive",
+                Value::String(lua.create_string("capsule").unwrap()),
+            ),
+            ("mesh", Value::Nil),
+        ] {
+            component.set(field, value).expect("edit");
+            assert!(fallback(&component), "{field} must rebuild the mesh");
+            full_update(&component);
+            assert!(
+                !fallback(&component),
+                "{field} must settle after one update"
+            );
+        }
+        // Stretching a capsule rebuilds its round ends.
+        entity.set("scale_y", 3.0).expect("stretch");
+        assert!(fallback(&component));
+        full_update(&component);
+        assert!(!fallback(&component));
+        // CSG brushes, displacement and terrain always take the full update.
+        component.set("csg_operation", "difference").expect("brush");
+        assert!(fallback(&component));
+        full_update(&component);
+        assert!(fallback(&component));
+        // Opting out hands the mesh slot back to scripts.
+        component.set("csg_operation", "none").expect("no brush");
+        component.set("primitive", "none").expect("opt out");
+        assert!(fallback(&component));
+    }
+
+    #[test]
+    fn equal_inline_materials_are_shared_between_components() {
+        let (lua, _render_state) = lua_with_core_components();
+        let mesh = crate::mesh::primitive_mesh("cube", crate::mesh::PrimitiveOptions::default())
+            .expect("mesh");
+        let material = |roughness: f32| {
+            let component = lua.create_table().expect("component");
+            component.set("roughness", roughness).expect("roughness");
+            resolved_component_materials(&component, &mesh, false).expect("materials")[0]
+                .as_ref()
+                .expect("inline material")
+                .identity()
+        };
+        // Batches are keyed by material handle: one handle, one draw.
+        let first = material(0.25);
+        assert_eq!(first, material(0.25));
+        assert_ne!(first, material(0.5));
+    }
+
+    /// `cargo test --release --bin neolove benchmark_static_mesh_fast_path -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn benchmark_static_mesh_fast_path() {
+        let (lua, _render_state) = lua_with_core_components();
+        let mesh = crate::mesh::primitive_mesh("cube", crate::mesh::PrimitiveOptions::default())
+            .expect("mesh");
+        let entities = (0..10_000)
+            .map(|index| {
+                let entity =
+                    crate::window::create_entity_table(&lua, "cube", index as f64, 0.0, None)
+                        .expect("entity");
+                let component = mesh_renderer_test_component(&lua, &entity, mesh.clone());
+                component
+                    .set("__neolove_component", "MeshRenderer3D")
+                    .expect("component name");
+                entity
+                    .get::<Table>("components")
+                    .and_then(|components| components.push(component.clone()))
+                    .expect("attach component");
+                (entity, component)
+            })
+            .collect::<Vec<_>>();
+        let camera = crate::render3d::Camera3D::default();
+        // Mirrors the runtime rendering pass: one transform cache per pass.
+        let mut transforms = std::collections::HashMap::new();
+        let mut run = || {
+            transforms.clear();
+            let mut drawn = 0usize;
+            for (entity, component) in &entities {
+                if let StaticMeshRenderer3DUpdate::Handled(Some(_)) =
+                    prepare_static_mesh_renderer_3d(
+                        &lua,
+                        component,
+                        Some(entity),
+                        || {
+                            crate::window::get_global_transform_3d_cached(
+                                &lua,
+                                entity,
+                                &mut transforms,
+                            )
+                        },
+                        camera,
+                        16.0 / 9.0,
+                    )
+                    .expect("fast path")
+                {
+                    drawn += 1;
+                }
+            }
+            drawn
+        };
+        assert_eq!(run(), 10_000);
+        let frames = 30;
+        let start = std::time::Instant::now();
+        for _ in 0..frames {
+            std::hint::black_box(run());
+        }
+        let per_frame = start.elapsed() / frames;
+        println!("static mesh fast path: {per_frame:?} per 10k-entity frame");
+    }
+
+    #[test]
+    fn mesh_renderer_3d_crossfades_between_clips() {
+        let (lua, _render_state) = lua_with_core_components();
+        let entity =
+            crate::window::create_entity_table(&lua, "blended", 0.0, 0.0, None).expect("entity");
+        let source = animated_mesh_renderer_test_handle();
+        source
+            .mutate_metadata(|mesh| {
+                let mut hold = mesh.animations[0].clone();
+                hold.name = "Hold".into();
+                mesh.animations.push(hold);
+                Ok(())
+            })
+            .expect("second clip");
+        let component = mesh_renderer_test_component(&lua, &entity, source);
+        component.set("animation", "Move").expect("animation clip");
+        let prototype: Table = lua
+            .globals()
+            .get::<Table>("core")
+            .and_then(|core| core.get("MeshRenderer3D"))
+            .expect("MeshRenderer3D prototype");
+        let update: Function = prototype.get("update").expect("update callback");
+        let cross_fade: Function = prototype.get("CrossFade").expect("crossfade callback");
+        let posed_mesh = |component: &Table| {
+            component
+                .get::<AnyUserData>("mesh")
+                .expect("mesh userdata")
+                .borrow::<crate::mesh::MeshHandle>()
+                .expect("MeshHandle")
+                .clone()
+        };
+
+        update
+            .call::<()>((entity.clone(), component.clone(), 0.25f32))
+            .expect("initial update");
+        let posed = posed_mesh(&component);
+        assert_eq!(posed.animation_blend_weight().expect("weight"), None);
+
+        // Explicit crossfade keeps the detached pose and blends over 1s.
+        cross_fade
+            .call::<()>((component.clone(), "Hold", 1.0f32))
+            .expect("crossfade");
+        update
+            .call::<()>((entity.clone(), component.clone(), 0.25f32))
+            .expect("fading update");
+        assert_eq!(posed_mesh(&component).identity(), posed.identity());
+        assert_eq!(posed.animation_blend_weight().expect("weight"), Some(0.25));
+        assert_eq!(component.get::<String>("animation").expect("clip"), "Hold");
+        update
+            .call::<()>((entity.clone(), component.clone(), 1.0f32))
+            .expect("finished fade");
+        assert_eq!(posed.animation_blend_weight().expect("weight"), None);
+
+        // Assigning a new clip with animation_blend_time crossfades too.
+        component
+            .set("animation_blend_time", 0.5f32)
+            .expect("blend time");
+        component.set("animation", "Move").expect("switch clip");
+        update
+            .call::<()>((entity.clone(), component.clone(), 0.1f32))
+            .expect("implicit fade update");
+        let weight = posed
+            .animation_blend_weight()
+            .expect("weight")
+            .expect("fade in progress");
+        assert!((weight - 0.2).abs() < 0.0001);
+
+        // Without a blend time, clip changes remain hard cuts.
+        component
+            .set("animation_blend_time", 0.0f32)
+            .expect("no blend");
+        component.set("animation", "Hold").expect("switch clip");
+        update
+            .call::<()>((entity.clone(), component.clone(), 0.1f32))
+            .expect("hard cut update");
+        assert_eq!(posed.animation_blend_weight().expect("weight"), None);
+
+        let error = cross_fade
+            .call::<()>((component, "Move", -1.0f32))
+            .expect_err("negative fade");
+        assert!(error.to_string().contains("finite non-negative"));
     }
 
     #[test]
@@ -13279,6 +15565,151 @@ mod tests {
             crate::post_process::Effect::ChromaticAberration(_)
         ));
         assert!(stack.effects[0].enabled);
+    }
+
+    #[test]
+    fn mouse_look_3d_rotates_locks_and_honors_both_invert_layers() {
+        let lua = Lua::new();
+        let platform = crate::platform::new_shared_platform_state();
+        add_core_components(
+            &lua,
+            platform.clone(),
+            crate::renderer::new_shared_render_state(),
+            std::env::temp_dir(),
+        )
+        .expect("core components install");
+        crate::user_input::add_user_input_module(&lua, platform.clone()).expect("input module");
+        let entity = crate::window::create_entity_table(&lua, "player", 0.0, 0.0, None)
+            .expect("entity table");
+        lua.globals().set("player", entity).expect("global");
+        let mouse_move = |dx: f32, dy: f32| {
+            let mut state = lock_platform_state(&platform);
+            state.begin_frame();
+            let mouse = state.mouse();
+            state.set_mouse_position(mouse.x + dx, mouse.y + dy);
+        };
+        let run = |code: &str| lua.load(code).exec().expect("mouse look script");
+
+        run(r#"
+            look = {}
+            core.MouseLook3D.awake(player, look)
+            look.sensitivity = 0.5
+            core.MouseLook3D.update(player, look, 0)
+            assert(input.isMouseLocked(), "lock_cursor should lock the cursor")
+        "#);
+        // The locking frame is skipped so a cursor warp cannot jerk the view.
+        mouse_move(10.0, 4.0);
+        run(r#"
+            core.MouseLook3D.update(player, look, 0)
+            assert(math.abs(player.rotation_y - 355) < 1e-3, "moving right turns right: " .. player.rotation_y)
+            assert(math.abs(player.rotation_x + 2) < 1e-3, "moving down looks down: " .. player.rotation_x)
+        "#);
+
+        mouse_move(0.0, 4.0);
+        run(r#"
+            look.invert_y = true
+            core.MouseLook3D.update(player, look, 0)
+            assert(math.abs(player.rotation_x) < 1e-3, "invert_y flips pitch")
+        "#);
+        mouse_move(0.0, 4.0);
+        run(r#"
+            input.setInvertMouse(false, true)
+            local x, y = input.getInvertMouse()
+            assert(x == false and y == true)
+            core.MouseLook3D.update(player, look, 0)
+            assert(math.abs(player.rotation_x + 2) < 1e-3, "player preference flips the component setting")
+            input.setInvertMouse(true, false)
+            look.invert_y = false
+        "#);
+        mouse_move(10.0, 400.0);
+        run(r#"
+            look.axes = "yaw"
+            core.MouseLook3D.update(player, look, 0)
+            assert(math.abs(player.rotation_y) < 1e-3, "invert_x preference turns left: " .. player.rotation_y)
+            assert(math.abs(player.rotation_x + 2) < 1e-3, "yaw-only ignores vertical motion")
+            look.axes = "both"
+        "#);
+        mouse_move(0.0, 400.0);
+        run(r#"
+            core.MouseLook3D.update(player, look, 0)
+            assert(player.rotation_x == -89, "pitch is clamped")
+            look.lock_cursor = false
+            core.MouseLook3D.update(player, look, 0)
+            assert(not input.isMouseLocked(), "turning lock_cursor off releases the cursor")
+            look.lock_cursor = true
+            core.MouseLook3D.update(player, look, 0)
+            core.MouseLook3D.destroy(player, look)
+            assert(not input.isMouseLocked(), "destroy releases its lock")
+        "#);
+    }
+
+    #[test]
+    fn mesh_renderer_terrain_mode_builds_and_collides_without_scripts() {
+        let (lua, _render_state) = lua_with_core_components();
+        let entity = crate::window::create_entity_table(&lua, "terrain", 0.0, 0.0, None)
+            .expect("entity table");
+        entity.set("id", 77u64).expect("entity id");
+        lua.globals().set("terrain_entity", entity).expect("global");
+        let ramp = ImageHandle::from_rgba_image(image::RgbaImage::from_fn(2, 2, |x, _| {
+            let value = if x == 0 { 0 } else { 255 };
+            image::Rgba([value, value, value, 255])
+        }));
+        lua.globals().set("ramp", ramp).expect("image global");
+        lua.load(
+            r#"
+                local renderer = {}
+                core.MeshRenderer3D.awake(terrain_entity, renderer)
+                renderer.primitive = "terrain"
+                renderer.terrain_resolution = 16
+                renderer.terrain_size_x = 32
+                renderer.terrain_size_z = 32
+                renderer.terrain_height = 6
+                table.insert(terrain_entity.components, renderer)
+                core.MeshRenderer3D.update(terrain_entity, renderer, 0)
+                local mesh = renderer.mesh
+                assert(mesh ~= nil and mesh:vertexCount() == 17 * 17, "terrain mesh built")
+                local b = mesh:bounds()
+                assert(b.max_y <= 6 and b.max_y - b.min_y > 0.5, "procedural relief")
+
+                core.MeshRenderer3D.update(terrain_entity, renderer, 0)
+                assert(renderer.mesh:identity() == mesh:identity(), "unchanged settings keep the mesh")
+                renderer.terrain_seed = 9
+                core.MeshRenderer3D.update(terrain_entity, renderer, 0)
+                assert(renderer.mesh:identity() ~= mesh:identity(), "new seed rebuilds terrain")
+
+                -- Editor-style Image handle heightmap: flat black-to-white ramp.
+                renderer.terrain_heightmap = ramp
+                core.MeshRenderer3D.update(terrain_entity, renderer, 0)
+                local rb = renderer.mesh:bounds()
+                assert(math.abs(rb.min_y) < 1e-4 and math.abs(rb.max_y - 6) < 1e-4, "heightmap terrain")
+
+                -- A mesh collider with no mesh of its own uses the rendered terrain.
+                local collider = {}
+                core.Collider3D.awake(terrain_entity, collider)
+                collider.shape = "mesh"
+                table.insert(terrain_entity.components, collider)
+                core.Collider3D.update(terrain_entity, collider, 0)
+                -- At x = 8 the ramp is 3/4 of the way up: y = 4.5.
+                local hit = physics3d.raycast(8, 20, 0, 0, -1, 0, 50)
+                assert(hit ~= nil and hit.entity_id == 77, "terrain should be raycastable")
+                assert(math.abs(hit.y - 4.5) < 0.05, "hit height " .. tostring(hit.y))
+
+                -- Displacement works on ordinary primitives too.
+                local plane = {}
+                core.MeshRenderer3D.awake(terrain_entity, plane)
+                plane.primitive = "plane"
+                plane.displacement_map = ramp
+                plane.displacement_strength = 2
+                core.MeshRenderer3D.update(terrain_entity, plane, 0)
+                local pb = plane.mesh:bounds()
+                assert(math.abs(pb.max_y - 2) < 1e-4 and math.abs(pb.min_y) < 1e-4, "displaced plane")
+                plane.displacement_strength = 0
+                core.MeshRenderer3D.update(terrain_entity, plane, 0)
+                assert(math.abs(plane.mesh:bounds().max_y) < 1e-4, "zero strength restores the primitive")
+            "#,
+        )
+        .exec()
+        .expect("terrain component workflow");
     }
 
     #[test]

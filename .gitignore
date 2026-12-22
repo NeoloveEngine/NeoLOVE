@@ -8,3 +8,9 @@ samples/demo
 
 # Installed executables, staged updates and recovery logs.
 /bin/
+
+# Caches, build output and local state.
+__pycache__/
+*.pyc
+.neolove/
+.staging/

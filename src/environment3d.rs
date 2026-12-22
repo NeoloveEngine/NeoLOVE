@@ -127,6 +127,8 @@ pub(crate) struct AmbientOcclusion3D {
     pub radius: f32,
     pub intensity: f32,
     pub bias: f32,
+    /// What occluded surfaces fade towards. Black darkens; a colour tints.
+    pub color: Color,
 }
 
 impl Default for AmbientOcclusion3D {
@@ -136,8 +138,14 @@ impl Default for AmbientOcclusion3D {
             radius: 2.5,
             intensity: 0.65,
             bias: 0.025,
+            color: Color::rgba(0, 0, 0, 255),
         }
     }
+}
+
+/// A colour as linear RGB, for tinting lighting.
+pub(crate) fn linear_rgb(color: Color) -> [f32; 3] {
+    [color.r, color.g, color.b].map(|channel| (f32::from(channel) / 255.0).powf(2.2))
 }
 
 impl AmbientOcclusion3D {
@@ -163,6 +171,41 @@ impl AmbientOcclusion3D {
     }
 }
 
+/// Independent sky/ground bounce light, useful for scenes without an HDRI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HemisphereLight3D {
+    pub sky: Color,
+    pub ground: Color,
+    pub intensity: f32,
+}
+
+impl Default for HemisphereLight3D {
+    fn default() -> Self {
+        Self {
+            sky: Color::rgba(190, 210, 255, 255),
+            ground: Color::rgba(130, 110, 90, 255),
+            intensity: 0.0,
+        }
+    }
+}
+
+impl HemisphereLight3D {
+    pub(crate) fn linear_colors(self) -> Option<[[f32; 3]; 2]> {
+        let intensity = if self.intensity.is_finite() {
+            self.intensity.clamp(0.0, 64.0)
+        } else {
+            0.0
+        };
+        if intensity == 0.0 {
+            return None;
+        }
+        let linear = |color: Color| {
+            [color.r, color.g, color.b].map(|c| (c as f32 / 255.0).powf(2.2) * intensity)
+        };
+        Some([linear(self.sky), linear(self.ground)])
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Environment3D {
     pub enabled: bool,
@@ -175,8 +218,12 @@ pub(crate) struct Environment3D {
     /// Yaw applied to the sampled panorama, in authored degrees.
     pub rotation_degrees: f32,
     pub intensity: f32,
+    pub ambient: HemisphereLight3D,
     pub fog: Fog3D,
     pub ambient_occlusion: AmbientOcclusion3D,
+    /// The light that still reaches shadowed areas: black is a full
+    /// shadow, a colour tints shadows (cool blue for daylight, say).
+    pub shadow_color: Color,
 }
 
 impl Default for Environment3D {
@@ -191,8 +238,10 @@ impl Default for Environment3D {
             cubemap: None,
             rotation_degrees: 0.0,
             intensity: 1.0,
+            ambient: HemisphereLight3D::default(),
             fog: Fog3D::default(),
             ambient_occlusion: AmbientOcclusion3D::default(),
+            shadow_color: Color::rgba(0, 0, 0, 255),
         }
     }
 }
@@ -308,7 +357,17 @@ fn fill_solid(pixels: &mut [u8], color: Color) {
     }
 }
 
+/// Project a soft horizon into the view using the authored sky and ground colors.
+pub(crate) fn sky_mix(camera: Camera3D, row: f32) -> f32 {
+    let pitch = camera.euler.x.to_radians();
+    let span = (camera.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan();
+    let elevation = pitch + ((1.0 - 2.0 * row) * span).atan();
+    let t = (0.5 - elevation.sin() * 1.25).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn fill_gradient(
+    camera: Camera3D,
     pixels: &mut [u8],
     width: usize,
     height: usize,
@@ -318,7 +377,12 @@ fn fill_gradient(
 ) {
     let denominator = height.saturating_sub(1).max(1) as f32;
     for y in 0..height {
-        let color = lerp_color(top, bottom, y as f32 / denominator, intensity);
+        let color = lerp_color(
+            top,
+            bottom,
+            sky_mix(camera, y as f32 / denominator),
+            intensity,
+        );
         let row = &mut pixels[y * width * 4..(y + 1) * width * 4];
         fill_solid(row, color);
     }
@@ -338,10 +402,34 @@ fn sample_panorama(image: &RgbaImage, direction: Vec3, rotation_degrees: f32) ->
     let normalized_y = (direction.y / length).clamp(-1.0, 1.0);
     let u = (rotated_z.atan2(rotated_x) / std::f32::consts::TAU + 0.5).rem_euclid(1.0);
     let v = (0.5 - normalized_y.asin() / std::f32::consts::PI).clamp(0.0, 1.0);
-    let x = (u * image.width() as f32).floor() as u32 % image.width();
-    let y = (v * image.height().saturating_sub(1) as f32).round() as u32;
-    let pixel = image.get_pixel(x, y).0;
-    Color::rgba(pixel[0], pixel[1], pixel[2], pixel[3])
+    sample_sky(image, u, v, true)
+}
+
+// Interpolate around texel centers. Only longitude wraps across a panorama seam.
+fn sample_sky(image: &RgbaImage, u: f32, v: f32, wrap: bool) -> Color {
+    let width = image.width();
+    let x = u * width as f32 - 0.5;
+    let y = (v * image.height() as f32 - 0.5).clamp(0.0, (image.height() - 1) as f32);
+    let left = x.floor() as i64;
+    let column = |i: i64| {
+        if wrap {
+            i.rem_euclid(width as i64) as u32
+        } else {
+            i.clamp(0, width as i64 - 1) as u32
+        }
+    };
+    let row = |j| {
+        let a = image.get_pixel(column(left), j).0;
+        let b = image.get_pixel(column(left + 1), j).0;
+        std::array::from_fn::<_, 4, _>(|i| {
+            a[i] as f32 + (b[i] as f32 - a[i] as f32) * (x - left as f32)
+        })
+    };
+    let a = row(y as u32);
+    let b = row((y as u32 + 1).min(image.height() - 1));
+    let [r, g, b, alpha] =
+        std::array::from_fn(|i| (a[i] + (b[i] - a[i]) * y.fract()).round() as u8);
+    Color::rgba(r, g, b, alpha)
 }
 
 pub(crate) fn cubemap_face_uv(direction: Vec3, rotation_degrees: f32) -> (usize, [f32; 2]) {
@@ -390,10 +478,7 @@ fn sample_cubemap(
     if image.width() == 0 || image.height() == 0 {
         return Color::rgba(0, 0, 0, 255);
     }
-    let x = (uv[0] * image.width().saturating_sub(1) as f32).round() as u32;
-    let y = (uv[1] * image.height().saturating_sub(1) as f32).round() as u32;
-    let pixel = image.get_pixel(x, y).0;
-    Color::rgba(pixel[0], pixel[1], pixel[2], pixel[3])
+    sample_sky(image, uv[0], uv[1], false)
 }
 
 fn fill_equirectangular(
@@ -497,6 +582,7 @@ pub(crate) fn render_software_background(
             );
         }
         EnvironmentMode3D::Gradient => fill_gradient(
+            camera,
             pixels,
             width,
             height,
@@ -522,6 +608,7 @@ pub(crate) fn render_software_background(
             });
             if !rendered {
                 fill_gradient(
+                    camera,
                     pixels,
                     width,
                     height,
@@ -548,6 +635,7 @@ pub(crate) fn render_software_background(
             });
             if !rendered {
                 fill_gradient(
+                    camera,
                     pixels,
                     width,
                     height,
@@ -646,12 +734,26 @@ mod tests {
             radius: f32::NAN,
             intensity: 4.0,
             bias: -8.0,
+            ..Default::default()
         }
         .sanitized();
         assert_eq!(invalid.radius, 2.5);
         assert_eq!(invalid.intensity, 1.0);
         assert_eq!(invalid.bias, 0.0);
         assert!(!AmbientOcclusion3D::default().enabled);
+    }
+
+    #[test]
+    fn sky_filter_wraps_only_panorama_longitude_and_horizon_tracks_pitch() {
+        let image = RgbaImage::from_fn(2, 1, |x, _| Rgba([x as u8 * 100, 0, 0, 255]));
+        assert_eq!(sample_sky(&image, 0.0, 0.5, true).r, 50);
+        assert_eq!(sample_sky(&image, 1.0, 0.5, true).r, 50);
+        assert_eq!(sample_sky(&image, 0.0, 0.5, false).r, 0);
+        let mut camera = Camera3D::default();
+        camera.euler.x = 15.0;
+        assert!(sky_mix(camera, 0.5) < 0.5);
+        camera.euler.x = -15.0;
+        assert!(sky_mix(camera, 0.5) > 0.5);
     }
 
     #[test]

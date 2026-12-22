@@ -6,6 +6,7 @@
 //! pointer: the last drawn matching region wins, popups win over normal content,
 //! and a captured pointer cannot leak into another widget mid-drag.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -15,6 +16,8 @@ pub(crate) enum Layer {
     #[default]
     Content,
     Popup,
+    HudContent,
+    HudPopup,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,9 +54,10 @@ impl Region {
             return false;
         }
 
-        let radians = (-self.rotation_degrees).to_radians();
-        let sin = radians.sin();
-        let cos = radians.cos();
+        let (sin, cos) = match self.rotation_degrees {
+            0.0 => (0.0, 1.0),
+            degrees => (-degrees).to_radians().sin_cos(),
+        };
         let dx = point[0] - self.pivot_x;
         let dy = point[1] - self.pivot_y;
         let local_x = self.pivot_x + dx * cos - dy * sin;
@@ -68,30 +72,84 @@ fn ordered_pair(a: f32, b: f32) -> (f32, f32) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
+/// The regions of a frame in drawing order, which can also be found by id.
+#[derive(Debug, Default)]
+struct Regions {
+    list: Vec<Region>,
+    places: HashMap<String, usize>,
+}
+
+impl Regions {
+    /// Put a region in the place it already has, or last. Says whether anything
+    /// changed.
+    fn upsert(&mut self, region: Region) -> bool {
+        if let Some(&place) = self.places.get(&region.id) {
+            let changed = self.list[place] != region;
+            self.list[place] = region;
+            return changed;
+        }
+        self.places.insert(region.id.clone(), self.list.len());
+        self.list.push(region);
+        true
+    }
+
+    fn get(&self, id: &str) -> Option<&Region> {
+        self.places.get(id).map(|place| &self.list[*place])
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&Region) -> bool) {
+        let count = self.list.len();
+        self.list.retain(keep);
+        if self.list.len() != count {
+            self.places = self
+                .list
+                .iter()
+                .enumerate()
+                .map(|(place, region)| (region.id.clone(), place))
+                .collect();
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        if self.places.contains_key(id) {
+            self.retain(|region| region.id != id);
+        }
+    }
+}
+
 /// Pure interaction state. The global hub below keeps one of these per render
 /// surface, preventing tests or multiple runtimes from stealing each other's
 /// capture/focus state.
 #[derive(Debug, Default)]
 pub(crate) struct InteractionState {
-    active_regions: Vec<Region>,
-    next_regions: Vec<Region>,
+    active_regions: Regions,
+    next_regions: Regions,
+    /// Which active region is on top at a point, as every widget asks that
+    /// about the pointer. The bits identify the point and the camera.
+    top_region: Cell<Option<([u32; 4], Option<usize>)>>,
     pointer_capture: Option<String>,
     focus_owner: Option<String>,
     tab_handled: bool,
+    /// The part of the surface the entity now being drawn can show in.
+    clip: Option<[f32; 4]>,
+    camera_offset: [f32; 2],
+    screen_space: bool,
 }
 
 impl InteractionState {
     pub(crate) fn begin_frame(&mut self) {
         self.active_regions = std::mem::take(&mut self.next_regions);
+        self.top_region.set(None);
         self.tab_handled = false;
 
         // A removed/disabled control must not retain keyboard ownership. Do not
         // clear an empty initial frame: a programmatic focus request may happen
         // before the first set of regions is registered.
-        if !self.active_regions.is_empty()
+        if !self.active_regions.list.is_empty()
             && self.focus_owner.as_ref().is_some_and(|owner| {
                 !self
                     .active_regions
+                    .list
                     .iter()
                     .any(|region| region.owner == *owner && region.focusable && region.enabled)
             })
@@ -101,6 +159,7 @@ impl InteractionState {
         if self.pointer_capture.as_ref().is_some_and(|owner| {
             !self
                 .active_regions
+                .list
                 .iter()
                 .any(|region| region.owner == *owner)
         }) {
@@ -108,31 +167,49 @@ impl InteractionState {
         }
     }
 
-    pub(crate) fn register(&mut self, region: Region) {
-        upsert_region(&mut self.next_regions, region.clone());
+    pub(crate) fn register(&mut self, mut region: Region) {
+        if let Some([x, y, width, height]) = self.clip
+            && region.layer == Layer::Content
+            && region.rotation_degrees == 0.0
+        {
+            let (left, right) = ordered_pair(region.x, region.x + region.width);
+            let (top, bottom) = ordered_pair(region.y, region.y + region.height);
+            let (left, right) = (left.max(x), right.min(x + width));
+            let (top, bottom) = (top.max(y), bottom.min(y + height));
+            if right <= left || bottom <= top {
+                self.unregister_region(&region.id);
+                return;
+            }
+            (region.x, region.y) = (left, top);
+            (region.width, region.height) = (right - left, bottom - top);
+        }
+        if self.screen_space {
+            region.layer = match region.layer {
+                Layer::Content => Layer::HudContent,
+                Layer::Popup => Layer::HudPopup,
+                other => other,
+            };
+        }
+        self.next_regions.upsert(region.clone());
 
         // Refresh current geometry without changing the prior frame's draw
         // order. A newly-created widget is provisionally appended so existing
         // one-frame click behaviour remains backwards compatible.
-        if let Some(existing) = self
-            .active_regions
-            .iter_mut()
-            .find(|existing| existing.id == region.id)
-        {
-            *existing = region;
-        } else {
-            self.active_regions.push(region);
+        if self.active_regions.upsert(region) {
+            self.top_region.set(None);
         }
     }
 
     pub(crate) fn unregister_region(&mut self, id: &str) {
-        self.active_regions.retain(|region| region.id != id);
-        self.next_regions.retain(|region| region.id != id);
+        self.active_regions.remove(id);
+        self.next_regions.remove(id);
+        self.top_region.set(None);
     }
 
     pub(crate) fn unregister_owner(&mut self, owner: &str) {
         self.active_regions.retain(|region| region.owner != owner);
         self.next_regions.retain(|region| region.owner != owner);
+        self.top_region.set(None);
         if self.pointer_capture.as_deref() == Some(owner) {
             self.pointer_capture = None;
         }
@@ -141,26 +218,61 @@ impl InteractionState {
         }
     }
 
+    fn screen_point(&self, point: [f32; 2]) -> [f32; 2] {
+        if self.screen_space {
+            point
+        } else {
+            [
+                point[0] + self.camera_offset[0],
+                point[1] + self.camera_offset[1],
+            ]
+        }
+    }
+
+    fn region_contains(&self, region: &Region, screen: [f32; 2]) -> bool {
+        let point = if matches!(region.layer, Layer::HudContent | Layer::HudPopup) {
+            screen
+        } else {
+            [
+                screen[0] - self.camera_offset[0],
+                screen[1] - self.camera_offset[1],
+            ]
+        };
+        region.contains(point)
+    }
+
     fn top_region_at(&self, point: [f32; 2]) -> Option<&Region> {
-        let top_layer = self
-            .active_regions
-            .iter()
-            .filter(|region| region.contains(point))
-            .map(|region| region.layer)
-            .max()?;
-        self.active_regions
-            .iter()
-            .rev()
-            .find(|region| region.layer == top_layer && region.contains(point))
+        let regions = &self.active_regions.list;
+        let key = [
+            point[0],
+            point[1],
+            self.camera_offset[0],
+            self.camera_offset[1],
+        ]
+        .map(f32::to_bits);
+        if let Some((known, top)) = self.top_region.get()
+            && known == key
+        {
+            return top.map(|place| &regions[place]);
+        }
+        let mut top: Option<usize> = None;
+        for (place, region) in regions.iter().enumerate() {
+            if top.is_none_or(|top| region.layer >= regions[top].layer)
+                && self.region_contains(region, point)
+            {
+                top = Some(place);
+            }
+        }
+        self.top_region.set(Some((key, top)));
+        top.map(|place| &regions[place])
     }
 
     pub(crate) fn region_hovered(&self, id: &str, point: [f32; 2]) -> bool {
+        let point = self.screen_point(point);
         if let Some(captured) = self.pointer_capture.as_deref() {
-            return self
-                .active_regions
-                .iter()
-                .find(|region| region.id == id && region.owner == captured)
-                .is_some_and(|region| region.contains(point));
+            return self.active_regions.get(id).is_some_and(|region| {
+                region.owner == captured && self.region_contains(region, point)
+            });
         }
         self.top_region_at(point)
             .is_some_and(|region| region.id == id)
@@ -176,7 +288,7 @@ impl InteractionState {
         if !pressed || self.pointer_capture.is_some() {
             return false;
         }
-        let Some(region) = self.top_region_at(point) else {
+        let Some(region) = self.top_region_at(self.screen_point(point)) else {
             return false;
         };
         if region.id != id || !region.enabled {
@@ -234,6 +346,7 @@ impl InteractionState {
         let mut seen = HashSet::new();
         let owners = self
             .active_regions
+            .list
             .iter()
             .filter(|region| region.focusable && region.enabled)
             .filter_map(|region| {
@@ -260,14 +373,6 @@ impl InteractionState {
         let owner = owners[next].clone();
         self.focus_owner = Some(owner.clone());
         Some(owner)
-    }
-}
-
-fn upsert_region(regions: &mut Vec<Region>, region: Region) {
-    if let Some(existing) = regions.iter_mut().find(|existing| existing.id == region.id) {
-        *existing = region;
-    } else {
-        regions.push(region);
     }
 }
 
@@ -303,6 +408,18 @@ pub(crate) fn remove_surface(surface: usize) {
         Err(poisoned) => poisoned.into_inner(),
     };
     hub.surfaces.remove(&surface);
+}
+
+/// Regions registered from now on only react inside `clip` (x, y, width, height).
+pub(crate) fn set_draw_space(surface: usize, camera_offset: [f32; 2], screen_space: bool) {
+    with_surface(surface, (), |state| {
+        state.camera_offset = camera_offset;
+        state.screen_space = screen_space;
+    });
+}
+
+pub(crate) fn set_clip(surface: usize, clip: Option<[f32; 4]>) {
+    with_surface(surface, (), |state| state.clip = clip);
 }
 
 pub(crate) fn register(surface: usize, region: Region) {
@@ -398,6 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn hud_wins_over_world_widget_and_uses_screen_coordinates() {
+        let mut state = InteractionState::default();
+        state.camera_offset = [100.0, 0.0];
+        state.screen_space = true;
+        state.register(region("hud", "hud", 100.0, Layer::Content));
+        state.screen_space = false;
+        state.register(region("world", "world", 0.0, Layer::Popup));
+        assert!(!state.region_hovered("world", [5.0, 5.0]));
+        state.screen_space = true;
+        assert!(state.region_hovered("hud", [105.0, 5.0]));
+    }
+
+    #[test]
     fn last_drawn_overlapping_region_is_the_only_hit_target() {
         let mut state = InteractionState::default();
         state.register(region("back", "back", 0.0, Layer::Content));
@@ -408,6 +538,31 @@ mod tests {
         assert!(state.region_hovered("front", [10.0, 10.0]));
         assert!(!state.press_region("back", [10.0, 10.0], true, true));
         assert!(state.press_region("front", [10.0, 10.0], true, true));
+    }
+
+    #[test]
+    fn the_region_under_the_pointer_follows_every_change() {
+        let mut state = InteractionState::default();
+        state.register(region("back", "back", 0.0, Layer::Content));
+        state.register(region("front", "front", 0.0, Layer::Content));
+        state.begin_frame();
+        assert!(state.region_hovered("front", [10.0, 10.0]));
+        // Moved away, moved back, removed, and a camera that moves.
+        state.register(region("front", "front", 50.0, Layer::Content));
+        assert!(state.region_hovered("back", [10.0, 10.0]));
+        state.register(region("front", "front", 0.0, Layer::Content));
+        assert!(state.region_hovered("front", [10.0, 10.0]));
+        state.unregister_region("front");
+        assert!(state.region_hovered("back", [10.0, 10.0]));
+        state.register(region("third", "third", 40.0, Layer::Content));
+        state.unregister_owner("back");
+        assert!(!state.region_hovered("back", [10.0, 10.0]));
+        assert!(state.region_hovered("third", [45.0, 10.0]));
+        state.camera_offset = [100.0, 0.0];
+        assert!(state.region_hovered("third", [45.0, 10.0]));
+        state.screen_space = true;
+        assert!(!state.region_hovered("third", [45.0, 10.0]));
+        assert!(state.region_hovered("third", [145.0, 10.0]));
     }
 
     #[test]

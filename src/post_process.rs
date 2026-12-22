@@ -29,6 +29,8 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BloomConfig {
+    /// Ease highlights into a tent-filtered halo.
+    pub soft: bool,
     /// Pixels below this luminance do not contribute to the bloom buffer.
     pub threshold: f32,
     /// Strength of the blurred light added to the original image.
@@ -40,6 +42,7 @@ pub struct BloomConfig {
 impl Default for BloomConfig {
     fn default() -> Self {
         Self {
+            soft: false,
             threshold: 0.75,
             intensity: 0.8,
             radius: 6,
@@ -451,6 +454,37 @@ fn luma(red: f32, green: f32, blue: f32) -> f32 {
     red * 0.2126 + green * 0.7152 + blue * 0.0722
 }
 
+// Keep small images and WebAssembly on the calling thread. Each band
+// reads the same immutable input and owns disjoint destination rows.
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+fn frame_band_rows(width: usize, height: usize) -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    if width * height >= 256 * 1024 && height >= 128 {
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        return height.div_ceil(workers).max(64);
+    }
+    height
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
+pub(crate) fn frame_bands(pixels: &mut [u8], width: usize, work: impl Fn(usize, &mut [u8]) + Sync) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let height = pixels.len() / (width * 4);
+        let rows = frame_band_rows(width, height);
+        if rows < height {
+            std::thread::scope(|scope| {
+                for (index, band) in pixels.chunks_mut(rows * width * 4).enumerate() {
+                    let work = &work;
+                    scope.spawn(move || work(index * rows, band));
+                }
+            });
+            return;
+        }
+    }
+    work(0, pixels);
+}
+
 fn apply_bloom(
     width: usize,
     height: usize,
@@ -470,91 +504,177 @@ fn apply_bloom(
     resize_buffer(blurred, pixels.len());
 
     let threshold_span = (1.0 - threshold).max(1.0 / 255.0);
-    for (source, destination) in pixels.chunks_exact(4).zip(thresholded.chunks_exact_mut(4)) {
-        let luminance = luma(
-            source[0] as f32 / 255.0,
-            source[1] as f32 / 255.0,
-            source[2] as f32 / 255.0,
+    let knee = if config.soft {
+        0.15 * threshold.min(threshold_span)
+    } else {
+        0.0
+    };
+    let minimum = (threshold - knee) * 255.0;
+    frame_bands(thresholded, width, |start, output| {
+        for (source, destination) in pixels[start * width * 4..]
+            .chunks_exact(4)
+            .zip(output.chunks_exact_mut(4))
+        {
+            if (source[0].max(source[1]).max(source[2]) as f32) < minimum {
+                destination.fill(0);
+                continue;
+            }
+            let luminance = luma(
+                source[0] as f32 / 255.0,
+                source[1] as f32 / 255.0,
+                source[2] as f32 / 255.0,
+            );
+            let excess = luminance - threshold;
+            let excess = if config.soft {
+                let ramp = (excess + knee).clamp(0.0, 2.0 * knee);
+                excess.max(ramp * ramp / (4.0 * knee).max(1e-6))
+            } else {
+                excess
+            };
+            let contribution = (excess / threshold_span).clamp(0.0, 1.0);
+            destination[0] = (source[0] as f32 * contribution).round() as u8;
+            destination[1] = (source[1] as f32 * contribution).round() as u8;
+            destination[2] = (source[2] as f32 * contribution).round() as u8;
+            destination[3] = source[3];
+        }
+    });
+    // Two smaller boxes approximate a tent without extra frame buffers.
+    if config.soft && radius > 1 {
+        blur_bloom(
+            width,
+            height,
+            radius / 2,
+            thresholded,
+            blurred,
+            column_sums,
+            None,
         );
-        let contribution = ((luminance - threshold) / threshold_span).clamp(0.0, 1.0);
-        destination[0] = (source[0] as f32 * contribution).round() as u8;
-        destination[1] = (source[1] as f32 * contribution).round() as u8;
-        destination[2] = (source[2] as f32 * contribution).round() as u8;
-        destination[3] = source[3];
     }
+    let radius = if config.soft {
+        radius.div_ceil(2)
+    } else {
+        radius
+    };
+    blur_bloom(
+        width,
+        height,
+        radius,
+        thresholded,
+        blurred,
+        column_sums,
+        Some((pixels, intensity)),
+    );
+}
 
+fn blur_bloom(
+    width: usize,
+    height: usize,
+    radius: usize,
+    source: &mut [u8],
+    blurred: &mut [u8],
+    column_sums: &mut Vec<[u32; 3]>,
+    output: Option<(&mut [u8], f32)>,
+) {
     // A separable sliding box blur keeps cost linear in framebuffer size and
     // independent of the configured radius.
-    for (source_row, destination_row) in thresholded
-        .chunks_exact(width * 4)
-        .zip(blurred.chunks_exact_mut(width * 4))
-    {
-        let mut sum = [0u32; 3];
-        for pixel in source_row[..(radius.min(width - 1) + 1) * 4].chunks_exact(4) {
-            for channel in 0..3 {
-                sum[channel] += pixel[channel] as u32;
-            }
-        }
-        for (x, pixel) in destination_row.chunks_exact_mut(4).enumerate() {
-            let left = x.saturating_sub(radius);
-            let right = x.saturating_add(radius).min(width - 1);
-            let count = (right - left + 1) as u32;
-            for channel in 0..3 {
-                pixel[channel] = (sum[channel] / count) as u8;
-            }
-            if x >= radius {
-                let leaving = &source_row[(x - radius) * 4..][..3];
+    frame_bands(blurred, width, |start, band| {
+        for (source_row, destination_row) in source[start * width * 4..]
+            .chunks_exact(width * 4)
+            .zip(band.chunks_exact_mut(width * 4))
+        {
+            let mut sum = [0u32; 3];
+            for pixel in source_row[..(radius.min(width - 1) + 1) * 4].chunks_exact(4) {
                 for channel in 0..3 {
-                    sum[channel] -= leaving[channel] as u32;
+                    sum[channel] += pixel[channel] as u32;
                 }
             }
-            if x + radius + 1 < width {
-                let entering = &source_row[(x + radius + 1) * 4..][..3];
+            for (x, pixel) in destination_row.chunks_exact_mut(4).enumerate() {
+                let left = x.saturating_sub(radius);
+                let right = x.saturating_add(radius).min(width - 1);
+                let count = (right - left + 1) as u32;
                 for channel in 0..3 {
-                    sum[channel] += entering[channel] as u32;
+                    pixel[channel] = (sum[channel] / count) as u8;
+                }
+                if x >= radius {
+                    let leaving = &source_row[(x - radius) * 4..][..3];
+                    for channel in 0..3 {
+                        sum[channel] -= leaving[channel] as u32;
+                    }
+                }
+                if x + radius + 1 < width {
+                    let entering = &source_row[(x + radius + 1) * 4..][..3];
+                    for channel in 0..3 {
+                        sum[channel] += entering[channel] as u32;
+                    }
                 }
             }
         }
-    }
-
+    });
+    let (pixels, intensity, additive) = match output {
+        Some((pixels, intensity)) => (pixels, intensity, true),
+        None => (source, 1.0, false),
+    };
     // Keep one running sum per column so the vertical pass streams contiguous
     // rows instead of striding through the framebuffer separately per channel.
-    column_sums.resize(width, [0; 3]);
-    column_sums.fill([0; 3]);
-    for row in blurred[..(radius.min(height - 1) + 1) * width * 4].chunks_exact(width * 4) {
-        for (sum, pixel) in column_sums.iter_mut().zip(row.chunks_exact(4)) {
-            for channel in 0..3 {
-                sum[channel] += pixel[channel] as u32;
-            }
-        }
-    }
-    for (y, row) in pixels.chunks_exact_mut(width * 4).enumerate() {
-        let top = y.saturating_sub(radius);
-        let bottom = y.saturating_add(radius).min(height - 1);
-        let count = (bottom - top + 1) as f32;
-        for (pixel, sum) in row.chunks_exact_mut(4).zip(column_sums.iter()) {
-            for channel in 0..3 {
-                let bloom = sum[channel] as f32 / count * intensity;
-                pixel[channel] = (pixel[channel] as f32 + bloom).clamp(0.0, 255.0).round() as u8;
-            }
-        }
-        if y >= radius {
-            let leaving = &blurred[(y - radius) * width * 4..][..width * 4];
-            for (sum, pixel) in column_sums.iter_mut().zip(leaving.chunks_exact(4)) {
-                for channel in 0..3 {
-                    sum[channel] -= pixel[channel] as u32;
-                }
-            }
-        }
-        if y + radius + 1 < height {
-            let entering = &blurred[(y + radius + 1) * width * 4..][..width * 4];
-            for (sum, pixel) in column_sums.iter_mut().zip(entering.chunks_exact(4)) {
+    let band_rows = frame_band_rows(width, height);
+    column_sums.resize(width * height.div_ceil(band_rows), [0; 3]);
+    let vertical = |start: usize, band: &mut [u8], column_sums: &mut [[u32; 3]]| {
+        column_sums.fill([0; 3]);
+        for row in blurred
+            [start.saturating_sub(radius) * width * 4..(start + radius + 1).min(height) * width * 4]
+            .chunks_exact(width * 4)
+        {
+            for (sum, pixel) in column_sums.iter_mut().zip(row.chunks_exact(4)) {
                 for channel in 0..3 {
                     sum[channel] += pixel[channel] as u32;
                 }
             }
         }
+        for (local_y, row) in band.chunks_exact_mut(width * 4).enumerate() {
+            let y = start + local_y;
+            let top = y.saturating_sub(radius);
+            let bottom = y.saturating_add(radius).min(height - 1);
+            let count = (bottom - top + 1) as f32;
+            for (pixel, sum) in row.chunks_exact_mut(4).zip(column_sums.iter()) {
+                for channel in 0..3 {
+                    let bloom = sum[channel] as f32 / count * intensity;
+                    let base = if additive { pixel[channel] as f32 } else { 0.0 };
+                    pixel[channel] = (base + bloom).clamp(0.0, 255.0).round() as u8;
+                }
+            }
+            if y >= radius {
+                let leaving = &blurred[(y - radius) * width * 4..][..width * 4];
+                for (sum, pixel) in column_sums.iter_mut().zip(leaving.chunks_exact(4)) {
+                    for channel in 0..3 {
+                        sum[channel] -= pixel[channel] as u32;
+                    }
+                }
+            }
+            if y + radius + 1 < height {
+                let entering = &blurred[(y + radius + 1) * width * 4..][..width * 4];
+                for (sum, pixel) in column_sums.iter_mut().zip(entering.chunks_exact(4)) {
+                    for channel in 0..3 {
+                        sum[channel] += pixel[channel] as u32;
+                    }
+                }
+            }
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if band_rows < height {
+        std::thread::scope(|scope| {
+            for (index, (band, sums)) in pixels
+                .chunks_mut(band_rows * width * 4)
+                .zip(column_sums.chunks_mut(width))
+                .enumerate()
+            {
+                let work = &vertical;
+                scope.spawn(move || work(index * band_rows, band, sums));
+            }
+        });
+        return;
     }
+    vertical(0, pixels, column_sums);
 }
 
 fn apply_pixelate(width: usize, height: usize, pixels: &mut [u8], config: PixelateConfig) {
@@ -885,10 +1005,48 @@ mod tests {
     }
 
     #[test]
+    fn bloom_band_boundaries_match_single_column() {
+        let mut column = patterned_pixels(1, 515);
+        let mut wide: Vec<u8> = column.chunks_exact(4).flat_map(|p| p.repeat(513)).collect();
+        let bloom = BloomConfig {
+            threshold: 0.4,
+            intensity: 0.7,
+            radius: 13,
+            soft: true,
+        };
+        apply(Effect::Bloom(bloom), 1, 515, &mut column);
+        apply(Effect::Bloom(bloom), 513, 515, &mut wide);
+        for (row, expected) in wide.chunks_exact(513 * 4).zip(column.chunks_exact(4)) {
+            assert!(row.chunks_exact(4).all(|pixel| pixel == expected));
+        }
+    }
+
+    #[test]
+    fn soft_bloom_fades_toward_edges_and_preserves_alpha() {
+        let mut pixels = [0, 0, 0, 92].repeat(15);
+        pixels[28..31].fill(255);
+        apply(
+            Effect::Bloom(BloomConfig {
+                threshold: 0.5,
+                intensity: 1.0,
+                radius: 4,
+                soft: true,
+            }),
+            15,
+            1,
+            &mut pixels,
+        );
+        assert!(pixels[32] > pixels[40] && pixels[40] > pixels[44]);
+        assert_eq!(pixels[48], 0);
+        assert!(pixels.chunks_exact(4).all(|p| p[3] == 92));
+    }
+
+    #[test]
     fn bloom_spreads_bright_pixels_without_changing_alpha() {
         let mut pixels = vec![0, 0, 0, 17, 255, 255, 255, 23, 0, 0, 0, 31];
         apply(
             Effect::Bloom(BloomConfig {
+                soft: false,
                 threshold: 0.5,
                 intensity: 1.0,
                 radius: 1,
@@ -1078,6 +1236,7 @@ mod tests {
     #[test]
     fn scratch_capacity_is_reused_across_frames() {
         let mut stack = PostProcessStack::with_effects([Effect::Bloom(BloomConfig {
+            soft: false,
             threshold: 0.1,
             intensity: 1.0,
             radius: 2,
@@ -1267,6 +1426,7 @@ mod tests {
             for radius in [1, 2, 6, 64, u32::MAX] {
                 for threshold in [0.0, 0.4, 1.0] {
                     let config = BloomConfig {
+                        soft: false,
                         threshold,
                         intensity: 0.7,
                         radius,

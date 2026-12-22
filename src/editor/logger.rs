@@ -1,8 +1,11 @@
-//! The live logger window shown while a scene runs from the editor.
+//! The live runtime panel shown in the editor's Runtime tab while a scene
+//! runs (and after it stops, until the next run).
 //!
 //! It renders three regions fed by [`LoggerState`] (updated over IPC by the
 //! running game): a live hierarchy of the running scene, an inspector for the
 //! selected entity, and a streaming console of the game's `print`/log output.
+//! Console lines can be selected (click, Shift+click or drag) and copied with
+//! Ctrl+C or the Copy button; the filter field accepts typing and pasting.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -14,10 +17,11 @@ use super::ui::{Rect, Ui};
 
 const HEADER_H: f32 = 30.0;
 const ROW_H: f32 = 20.0;
+const LINE_H: f32 = 16.0;
 const PAD: f32 = 8.0;
 const TEXT: f32 = 13.0;
 
-/// Per-window UI state for the logger. The live data lives behind `state`.
+/// Panel UI state. The live data lives behind `state`.
 pub struct LoggerWindow {
     state: Arc<Mutex<LoggerState>>,
     selected: Option<usize>,
@@ -26,6 +30,17 @@ pub struct LoggerWindow {
     log_scroll: f32,
     /// Keep the console pinned to the newest line until the user scrolls up.
     log_follow: bool,
+    /// Selected console lines as (anchor, end) indices into the filtered list.
+    line_selection: Option<(usize, usize)>,
+    selecting_lines: bool,
+    filter: String,
+}
+
+/// Keyboard requests the editor routes to the panel.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PanelKeys {
+    pub copy: bool,
+    pub select_all: bool,
 }
 
 impl LoggerWindow {
@@ -37,13 +52,23 @@ impl LoggerWindow {
             inspector_scroll: 0.0,
             log_scroll: 0.0,
             log_follow: true,
+            line_selection: None,
+            selecting_lines: false,
+            filter: String::new(),
         }
     }
 
-    pub fn frame(&mut self, ui: &mut Ui) {
-        let w = ui.painter.width();
-        let h = ui.painter.height();
-        ui.painter.clear(ui.theme.viewport_bg);
+    /// The number of error lines logged so far, for the tab's badge.
+    pub fn error_count(&self) -> usize {
+        self.state
+            .lock()
+            .map(|guard| guard.logs.iter().filter(|line| line.level == "error").count())
+            .unwrap_or(0)
+    }
+
+    /// Draw the panel into `area`. Returns text the user asked to copy.
+    pub fn frame_in(&mut self, ui: &mut Ui, area: Rect, keys: PanelKeys) -> Option<String> {
+        ui.painter.fill_rect(area, ui.theme.viewport_bg);
 
         // Snapshot the shared state for this frame to keep the lock brief.
         let (logs, entities, connected, finished) = {
@@ -59,31 +84,58 @@ impl LoggerWindow {
                 guard.finished,
             )
         };
+        let needle = self.filter.trim().to_lowercase();
+        let logs: Vec<(String, String)> = if needle.is_empty() {
+            logs
+        } else {
+            logs.into_iter()
+                .filter(|(_, message)| message.to_lowercase().contains(&needle))
+                .collect()
+        };
+        if self
+            .line_selection
+            .is_some_and(|(a, b)| a.max(b) >= logs.len())
+        {
+            self.line_selection = None;
+        }
 
-        self.draw_header(ui, w, connected, finished, entities.len());
+        let mut copied = self.draw_header(ui, area, connected, finished, entities.len(), &logs);
 
-        let log_h = (h * 0.34).clamp(90.0, (h - HEADER_H - 80.0).max(90.0));
-        let main_top = HEADER_H;
-        let main_bottom = h - log_h;
-        let split = (w * 0.46).round();
+        let body_top = area.y + HEADER_H;
+        let body_h = (area.bottom() - body_top).max(0.0);
+        // The console is what people read most, so it takes the larger share.
+        let log_h = (body_h * 0.5).clamp(90.0_f32.min(body_h), (body_h - 80.0).max(90.0));
+        let main_bottom = area.bottom() - log_h;
+        let split = (area.x + area.w * 0.42).round();
 
-        let tree_rect = Rect::new(0.0, main_top, split, main_bottom - main_top);
+        let tree_rect = Rect::new(area.x, body_top, split - area.x, main_bottom - body_top);
         let inspector_rect = Rect::new(
             split + 1.0,
-            main_top,
-            w - split - 1.0,
-            main_bottom - main_top,
+            body_top,
+            area.right() - split - 1.0,
+            main_bottom - body_top,
         );
-        let log_rect = Rect::new(0.0, main_bottom, w, log_h);
+        let log_rect = Rect::new(area.x, main_bottom, area.w, log_h);
 
         self.draw_hierarchy(ui, tree_rect, &entities);
         self.draw_inspector(ui, inspector_rect, &entities);
-        self.draw_console(ui, log_rect, &logs);
+        if let Some(text) = self.draw_console(ui, log_rect, &logs, keys) {
+            copied = Some(text);
+        }
+        copied
     }
 
-    fn draw_header(&mut self, ui: &mut Ui, w: f32, connected: bool, finished: bool, count: usize) {
-        ui.painter
-            .fill_rect(Rect::new(0.0, 0.0, w, HEADER_H), ui.theme.toolbar);
+    fn draw_header(
+        &mut self,
+        ui: &mut Ui,
+        area: Rect,
+        connected: bool,
+        finished: bool,
+        count: usize,
+        logs: &[(String, String)],
+    ) -> Option<String> {
+        let bar = Rect::new(area.x, area.y, area.w, HEADER_H);
+        ui.painter.fill_rect(bar, ui.theme.toolbar);
         let (status, color) = if finished {
             ("Game exited", ui.theme.text_dim)
         } else if connected {
@@ -92,24 +144,60 @@ impl LoggerWindow {
             ("Waiting for game…", ui.theme.text_dim)
         };
         ui.painter
-            .text_clipped(PAD, 8.0, status, TEXT, color, 130.0);
+            .text_clipped(area.x + PAD, area.y + 8.0, status, TEXT, color, 130.0);
         ui.painter.text_clipped(
-            150.0,
-            8.0,
+            area.x + 150.0,
+            area.y + 8.0,
             &format!("{count} entities"),
             TEXT,
             ui.theme.text_dim,
-            (w - 250.0).max(0.0),
+            90.0,
         );
 
-        let clear = Rect::new(w - 90.0, 5.0, 80.0, HEADER_H - 10.0);
-        if ui.button(clear, "Clear log") {
+        let mut copied = None;
+        let clear = Rect::new(area.right() - 76.0, area.y + 5.0, 68.0, HEADER_H - 10.0);
+        if ui.button(clear, "Clear") {
             if let Ok(mut guard) = self.state.lock() {
                 guard.clear_logs();
             }
             self.log_scroll = 0.0;
             self.log_follow = true;
+            self.line_selection = None;
         }
+        ui.tooltip(clear, "Clear the console");
+        let copy = Rect::new(clear.x - 98.0, clear.y, 92.0, clear.h);
+        let has_selection = self.line_selection.is_some();
+        if ui.button(copy, if has_selection { "Copy lines" } else { "Copy all" }) {
+            copied = Some(self.selected_text(logs).unwrap_or_else(|| join_lines(logs)));
+        }
+        ui.tooltip(copy, "Copy console text (Ctrl+C copies the selected lines)");
+        let filter_w = (copy.x - area.x - 260.0).clamp(0.0, 260.0);
+        if filter_w >= 80.0 {
+            let filter = Rect::new(copy.x - filter_w - 6.0, clear.y, filter_w, clear.h);
+            let response = ui.text_field("runtime_console_filter", filter, &self.filter);
+            if response.changed {
+                self.filter = response.text;
+                self.line_selection = None;
+                self.log_follow = true;
+            }
+            if self.filter.is_empty() && !ui.has_focus() {
+                ui.painter.text_clipped(
+                    filter.x + 6.0,
+                    filter.y + 2.0,
+                    "Filter console…",
+                    TEXT,
+                    ui.theme.text_dim,
+                    filter.w - 12.0,
+                );
+            }
+        }
+        copied
+    }
+
+    fn selected_text(&self, logs: &[(String, String)]) -> Option<String> {
+        let (a, b) = self.line_selection?;
+        let (first, last) = (a.min(b), a.max(b));
+        logs.get(first..=last).map(join_lines)
     }
 
     fn draw_hierarchy(&mut self, ui: &mut Ui, rect: Rect, entities: &[EntitySnapshot]) {
@@ -219,20 +307,25 @@ impl LoggerWindow {
         ui.painter.set_clip_raw(clip);
     }
 
-    fn draw_console(&mut self, ui: &mut Ui, rect: Rect, logs: &[(String, String)]) {
+    fn draw_console(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        logs: &[(String, String)],
+        keys: PanelKeys,
+    ) -> Option<String> {
         ui.painter.fill_rect(rect, ui.theme.panel);
         ui.painter
             .fill_rect(Rect::new(rect.x, rect.y, rect.w, ROW_H), ui.theme.header);
         ui.label(rect.x + PAD, rect.y + 4.0, "Console", ui.theme.text_dim);
 
         let body = Rect::new(rect.x, rect.y + ROW_H, rect.w, (rect.h - ROW_H).max(0.0));
-        let line_h = 16.0;
-        let content_h = logs.len() as f32 * line_h;
-        let max_scroll = (content_h - body.h).max(0.0);
+        let content_h = logs.len() as f32 * LINE_H;
+        let max_scroll = (content_h - body.h + 4.0).max(0.0);
 
         // Follow the tail unless the user scrolled up; any wheel input releases.
         if hovered(ui, body) && ui.input.scroll != 0.0 {
-            self.log_scroll -= ui.input.scroll * line_h * 3.0;
+            self.log_scroll -= ui.input.scroll * LINE_H * 3.0;
             self.log_follow = false;
         }
         if self.log_follow {
@@ -243,22 +336,72 @@ impl LoggerWindow {
             self.log_follow = true;
         }
 
+        // Line selection: click, Shift+click to extend, or drag across lines.
+        let top = body.y + 2.0 - self.log_scroll;
+        let line_at = |y: f32| {
+            (!logs.is_empty()).then(|| (((y - top) / LINE_H).floor().max(0.0) as usize).min(logs.len() - 1))
+        };
+        if ui.input.mouse_pressed && hovered(ui, body) {
+            if let Some(line) = line_at(ui.input.mouse_y) {
+                self.line_selection = match self.line_selection {
+                    Some((anchor, _)) if ui.input.shift => Some((anchor, line)),
+                    _ => Some((line, line)),
+                };
+                self.selecting_lines = true;
+            } else {
+                self.line_selection = None;
+            }
+        }
+        if self.selecting_lines {
+            if ui.input.mouse_down {
+                if let (Some((anchor, _)), Some(line)) = (self.line_selection, line_at(ui.input.mouse_y)) {
+                    self.line_selection = Some((anchor, line));
+                }
+                ui.wants_redraw = true;
+            } else {
+                self.selecting_lines = false;
+            }
+        }
+        if keys.select_all && !logs.is_empty() {
+            self.line_selection = Some((0, logs.len() - 1));
+        }
+
+        let selection = self.line_selection.map(|(a, b)| (a.min(b), a.max(b)));
         let clip = ui.painter.push_clip(body);
-        let mut y = body.y + 2.0 - self.log_scroll;
-        for (level, message) in logs {
-            if y + line_h >= body.y && y <= body.bottom() {
-                let color = if level == "error" {
-                    ui.theme.danger
-                } else {
-                    ui.theme.text
+        let mut y = top;
+        for (index, (level, message)) in logs.iter().enumerate() {
+            if y + LINE_H >= body.y && y <= body.bottom() {
+                if selection.is_some_and(|(first, last)| (first..=last).contains(&index)) {
+                    let accent = ui.theme.accent;
+                    ui.painter.fill_rect(
+                        Rect::new(body.x, y, body.w, LINE_H),
+                        [accent[0], accent[1], accent[2], 70],
+                    );
+                }
+                let color = match level.as_str() {
+                    "error" => ui.theme.danger,
+                    "warn" | "warning" => [230, 190, 90, 255],
+                    _ => ui.theme.text,
                 };
                 ui.painter
                     .text_clipped(body.x + PAD, y, message, TEXT, color, body.w - PAD * 2.0);
             }
-            y += line_h;
+            y += LINE_H;
         }
         ui.painter.set_clip_raw(clip);
+
+        if keys.copy {
+            return Some(self.selected_text(logs).unwrap_or_else(|| join_lines(logs)));
+        }
+        None
     }
+}
+
+fn join_lines(logs: &[(String, String)]) -> String {
+    logs.iter()
+        .map(|(_, message)| message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// True if the pointer is within `rect` this frame.

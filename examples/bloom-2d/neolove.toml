@@ -1,0 +1,16 @@
+[package]
+name = "bloom-2d"
+version = "0.1.0"
+
+[project]
+kind = "2d"
+start_scene = "scene.neoscene"
+
+[window]
+title = "NeoLOVE · Night Signal"
+width = 1100
+height = 620
+resizable = false
+fullscreen = false
+
+[dependencies]

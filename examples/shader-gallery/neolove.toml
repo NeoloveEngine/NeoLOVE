@@ -1,0 +1,16 @@
+[package]
+name = "shader-gallery"
+version = "0.1.0"
+
+[project]
+kind = "3d"
+start_scene = "scene.neoscene"
+
+[window]
+title = "NeoLOVE · Shader Gallery"
+width = 1100
+height = 620
+resizable = false
+fullscreen = false
+
+[dependencies]

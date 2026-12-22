@@ -435,7 +435,7 @@ mod native {
         stream: &mut T,
         parsed: &ParsedHttpUrl,
         request: &ScriptHttpRequest,
-    ) -> Result<(u16, Vec<(String, String)>, String), String> {
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let mut wire = format!(
             "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: NeoLOVE\r\nConnection: close\r\nAccept: */*\r\n",
             request.method, parsed.path, parsed.host_header
@@ -477,14 +477,187 @@ mod native {
             .read_to_end(&mut raw_response)
             .map_err(|err| format!("failed to read response: {err}"))?;
 
-        let (status, headers, body_bytes) = parse_http_response(&raw_response)?;
-        let body = String::from_utf8_lossy(&body_bytes).to_string();
-        Ok((status, headers, body))
+        parse_http_response(&raw_response)
+    }
+
+    /// Downloads `url` as raw bytes on the calling thread, for engine services
+    /// such as the packaged game updater.
+    #[allow(dead_code)]
+    pub(crate) fn fetch_bytes(url: &str) -> Result<(u16, Vec<u8>), String> {
+        let request = ScriptHttpRequest {
+            url: url.to_string(),
+            method: "GET".to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        perform_raw(&request).map(|(status, _, body)| (status, body))
+    }
+
+    /// Like [`fetch_bytes`], but follows up to eight HTTP redirects, for
+    /// download services whose links point at a CDN.
+    #[allow(dead_code)]
+    pub(crate) fn fetch_bytes_following_redirects(url: &str) -> Result<(u16, Vec<u8>), String> {
+        let mut current = url.to_string();
+        for _ in 0..8 {
+            let request = ScriptHttpRequest {
+                url: current.clone(),
+                method: "GET".to_string(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            };
+            let (status, headers, body) = perform_raw(&request)?;
+            if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+                return Ok((status, body));
+            }
+            let location = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+                .map(|(_, value)| value.trim().to_string())
+                .ok_or_else(|| format!("HTTP {status} redirect without a Location header"))?;
+            current = if location.starts_with("http://") || location.starts_with("https://") {
+                location
+            } else {
+                let parsed = parse_http_url(&current)?;
+                let scheme = match parsed.scheme {
+                    HttpScheme::Http => "http",
+                    HttpScheme::Https => "https",
+                };
+                if location.starts_with('/') {
+                    format!("{scheme}://{}{location}", parsed.host_header)
+                } else {
+                    let base = parsed.path.rsplit_once('/').map_or("", |(base, _)| base);
+                    format!("{scheme}://{}{base}/{location}", parsed.host_header)
+                }
+            };
+        }
+        Err(format!("too many redirects while fetching {url}"))
+    }
+
+    /// Hands the file at `url` to `sink` piece by piece, from byte `offset` on,
+    /// following redirects. `sink` returns false to stop. Being cut off is an
+    /// error, so the caller can continue from where it got to.
+    #[allow(dead_code)]
+    pub(crate) fn stream(
+        url: &str,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(), String> {
+        let mut current = url.to_string();
+        for _ in 0..8 {
+            let parsed = parse_http_url(&current)?;
+            let tcp = TcpStream::connect((parsed.host.as_str(), parsed.port))
+                .map_err(|error| format!("failed to connect: {error}"))?;
+            configure_stream(&tcp)?;
+            let location = match parsed.scheme {
+                HttpScheme::Http => stream_body(tcp, &parsed, offset, sink)?,
+                HttpScheme::Https => {
+                    let name = ServerName::try_from(parsed.host.clone())
+                        .map_err(|_| format!("invalid TLS server name: {}", parsed.host))?;
+                    let connection = ClientConnection::new(tls_client_config().clone(), name)
+                        .map_err(|error| format!("failed to start TLS: {error}"))?;
+                    let stream = StreamOwned::new(connection, tcp);
+                    stream_body(stream, &parsed, offset, sink)?
+                }
+            };
+            match location {
+                None => return Ok(()),
+                // Never from an encrypted address to a plain one.
+                Some(next)
+                    if next.starts_with("https://")
+                        || (next.starts_with("http://") && url.starts_with("http://")) =>
+                {
+                    current = next;
+                }
+                Some(next) => return Err(format!("unexpected redirect to {next}")),
+            }
+        }
+        Err(format!("too many redirects while fetching {url}"))
+    }
+
+    /// Returns where a redirect leads, or `None` once the body is through.
+    fn stream_body(
+        mut stream: impl Read + Write,
+        parsed: &ParsedHttpUrl,
+        offset: u64,
+        sink: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<Option<String>, String> {
+        use std::io::BufRead;
+        let range = if offset > 0 {
+            format!("Range: bytes={offset}-\r\n")
+        } else {
+            String::new()
+        };
+        write!(
+            stream,
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: NeoLOVE\r\nConnection: close\r\nAccept: */*\r\n{range}\r\n",
+            parsed.path, parsed.host_header
+        )
+        .and_then(|()| stream.flush())
+        .map_err(|error| format!("failed to send the request: {error}"))?;
+        let failed = |error: std::io::Error| format!("failed to read the response: {error}");
+        let mut reader = std::io::BufReader::with_capacity(64 * 1024, stream);
+        let mut status = 0;
+        let (mut length, mut location) = (None, None);
+        for number in 0..200 {
+            let mut line = String::new();
+            (&mut reader)
+                .take(16 * 1024)
+                .read_line(&mut line)
+                .map_err(failed)?;
+            let line = line.trim_end();
+            if number == 0 {
+                status = line
+                    .split(' ')
+                    .nth(1)
+                    .and_then(|code| code.parse().ok())
+                    .unwrap_or(0);
+            } else if line.is_empty() {
+                break;
+            } else if let Some((name, value)) = line.split_once(':') {
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => length = value.trim().parse::<u64>().ok(),
+                    "location" => location = Some(value.trim().to_string()),
+                    _ => (),
+                }
+            }
+        }
+        match status {
+            301 | 302 | 303 | 307 | 308 => {
+                return location
+                    .map(Some)
+                    .ok_or_else(|| "a redirect leads nowhere".into());
+            }
+            200 if offset == 0 => (),
+            206 if offset > 0 => (),
+            _ => return Err(format!("the server answered HTTP {status}")),
+        }
+        let mut left = length.ok_or("the server did not say how large the file is")?;
+        while left > 0 {
+            let bytes = reader.fill_buf().map_err(failed)?;
+            if bytes.is_empty() {
+                return Err("the connection was cut off".into());
+            }
+            let count = bytes.len().min(left as usize);
+            if !sink(&bytes[..count]) {
+                return Ok(None);
+            }
+            reader.consume(count);
+            left -= count as u64;
+        }
+        Ok(None)
     }
 
     fn perform_http_request_for_script(
         request: &ScriptHttpRequest,
     ) -> Result<(u16, Vec<(String, String)>, String), String> {
+        perform_raw(request).map(|(status, headers, body)| {
+            (status, headers, String::from_utf8_lossy(&body).to_string())
+        })
+    }
+
+    fn perform_raw(
+        request: &ScriptHttpRequest,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let parsed = parse_http_url(&request.url)?;
         let tcp_stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
             .map_err(|err| format!("failed to connect: {err}"))?;
@@ -691,3 +864,12 @@ mod native {
 }
 
 pub(crate) use native::add_http_module;
+#[cfg(not(target_os = "emscripten"))]
+#[allow(unused_imports)]
+pub(crate) use native::fetch_bytes;
+#[cfg(not(target_os = "emscripten"))]
+#[allow(unused_imports)]
+pub(crate) use native::fetch_bytes_following_redirects;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[allow(unused_imports)]
+pub(crate) use native::stream;
