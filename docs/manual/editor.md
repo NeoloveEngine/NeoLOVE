@@ -180,8 +180,10 @@ remapped when a prefab is instantiated or an entity subtree is duplicated.
   than dollying the camera.
 - While you drag, scale or rotate parts in the Scene View they draw
   half-transparent, so whatever is behind them stays visible.
-- The selection outline glides from one part to the next. Selection and hover
-  outlines follow each part's silhouette. They are
+- The selection outline glides from one part to the next. Everything you have
+  selected is outlined as one shape, so no lines run across parts that overlap.
+  Where something else is in front, the outline is dashed. Hovering shows a
+  thinner white outline. Outlines are
   anti-aliased by default; Settings → Scene View → **Smooth outlines** turns
   that off for crisp, pixel-exact edges. The outline follows the visible
   mesh only; a collider never adds its own outline (a part with nothing but

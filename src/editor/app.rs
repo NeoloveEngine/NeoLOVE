@@ -57,6 +57,8 @@ mod settings_dialog;
 mod mesh_edit;
 #[path = "drag_card.rs"]
 mod drag_card;
+#[path = "outline.rs"]
+mod outline;
 #[path = "selection_motion.rs"]
 mod selection_motion;
 const STATUS_H: f32 = 24.0;
@@ -8313,9 +8315,8 @@ impl EditorApp {
             .filter(|id| !self.locked_ids.contains(id))
     }
 
-    /// Silhouette outlines: a thick two-tone ring around the selection and a
-    /// lighter one around whatever the cursor is over, so you can see what a
-    /// click would pick.
+    /// An outline around the selection as a whole, and a lighter one around
+    /// whatever the cursor is over, so you can see what a click would pick.
     fn draw_selection_outlines_3d(
         &self,
         ui: &mut Ui,
@@ -8338,14 +8339,14 @@ impl EditorApp {
         let hovered_edges = hovered.map_or_else(Vec::new, |id| {
             let mut ids: HashSet<u64> = self.descendants_of(id).into_iter().collect();
             ids.insert(id);
-            silhouette_edges_3d(triangle_hits, &ids)
+            outline::outline(triangle_hits, &ids, area)
         });
         let (outlines, moving) = self.hover_motion.borrow_mut().step(hovered, hovered_edges, false, now);
         ui.wants_redraw |= moving;
         for outline in outlines {
-            let width = (2.0 * scale).max(1.5);
+            let width = (outline::HOVERED_WIDTH * scale).max(1.5);
             let color = [238, 241, 246, 255];
-            draw_outline_3d(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
         }
 
         let key = (!selected.is_empty()).then(|| {
@@ -8355,13 +8356,13 @@ impl EditorApp {
             std::hash::Hash::hash(&ordered, &mut hasher);
             std::hash::Hasher::finish(&hasher)
         });
-        let mut edges = silhouette_edges_3d(triangle_hits, &selected);
+        let mut edges = outline::outline(triangle_hits, &selected, area);
         let budget = (60_000.0 / ui.input.display_scale.max(1.0)).max(8_000.0) as usize;
         if edges.is_empty() && !selected.is_empty() && triangles.len() <= budget {
             // Surfaces seen only from behind have no silhouette of their own.
             edges = selected_mesh_outline_3d(triangles, |id| self.is_selected(id))
                 .into_iter()
-                .map(|[a, b]| (a, b))
+                .map(|[a, b]| OutlineEdge { a, b, hidden: false })
                 .collect();
         }
         // The outline glides to another object. Adding to a selection, or
@@ -8371,9 +8372,9 @@ impl EditorApp {
         self.outlined_selection.replace(selected);
         ui.wants_redraw |= moving;
         for outline in outlines {
-            let width = (3.0 * scale).max(2.5);
+            let width = (outline::SELECTED_WIDTH * scale).max(2.0);
             let color = self.config.theme.selection;
-            draw_outline_3d(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
         }
     }
 
@@ -26648,8 +26649,8 @@ fn draw_camera_proxy_3d(
     // cover the inside so only the silhouette band remains.
     let rim = match highlight {
         ProxyHighlight3D::None => None,
-        ProxyHighlight3D::Hovered => Some(([238, 241, 246, 255], (2.0 * display_scale).max(1.5))),
-        ProxyHighlight3D::Selected(color) => Some((color, (3.0 * display_scale).max(2.5))),
+        ProxyHighlight3D::Hovered => Some(([238, 241, 246, 255], (outline::HOVERED_WIDTH * display_scale).max(1.5))),
+        ProxyHighlight3D::Selected(color) => Some((color, (outline::SELECTED_WIDTH * display_scale).max(2.0))),
     };
     let edges: Vec<((f32, f32), (f32, f32))> = projected
         .iter()
@@ -26662,7 +26663,7 @@ fn draw_camera_proxy_3d(
         })
         .collect();
     if let Some((color, width)) = rim {
-        stroke_outline_edges(painter, &edges, width * 2.0 + 2.0, [10, 11, 14, 190], antialias);
+        stroke_outline_edges(painter, &edges, width * 2.0 + 1.5, [10, 11, 14, 130], antialias);
         stroke_outline_edges(painter, &edges, width * 2.0, color, antialias);
     } else {
         stroke_outline_edges(painter, &edges, 2.0 * display_scale, [12, 13, 16, 170], antialias);
@@ -26798,95 +26799,6 @@ fn preview_layout_3d(scene: &Scene) -> (serde_json::Value, HashMap<u64, [f32; 13
         .map(|entity| (entity.id, entity_transform_values(entity)))
         .collect();
     (layout, transforms)
-}
-
-/// Outline the on-screen silhouette of the entities in `ids`.
-///
-/// The silhouette is the set of projected triangle edges that belong to only
-/// one visible triangle: edges shared by two front faces are interior, while
-/// an edge whose neighbour faces away (or does not exist) is on the outline.
-/// That costs one hash per edge instead of rasterising and dilating a
-/// coverage mask every frame, so outlining a large part stays cheap. Edges
-/// are drawn as thick strips over a dark rim; with `antialias` their sides
-/// and joins are smoothed, otherwise they are pixel-exact.
-fn silhouette_edges_3d(triangle_hits: &[Viewport3DHit], ids: &HashSet<u64>) -> Vec<OutlineEdge> {
-    type Key = (i64, i64, i64);
-    let key = |point: Vec3| -> Key {
-        // Faces of a flat-shaded mesh repeat corner vertices; quantising
-        // the world position makes those copies meet.
-        let q = |value: f32| (value * 4096.0).round() as i64;
-        (q(point.x), q(point.y), q(point.z))
-    };
-    // Every face kept below has the same winding, so a face always lies on
-    // the same side of an edge it walks forwards. An edge with faces on both
-    // sides is interior; one with faces on one side only is the outline.
-    // (Sides rather than counts, because a part's collider box repeats its
-    // faces exactly and would otherwise pair up the outline edges.)
-    let mut edges: HashMap<(Key, Key), (bool, bool, (f32, f32), (f32, f32))> = HashMap::new();
-    // Collider surfaces ride along in the hit list as placement targets.
-    // The outline follows the visible mesh; only a part with nothing but a
-    // collider (an invisible wall, a trigger) is outlined by its collider.
-    let has_mesh: HashSet<u64> = triangle_hits
-        .iter()
-        .filter(|hit| !hit.collider && ids.contains(&hit.id))
-        .map(|hit| hit.id)
-        .collect();
-    for hit in triangle_hits
-        .iter()
-        .filter(|hit| ids.contains(&hit.id) && (!hit.collider || !has_mesh.contains(&hit.id)))
-    {
-        // Only faces turned towards the viewer: a back face shares every
-        // silhouette edge with the front face beside it.
-        let [a, b, c] = hit.points;
-        if (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) >= 0.0 {
-            continue;
-        }
-        let keys = hit.world_points.map(key);
-        if keys[0] == keys[1] || keys[1] == keys[2] || keys[2] == keys[0] {
-            continue;
-        }
-        for (from, to) in [(0, 1), (1, 2), (2, 0)] {
-            let forward = keys[from] <= keys[to];
-            let (edge, points) = if forward {
-                ((keys[from], keys[to]), (hit.points[from], hit.points[to]))
-            } else {
-                ((keys[to], keys[from]), (hit.points[to], hit.points[from]))
-            };
-            let entry = edges.entry(edge).or_insert((false, false, points.0, points.1));
-            if forward {
-                entry.0 = true;
-            } else {
-                entry.1 = true;
-            }
-        }
-    }
-    edges
-        .into_values()
-        .filter(|(forward, backward, _, _)| forward != backward)
-        .map(|(_, _, a, b)| (a, b))
-        .collect()
-}
-
-/// Draw an outline at `thickness` of its full `width`, with a dark rim. It
-/// thins out instead of fading: see-through strips would show where they
-/// overlap.
-fn draw_outline_3d(
-    painter: &mut Painter<'_>,
-    area: Rect,
-    edges: &[OutlineEdge],
-    width: f32,
-    thickness: f32,
-    color: Rgba,
-    antialias: bool,
-) {
-    if edges.is_empty() || thickness <= 0.02 {
-        return;
-    }
-    let previous_clip = painter.push_clip(area);
-    let rim = [10, 11, 14, 190];
-    stroke_outline_edges(painter, edges, (width + 2.0) * thickness, rim, antialias);
-    stroke_outline_edges(painter, edges, width * thickness, color, antialias);
-    painter.set_clip_raw(previous_clip);
 }
 
 /// Draw each segment as a `width`-wide strip with rounded joins.
@@ -37928,8 +37840,8 @@ mod tests {
             let mut buffer = vec![0u32; 200 * 200];
             let mut painter = Painter::new(&mut buffer, 200, 200, fonts.clone());
             let ids: HashSet<u64> = [7].into_iter().collect();
-            let edges = silhouette_edges_3d(hits, &ids);
-            draw_outline_3d(&mut painter, area, &edges, 3.0, 1.0, [255, 170, 40, 255], false);
+            let edges = outline::outline(hits, &ids, area);
+            outline::draw(&mut painter, area, &edges, 3.0, 1.0, [255, 170, 40, 255], false);
             drop(painter);
             buffer
         };

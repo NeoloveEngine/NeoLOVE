@@ -6,7 +6,14 @@ use super::ui::Rect;
 use super::ui::motion;
 use std::time::{Duration, Instant};
 
-pub(super) type OutlineEdge = ((f32, f32), (f32, f32));
+/// A piece of an outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct OutlineEdge {
+    pub a: (f32, f32),
+    pub b: (f32, f32),
+    /// Something else is in front of it.
+    pub hidden: bool,
+}
 
 const APPEAR: Duration = Duration::from_millis(140);
 const GLIDE: Duration = Duration::from_millis(190);
@@ -39,7 +46,7 @@ fn grown(rect: Rect, by: f32) -> Rect {
 }
 
 fn bounds(edges: &[OutlineEdge]) -> Option<Rect> {
-    let mut points = edges.iter().flat_map(|&(a, b)| [a, b]);
+    let mut points = edges.iter().flat_map(|edge| [edge.a, edge.b]);
     let first = points.next()?;
     let (mut min, mut max) = (first, first);
     for point in points {
@@ -57,7 +64,7 @@ fn fit(edges: &mut [OutlineEdge], from: Rect, to: Rect) {
         (to.x + (point.0 - from.x) * sx, to.y + (point.1 - from.y) * sy)
     };
     for edge in edges {
-        *edge = (place(edge.0), place(edge.1));
+        (edge.a, edge.b) = (place(edge.a), place(edge.b));
     }
 }
 
@@ -189,7 +196,7 @@ mod tests {
 
     fn square(x: f32, y: f32, size: f32) -> Vec<OutlineEdge> {
         let corners = [(x, y), (x + size, y), (x + size, y + size), (x, y + size)];
-        (0..4).map(|i| (corners[i], corners[(i + 1) % 4])).collect()
+        (0..4).map(|i| OutlineEdge { a: corners[i], b: corners[(i + 1) % 4], hidden: false }).collect()
     }
 
     fn area(outline: &MovingOutline) -> Rect {
