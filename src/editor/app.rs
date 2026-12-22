@@ -6610,6 +6610,11 @@ impl EditorApp {
                     motion_y: ui.input.locked_motion[1],
                 },
             });
+            // The game still gets the key press above, for its own pause menu.
+            if ui.input.escape && self.wants_mouse_locked() {
+                self.release_game_input();
+                ui.input.escape = false;
+            }
             ui.wants_redraw = true;
         }
 
@@ -38200,9 +38205,21 @@ mod tests {
         h.app.run_paused = true;
         assert!(!h.app.wants_mouse_locked());
         h.app.run_paused = false;
-        h.app.release_game_input();
-        assert!(!h.app.wants_mouse_locked());
-        h.app.game_view_focused = true;
+        h.frame(FrameInput {
+            escape: true,
+            runtime_keys_down: vec!["escape".into()],
+            ..mouse.clone()
+        });
+        assert!(!h.app.wants_mouse_locked(), "Escape did not release the mouse");
+        let sent: Vec<_> = commands
+            .try_iter()
+            .filter_map(|command| match command {
+                crate::editor_ipc::IpcCommand::Input { snapshot } => Some(snapshot.keys),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sent, [vec!["escape".to_string()], vec![]]);
+        h.frame(FrameInput { mouse_pressed: true, mouse_down: true, ..mouse.clone() });
         assert!(h.app.wants_mouse_locked());
         state.lock().expect("state").mouse_locked = false;
         assert!(!h.app.wants_mouse_locked());

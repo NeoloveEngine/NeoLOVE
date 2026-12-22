@@ -1966,7 +1966,11 @@ pub(crate) struct CharacterMoveSettings3D {
     pub skin_width: f32,
     pub max_slope_cosine: f32,
     pub step_height: f32,
+    /// How far to follow ground that slopes away underfoot.
     pub ground_snap_distance: f32,
+    /// The capsule stood on the ground before this move. In the air it neither
+    /// climbs steps nor is drawn to the ground: it lands when it touches.
+    pub was_grounded: bool,
     pub max_iterations: usize,
     pub query: QueryFilter3D,
     pub exclude_entity_id: Option<u64>,
@@ -2018,6 +2022,34 @@ pub(crate) fn move_character_capsule(
         )
     };
 
+    // A round capsule touches the edge of a step at a slant. What counts is the
+    // tread behind the edge: whether it can be walked on, and how high it is
+    // above the feet of a capsule at `from`.
+    let is_step = |hit: &CapsuleSweepHit3D, from: Vec3| -> Physics3dResult<bool> {
+        let inward = Vec3::new(-hit.normal.x, 0.0, -hit.normal.z);
+        if hit.normal.y <= 0.0 || dot(inward, inward) <= DIRECTION_EPSILON {
+            return Ok(false);
+        }
+        let feet = from.y - settings.radius - settings.half_height;
+        let reach = settings.step_height.max(0.0) + skin;
+        let mut above = add(hit.position, scale(normalize(inward), 0.02));
+        above.y = feet + reach;
+        let down = Ray3D::new(above, Vec3::new(0.0, -1.0, 0.0))?;
+        let own = colliders.iter().filter(|c| c.id == hit.collider_id);
+        let tread = nearest_ray_hit(
+            own.map(|collider| (collider, None)),
+            down,
+            reach + skin * 2.0,
+            settings.query,
+        )?;
+        Ok(tread.is_some_and(|tread| {
+            tread.distance > 0.0
+                && tread.normal.y >= slope_cosine
+                && tread.position.y <= hit.position.y + 0.05
+        }))
+    };
+    let falling = desired_displacement.y <= DIRECTION_EPSILON;
+
     for _ in 0..settings.max_iterations.clamp(1, 16) {
         let remaining_length = dot(remaining, remaining).sqrt();
         if remaining_length <= DIRECTION_EPSILON {
@@ -2032,7 +2064,8 @@ pub(crate) fn move_character_capsule(
         position = add(position, scale(direction, travel));
         let untraveled = sub(remaining, scale(direction, travel));
         let walkable = hit.normal.y >= slope_cosine;
-        if walkable {
+        let on_edge = !walkable && falling && is_step(&hit, position)?;
+        if walkable || on_edge {
             grounded = true;
             ground_entity_id = Some(hit.collider_id);
             ground_normal = hit.normal;
@@ -2044,6 +2077,7 @@ pub(crate) fn move_character_capsule(
         // raised position, and a walkable surface is found below it.
         let horizontal = Vec3::new(untraveled.x, 0.0, untraveled.z);
         if !walkable
+            && settings.was_grounded
             && settings.step_height > DIRECTION_EPSILON
             && dot(horizontal, horizontal) > DIRECTION_EPSILON * DIRECTION_EPSILON
         {
@@ -2054,9 +2088,11 @@ pub(crate) fn move_character_capsule(
                 let raised = add(position, upward);
                 if sweep(raised, horizontal)?.is_none() {
                     let forward = add(raised, horizontal);
-                    let down_distance = rise + settings.ground_snap_distance.max(0.0) + skin;
+                    // Back to the level it came from, not below it.
+                    let down_distance = rise + skin * 2.0;
                     if let Some(step_ground) = sweep(forward, Vec3::new(0.0, -down_distance, 0.0))?
-                        && step_ground.normal.y >= slope_cosine
+                        && (step_ground.normal.y >= slope_cosine
+                            || is_step(&step_ground, position)?)
                     {
                         let descent = (step_ground.distance - skin).max(0.0);
                         position = add(forward, Vec3::new(0.0, -descent, 0.0));
@@ -2073,34 +2109,46 @@ pub(crate) fn move_character_capsule(
 
         // Remove only the component entering the surface. The remainder is
         // retained along the tangent, yielding stable wall and slope sliding.
-        let slide_normal = if !walkable
+        let slide =
+            |motion: Vec3, normal: Vec3| sub(motion, scale(normal, dot(motion, normal).min(0.0)));
+        let flat_normal = Vec3::new(hit.normal.x, 0.0, hit.normal.z);
+        remaining = if !walkable
             && hit.normal.y > 0.0
-            && hit.normal.x * hit.normal.x + hit.normal.z * hit.normal.z
-                > DIRECTION_EPSILON * DIRECTION_EPSILON
+            && dot(flat_normal, flat_normal) > DIRECTION_EPSILON * DIRECTION_EPSILON
         {
-            // Treat an over-limit uphill face as a wall in the horizontal
-            // plane. This prevents horizontal input from climbing a slope that
-            // failed the authored limit while preserving gravity/downhill
-            // motion and lateral wall sliding.
-            normalize(Vec3::new(hit.normal.x, 0.0, hit.normal.z))
+            // An over-limit face is a wall to horizontal motion, which would
+            // otherwise climb it. Falling slides down it, unless the capsule
+            // stands on the edge of a step.
+            let fall = Vec3::new(0.0, untraveled.y, 0.0);
+            add(
+                slide(horizontal, normalize(flat_normal)),
+                if on_edge {
+                    Vec3::ZERO
+                } else {
+                    slide(fall, hit.normal)
+                },
+            )
         } else {
-            hit.normal
-        };
-        let into_surface = dot(untraveled, slide_normal);
-        remaining = if into_surface < 0.0 {
-            sub(untraveled, scale(slide_normal, into_surface))
-        } else {
-            untraveled
+            slide(untraveled, hit.normal)
         };
     }
 
-    if !grounded
-        && desired_displacement.y <= DIRECTION_EPSILON
-        && settings.ground_snap_distance > DIRECTION_EPSILON
-    {
-        let snap_distance = settings.ground_snap_distance + skin;
+    if !grounded && falling {
+        // Ground within the skin is being touched. Beyond that, only follow what
+        // the steepest walkable slope could have dropped over this move, so that
+        // ledges are fallen from and jumps end when the feet arrive.
+        let follow = if settings.was_grounded {
+            let moved = sub(position, center);
+            let along = (moved.x * moved.x + moved.z * moved.z).sqrt();
+            let steepest = (1.0 - slope_cosine * slope_cosine).max(0.0).sqrt()
+                / slope_cosine.max(DIRECTION_EPSILON);
+            (along * steepest).min(settings.ground_snap_distance.max(0.0)) + skin
+        } else {
+            0.0
+        };
+        let snap_distance = skin + follow;
         if let Some(hit) = sweep(position, Vec3::new(0.0, -snap_distance, 0.0))?
-            && hit.normal.y >= slope_cosine
+            && (hit.normal.y >= slope_cosine || is_step(&hit, position)?)
         {
             // Preserve the configured skin separation even when the ordinary
             // displacement was shorter than the gap and moved the capsule
@@ -3721,6 +3769,7 @@ mod tests {
             max_slope_cosine: 50.0f32.to_radians().cos(),
             step_height: 0.3,
             ground_snap_distance: 0.2,
+            was_grounded: true,
             max_iterations: 6,
             query: QueryFilter3D::default(),
             exclude_entity_id: None,
@@ -3794,6 +3843,129 @@ mod tests {
         .expect("walkable-slope movement");
         assert!(walkable_slope.grounded, "{walkable_slope:?}");
         assert_eq!(walkable_slope.ground_entity_id, Some(23));
+    }
+
+    #[test]
+    fn characters_fall_freely_and_only_follow_slopes() {
+        let block = |id, center: Vec3, half_extents: Vec3, tilt: f32| {
+            let mut block = Collider3D::new(id, ColliderShape3D::Box { half_extents });
+            block.transform.position = center;
+            block.transform.euler.z = tilt;
+            block
+        };
+        const DT: f32 = 1.0 / 60.0;
+        // Like the component's update: every frame's fall, and whether it stood.
+        let walk = |world: &[Collider3D], start: Vec3, speed: f32, jump: f32, frames: usize| {
+            let mut settings = CharacterMoveSettings3D {
+                radius: 0.5,
+                half_height: 0.5,
+                skin_width: 0.02,
+                max_slope_cosine: 50.0f32.to_radians().cos(),
+                step_height: 0.3,
+                ground_snap_distance: 0.2,
+                was_grounded: true,
+                max_iterations: 6,
+                query: QueryFilter3D::default(),
+                exclude_entity_id: None,
+            };
+            let (mut position, mut velocity) = (start, jump);
+            let mut path = Vec::new();
+            for _ in 0..frames {
+                velocity -= 9.81 * DT;
+                let wanted = Vec3::new(speed * DT, velocity * DT, 0.0);
+                let moved = move_character_capsule(world, position, wanted, settings)
+                    .expect("character move");
+                position = add(position, moved.displacement);
+                path.push((position, moved.displacement.y - wanted.y, moved.grounded));
+                settings.was_grounded = moved.grounded;
+                if moved.grounded && velocity < 0.0 {
+                    velocity = 0.0;
+                }
+            }
+            path
+        };
+        let floor = block(
+            1,
+            Vec3::new(0.0, -0.5, 0.0),
+            Vec3::new(50.0, 0.5, 50.0),
+            0.0,
+        );
+        let standing = Vec3::new(0.0, 1.02, 0.0);
+
+        // Nothing pulls a jump down early, standing or running.
+        for speed in [0.0, 6.0] {
+            let path = walk(std::slice::from_ref(&floor), standing, speed, 5.0, 90);
+            let landed = path
+                .iter()
+                .position(|(_, _, grounded)| *grounded)
+                .expect("lands");
+            assert!((55..70).contains(&landed), "landed on frame {landed}");
+            for (frame, (_, pulled, _)) in path.iter().enumerate() {
+                assert!(
+                    *pulled > -0.001,
+                    "frame {frame} was pulled down by {pulled}"
+                );
+            }
+            assert!(path[landed..].iter().all(|(_, _, grounded)| *grounded));
+        }
+
+        // Off a low ledge, it falls instead of dropping to the floor at once.
+        let ledge = block(
+            2,
+            Vec3::new(-5.0, 0.08, 0.0),
+            Vec3::new(5.0, 0.08, 5.0),
+            0.0,
+        );
+        let path = walk(
+            &[floor.clone(), ledge],
+            Vec3::new(-1.0, 1.18, 0.0),
+            5.0,
+            0.0,
+            60,
+        );
+        let steepest = path
+            .windows(2)
+            .map(|two| two[0].0.y - two[1].0.y)
+            .fold(0.0, f32::max);
+        assert!(steepest < 0.11, "dropped {steepest} in one frame");
+        assert!((path[59].0.y - 1.02).abs() < 0.03 && path[59].2);
+
+        // Downhill, it keeps its feet on the ground.
+        let hill = block(3, Vec3::ZERO, Vec3::new(40.0, 0.5, 5.0), -30.0);
+        let top = 0.52 / 30.0f32.to_radians().cos() + 0.5 / 30.0f32.to_radians().cos() + 0.5;
+        let path = walk(&[hill], Vec3::new(0.0, top, 0.0), 5.0, 0.0, 120);
+        assert!(path[119].0.y < top - 4.0, "{:?}", path[119]);
+        assert!(
+            path[5..].iter().all(|(_, _, grounded)| *grounded),
+            "left the slope"
+        );
+
+        // Steps are still climbed on foot, but a jump isn't hoisted onto them.
+        let step = block(4, Vec3::new(6.0, 0.12, 0.0), Vec3::new(5.0, 0.12, 5.0), 0.0);
+        let path = walk(&[floor.clone(), step], standing, 3.0, 0.0, 60);
+        assert!((path[59].0.y - 1.26).abs() < 0.03, "{:?}", path[59]);
+        assert!(path.iter().all(|(_, _, grounded)| *grounded));
+        let high = block(5, Vec3::new(6.0, 0.45, 0.0), Vec3::new(5.0, 0.45, 5.0), 0.0);
+        let ground = floor.clone();
+        let path = walk(&[floor, high], Vec3::new(0.3, 1.02, 0.0), 3.0, 4.3, 25);
+        let hoisted = path
+            .iter()
+            .map(|(_, pulled, _)| *pulled)
+            .fold(0.0, f32::max);
+        assert!(hoisted < 0.05, "hoisted by {hoisted}");
+
+        // A step higher than `step_height` is a wall.
+        let wall = block(6, Vec3::new(6.0, 0.2, 0.0), Vec3::new(5.0, 0.2, 5.0), 0.0);
+        let path = walk(&[ground.clone(), wall.clone()], standing, 3.0, 0.0, 60);
+        assert!(path[59].0.x < 0.7 && path[59].0.y < 1.03, "{:?}", path[59]);
+        // Coming down on the edge of it slides off instead of hanging there.
+        let path = walk(&[ground, wall], Vec3::new(0.52, 2.0, 0.0), 0.0, 0.0, 90);
+        assert!(path[89].2 && path[89].0.y < 1.03, "{:?}", path[89]);
+
+        // So does a slope that is too steep to stand on.
+        let steep = block(7, Vec3::ZERO, Vec3::new(40.0, 0.5, 5.0), -60.0);
+        let path = walk(&[steep], Vec3::new(0.0, 3.5, 0.0), 0.0, 0.0, 120);
+        assert!(path[119].0.y < 0.0 && !path[119].2, "{:?}", path[119]);
     }
 
     #[test]

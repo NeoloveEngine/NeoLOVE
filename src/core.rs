@@ -1011,6 +1011,7 @@ fn move_character_controller_3d(
             .unwrap_or(0.2)
             .filter_finite()
             .clamp(0.0, 1000.0),
+        was_grounded: component.get::<bool>("grounded").unwrap_or(false),
         max_iterations: component
             .get::<usize>("max_iterations")
             .unwrap_or(6)

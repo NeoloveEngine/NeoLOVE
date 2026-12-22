@@ -279,9 +279,10 @@ of the motion that goes into the surface, and repeats with what is left (up to
 `max_iterations` times). Sliding along a wall therefore keeps the sideways part
 of the motion. A step succeeds when there is headroom above it, the rest of
 the horizontal motion fits on top of it, and the top is no higher than
-`step_height` and no steeper than `max_slope_degrees`. When walking downhill, the
-capsule snaps down to ground within `ground_snap_distance`, so it stays grounded
-instead of bouncing.
+`step_height` and no steeper than `max_slope_degrees`. Only a capsule that stood
+on the ground steps up. On ground that is too steep it slides down. When walking downhill, the capsule follows the slope, so
+it stays grounded instead of bouncing. It is never pulled down in the air: a jump
+ends when the feet arrive, and walking off a ledge is a fall.
 
 ## Fields
 
@@ -296,7 +297,7 @@ All lengths are world units, angles are degrees, velocities are units per second
 | `skin_width` | `number` | `0.02` | Gap kept between the capsule and surfaces, so it never rests at exactly zero distance. Clamped to `0..radius/2`. |
 | `max_slope_degrees` | `number` | `50` | Steepest ground that counts as floor. Clamped to `0..89.9`. Steeper surfaces act as walls. |
 | `step_height` | `number` | `0.3` | Tallest ledge climbed without jumping. `0` disables stepping. |
-| `ground_snap_distance` | `number` | `0.2` | How far down the capsule may snap to stay on descending ground. |
+| `ground_snap_distance` | `number` | `0.2` | The most the capsule moves down in one move to follow a slope it walks down, and never more than a slope of `max_slope_degrees` would drop. `0` turns it off, so it hops down slopes. Not used in the air. |
 | `max_iterations` | `number` | `6` | Slide iterations per move. Clamped to `1..16`. |
 | `layer` | `number` | `1` | Bitmask of the layers this capsule is on. |
 | `mask` | `number` | `4294967295` (editor: `2147483647`) | Bitmask of layers it collides with. A collider blocks it only if `mask & other.layer ≠ 0` **and** `other.mask & layer ≠ 0`. |
