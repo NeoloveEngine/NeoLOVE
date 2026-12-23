@@ -47,17 +47,24 @@ EM_JS(void, neolove_js_bootstrap, (), {
       cleanupInstalled: false
     },
     fonts: new Map(),
-    images: new Map(),
-    imageCacheBytes: 0
+    images: [],
+    // Browsers keep canvases on the GPU, which is best for sprites drawn on a canvas
+    // that is there too. `onCpu` is for pixels that change, and for drawing on a
+    // canvas that is on the CPU: each draw would read them back first.
+    newImage(width, height, onCpu) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      return { canvas, onCpu, ctx: canvas.getContext("2d", { willReadFrequently: onCpu }) };
+    },
+    readbacks: 0,
+    texts: [],
+    redraw: true
   });
 
   // Keep hot-reloaded pages created by an older bridge revision compatible.
   if (!state.audio.active3d) {
     state.audio.active3d = new Map();
-  }
-  if (state.imageCacheBytes === undefined) {
-    state.images = new Map();
-    state.imageCacheBytes = 0;
   }
 
   const canvas = document.getElementById("canvas");
@@ -336,6 +343,7 @@ EM_JS(void, neolove_js_bootstrap, (), {
       if (state.ctx) {
         state.ctx.imageSmoothingEnabled = false;
       }
+      state.redraw = true;
     }
     state.canvasWidth = canvas.width || width;
     state.canvasHeight = canvas.height || height;
@@ -554,26 +562,8 @@ EM_JS(void, neolove_js_begin_frame, (), {
 
 EM_JS(void, neolove_js_present_rgba, (const uint8_t* pixels, int width, int height), {
   const state = Module.neoloveState;
-  if (!state) {
-    return;
-  }
-  const canvas = Module.canvas;
-  if (!canvas) {
-    return;
-  }
-  if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-    if (state.ctx) {
-      state.ctx.imageSmoothingEnabled = false;
-    }
-  }
-  if (!state.ctx) {
-    if (!state.debugMissingContextLogged) {
-      state.debugMissingContextLogged = true;
-      console.warn("[NeoLOVE debug] failed to acquire a 2D canvas context");
-    }
-    return;
-  }
+  const ctx = Module.neoloveContext();
+  if (!ctx) return;
   const expectedBytes = width * height * 4;
   try {
     let frame = state.frameImageData;
@@ -583,7 +573,7 @@ EM_JS(void, neolove_js_present_rgba, (const uint8_t* pixels, int width, int heig
       const rgba = new Uint8ClampedArray(HEAPU8.buffer, pixels, expectedBytes);
       frame = state.frameImageData = new ImageData(rgba, width, height);
     }
-    state.ctx.putImageData(frame, 0, 0);
+    ctx.putImageData(frame, 0, 0);
   } catch (error) {
     console.warn("[NeoLOVE debug] putImageData failed", error);
   }
@@ -591,19 +581,25 @@ EM_JS(void, neolove_js_present_rgba, (const uint8_t* pixels, int width, int heig
 
 EM_JS(int, neolove_js_capture_rgba, (uint8_t* pixels, int width, int height), {
   const state = Module.neoloveState;
-  const canvas = Module.canvas;
-  if (!state || !canvas || !pixels || width <= 0 || height <= 0) {
-    return 0;
-  }
-  if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-  }
-  if (!state.ctx) {
+  const ctx = Module.neoloveContext();
+  if (!ctx || !pixels || width <= 0 || height <= 0) {
     return 0;
   }
   try {
-    const frame = state.ctx.getImageData(0, 0, width, height);
+    const frame = ctx.getImageData(0, 0, width, height);
     HEAPU8.set(frame.data, pixels);
+    // Browsers move a canvas that is read often to the CPU. Its images follow.
+    if (++state.readbacks === 3) {
+      state.images.forEach((image, slot) => {
+        if (!image || image.onCpu || !image.ctx) return;
+        const { width, height } = image.canvas;
+        const copy = state.newImage(width, height, true);
+        // Chromium draws a copy made with drawImage as slowly as the original.
+        copy.ctx.putImageData(image.ctx.getImageData(0, 0, width, height), 0, 0);
+        image.canvas.width = image.canvas.height = 0;
+        state.images[slot] = copy;
+      });
+    }
     return 1;
   } catch (error) {
     if (!state.captureFailedLogged) {
@@ -612,265 +608,6 @@ EM_JS(int, neolove_js_capture_rgba, (uint8_t* pixels, int width, int height), {
     }
     return 0;
   }
-});
-
-
-EM_JS(void, neolove_js_clear_canvas, (int r, int g, int b, int a), {
-  const state = Module.neoloveState;
-  const canvas = Module.canvas;
-  if (!state || !canvas) {
-    return;
-  }
-  if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-    if (state.ctx) {
-      state.ctx.imageSmoothingEnabled = false;
-    }
-  }
-  const ctx = state.ctx;
-  if (!ctx) {
-    return;
-  }
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalCompositeOperation = "source-over";
-  if (a !== 255) ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a / 255))})`;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.restore();
-});
-
-EM_JS(void, neolove_js_composite_rgba, (const uint8_t* pixels, int width, int height, int dst_x, int dst_y), {
-  const state = Module.neoloveState;
-  const canvas = Module.canvas;
-  if (!state || !canvas || width <= 0 || height <= 0) {
-    return;
-  }
-  if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-    if (state.ctx) {
-      state.ctx.imageSmoothingEnabled = false;
-    }
-  }
-  const ctx = state.ctx;
-  if (!ctx) {
-    return;
-  }
-  const blitCanvas = state.blitCanvas || (state.blitCanvas = document.createElement("canvas"));
-  // Chunk sizes can alternate several times per frame. Keep the backing
-  // surface until the viewport shrinks, then draw only the uploaded region.
-  const blitWidth = Math.max(width, Math.min(blitCanvas.width, canvas.width));
-  const blitHeight = Math.max(height, Math.min(blitCanvas.height, canvas.height));
-  if (blitCanvas.width !== blitWidth) blitCanvas.width = blitWidth;
-  if (blitCanvas.height !== blitHeight) blitCanvas.height = blitHeight;
-  const blitCtx = state.blitCtx || (state.blitCtx = blitCanvas.getContext("2d"));
-  if (!blitCtx) {
-    return;
-  }
-  const expectedBytes = width * height * 4;
-  if (!state.blitPixels || state.blitPixels.length < expectedBytes ||
-      state.blitPixels.length > canvas.width * canvas.height * 4) {
-    state.blitPixels = new Uint8ClampedArray(expectedBytes);
-    state.blitImageData = null;
-  }
-  if (!state.blitImageData || state.blitImageData.width !== width || state.blitImageData.height !== height) {
-    state.blitImageData = new ImageData(state.blitPixels.subarray(0, expectedBytes), width, height);
-  }
-  const rgba = state.blitImageData.data;
-  rgba.set(HEAPU8.subarray(pixels, pixels + expectedBytes));
-  // The software renderer accumulates premultiplied channels. ImageData
-  // expects straight RGBA and the Canvas compositor applies alpha again.
-  for (let i = 0; i < expectedBytes; i += 4) {
-    const alpha = rgba[i + 3];
-    if (alpha > 0 && alpha < 255) {
-      const scale = 255 / alpha;
-      rgba[i] *= scale;
-      rgba[i + 1] *= scale;
-      rgba[i + 2] *= scale;
-    }
-  }
-  blitCtx.putImageData(state.blitImageData, 0, 0);
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalCompositeOperation = "source-over";
-  ctx.drawImage(blitCanvas, 0, 0, width, height, dst_x, dst_y, width, height);
-  ctx.restore();
-});
-
-EM_JS(void, neolove_js_set_clip, (int clipped, float x, float y, float w, float h), {
-  const state = Module.neoloveState;
-  const ctx = state?.ctx;
-  if (!ctx) return;
-  if (state.clipped) ctx.restore();
-  state.clipped = !!clipped;
-  if (!clipped) return;
-  ctx.save();
-  const left = Math.round(x), top = Math.round(y);
-  ctx.beginPath();
-  ctx.rect(left, top, Math.round(x + w) - left, Math.round(y + h) - top);
-  ctx.clip();
-});
-
-EM_JS(void, neolove_js_draw_shapes, (const void* shapes, size_t count), {
-  const ctx = Module.neoloveState?.ctx;
-  if (!ctx) return;
-  // Match WebShape in main_web.rs: kind, packed RGBA, eight floats.
-  let index = shapes >>> 2;
-  let previousColor = 0;
-  for (let n = 0; n < count; n++, index += 10) {
-    const kind = HEAPU32[index], color = HEAPU32[index + 1];
-    const alpha = color >>> 24;
-    if (!alpha) continue;
-    const i = index + 2;
-    const x = HEAPF32[i], y = HEAPF32[i + 1];
-    const w = HEAPF32[i + 2], h = HEAPF32[i + 3];
-    if (color !== previousColor) {
-      ctx.fillStyle = `rgba(${color & 255},${(color >>> 8) & 255},${(color >>> 16) & 255},${alpha / 255})`;
-      previousColor = color;
-    }
-    if (kind === 0) {
-      if (!(w > 0 && h > 0)) continue;
-      const radius = Math.max(0, Math.min(HEAPF32[i + 4], w / 2, h / 2));
-      const angle = HEAPF32[i + 5];
-      if (angle) {
-        const px = HEAPF32[i + 6], py = HEAPF32[i + 7];
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.rotate(angle);
-        ctx.translate(-px, -py);
-      }
-      if (radius) {
-        ctx.beginPath();
-        ctx.roundRect(x, y, w, h, radius);
-        ctx.fill();
-      } else {
-        ctx.fillRect(x, y, w, h);
-      }
-      if (angle) ctx.restore();
-    } else if (kind === 1) {
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(w, h);
-      ctx.lineTo(HEAPF32[i + 4], HEAPF32[i + 5]);
-      ctx.closePath();
-      ctx.fill();
-    } else if (w > 0) {
-      ctx.beginPath();
-      ctx.arc(x, y, w, 0, 2 * Math.PI);
-      ctx.fill();
-    }
-  }
-});
-
-EM_JS(void, neolove_js_draw_image, (
-  uintptr_t image_id,
-  double revision,
-  const uint8_t* pixels,
-  int image_width,
-  int image_height,
-  float source_x,
-  float source_y,
-  float source_w,
-  float source_h,
-  float dest_x,
-  float dest_y,
-  float dest_w,
-  float dest_h,
-  float rotation,
-  float pivot_x,
-  float pivot_y,
-  uint32_t tint,
-  int linear_filter
-), {
-  const state = Module.neoloveState;
-  const canvas = Module.canvas;
-  if (!state || !canvas || image_width <= 0 || image_height <= 0 ||
-      source_w <= 0 || source_h <= 0 || dest_w <= 0 || dest_h <= 0) {
-    return;
-  }
-  if (!state.ctx) {
-    state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-  }
-  const ctx = state.ctx;
-  if (!ctx) {
-    return;
-  }
-
-  const alpha = (tint >>> 24) / 255;
-  if (alpha === 0) return;
-  const rgb = tint & 0xffffff;
-  const imageKey = rgb === 0xffffff ? image_id : `${image_id}:${rgb}`;
-  const images = state.images;
-  const maxCacheBytes = 64 * 1024 * 1024;
-  const byteLength = image_width * image_height * 4;
-  let cached = images.get(imageKey);
-  if (cached) {
-    images.delete(imageKey);
-    state.imageCacheBytes -= cached.byteLength;
-  }
-  if (!cached || cached.revision !== revision ||
-      cached.canvas.width !== image_width || cached.canvas.height !== image_height) {
-    const imageCanvas = cached ? cached.canvas : document.createElement("canvas");
-    if (imageCanvas.width !== image_width) imageCanvas.width = image_width;
-    if (imageCanvas.height !== image_height) imageCanvas.height = image_height;
-    const imageCtx = imageCanvas.getContext("2d");
-    if (!imageCtx) return;
-    let rgba = new Uint8ClampedArray(HEAPU8.buffer, pixels, byteLength);
-    if (rgb !== 0xffffff) {
-      rgba = rgba.slice();
-      const red = (rgb & 255) / 255;
-      const green = ((rgb >>> 8) & 255) / 255;
-      const blue = (rgb >>> 16) / 255;
-      for (let i = 0; i < rgba.length; i += 4) {
-        rgba[i] *= red;
-        rgba[i + 1] *= green;
-        rgba[i + 2] *= blue;
-      }
-    }
-    imageCtx.putImageData(new ImageData(rgba, image_width, image_height), 0, 0);
-    cached = { canvas: imageCanvas, revision, byteLength };
-  }
-
-  // Map insertion order serves as the LRU queue. Bound both the number of
-  // Canvas elements and the pixel memory they can retain.
-  if (byteLength <= maxCacheBytes) {
-    while (images.size >= 2048 || state.imageCacheBytes + byteLength > maxCacheBytes) {
-      const oldestId = images.keys().next().value;
-      state.imageCacheBytes -= images.get(oldestId).byteLength;
-      images.delete(oldestId);
-    }
-    images.set(imageKey, cached);
-    state.imageCacheBytes += byteLength;
-  }
-
-  // 0 = nearest, 1 = linear, 2 = smooth (browser's high-quality resampling).
-  const smoothing = linear_filter !== 0;
-  const quality = linear_filter === 2 ? "high" : "low";
-  const save = rotation !== 0 || ctx.globalAlpha !== alpha || ctx.imageSmoothingEnabled !== smoothing ||
-    (smoothing && ctx.imageSmoothingQuality !== quality);
-  if (save) {
-    ctx.save();
-    ctx.imageSmoothingEnabled = smoothing;
-    if (smoothing) ctx.imageSmoothingQuality = quality;
-    ctx.globalAlpha = alpha;
-  }
-  if (rotation !== 0) {
-    ctx.translate(pivot_x, pivot_y);
-    ctx.rotate(rotation);
-    ctx.translate(-pivot_x, -pivot_y);
-  }
-  ctx.drawImage(
-    cached.canvas,
-    source_x,
-    source_y,
-    source_w,
-    source_h,
-    dest_x,
-    dest_y,
-    dest_w,
-    dest_h
-  );
-  if (save) ctx.restore();
 });
 
 EM_JS(int, neolove_js_can_draw_opaque_meshes, (int antialiasing_mode), {
@@ -1247,13 +984,13 @@ EM_JS(void, neolove_js_flush_shaders, (), {
   state.pendingShaderDraw = null;
   const { glCanvas, gl, scaleX, scaleY, sx, sy, ex, ey } = pending;
   if (gl.isContextLost()) return;
-  if (!state.ctx) state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
-  if (!state.ctx) return;
-  state.ctx.save();
-  state.ctx.setTransform(1, 0, 0, 1, 0, 0);
-  state.ctx.globalCompositeOperation = "source-over";
-  state.ctx.imageSmoothingEnabled = scaleX !== 1 || scaleY !== 1;
-  state.ctx.drawImage(
+  const ctx = Module.neoloveContext();
+  if (!ctx) return;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  ctx.imageSmoothingEnabled = scaleX !== 1 || scaleY !== 1;
+  ctx.drawImage(
     glCanvas,
     sx * scaleX,
     sy * scaleY,
@@ -1261,64 +998,96 @@ EM_JS(void, neolove_js_flush_shaders, (), {
     (ey - sy) * scaleY,
     sx, sy, ex - sx, ey - sy
   );
-  state.ctx.restore();
+  ctx.restore();
 });
 
-EM_JS(void, neolove_js_draw_text, (
-  const char* message,
-  float x,
-  float y,
-  float w,
-  float h,
-  float rotation,
-  float pivot_x,
-  float pivot_y,
-  int r,
-  int g,
-  int b,
-  int a,
-  float scale,
-  float min_scale,
-  int align_x,
-  int align_y,
-  int text_scale,
-  int wrap,
-  float padding_x,
-  float padding_y,
-  float line_spacing,
-  float letter_spacing,
-  int font_kind,
-  const char* font_path_ptr
-), {
-  const state = Module.neoloveState;
-  if (!state || !Module.canvas) {
-    return;
-  }
-  if (!state.ctx) {
-    state.ctx = Module.canvas.getContext("2d", { alpha: false }) || Module.canvas.getContext("2d");
-    if (state.ctx) {
+// The canvas that players see. Every drawing function gets its context here.
+EM_JS(void, neolove_js_canvas_context, (), {
+  Module.neoloveContext = () => {
+    const state = Module.neoloveState;
+    const canvas = Module.canvas;
+    if (!state || !canvas) return null;
+    if (!state.ctx) {
+      state.ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
+      if (!state.ctx) {
+        if (!state.missingContextLogged) {
+          state.missingContextLogged = true;
+          console.warn("[NeoLOVE debug] failed to acquire a 2D canvas context");
+        }
+        return null;
+      }
       state.ctx.imageSmoothingEnabled = false;
+      state.redraw = true;
+      canvas.addEventListener("contextrestored", () => { state.redraw = true; });
+    }
+    return state.ctx;
+  };
+});
+
+// Whether the canvas may show something else than what was last drawn on it.
+EM_JS(int, neolove_js_take_redraw, (), {
+  const state = Module.neoloveState;
+  if (!state || !Module.neoloveContext()) return 1;
+  const redraw = state.redraw;
+  state.redraw = false;
+  return redraw ? 1 : 0;
+});
+
+// `tint` holds red, green and blue. Canvas has no tint, so each one is an image.
+EM_JS(void, neolove_js_set_image, (uint32_t slot, const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t tint), {
+  const state = Module.neoloveState;
+  let image = state.images[slot];
+  const onCpu = !!image || state.readbacks >= 3;
+  if (!image || image.onCpu !== onCpu) {
+    if (image) image.canvas.width = image.canvas.height = 0;
+    image = state.images[slot] = state.newImage(width, height, onCpu);
+  } else {
+    if (image.canvas.width !== width) image.canvas.width = width;
+    if (image.canvas.height !== height) image.canvas.height = height;
+  }
+  if (!image.ctx) return;
+  let rgba = new Uint8ClampedArray(HEAPU8.buffer, pixels, width * height * 4);
+  if (tint !== 0xffffff) {
+    rgba = rgba.slice();
+    const red = (tint & 255) / 255;
+    const green = ((tint >>> 8) & 255) / 255;
+    const blue = (tint >>> 16) / 255;
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] *= red;
+      rgba[i + 1] *= green;
+      rgba[i + 2] *= blue;
     }
   }
-  const ctx = state.ctx;
-  if (!ctx) {
-    return;
-  }
+  image.ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+});
 
-  const text = UTF8ToString(message);
-  if (!text || !text.length || a <= 0) {
-    return;
+EM_JS(void, neolove_js_free_images, (const uint32_t* slots, size_t count), {
+  const images = Module.neoloveState.images;
+  for (let i = slots >>> 2, end = i + count; i < end; i++) {
+    const image = images[HEAPU32[i]];
+    // Safari keeps the memory of a canvas until it is made small.
+    if (image) image.canvas.width = image.canvas.height = 0;
+    images[HEAPU32[i]] = undefined;
   }
+});
 
-  const paddingX = Math.max(0, padding_x);
-  const paddingY = Math.max(0, padding_y);
-  const preferredScale = Math.max(1, scale);
-  const minimumScale = Math.max(1, Math.min(min_scale, preferredScale));
-  const effectiveLineSpacing = Math.max(0.1, line_spacing);
-  const widthLimit = w > 0 ? Math.max(0, w - paddingX * 2) : null;
-  const heightLimit = h > 0 ? Math.max(0, h - paddingY * 2) : null;
-  const activeWrap = widthLimit !== null && wrap !== 0 ? wrap : 0;
-  const fontPath = font_path_ptr ? UTF8ToString(font_path_ptr) : "";
+EM_JS(void, neolove_js_free_texts, (const uint32_t* slots, size_t count), {
+  const texts = Module.neoloveState.texts;
+  for (let i = slots >>> 2, end = i + count; i < end; i++) texts[HEAPU32[i]] = undefined;
+});
+
+// Remember a text. `numbers` is what `text_layout` in web_canvas.rs returns.
+EM_JS(void, neolove_js_set_text, (uint32_t slot, const char* message, const char* font_path_ptr, const float* numbers), {
+  const state = Module.neoloveState;
+  const [w, h, scale, minScale, alignX, alignY, textScale, wrap, padX, padY,
+    lineSpacing, letterSpacing, customFont] = HEAPF32.subarray(numbers >>> 2, (numbers >>> 2) + 13);
+  state.texts[slot] = {
+    text: UTF8ToString(message), fontPath: UTF8ToString(font_path_ptr),
+    w, h, scale, minScale, alignX, alignY, textScale, wrap, padX, padY, lineSpacing, letterSpacing, customFont,
+    fontEntry: null, family: null, font: "", lines: [], clip: false
+  };
+  if (state.layoutText) return;
+
   const hashString = (value) => {
     let hash = 0;
     for (let i = 0; i < value.length; i += 1) {
@@ -1327,7 +1096,7 @@ EM_JS(void, neolove_js_draw_text, (
     return hash;
   };
   const ensureCustomFont = (path) => {
-    if (!path || font_kind === 0 || typeof FontFace === "undefined" || typeof FS === "undefined") {
+    if (!path || typeof FontFace === "undefined" || typeof FS === "undefined") {
       return null;
     }
     state.fonts = state.fonts || new Map();
@@ -1345,6 +1114,7 @@ EM_JS(void, neolove_js_draw_text, (
       face.load().then((loadedFace) => {
         document.fonts.add(loadedFace);
         entry.loaded = true;
+        state.redraw = true;
       }).catch((error) => {
         entry.failed = true;
         if (!entry.logged) {
@@ -1361,136 +1131,150 @@ EM_JS(void, neolove_js_draw_text, (
     }
     return entry;
   };
-  const customFont = ensureCustomFont(fontPath);
-  const family = customFont && customFont.loaded ? customFont.family :
-    (font_kind === 0 ? "monospace" : "sans-serif");
-  const safeLetterSpacing = Number.isFinite(letter_spacing) ? letter_spacing : 0;
+  // Widths of single letters, by font.
+  const widths = new Map();
 
-  const setFont = (px) => {
-    ctx.font = `${Math.max(1, px)}px ${family}`;
-  };
+  state.layoutText = (ctx, item) => {
+    const { text, w, h, letterSpacing } = item;
+    item.paddingX = Math.max(0, item.padX);
+    item.paddingY = Math.max(0, item.padY);
+    const preferredScale = Math.max(1, item.scale);
+    const minimumScale = Math.max(1, Math.min(item.minScale, preferredScale));
+    const effectiveLineSpacing = Math.max(0.1, item.lineSpacing);
+    const widthLimit = w > 0 ? Math.max(0, w - item.paddingX * 2) : null;
+    const heightLimit = h > 0 ? Math.max(0, h - item.paddingY * 2) : null;
+    const activeWrap = widthLimit !== null ? item.wrap : 0;
+    const safeLetterSpacing = Number.isFinite(letterSpacing) ? letterSpacing : 0;
+    if (item.customFont && !item.fontEntry) item.fontEntry = ensureCustomFont(item.fontPath);
+    item.fontLoaded = !!item.fontEntry && item.fontEntry.loaded;
+    item.family = item.fontLoaded ? item.fontEntry.family : (item.customFont ? "sans-serif" : "monospace");
 
-  const measureLine = (line) => {
-    const textValue = String(line || "");
-    if (!textValue.length) {
-      return 0;
-    }
-    const glyphs = Array.from(textValue);
-    let width = 0;
-    for (let i = 0; i < glyphs.length; i += 1) {
-      if (i > 0) {
-        width += safeLetterSpacing;
+    const fontFor = (px) => `${Math.max(1, px)}px ${item.family}`;
+    let font = "", letters = null;
+    const setFont = (px) => {
+      font = fontFor(px);
+      letters = widths.get(font);
+      if (!letters) {
+        if (widths.size >= 64) widths.clear();
+        widths.set(font, letters = new Map());
       }
-      width += ctx.measureText(glyphs[i]).width;
-    }
-    return width;
-  };
-
-  const wrapParagraphChar = (paragraph, limit) => {
-    if (!(limit > 0)) {
-      return [paragraph];
-    }
-    const chars = Array.from(paragraph);
-    const lines = [];
-    let current = "";
-    for (const ch of chars) {
-      const candidate = current + ch;
-      if (current && measureLine(candidate) > limit + 0.5) {
-        lines.push(current);
-        current = ch;
-      } else {
-        current = candidate;
+    };
+    const measureLine = (line) => {
+      let width = 0, first = true;
+      for (const letter of line) {
+        if (!first) width += safeLetterSpacing;
+        first = false;
+        let letterWidth = letters.get(letter);
+        if (letterWidth === undefined) {
+          ctx.font = font;
+          letterWidth = ctx.measureText(letter).width;
+          if (letters.size >= 4096) letters.clear();
+          letters.set(letter, letterWidth);
+        }
+        width += letterWidth;
       }
-    }
-    if (current.length || lines.length === 0) {
-      lines.push(current);
-    }
-    return lines;
-  };
+      return width;
+    };
 
-  const wrapParagraphWord = (paragraph, limit) => {
-    if (!(limit > 0)) {
-      return [paragraph];
-    }
-    const trimmed = paragraph.trim();
-    if (!trimmed.length) {
-      return [""];
-    }
-    const words = trimmed.split(" ").filter((part) => part.length > 0);
-    const lines = [];
-    let current = "";
-    for (const word of words) {
-      const candidate = current ? `${current} ${word}` : word;
-      if (!current || measureLine(candidate) <= limit + 0.5) {
-        current = candidate;
-        continue;
+    const wrapParagraphChar = (paragraph, limit) => {
+      if (!(limit > 0)) {
+        return [paragraph];
       }
-      if (measureLine(word) > limit + 0.5) {
-        if (current) {
+      const chars = Array.from(paragraph);
+      const lines = [];
+      let current = "";
+      for (const ch of chars) {
+        const candidate = current + ch;
+        if (current && measureLine(candidate) > limit + 0.5) {
           lines.push(current);
-          current = "";
+          current = ch;
+        } else {
+          current = candidate;
         }
-        const fragments = wrapParagraphChar(word, limit);
-        for (let index = 0; index < fragments.length - 1; index += 1) {
-          lines.push(fragments[index]);
-        }
-        current = fragments[fragments.length - 1] || "";
-      } else {
+      }
+      if (current.length || lines.length === 0) {
         lines.push(current);
-        current = word;
       }
-    }
-    if (current.length || lines.length === 0) {
-      lines.push(current);
-    }
-    return lines;
-  };
+      return lines;
+    };
 
-  const layoutForScale = (px) => {
-    setFont(px);
-    const paragraphs = String(text).split("\n");
-    const lines = [];
-    for (const paragraph of paragraphs) {
-      let wrapped;
-      if (activeWrap === 1) {
-        wrapped = wrapParagraphWord(paragraph, widthLimit);
-      } else if (activeWrap === 2) {
-        wrapped = wrapParagraphChar(paragraph, widthLimit);
-      } else {
-        wrapped = [paragraph];
+    const wrapParagraphWord = (paragraph, limit) => {
+      if (!(limit > 0)) {
+        return [paragraph];
       }
-      for (const line of wrapped) {
-        lines.push({ text: line, width: measureLine(line) });
+      const trimmed = paragraph.trim();
+      if (!trimmed.length) {
+        return [""];
       }
-    }
-    const lineHeight = Math.max(1, px * effectiveLineSpacing);
-    const blockWidth = lines.reduce((maxWidth, line) => Math.max(maxWidth, line.width), 0);
-    const blockHeight = lines.length > 0 ? px + lineHeight * (lines.length - 1) : 0;
-    return { lines, lineHeight, blockWidth, blockHeight, px };
-  };
+      const words = trimmed.split(" ").filter((part) => part.length > 0);
+      const lines = [];
+      let current = "";
+      for (const word of words) {
+        const candidate = current ? `${current} ${word}` : word;
+        if (!current || measureLine(candidate) <= limit + 0.5) {
+          current = candidate;
+          continue;
+        }
+        if (measureLine(word) > limit + 0.5) {
+          if (current) {
+            lines.push(current);
+            current = "";
+          }
+          const fragments = wrapParagraphChar(word, limit);
+          for (let index = 0; index < fragments.length - 1; index += 1) {
+            lines.push(fragments[index]);
+          }
+          current = fragments[fragments.length - 1] || "";
+        } else {
+          lines.push(current);
+          current = word;
+        }
+      }
+      if (current.length || lines.length === 0) {
+        lines.push(current);
+      }
+      return lines;
+    };
 
-  const fits = (layout) => {
-    switch (text_scale | 0) {
-      case 1:
-        return (widthLimit === null || layout.blockWidth <= widthLimit + 0.5) &&
-               (heightLimit === null || layout.blockHeight <= heightLimit + 0.5);
-      case 2:
-        return widthLimit === null || layout.blockWidth <= widthLimit + 0.5;
-      case 3:
-        return heightLimit === null || layout.blockHeight <= heightLimit + 0.5;
-      default:
-        return true;
-    }
-  };
+    const layoutForScale = (px) => {
+      setFont(px);
+      const paragraphs = String(text).split("\n");
+      const lines = [];
+      for (const paragraph of paragraphs) {
+        let wrapped;
+        if (activeWrap === 1) {
+          wrapped = wrapParagraphWord(paragraph, widthLimit);
+        } else if (activeWrap === 2) {
+          wrapped = wrapParagraphChar(paragraph, widthLimit);
+        } else {
+          wrapped = [paragraph];
+        }
+        for (const line of wrapped) {
+          lines.push({ text: line, width: measureLine(line) });
+        }
+      }
+      const lineHeight = Math.max(1, px * effectiveLineSpacing);
+      const blockWidth = lines.reduce((maxWidth, line) => Math.max(maxWidth, line.width), 0);
+      const blockHeight = lines.length > 0 ? px + lineHeight * (lines.length - 1) : 0;
+      return { lines, lineHeight, blockWidth, blockHeight, px };
+    };
 
-  // Translation, rotation, alignment, and color do not affect glyph metrics.
-  const layoutKey = JSON.stringify([text, family, preferredScale, minimumScale,
-    widthLimit, heightLimit, activeWrap, text_scale, effectiveLineSpacing, safeLetterSpacing]);
-  const layouts = state.textLayouts || (state.textLayouts = new Map());
-  let layout = layouts.get(layoutKey);
-  if (!layout) {
-    layout = layoutForScale(preferredScale);
-    if ((text_scale | 0) !== 0 && (widthLimit !== null || heightLimit !== null) && !fits(layout)) {
+    const fits = (layout) => {
+      switch (item.textScale) {
+        case 1:
+          return (widthLimit === null || layout.blockWidth <= widthLimit + 0.5) &&
+                 (heightLimit === null || layout.blockHeight <= heightLimit + 0.5);
+        case 2:
+          return widthLimit === null || layout.blockWidth <= widthLimit + 0.5;
+        case 3:
+          return heightLimit === null || layout.blockHeight <= heightLimit + 0.5;
+        default:
+          return true;
+      }
+    };
+
+    let layout = layoutForScale(preferredScale);
+    if (item.textScale !== 0 && (widthLimit !== null || heightLimit !== null) && !fits(layout)) {
       let low = minimumScale;
       let high = preferredScale;
       let bestLayout = layoutForScale(minimumScale);
@@ -1508,51 +1292,190 @@ EM_JS(void, neolove_js_draw_text, (
       }
       layout = bestLayout;
     }
-    if (layouts.size >= 512) layouts.delete(layouts.keys().next().value);
-    layouts.set(layoutKey, layout);
+
+    const contentWidth = widthLimit !== null ? widthLimit : layout.blockWidth;
+    const contentHeight = heightLimit !== null ? heightLimit : layout.blockHeight;
+    const align = (mode, room) => Math.max(0, mode === 1 ? room * 0.5 : mode === 2 ? room : 0);
+    item.offsetY = align(item.alignY, contentHeight - layout.blockHeight);
+    item.lineHeight = layout.lineHeight;
+    item.font = fontFor(layout.px);
+    item.lines = layout.lines.map((line) => ({
+      text: line.text,
+      offset: align(item.alignX, contentWidth - line.width)
+    }));
+
+    // Text is cut off at the edges of its box. Clipping is slow, so do it only for
+    // letters that reach them.
+    ctx.font = item.font;
+    item.clip = w > 0 && h > 0 && item.lines.some((line, index) => {
+      const ink = ctx.measureText(line.text);
+      const x = item.paddingX + line.offset;
+      const y = item.paddingY + item.offsetY + item.lineHeight * index;
+      return !(x - ink.actualBoundingBoxLeft >= 2 && x + ink.actualBoundingBoxRight <= w - 2 &&
+        y - ink.actualBoundingBoxAscent >= 2 && y + ink.actualBoundingBoxDescent <= h - 2);
+    });
+  };
+});
+
+// Draw a list of commands made by web_canvas.rs, which has the same numbers for them.
+EM_JS(void, neolove_js_draw_list, (const uint32_t* words, size_t count), {
+  const state = Module.neoloveState;
+  const ctx = Module.neoloveContext();
+  if (!ctx) return;
+  const u32 = HEAPU32, f32 = HEAPF32;
+  const colors = state.colors || (state.colors = new Map());
+  const images = state.images, texts = state.texts;
+
+  // Setting a property of the context costs more than comparing with its last value.
+  let color = -1, alpha = 1, smoothing = 0, font = "";
+  const setColor = (value) => {
+    color = value;
+    let style = colors.get(value);
+    if (style === undefined) {
+      style = `rgba(${value & 255},${(value >>> 8) & 255},${(value >>> 16) & 255},${(value >>> 24) / 255})`;
+      if (colors.size >= 4096) colors.clear();
+      colors.set(value, style);
+    }
+    ctx.fillStyle = style;
+  };
+  const setAlpha = (value) => {
+    alpha = value;
+    ctx.globalAlpha = value;
+  };
+  // 0 = nearest, 1 = linear, 2 = smooth (browser's high-quality resampling).
+  const setSmoothing = (value) => {
+    smoothing = value;
+    ctx.imageSmoothingEnabled = value !== 0;
+    if (value !== 0) ctx.imageSmoothingQuality = value === 2 ? "high" : "low";
+  };
+  let rotated = false;
+  const rotate = (angle, x, y) => {
+    if (rotated) ctx.setTransform(1, 0, 0, 1, 0, 0);
+    rotated = angle !== 0;
+    if (!rotated) return;
+    // One setTransform would be faster, but rounds differently in a few pixels.
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.translate(-x, -y);
+  };
+  const reset = () => {
+    color = -1;
+    font = "";
+    rotated = false;
+    setAlpha(1);
+    setSmoothing(0);
+    ctx.textBaseline = "top";
+    ctx.textAlign = "left";
+  };
+  reset();
+
+  let i = words >>> 2;
+  const end = i + count;
+  while (i < end) {
+    const kind = u32[i++];
+    if (kind === 6) { // Image
+      const image = images[u32[i]];
+      const smooth = u32[i + 2], opacity = u32[i + 3] / 255;
+      if (smooth !== smoothing) setSmoothing(smooth);
+      if (opacity !== alpha) setAlpha(opacity);
+      const angle = f32[i + 12];
+      if (angle !== 0 || rotated) rotate(angle, f32[i + 13], f32[i + 14]);
+      ctx.drawImage(image.canvas, f32[i + 4], f32[i + 5], f32[i + 6], f32[i + 7],
+        f32[i + 8], f32[i + 9], f32[i + 10], f32[i + 11]);
+      i += 15;
+      continue;
+    }
+    if (kind === 1) { // Clip
+      if (rotated) rotate(0, 0, 0);
+      if (state.clipped) {
+        ctx.restore();
+        reset();
+      }
+      state.clipped = u32[i] !== 0;
+      if (state.clipped) {
+        const x = f32[i + 1], y = f32[i + 2];
+        const left = Math.round(x), top = Math.round(y);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, Math.round(x + f32[i + 3]) - left, Math.round(y + f32[i + 4]) - top);
+        ctx.clip();
+      }
+      i += 5;
+      continue;
+    }
+    if (kind === 7) { // Text
+      const text = texts[u32[i]];
+      if (!text.family || (text.fontEntry && text.fontEntry.loaded !== text.fontLoaded)) {
+        state.layoutText(ctx, text);
+        font = "";
+      }
+      if (alpha !== 1) setAlpha(1);
+      if (smoothing !== 0) setSmoothing(0);
+      if (u32[i + 1] !== color) setColor(u32[i + 1]);
+      if (text.font !== font) ctx.font = font = text.font;
+      const x = f32[i + 2], y = f32[i + 3], angle = f32[i + 4];
+      if (angle !== 0 || rotated) rotate(angle, f32[i + 5], f32[i + 6]);
+      if (text.clip) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(x, y, text.w, text.h);
+        ctx.clip();
+      }
+      const startY = y + text.paddingY + text.offsetY;
+      for (let n = 0; n < text.lines.length; n++) {
+        const line = text.lines[n];
+        ctx.fillText(line.text, x + text.paddingX + line.offset, startY + text.lineHeight * n);
+      }
+      if (text.clip) ctx.restore();
+      i += 7;
+      continue;
+    }
+
+    const rgba = u32[i++];
+    const turned = (kind === 2 || kind === 3) && f32[i + 4] !== 0;
+    if (rotated || turned) rotate(turned ? f32[i + 4] : 0, f32[i + 5], f32[i + 6]);
+    if (alpha !== 1) setAlpha(1);
+    if (kind === 0) { // Clear
+      if (rgba >>> 24 !== 255) ctx.clearRect(0, 0, Module.canvas.width, Module.canvas.height);
+      setColor(rgba);
+      ctx.fillRect(0, 0, Module.canvas.width, Module.canvas.height);
+      continue;
+    }
+    if (rgba !== color) setColor(rgba);
+    const x = f32[i], y = f32[i + 1], w = f32[i + 2];
+    if (kind <= 3) { // Rectangle, or one with rounded corners
+      const h = f32[i + 3];
+      const radius = kind === 3 ? Math.max(0, Math.min(f32[i + 7], w / 2, h / 2)) : 0;
+      if (w > 0 && h > 0 && rgba >>> 24) {
+        if (radius) {
+          ctx.beginPath();
+          ctx.roundRect(x, y, w, h, radius);
+          ctx.fill();
+        } else {
+          ctx.fillRect(x, y, w, h);
+        }
+      }
+      i += kind === 3 ? 8 : 7;
+    } else if (kind === 4) { // Triangle
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(w, f32[i + 3]);
+      ctx.lineTo(f32[i + 4], f32[i + 5]);
+      ctx.closePath();
+      ctx.fill();
+      i += 6;
+    } else { // Circle
+      if (w > 0) {
+        ctx.beginPath();
+        ctx.arc(x, y, w, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+      i += 3;
+    }
   }
-
-  ctx.save();
-  setFont(layout.px);
-  ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, a / 255))})`;
-  ctx.textBaseline = "top";
-  ctx.textAlign = "left";
-  ctx.imageSmoothingEnabled = false;
-
-  if (rotation !== 0) {
-    ctx.translate(pivot_x, pivot_y);
-    ctx.rotate(rotation);
-    ctx.translate(-pivot_x, -pivot_y);
-  }
-
-  if (w > 0 && h > 0) {
-    ctx.beginPath();
-    ctx.rect(x, y, w, h);
-    ctx.clip();
-  }
-
-  const contentWidth = widthLimit !== null ? widthLimit : layout.blockWidth;
-  const contentHeight = heightLimit !== null ? heightLimit : layout.blockHeight;
-  const originX = x + paddingX;
-  const originY = y + paddingY;
-  const startY = originY + Math.max(0, (
-    align_y === 1 ? (contentHeight - layout.blockHeight) * 0.5 :
-    align_y === 2 ? (contentHeight - layout.blockHeight) :
-    0
-  ));
-
-  for (let index = 0; index < layout.lines.length; index += 1) {
-    const line = layout.lines[index];
-    const lineX = originX + Math.max(0, (
-      align_x === 1 ? (contentWidth - line.width) * 0.5 :
-      align_x === 2 ? (contentWidth - line.width) :
-      0
-    ));
-    const lineY = startY + layout.lineHeight * index;
-    ctx.fillText(line.text, lineX, lineY);
-  }
-
-  ctx.restore();
+  if (rotated) rotate(0, 0, 0);
+  if (alpha !== 1) setAlpha(1);
+  if (smoothing !== 0) setSmoothing(0);
 });
 
 EM_JS(void, neolove_js_report_status, (const char* message, int is_error), {
@@ -2691,6 +2614,7 @@ EM_JS(int, neolove_js_media_copy_stream_error, (int stream_id, char* buffer, int
 });
 
 void neolove_web_bootstrap(void) {
+  neolove_js_canvas_context();
   neolove_js_bootstrap();
 }
 
@@ -2738,68 +2662,12 @@ void neolove_web_begin_frame(void) {
   neolove_js_begin_frame();
 }
 
-void neolove_web_clear_canvas(int r, int g, int b, int a) {
-  neolove_js_clear_canvas(r, g, b, a);
-}
-
 void neolove_web_present_rgba(const uint8_t* pixels, int width, int height) {
   neolove_js_present_rgba(pixels, width, height);
 }
 
 int neolove_web_capture_rgba(uint8_t* pixels, int width, int height) {
   return neolove_js_capture_rgba(pixels, width, height);
-}
-
-void neolove_web_composite_rgba(const uint8_t* pixels, int width, int height, int x, int y) {
-  neolove_js_composite_rgba(pixels, width, height, x, y);
-}
-
-void neolove_web_set_clip(int clipped, float x, float y, float w, float h) {
-  neolove_js_set_clip(clipped, x, y, w, h);
-}
-
-void neolove_web_draw_shapes(const void* shapes, size_t count) {
-  neolove_js_draw_shapes(shapes, count);
-}
-
-void neolove_web_draw_image(
-    uintptr_t image_id,
-    double revision,
-    const uint8_t* pixels,
-    int image_width,
-    int image_height,
-    float source_x,
-    float source_y,
-    float source_w,
-    float source_h,
-    float dest_x,
-    float dest_y,
-    float dest_w,
-    float dest_h,
-    float rotation,
-    float pivot_x,
-    float pivot_y,
-    uint32_t tint,
-    int linear_filter) {
-  neolove_js_draw_image(
-      image_id,
-      revision,
-      pixels,
-      image_width,
-      image_height,
-      source_x,
-      source_y,
-      source_w,
-      source_h,
-      dest_x,
-      dest_y,
-      dest_w,
-      dest_h,
-      rotation,
-      pivot_x,
-      pivot_y,
-      tint,
-      linear_filter);
 }
 
 int neolove_web_draw_shader(
@@ -2839,56 +2707,30 @@ void neolove_web_flush_shaders(void) {
   neolove_js_flush_shaders();
 }
 
-void neolove_web_draw_text(
-    const char* message,
-    float x,
-    float y,
-    float w,
-    float h,
-    float rotation,
-    float pivot_x,
-    float pivot_y,
-    int r,
-    int g,
-    int b,
-    int a,
-    float scale,
-    float min_scale,
-    int align_x,
-    int align_y,
-    int text_scale,
-    int wrap,
-    float padding_x,
-    float padding_y,
-    float line_spacing,
-    float letter_spacing,
-    int font_kind,
-    const char* font_path) {
-  neolove_js_draw_text(
-      message,
-      x,
-      y,
-      w,
-      h,
-      rotation,
-      pivot_x,
-      pivot_y,
-      r,
-      g,
-      b,
-      a,
-      scale,
-      min_scale,
-      align_x,
-      align_y,
-      text_scale,
-      wrap,
-      padding_x,
-      padding_y,
-      line_spacing,
-      letter_spacing,
-      font_kind,
-      font_path);
+int neolove_web_take_redraw(void) {
+  return neolove_js_take_redraw();
+}
+
+void neolove_web_set_image(
+    uint32_t slot, const uint8_t* pixels, uint32_t width, uint32_t height, uint32_t tint) {
+  neolove_js_set_image(slot, pixels, width, height, tint);
+}
+
+void neolove_web_free_images(const uint32_t* slots, size_t count) {
+  neolove_js_free_images(slots, count);
+}
+
+void neolove_web_set_text(
+    uint32_t slot, const char* text, const char* font_path, const float* numbers) {
+  neolove_js_set_text(slot, text, font_path, numbers);
+}
+
+void neolove_web_free_texts(const uint32_t* slots, size_t count) {
+  neolove_js_free_texts(slots, count);
+}
+
+void neolove_web_draw_list(const uint32_t* words, size_t count) {
+  neolove_js_draw_list(words, count);
 }
 
 void neolove_web_report_status(const char* message) {

@@ -77,6 +77,33 @@ pub(super) fn blend_pixels(pixels: &mut [[u8; 4]], source: &[[u8; 4]], tint: Col
     }
 }
 
+/// Divide each color by its alpha, rounding like the browser's `Uint8ClampedArray`.
+#[cfg(any(test, target_os = "emscripten"))]
+pub(super) fn unpremultiply(pixels: &mut [[u8; 4]]) {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Vec<[u8; 256]>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        (0..=255u8)
+            .map(|alpha| {
+                let scale = 255.0 / f64::from(alpha);
+                std::array::from_fn(|color| (color as f64 * scale).round_ties_even() as u8)
+            })
+            .collect()
+    });
+    for pixel in pixels {
+        let [red, green, blue, alpha] = *pixel;
+        if !matches!(alpha, 0 | 255) {
+            let row = &table[usize::from(alpha)];
+            *pixel = [
+                row[usize::from(red)],
+                row[usize::from(green)],
+                row[usize::from(blue)],
+                alpha,
+            ];
+        }
+    }
+}
+
 /// Where `inside` turns true in `start..end`, given that it stays true from there
 /// on. Gives `end` if it never does. `guess` only saves time.
 pub(super) fn first_inside(start: i32, end: i32, guess: f32, inside: impl Fn(i32) -> bool) -> i32 {
@@ -219,6 +246,21 @@ mod tests {
             blend_pixels(&mut row, &image, tint);
             assert_eq!(row, expected, "{tint:?}");
         }
+    }
+
+    #[test]
+    fn colors_are_divided_by_their_alpha() {
+        let mut row = [[0, 0, 0, 0], [9, 8, 7, 255], [100, 3, 1, 200], [2, 1, 0, 3]];
+        unpremultiply(&mut row);
+        assert_eq!(
+            row,
+            [
+                [0, 0, 0, 0],
+                [9, 8, 7, 255],
+                [127, 4, 1, 200],
+                [170, 85, 0, 3]
+            ]
+        );
     }
 
     #[test]

@@ -1998,6 +1998,18 @@ fn rotate_local(x: f32, y: f32, rotation: f32) -> (f32, f32) {
     (x * cos_r - y * sin_r, x * sin_r + y * cos_r)
 }
 
+/// The left, top, right and bottom of the pixels in `screen` whose center is in `rect`.
+pub(crate) fn covered_pixels(rect: Rect, screen: [i32; 4]) -> [i32; 4] {
+    let along = |start: f32, end: f32, first: i32, last: i32| {
+        let from = spans::first_inside(first, last, start, |px| px as f32 + 0.5 >= start);
+        let to = spans::first_inside(from, last, end, |px| px as f32 + 0.5 > end);
+        (from, to)
+    };
+    let (left, right) = along(rect.x, rect.x + rect.w, screen[0], screen[2]);
+    let (top, bottom) = along(rect.y, rect.y + rect.h, screen[1], screen[3]);
+    [left, top, right, bottom]
+}
+
 fn world_point(x: f32, y: f32, pivot_x: f32, pivot_y: f32, rotation: f32) -> Vec2 {
     let local_x = x - pivot_x;
     let local_y = y - pivot_y;
@@ -2633,6 +2645,13 @@ impl SoftwareRenderer {
 
     pub(crate) fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// Turn the premultiplied colors that drawing over transparency leaves into the
+    /// straight ones that browsers expect.
+    #[cfg(any(test, target_os = "emscripten"))]
+    pub(crate) fn unpremultiply(&mut self) {
+        spans::unpremultiply(self.pixels.as_chunks_mut::<4>().0);
     }
 
     #[cfg(not(target_os = "android"))]
@@ -3662,37 +3681,26 @@ impl SoftwareRenderer {
             return;
         }
 
-        if x.fract() == 0.0 && y.fract() == 0.0 && w.fract() == 0.0 && h.fract() == 0.0 {
-            let min_x = (x.max(0.0) as i32).max(self.clip[0]);
-            let max_x = ((x + w).min(self.width as f32) as i32).min(self.clip[2]);
-            let min_y = (y.max(0.0) as i32).max(self.clip[1]);
-            let max_y = ((y + h).min(self.height as f32) as i32).min(self.clip[3]);
-            if max_x <= min_x || max_y <= min_y {
-                return;
-            }
-            for py in min_y..max_y {
-                spans::blend_color(self.row(py, min_x, max_x), color);
+        let whole = [x, y, w, h].iter().all(|value| value.fract() == 0.0);
+        let screen = [
+            self.clip[0],
+            self.clip[1],
+            self.clip[2].min(self.width as i32),
+            self.clip[3].min(self.height as i32),
+        ];
+        if whole || self.antialiasing == Antialiasing::Off {
+            let [left, top, right, bottom] = covered_pixels(Rect { x, y, w, h }, screen);
+            for py in top..bottom {
+                spans::blend_color(self.row(py, left, right), color);
             }
             return;
         }
 
-        let min_x = (x.floor().max(0.0) as i32).max(self.clip[0]);
-        let max_x = ((x + w).ceil().min(self.width as f32) as i32).min(self.clip[2]);
-        let min_y = (y.floor().max(0.0) as i32).max(self.clip[1]);
-        let max_y = ((y + h).ceil().min(self.height as f32) as i32).min(self.clip[3]);
+        let min_x = (x.floor().max(0.0) as i32).max(screen[0]);
+        let max_x = ((x + w).ceil() as i32).min(screen[2]);
+        let min_y = (y.floor().max(0.0) as i32).max(screen[1]);
+        let max_y = ((y + h).ceil() as i32).min(screen[3]);
         if max_x <= min_x {
-            return;
-        }
-        if self.antialiasing == Antialiasing::Off {
-            // Every row covers the same pixels: those whose center is inside.
-            let left = spans::first_inside(min_x, max_x, x, |px| px as f32 + 0.5 >= x);
-            let right = spans::first_inside(left, max_x, x + w, |px| px as f32 + 0.5 > x + w);
-            for py in min_y..max_y {
-                let cy = py as f32 + 0.5;
-                if cy >= y && cy <= y + h {
-                    spans::blend_color(self.row(py, left, right), color);
-                }
-            }
             return;
         }
         let overlap = |pixel: i32, start: f32, end: f32| {
