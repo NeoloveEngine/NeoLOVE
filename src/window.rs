@@ -3314,8 +3314,22 @@ impl Runtime {
                 })
             })?;
         metatable.raw_set("__index", index)?;
+        // Scripts may assign the size, as on desktop, where the real size replaces
+        // it in the next frame. Here the browser decides it from the start.
+        let new_index =
+            self.lua
+                .create_function(|_lua, (table, key, value): (Table, Value, Value)| {
+                    let is_size = key.as_string().is_some_and(|key| {
+                        matches!(&*key.as_bytes(), b"x" | b"y" | b"width" | b"height")
+                    });
+                    if is_size {
+                        Ok(())
+                    } else {
+                        table.raw_set(key, value)
+                    }
+                })?;
+        metatable.raw_set("__newindex", new_index)?;
         table.set_metatable(Some(metatable))?;
-        table.set_readonly(true);
         let globals = self.lua.globals();
         globals.raw_set("window", table.clone())?;
         self.window_table_key = Some(self.lua.create_registry_value(table)?);
@@ -3344,7 +3358,6 @@ impl Runtime {
 
     fn install_window_controls(&self) -> mlua::Result<()> {
         let window: Table = self.lua.globals().get("window")?;
-        window.set_readonly(false);
         let platform = self.platform.clone();
         window.set(
             "setPosition",
@@ -3401,8 +3414,6 @@ impl Runtime {
                 Ok(lock_platform_state(&platform).window_fullscreen)
             })?,
         )?;
-        #[cfg(target_os = "emscripten")]
-        window.set_readonly(true);
         Ok(())
     }
 
