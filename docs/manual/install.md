@@ -62,6 +62,10 @@ cargo build --release
 cargo build --release --no-default-features --features everything   # CPU-only, no Vulkan
 ```
 
-Release builds use speed optimization (opt-level 3), fat LTO, one codegen unit, stripped
-symbols, and unwind-enabled panic handling so runtime failures can become
-actionable dialogs instead of unexplained process aborts.
+Release builds use speed optimization (opt-level 3), stripped symbols, and
+unwind-enabled panic handling so runtime failures can become actionable dialogs
+instead of unexplained process aborts. They are incremental: after a change to
+the engine, only the parts it touches are compiled again, which takes seconds.
+
+The engine in an [exported game](builds.md#build-times) is built with fat LTO and
+one codegen unit on top of that, which makes it smaller and a little faster.

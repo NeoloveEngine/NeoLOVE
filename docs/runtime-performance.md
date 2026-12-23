@@ -6,7 +6,7 @@ Except for the [3D](#3d-frames), [2D](#2d-frames), [system](#system-frames) and 
 
 ## 3D frames
 
-Measured on 2026-12-22 on the same CPU, with Vulkan at 1280×720. A frame is the script and engine update, recording the draw commands, and waiting for the GPU. Every part is an entity with its own `MeshRenderer3D`, and the sun casts shadows unless noted. Values are in milliseconds and medians of several runs, which can differ by a third with the state of the machine's memory. "Before" and "After" are built without LTO, so only the code differs. "Shipping build" is "After" with LTO, as in a release.
+Measured on 2026-12-22 on the same CPU, with Vulkan at 1280×720. A frame is the script and engine update, recording the draw commands, and waiting for the GPU. Every part is an entity with its own `MeshRenderer3D`, and the sun casts shadows unless noted. Values are in milliseconds and medians of several runs, which can differ by a third with the state of the machine's memory. "Before" and "After" are built without LTO, so only the code differs. "Shipping build" is "After" with LTO, as in an exported game.
 
 | Scene | Before | After | Speedup | Shipping build |
 | --- | ---: | ---: | ---: | ---: |
@@ -121,7 +121,7 @@ Run the maintained post-processing benchmark with the repository's release profi
 cargo test --release --bin neolove benchmark_post_process_1080p -- --ignored --nocapture --test-threads=1
 ```
 
-The repository release profile also enables fat LTO, so its absolute timings can differ from the isolated `rustc -O` measurements above.
+Exported games are also built with fat LTO, so their absolute timings can differ from the isolated `rustc -O` measurements above.
 
 A separate comparison at motion-blur strength 0.3 alternated two independently generated random 1080p frames. Including the input copy, direct scalar blending measured 20.898 ms/frame and the production pair-table path measured 3.172 ms/frame (6.6×), using medians of three trials. Both versions already incorporate the history-copy removal. This diagnostic is separate from the default-strength results above.
 

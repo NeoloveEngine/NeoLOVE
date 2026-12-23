@@ -1832,6 +1832,7 @@ fn build_packaged_runtime(
         if let Some((key, linker)) = linker_env {
             cargo.env(key, linker);
         }
+        apply_export_release_env(&mut cargo);
         cargo
             .env("NEOLOVE_PACKAGED_RUNTIME", "1")
             .env("NEOLOVE_PACKAGED_PROJECT_KIND", project_kind.as_str())
@@ -1854,9 +1855,8 @@ fn build_packaged_runtime(
         }
     };
 
-    // The release profiles in the two manifests: the engine is optimised for
-    // speed, because it runs the renderer and every script-to-engine call each
-    // frame, and the launcher for size.
+    // The engine is optimised for speed, because it runs the renderer and every
+    // script-to-engine call each frame, and the launcher for size.
     let engine = build(
         &engine_root,
         &cargo_target_dir,
@@ -1915,6 +1915,45 @@ fn compress_runtime(engine: &[u8], arm64: bool) -> std::io::Result<Vec<u8>> {
     filter.finish()?.finish()
 }
 
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(bytes, &mut hasher);
+    std::hash::Hasher::finish(&hasher)
+}
+
+/// `compress_runtime`, but an engine that `folder` already has compressed is not
+/// compressed again, which takes several seconds.
+fn compress_runtime_cached(engine: &[u8], arm64: bool, folder: &Path) -> std::io::Result<Vec<u8>> {
+    // Change this along with the settings in `compress_runtime`.
+    const SETTINGS: u32 = 1;
+    // Games with different optional parts have different engines.
+    const KEPT: usize = 8;
+
+    let name = format!("{:016x}-{}-{SETTINGS}-{arm64}.lzma", hash_bytes(engine), engine.len());
+    let path = folder.join(&name);
+    if let Ok(compressed) = fs::read(&path) {
+        return Ok(compressed);
+    }
+    let compressed = compress_runtime(engine, arm64)?;
+    // Without the copy, the next export only takes longer.
+    let store = || -> std::io::Result<()> {
+        fs::create_dir_all(folder)?;
+        // Renamed when complete, because another export may be reading it.
+        let unfinished = folder.join(format!("{name}.{}", std::process::id()));
+        fs::write(&unfinished, &compressed)?;
+        fs::rename(&unfinished, &path)?;
+        let mut old = fs::read_dir(folder)?
+            .flatten()
+            .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+            .collect::<Vec<_>>();
+        old.sort();
+        old.truncate(old.len().saturating_sub(KEPT));
+        old.into_iter().try_for_each(|(_, path)| fs::remove_file(path))
+    };
+    let _ = store();
+    Ok(compressed)
+}
+
 fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result<PathBuf, String> {
     let settings = parse_project_settings(project_root);
     let project_kind = settings.kind;
@@ -1952,7 +1991,10 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
     let output_path = output_dir.join(output_name);
 
     report_build_progress(0.75, "Compressing desktop runtime");
-    let compressed_runtime = compress_runtime(&engine_bytes, target.is_arm64())
+    let compressed_folder =
+        packaged_runtime.parent().unwrap_or(Path::new("")).join("neolove-compressed");
+    let compressed_runtime =
+        compress_runtime_cached(&engine_bytes, target.is_arm64(), &compressed_folder)
         .map_err(|error| format!("failed to compress packaged runtime: {error}"))?;
 
     let mut launcher_bytes = fs::read(&packaged_launcher).map_err(|error| {
@@ -2075,14 +2117,21 @@ fn run_checked_command_quiet(
     }
 }
 
-fn apply_size_optimized_release_env(command: &mut std::process::Command) {
+/// The engine in an exported game is optimised as a whole. That takes minutes,
+/// but only the first time and after the engine changes. The release profile in
+/// Cargo.toml skips it, so that work on the engine and editor doesn't have to wait.
+fn apply_export_release_env(command: &mut std::process::Command) {
     command
-        .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z")
         .env("CARGO_PROFILE_RELEASE_LTO", "fat")
         .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
         .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .env("CARGO_PROFILE_RELEASE_DEBUG", "false")
         .env("CARGO_PROFILE_RELEASE_INCREMENTAL", "false");
+}
+
+fn apply_size_optimized_release_env(command: &mut std::process::Command) {
+    apply_export_release_env(command);
+    command.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "z");
 }
 
 fn emsdk_root() -> Result<PathBuf, String> {
@@ -2815,6 +2864,8 @@ fn build_web_native(
             })
             .last()
             .ok_or_else(|| "building native/ for WebAssembly produced no library".to_string())?;
+        let code = fs::read(&rlib)
+            .map_err(|error| format!("failed to read {}: {error}", rlib.display()))?;
         let deps = target_dir
             .join("wasm32-unknown-emscripten")
             .join("release")
@@ -2826,44 +2877,67 @@ fn build_web_native(
             format!("neolove_web_game={}", rlib.display()),
             "-L".into(),
             format!("dependency={}", deps.display()),
+            // Cargo doesn't look inside the library, but does notice new arguments.
+            "-C".into(),
+            format!("metadata=game-{:016x}", hash_bytes(&code)),
         ]);
         return Ok(args);
     }
     // C and C++: plain objects, not an archive, so that every NEO_COMPONENT
     // and NEO_REGISTER initialiser is linked even though nothing names it.
-    let out = project_root.join(".neolove").join("native").join("web");
-    recreate_dir(&out)?;
-    let sdk = native.join("sdk");
     let emcc_dir = emsdk.join("upstream").join("emscripten");
-    let sources = native_module::c_sources(project_root);
-    for (index, source) in sources.iter().chain([&sdk.join("neolove_sdk.c")]).enumerate() {
-        let cpp = native_module::is_c_source(source) == Some(true);
+    // Objects from one version of Emscripten don't link with another.
+    let version = fs::read_to_string(emcc_dir.join("emscripten-version.txt")).unwrap_or_default();
+    let version = version.trim().trim_matches('"');
+    let objects = project_root.join(".neolove").join("native").join(format!("web-{version}"));
+    for object in native_module::compile_objects(project_root, &objects, |cpp| {
         let tool = if cpp { "em++" } else { "emcc" };
         let tool = if cfg!(windows) { format!("{tool}.bat") } else { tool.to_string() };
-        let object = out.join(format!(
-            "{index}-{}.o",
-            source.file_stem().unwrap_or_default().to_string_lossy()
-        ));
         let mut command = std::process::Command::new(emcc_dir.join(tool));
         apply_emsdk_env(&mut command, emsdk)?;
-        command
-            .current_dir(project_root)
-            .args(["-c", "-O3"])
-            .arg(if cpp { "-std=c++17" } else { "-std=c11" })
-            .arg("-I")
-            .arg(&sdk)
-            .arg("-I")
-            .arg(native.join("src"));
+        command.arg("-O3");
         if cpp {
             // Matches the engine's C++ exception model.
             command.arg("-fwasm-exceptions");
         }
-        command.arg(source).arg("-o").arg(&object);
-        let shown = source.strip_prefix(project_root).unwrap_or(source).display().to_string();
-        run_checked_command(&mut command, &format!("compiling {shown} for WebAssembly"))?;
+        Ok(command)
+    })? {
         args.extend(["-C".into(), format!("link-arg={}", object.display())]);
     }
     Ok(args)
+}
+
+/// Adds the game's files to a web build: `neolove.data` contains them, and code
+/// at the start of `neolove.js` downloads it. Emcc can do this as it links, but
+/// then every export would link the engine again.
+fn package_web_project(project: &Path, bundle_dir: &Path, emsdk: &Path) -> Result<(), String> {
+    let tools = emsdk.join("upstream").join("emscripten").join("tools");
+    let packager = ["file_packager.bat", "file_packager.exe", "file_packager"]
+        .into_iter()
+        .filter(|name| cfg!(windows) || !name.contains('.'))
+        .map(|name| tools.join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("file_packager was not found in {}", tools.display()))?;
+    let loader = bundle_dir.join("neolove.data.js");
+    let mut command = std::process::Command::new(packager);
+    apply_emsdk_env(&mut command, emsdk)?;
+    command
+        .current_dir(bundle_dir)
+        .arg("neolove.data")
+        .arg("--preload")
+        .arg(format!("{}@/project", project.display()))
+        .args(["--js-output=neolove.data.js", "--no-node", "--quiet"]);
+    run_checked_command_quiet(&mut command, "packaging the game's files")?;
+
+    let engine = bundle_dir.join("neolove.js");
+    let add = || {
+        let mut script = fs::read(&loader)?;
+        script.push(b'\n');
+        script.extend(fs::read(&engine)?);
+        fs::write(&engine, script)?;
+        fs::remove_file(&loader)
+    };
+    add().map_err(|error| format!("failed to add the game's files to neolove.js: {error}"))
 }
 
 fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
@@ -2908,7 +2982,6 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     apply_size_optimized_release_env(&mut cargo);
     cargo.env("CXXFLAGS", "-Oz -fwasm-exceptions");
     cargo.env("CARGO_TARGET_DIR", &cargo_target_dir);
-    cargo.env("NEOLOVE_WEB_PROJECT", &staged_project);
     if native_module::has_sources(project_root) {
         report_build_progress(0.3, "Compiling native code for WebAssembly");
     }
@@ -2922,13 +2995,6 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .arg(env!("CARGO_PKG_NAME"))
         .args(export_feature_args(project_root, &[])?)
         .arg("--")
-        .arg("-C")
-        .arg("link-arg=--preload-file")
-        .arg("-C")
-        .arg(format!(
-            "link-arg={}@/project",
-            staged_project.to_string_lossy()
-        ))
         .arg("-C")
         .arg("link-arg=-Oz")
         .arg("-C")
@@ -2956,13 +3022,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .join("release");
     let built_js = target_dir.join(format!("{}.js", env!("CARGO_PKG_NAME")));
     let built_wasm = target_dir.join(format!("{}.wasm", env!("CARGO_PKG_NAME")));
-    let mut artifacts = vec![built_js, built_wasm];
-    let built_data_candidates = [
-        target_dir.join(format!("{}.data", env!("CARGO_PKG_NAME"))),
-        target_dir
-            .join("deps")
-            .join(format!("{}.data", env!("CARGO_PKG_NAME"))),
-    ];
+    let artifacts = [built_js, built_wasm];
 
     for artifact in &artifacts {
         if !artifact.is_file() {
@@ -2971,10 +3031,6 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
                 artifact.display()
             ));
         }
-    }
-
-    if let Some(data_file) = built_data_candidates.iter().find(|path| path.is_file()) {
-        artifacts.push(data_file.clone());
     }
 
     for artifact in &artifacts {
@@ -2993,6 +3049,8 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
             )
         })?;
     }
+
+    package_web_project(&staged_project, &bundle_dir, &emsdk)?;
 
     fs::write(
         bundle_dir.join("index.html"),
@@ -6851,6 +6909,25 @@ mod build_compression_tests {
             }
             assert!(unpacked == engine);
         }
+    }
+
+    #[test]
+    fn a_compressed_engine_is_kept_until_the_engine_changes() {
+        let folder = env::temp_dir().join(format!("neolove_compressed_{}", uuid::Uuid::new_v4()));
+        let files = || fs::read_dir(&folder).map_or(0, |entries| entries.count());
+        let first = compress_runtime_cached(&[1; 5_000], false, &folder).expect("compress");
+        assert_eq!(first, compress_runtime(&[1; 5_000], false).expect("compress"));
+        assert_eq!(files(), 1);
+        // Read back, not compressed again.
+        let kept = fs::read_dir(&folder).expect("folder").next().expect("file").expect("entry");
+        fs::write(kept.path(), b"kept").expect("write");
+        assert_eq!(compress_runtime_cached(&[1; 5_000], false, &folder).expect("cached"), b"kept");
+        assert_ne!(compress_runtime_cached(&[2; 5_000], false, &folder).expect("other"), b"kept");
+        for engine in 3..20 {
+            compress_runtime_cached(&[engine; 5_000], false, &folder).expect("compress");
+        }
+        assert_eq!(files(), 8, "old engines are removed");
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]

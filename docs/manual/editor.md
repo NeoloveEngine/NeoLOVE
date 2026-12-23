@@ -233,7 +233,7 @@ remapped when a prefab is instantiated or an entity subtree is duplicated.
   with a short eased animation; the part's rotation is exact immediately.
 - Other small animations: new parts pop in, the camera glides (rather than
   jumps) for view-gizmo clicks, **F** and **Home** (any camera input takes over
-  mid-glide), outlines ease in on hover and selection, gizmo handles light up
+  mid-glide), outlines fade in and out on hover and selection, gizmo handles light up
   smoothly, menus and the colour picker unroll, and new status-bar messages
   rise in briefly highlighted. Dialogs (the quit and discard confirmations,
   prompts, settings, error reports) fade in while growing into place over the

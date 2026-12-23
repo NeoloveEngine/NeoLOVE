@@ -6,7 +6,7 @@
 //! a small raster of what covers what only decides which of them to draw.
 
 use super::selection_motion::OutlineEdge;
-use super::ui::{Painter, Rect, Rgba};
+use super::ui::{Painter, Rect, Rgba, with_alpha_scaled};
 use super::Viewport3DHit;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -376,37 +376,38 @@ fn lines(edges: &[OutlineEdge]) -> Vec<(Vec<Point>, bool, bool)> {
     lines
 }
 
-/// Draw an outline at `thickness` of its full `width`.
+/// Draw an outline. `opacity` is 1 unless it is fading.
 pub(super) fn draw(
     painter: &mut Painter<'_>,
     area: Rect,
     edges: &[OutlineEdge],
     width: f32,
-    thickness: f32,
+    opacity: f32,
     color: Rgba,
     antialias: bool,
 ) {
-    if edges.is_empty() || thickness <= 0.02 {
+    if edges.is_empty() || opacity <= 0.0 {
         return;
     }
     let previous_clip = painter.push_clip(area);
     let lines = lines(edges);
+    let color = with_alpha_scaled(color, opacity);
     // A soft dark edge keeps the line readable on bright surfaces.
     for (points, hidden, closed) in &lines {
         if !hidden {
-            let shade = [8, 9, 12, 105];
-            stroke(painter, points, *closed, (width + 2.0) * thickness, shade, false);
+            let shade = with_alpha_scaled([8, 9, 12, 105], opacity);
+            stroke(painter, points, *closed, width + 2.0, shade, false);
         }
     }
     // What is hidden goes below what is not.
     for (points, _, closed) in lines.iter().filter(|(_, hidden, _)| *hidden) {
         let dash = (width * 2.5, width * 2.0);
         for piece in dashes(points, *closed, dash) {
-            stroke(painter, &piece, false, width * 0.7 * thickness, color, antialias);
+            stroke(painter, &piece, false, width * 0.7, color, antialias);
         }
     }
     for (points, _, closed) in lines.iter().filter(|(_, hidden, _)| !*hidden) {
-        stroke(painter, points, *closed, width * thickness, color, antialias);
+        stroke(painter, points, *closed, width, color, antialias);
     }
     painter.set_clip_raw(previous_clip);
 }

@@ -61,7 +61,8 @@ call), NeoLOVE:
    and link one shared library;
 3. loads a private copy of the library, so a rebuild never overwrites a loaded file.
 
-Builds are incremental: unchanged C/C++ files reuse cached objects, and Cargo
+Builds are incremental: unchanged C/C++ files reuse cached objects, the others
+compile side by side, and Cargo
 does its own caching. Compiler errors are reported with file and line numbers,
 just like script errors.
 

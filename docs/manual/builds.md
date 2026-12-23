@@ -59,6 +59,19 @@ Using a part that was left out is an error that names the part to add.
 To keep a game small, remove the files it doesn't use, and avoid having a single
 file in a format that nothing else uses.
 
+## Build times
+
+The first export for a target compiles the engine with full optimization, which
+takes minutes. The result is kept in `target/` in the engine's folder, so later
+exports only package the game and take seconds. The engine is compiled again
+when:
+
+- the engine itself changes, for example after an update;
+- the game needs a different set of [optional parts](#smaller-games), or has
+  another `kind`. Sets that were built before are kept, too;
+- `native/` code changes in a web export, which contains it, or a web export of
+  another game with different `native/` code came in between.
+
 ## WebAssembly
 
 `neolove build --webasm` writes:

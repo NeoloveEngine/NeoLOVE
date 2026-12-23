@@ -1,6 +1,5 @@
-//! How the outlines around hovered and selected objects move: they grow from
-//! a hairline as they appear, glide from one object to the next, and shrink
-//! away afterwards.
+//! How the outlines around hovered and selected objects move: they fade in,
+//! glide from one object to the next, and fade out afterwards.
 
 use super::ui::Rect;
 use super::ui::motion;
@@ -20,8 +19,6 @@ const GLIDE: Duration = Duration::from_millis(190);
 const LEAVE: Duration = Duration::from_millis(110);
 /// An outline not drawn for this long is gone, whatever it was around.
 const FORGOTTEN: Duration = Duration::from_millis(250);
-/// How much larger than the object an outline starts.
-const APPEAR_SCALE: f32 = 1.05;
 
 fn progress(since: Instant, now: Instant, length: Duration) -> f32 {
     (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.0)
@@ -38,11 +35,6 @@ fn mix_rect(from: Rect, to: Rect, t: f32) -> Rect {
         mix(from.w, to.w, t),
         mix(from.h, to.h, t),
     )
-}
-
-fn grown(rect: Rect, by: f32) -> Rect {
-    let (w, h) = (rect.w * by, rect.h * by);
-    Rect::new(rect.x - (w - rect.w) * 0.5, rect.y - (h - rect.h) * 0.5, w, h)
 }
 
 fn bounds(edges: &[OutlineEdge]) -> Option<Rect> {
@@ -68,10 +60,10 @@ fn fit(edges: &mut [OutlineEdge], from: Rect, to: Rect) {
     }
 }
 
-/// An outline to draw, `thickness` of its full width.
+/// An outline to draw, and how opaque it is, up to 1.
 pub(super) struct MovingOutline {
     pub edges: Vec<OutlineEdge>,
-    pub thickness: f32,
+    pub opacity: f32,
 }
 
 /// The outline around one thing at a time in the 3D Scene view.
@@ -81,10 +73,12 @@ pub(super) struct OutlineMotion {
     target: Option<(u64, Instant)>,
     /// Where it came from, if it came from another object.
     from: Option<Rect>,
-    /// What was drawn last.
+    /// What was drawn last, and how opaque it was.
     shown: Vec<OutlineEdge>,
+    opacity: f32,
     seen: Option<Instant>,
-    leaving: Option<(Vec<OutlineEdge>, Instant)>,
+    /// What fades out, from which opacity and since when.
+    leaving: Option<(Vec<OutlineEdge>, f32, Instant)>,
 }
 
 impl OutlineMotion {
@@ -99,7 +93,7 @@ impl OutlineMotion {
         now: Instant,
     ) -> (Vec<MovingOutline>, bool) {
         if motion::reduced() {
-            let whole = MovingOutline { edges, thickness: 1.0 };
+            let whole = MovingOutline { edges, opacity: 1.0 };
             return (vec![whole], false);
         }
         if self.seen.is_some_and(|seen| now.saturating_duration_since(seen) > FORGOTTEN) {
@@ -115,18 +109,18 @@ impl OutlineMotion {
             let previous = std::mem::take(&mut self.shown);
             self.from = bounds(&previous).filter(|_| glide && key.is_some());
             if self.from.is_none() && !previous.is_empty() {
-                self.leaving = Some((previous, now));
+                self.leaving = Some((previous, self.opacity, now));
             }
             self.target = key.map(|key| (key, now));
         }
 
         let mut outlines = Vec::new();
         let mut moving = false;
-        if let Some((left, since)) = &self.leaving {
+        if let Some((left, opacity, since)) = &self.leaving {
             let t = progress(*since, now, LEAVE);
             if t < 1.0 {
                 moving = true;
-                outlines.push(MovingOutline { edges: left.clone(), thickness: 1.0 - t * t });
+                outlines.push(MovingOutline { edges: left.clone(), opacity: opacity * (1.0 - t * t) });
             } else {
                 self.leaving = None;
             }
@@ -135,13 +129,12 @@ impl OutlineMotion {
             let t = progress(since, now, if self.from.is_some() { GLIDE } else { APPEAR });
             let eased = motion::ease_out_cubic(t);
             moving |= t < 1.0;
-            let from = self.from.unwrap_or_else(|| grown(area, APPEAR_SCALE));
-            if t < 1.0 {
+            if let Some(from) = self.from.filter(|_| t < 1.0) {
                 fit(&mut edges, area, mix_rect(from, area, eased));
             }
-            let thickness = if self.from.is_some() { 1.0 } else { eased };
+            self.opacity = if self.from.is_some() { 1.0 } else { eased };
             self.shown.clone_from(&edges);
-            outlines.push(MovingOutline { edges, thickness });
+            outlines.push(MovingOutline { edges, opacity: self.opacity });
         }
         (outlines, moving)
     }
@@ -211,20 +204,21 @@ mod tests {
         let mut outline = OutlineMotion::default();
 
         let (drawn, moving) = outline.step(Some(1), square(0.0, 0.0, 100.0), true, at(0));
-        assert!(moving && drawn.len() == 1 && drawn[0].thickness == 0.0);
+        assert!(moving && drawn.len() == 1 && drawn[0].opacity == 0.0);
         let (drawn, _) = outline.step(Some(1), square(0.0, 0.0, 100.0), true, at(60));
-        assert!((0.1..0.99).contains(&drawn[0].thickness));
-        assert!(area(&drawn[0]).w > 100.0);
+        assert!((0.1..0.99).contains(&drawn[0].opacity));
+        // It fades in without changing shape.
+        assert_eq!(drawn[0].edges, square(0.0, 0.0, 100.0));
         // Settled, it follows its object exactly.
         let (drawn, moving) = outline.step(Some(1), square(3.25, 0.0, 100.0), true, at(200));
-        assert!(!moving && drawn[0].thickness == 1.0);
+        assert!(!moving && drawn[0].opacity == 1.0);
         assert_eq!(drawn[0].edges, square(3.25, 0.0, 100.0));
 
-        // Another object: the outline moves over at full thickness, starting
+        // Another object: the outline moves over fully opaque, starting
         // where it was.
         let (drawn, _) = outline.step(Some(2), square(500.0, 200.0, 50.0), true, at(210));
         assert_eq!(drawn.len(), 1);
-        assert_eq!(drawn[0].thickness, 1.0);
+        assert_eq!(drawn[0].opacity, 1.0);
         let first = area(&drawn[0]);
         assert!((first.x - 3.25).abs() < 0.01 && (first.w - 100.0).abs() < 0.01);
         let mut last = first.x;
@@ -236,10 +230,12 @@ mod tests {
         }
         assert_eq!(last, 500.0);
 
-        // Nothing selected: it shrinks away where it was, then is gone.
+        // Nothing selected: it fades out where it was, then is gone.
         let (drawn, moving) = outline.step(None, Vec::new(), true, at(410));
-        assert!(moving && drawn.len() == 1);
-        assert_eq!(area(&drawn[0]).x, 500.0);
+        assert!(moving && drawn.len() == 1 && drawn[0].opacity == 1.0);
+        let (drawn, _) = outline.step(None, Vec::new(), true, at(480));
+        assert!((0.1..0.9).contains(&drawn[0].opacity));
+        assert_eq!(drawn[0].edges, square(500.0, 200.0, 50.0));
         let (drawn, moving) = outline.step(None, Vec::new(), true, at(530));
         assert!(!moving && drawn.is_empty());
         motion::enable_for_test(false);
@@ -260,7 +256,22 @@ mod tests {
         assert!(area(&drawn[0]).x > 890.0, "nothing to glide from after a break");
         // At three frames per second, it still ends up drawn.
         let (drawn, moving) = outline.step(Some(3), square(900.0, 0.0, 100.0), true, at(1_300));
-        assert!(!moving && drawn[0].thickness == 1.0);
+        assert!(!moving && drawn[0].opacity == 1.0);
+        motion::enable_for_test(false);
+    }
+
+    #[test]
+    fn an_outline_that_leaves_early_fades_from_where_it_was() {
+        motion::enable_for_test(true);
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut outline = OutlineMotion::default();
+        outline.step(Some(1), square(0.0, 0.0, 100.0), false, at(0));
+        let (drawn, _) = outline.step(Some(1), square(0.0, 0.0, 100.0), false, at(20));
+        let reached = drawn[0].opacity;
+        assert!((0.1..0.9).contains(&reached));
+        let (drawn, _) = outline.step(None, Vec::new(), false, at(21));
+        assert_eq!(drawn[0].opacity, reached);
         motion::enable_for_test(false);
     }
 

@@ -11,6 +11,7 @@ Rust native_sdk/rust/api.rs, C native_sdk/neolove_api.h, and C++ native_sdk/neol
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -41,6 +42,7 @@ OUTPUTS = [
 def main() -> int:
     check = "--check" in sys.argv
     before = {path: path.read_text() if path.exists() else None for path in OUTPUTS}
+    times = {path: path.stat() for path in OUTPUTS if path.exists()}
     shutil.copyfile(api_ir.SOURCE, ROOT / "neolove_engine_api.d.luau")
     generate_python_api.generate()
     generate_csharp_api.generate()
@@ -49,9 +51,15 @@ def main() -> int:
     generate_cpp_api.generate()
     generate_c_api.generate()
     stale = [path for path in OUTPUTS if before[path] != path.read_text()]
-    if check and stale:
+    if check:
         for path in stale:
             path.write_text(before[path]) if before[path] is not None else path.unlink()
+    # Cargo compiles the engine again when a file is newer, even with the same contents.
+    for path, time in times.items():
+        if check or path not in stale:
+            os.utime(path, ns=(time.st_atime_ns, time.st_mtime_ns))
+    if check and stale:
+        for path in stale:
             print(f"stale: {path.relative_to(ROOT)}", file=sys.stderr)
         print("Run `python3 tools/generate_apis.py` and commit the result.", file=sys.stderr)
         return 1

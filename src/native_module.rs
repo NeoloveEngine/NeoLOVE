@@ -219,19 +219,15 @@ fn hash_file(hasher: &mut DefaultHasher, path: &Path) {
     std::fs::read(path).unwrap_or_default().hash(hasher);
 }
 
-/// Build the C/C++ sources; objects are cached by content.
-fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
-    let sources = c_sources(root);
-    if sources.is_empty() {
-        return Err("native/ has no .c, .cc or .cpp files".into());
-    }
-    let cpp = sources.iter().any(|path| is_c_source(path) == Some(true));
-    let cc = compiler("NEOLOVE_CC", false, &["cc", "clang", "gcc"])?;
-    let cxx = if cpp {
-        compiler("NEOLOVE_CXX", true, &["c++", "clang++", "g++"])?
-    } else {
-        Vec::new()
-    };
+/// Compile the project's C/C++ files and the SDK's into `objects_dir`, several at
+/// a time. An object is named after everything that went into it, so what was
+/// compiled before is reused. `command` returns the compiler, with its flags, for
+/// C++ (true) or C.
+pub(crate) fn compile_objects(
+    root: &Path,
+    objects_dir: &Path,
+    command: impl Fn(bool) -> Result<Command, String>,
+) -> Result<Vec<PathBuf>, String> {
     let sdk = root.join("native").join("sdk");
     // Headers can affect every object, so they key every object.
     let mut headers = DefaultHasher::new();
@@ -245,35 +241,85 @@ fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
     }) {
         hash_file(&mut headers, path);
     }
-    (&cc, &cxx, ABI_VERSION).hash(&mut headers);
+    ABI_VERSION.hash(&mut headers);
     let headers = headers.finish();
-    let objects_dir = out.join("obj");
-    std::fs::create_dir_all(&objects_dir).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(objects_dir).map_err(|error| error.to_string())?;
     let mut objects = Vec::new();
-    for source in sources.iter().chain([&sdk.join("neolove_sdk.c")]) {
+    let mut missing = Vec::new();
+    for source in c_sources(root).iter().chain([&sdk.join("neolove_sdk.c")]) {
+        let plus = is_c_source(source) == Some(true);
+        let mut command = command(plus)?;
+        command
+            .current_dir(root)
+            .arg(if plus { "-std=c++17" } else { "-std=c11" })
+            .arg("-I")
+            .arg(&sdk)
+            .arg("-I")
+            .arg(root.join("native").join("src"));
         let mut hasher = DefaultHasher::new();
         headers.hash(&mut hasher);
+        command.get_program().hash(&mut hasher);
+        command.get_args().for_each(|argument| argument.hash(&mut hasher));
         hash_file(&mut hasher, source);
         let object = objects_dir.join(format!("{:016x}.o", hasher.finish()));
         if !object.is_file() {
-            let plus = is_c_source(source) == Some(true);
-            let mut command = compile_with(if plus { &cxx } else { &cc });
-            command
-                .current_dir(root)
-                .args(["-c", "-O2", "-g", "-fPIC", "-fvisibility=hidden"])
-                .arg(if plus { "-std=c++17" } else { "-std=c11" })
-                .arg("-I")
-                .arg(&sdk)
-                .arg("-I")
-                .arg(root.join("native").join("src"))
-                .arg(source)
-                .arg("-o")
-                .arg(&object);
+            command.arg("-c").arg(source).arg("-o").arg(&object);
             let shown = source.strip_prefix(root).unwrap_or(source).display().to_string();
-            run(command, &format!("compiling {shown}"))?;
+            missing.push((command, format!("compiling {shown}")));
         }
         objects.push(object);
     }
+    run_all(missing)?;
+    Ok(objects)
+}
+
+/// Run commands side by side, one per processor, and return the first error in
+/// their order.
+fn run_all(commands: Vec<(Command, String)>) -> Result<(), String> {
+    let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
+    let workers = workers.min(commands.len());
+    let queue = std::sync::Mutex::new(commands.into_iter().enumerate());
+    let failures = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let next = queue.lock().map(|mut queue| queue.next()).ok().flatten();
+                    let Some((index, (command, what))) = next else { break };
+                    if let Err(error) = run(command, &what)
+                        && let Ok(mut failures) = failures.lock()
+                    {
+                        failures.push((index, error));
+                    }
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().map_err(|error| error.to_string())?;
+    match failures.into_iter().min() {
+        Some((_, error)) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Build the C/C++ sources; objects are cached by content.
+fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
+    let sources = c_sources(root);
+    if sources.is_empty() {
+        return Err("native/ has no .c, .cc or .cpp files".into());
+    }
+    let cpp = sources.iter().any(|path| is_c_source(path) == Some(true));
+    let cc = compiler("NEOLOVE_CC", false, &["cc", "clang", "gcc"])?;
+    let cxx = if cpp {
+        compiler("NEOLOVE_CXX", true, &["c++", "clang++", "g++"])?
+    } else {
+        Vec::new()
+    };
+    let objects = compile_objects(root, &out.join("obj"), |plus| {
+        let mut command = compile_with(if plus { &cxx } else { &cc });
+        command.args(["-O2", "-g", "-fPIC", "-fvisibility=hidden"]);
+        Ok(command)
+    })?;
     let mut hasher = DefaultHasher::new();
     objects.hash(&mut hasher);
     let library = out.join(format!("game-{:016x}.{}", hasher.finish(), library_extension()));
@@ -991,6 +1037,42 @@ NEO_COMPONENT(mover) {
         }
         let root = project(ProjectLanguage::C);
         exercise(&root, ProjectLanguage::C, "mover.c", C_COMPONENT);
+    }
+
+    #[test]
+    fn c_files_compile_together_and_only_when_changed() {
+        if !tool("cc") {
+            eprintln!("skipped: no C compiler");
+            return;
+        }
+        let root = project(ProjectLanguage::C);
+        write_sdk(&root).unwrap();
+        let src = root.join("native").join("src");
+        for index in 0..6 {
+            let text = format!("int part_{index}(void) {{ return {index}; }}\n");
+            std::fs::write(src.join(format!("part_{index}.c")), text).unwrap();
+        }
+        let objects = root.join("objects");
+        let compile = |flag: &'static str| {
+            compile_objects(&root, &objects, |_| {
+                let mut command = Command::new("cc");
+                command.arg(flag);
+                Ok(command)
+            })
+        };
+        let changed = |a: &[PathBuf], b: &[PathBuf]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let first = compile("-O0").unwrap();
+        assert!(first.len() > 6 && first.iter().all(|object| object.is_file()));
+        assert_eq!(compile("-O0").unwrap(), first);
+        assert_eq!(changed(&compile("-O1").unwrap(), &first), first.len());
+        std::fs::write(src.join("part_3.c"), "int part_3(void) { return 33; }\n").unwrap();
+        assert_eq!(changed(&compile("-O0").unwrap(), &first), 1);
+        // The first file with a mistake is the one reported.
+        for name in ["part_2.c", "part_4.c"] {
+            std::fs::write(src.join(name), "mistake\n").unwrap();
+        }
+        assert!(compile("-O0").unwrap_err().contains("part_2.c"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

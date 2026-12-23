@@ -8117,7 +8117,7 @@ impl EditorApp {
         for outline in outlines {
             let width = (outline::HOVERED_WIDTH * scale).max(1.5);
             let color = [238, 241, 246, 255];
-            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.opacity, color, antialias);
         }
 
         let key = (!selected.is_empty()).then(|| {
@@ -8145,7 +8145,7 @@ impl EditorApp {
         for outline in outlines {
             let width = (outline::SELECTED_WIDTH * scale).max(2.0);
             let color = self.config.theme.selection;
-            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.thickness, color, antialias);
+            outline::draw(&mut ui.painter, area, &outline.edges, width, outline.opacity, color, antialias);
         }
     }
 
