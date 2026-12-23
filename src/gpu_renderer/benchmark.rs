@@ -8,6 +8,8 @@
 //!
 //! `NEOLOVE_BENCH_CAPTURES=/some/dir` also saves the last frame of every scene
 //! as a PNG, to compare images before and after a renderer change.
+//! `NEOLOVE_BENCH_SCENES=rects,pile` runs only the named scenes, and
+//! `NEOLOVE_BENCH_INTERPRET=1` interprets Luau, as web and Android builds do.
 
 use super::VulkanPresenter;
 use crate::platform::Color;
@@ -158,7 +160,7 @@ fn benchmark_2d_frames() {
 }
 
 /// Scenes that lean on one engine system each: name, project kind and script.
-const SYSTEM_SCENES: [(&str, &str, &str); 7] = [
+const SYSTEM_SCENES: [(&str, &str, &str); 16] = [
     ("bodies_3d", "3d", r#"
 local function add(x, y, z) local e = ecs.newEntity("Part", ecs.root, x, y) e.position_z = z return e end
 local camera = add(0, 12, 30)
@@ -257,6 +259,93 @@ for index = 0, 199 do
     end
 end
 "#),
+    ("offscreen", "2d", r#"
+local image = assets.newImage(16, 16)
+for index = 0, 19999 do
+    local entity = ecs.newEntity("Part", ecs.root, index % 200 * 64, index // 200 * 72)
+    entity.size_x, entity.size_y = 32, 32
+    entity:AddComponent(core.Sprite2D).image = image
+end
+"#),
+    ("containers", "2d", r#"
+for index = 0, 9999 do
+    ecs.newEntity("Empty", ecs.root, index, 0)
+end
+"#),
+    ("sprite_sheets", "2d", r#"
+local image = assets.newImage(128, 128)
+for index = 0, 1999 do
+    local entity = ecs.newEntity("Sheet", ecs.root, index % 50 * 25, index // 50 * 18)
+    entity.size_x, entity.size_y = 16, 16
+    entity:AddComponent(core.SpriteSheet2D).image = image
+end
+"#),
+    ("tilemap", "2d", r#"
+local image = assets.newImage(128, 128)
+local tiles = {}
+for index = 1, 40000 do tiles[index] = index * 7 % 17 - 1 end
+for layer = 1, 2 do
+    local entity = ecs.newEntity("Map", ecs.root, 0, 0)
+    entity.size_x, entity.size_y = 6400, 6400
+    local map = entity:AddComponent(core.Tilemap2D)
+    map.image, map.map_width, map.map_height = image, 200, 200
+    map.tiles = if layer == 1 then tiles else table.concat(tiles, ",")
+end
+"#),
+    ("shapes", "2d", r#"
+local kinds = { "circle", "triangle", "rect" }
+for index = 0, 1999 do
+    local entity = ecs.newEntity("Shape", ecs.root, index % 50 * 25, index // 50 * 18)
+    entity.size_x, entity.size_y = 16, 16
+    entity:AddComponent(core.Shape2D).shape = kinds[index % 3 + 1]
+end
+"#),
+    ("tweens", "2d", r#"
+for index = 0, 4999 do
+    local entity = ecs.newEntity("Tweened", ecs.root, index % 100 * 12, index // 100 * 14)
+    tweening.to(entity, "x", 600, 1000, "sine", "inout")
+end
+"#),
+    ("platforms", "2d", r#"
+for index = 0, 2999 do
+    local entity = ecs.newEntity("Platform", ecs.root, index % 100 * 40, index // 100 * 48)
+    entity.size_x, entity.size_y = 38, 8
+    entity:AddComponent(core.Collider2D)
+    entity:AddComponent(core.Rect2D)
+end
+for index = 0, 49 do
+    local entity = ecs.newEntity("Crate", ecs.root, index * 24, 20)
+    entity.size_x, entity.size_y = 10, 10
+    entity:AddComponent(core.Collider2D)
+    entity:AddComponent(core.Rigidbody2D)
+    entity:AddComponent(core.Rect2D)
+end
+"#),
+    ("pile", "2d", r#"
+local function wall(x, y, w, h)
+    local entity = ecs.newEntity("Wall", ecs.root, x, y)
+    entity.size_x, entity.size_y = w, h
+    entity:AddComponent(core.Collider2D)
+end
+wall(0, 700, 1280, 20)
+wall(0, 0, 20, 700)
+wall(1260, 0, 20, 700)
+for index = 0, 999 do
+    local entity = ecs.newEntity("Crate", ecs.root, 40 + index % 50 * 24, 680 - index // 50 * 18)
+    entity.size_x, entity.size_y = 16, 16
+    entity:AddComponent(core.Collider2D)
+    entity:AddComponent(core.Rigidbody2D)
+    entity:AddComponent(core.Rect2D)
+end
+"#),
+    ("triggers", "2d", r#"
+for index = 0, 799 do
+    local entity = ecs.newEntity("Zone", ecs.root, index % 40 * 20, index // 40 * 20)
+    entity.size_x, entity.size_y = 24, 24
+    entity:AddComponent(core.Collider2D).is_trigger = true
+    entity:AddComponent(core.Rigidbody2D).gravity_scale = 0
+end
+"#),
 ];
 
 #[test]
@@ -272,7 +361,14 @@ fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, Stri
     winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
     let event_loop = builder.build();
     let captures = std::env::var_os("NEOLOVE_BENCH_CAPTURES").map(std::path::PathBuf::from);
+    let only = std::env::var("NEOLOVE_BENCH_SCENES").ok();
+    let interpret = std::env::var_os("NEOLOVE_BENCH_INTERPRET").is_some();
     for (name, kind, source) in scenes {
+        if let Some(only) = &only
+            && !only.split(',').any(|wanted| wanted == name)
+        {
+            continue;
+        }
         let window = Arc::new(
             WindowBuilder::new()
                 .with_visible(false)
@@ -290,6 +386,7 @@ fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, Stri
         .expect("project config");
         std::fs::write(root.join("main.luau"), source).expect("project script");
         let mut runtime = crate::window::Runtime::new(root.clone());
+        runtime.lua().enable_jit(!interpret);
         runtime.start().expect("start benchmark project");
         runtime.set_platform_window_state(1280.0, 720.0);
         let (mut presenter, _surface) =

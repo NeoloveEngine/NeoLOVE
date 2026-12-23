@@ -2999,6 +2999,11 @@ fn web_scene_cache_reuses_bytecode_and_honors_file_changes() {
 }
 
 impl Runtime {
+    #[cfg(test)]
+    pub(crate) fn lua(&self) -> &Lua {
+        &self.lua
+    }
+
     pub fn new(env: PathBuf) -> Runtime {
         Self::with_data_root(env.clone(), env)
     }
