@@ -11,6 +11,18 @@
 //!
 //! Reading runs no metamethods, so callers must leave tables that are not
 //! [`RawTable::is_plain`] to the general API.
+//!
+//! Why this is sound:
+//! - Luau never moves objects, and only frees those it can't reach. A
+//!   [`RawTable`] starts from a table that a `Table` or the registry holds, and
+//!   the others are reached from it while nothing runs that could unlink them.
+//! - Adding a field may move a table's fields elsewhere. Nothing keeps a
+//!   pointer to them: every read starts from the table again.
+//! - Only numbers and booleans are overwritten, and only by one another, which
+//!   the garbage collector doesn't need to hear about.
+//! - Nothing here calls Lua, so no error can unwind through it.
+//! - Compiled Luau code writes its tables before it calls anything, and
+//!   reads them again after.
 use mlua::{Lua, Table, Value, ffi};
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -71,6 +83,21 @@ struct Node {
     /// The kind in the low 4 bits, then the distance to the next node.
     key_kind_next: i32,
 }
+
+// The offsets in C, for pointers of 8 and of 4 bytes.
+const _: () = {
+    use std::mem::offset_of;
+    const POINTER: usize = size_of::<usize>();
+    assert!(offset_of!(StringHeader, next) == 8);
+    assert!(offset_of!(StringHeader, len) == 12 + POINTER);
+    assert!(offset_of!(StringHeader, data) == 16 + POINTER);
+    assert!(offset_of!(TableHeader, node_bits) == 6);
+    assert!(offset_of!(TableHeader, array_len) == 8);
+    assert!(offset_of!(TableHeader, metatable) == 16);
+    assert!(offset_of!(TableHeader, nodes) == 16 + 2 * POINTER);
+    assert!(size_of::<Slot>() == 16 && offset_of!(Slot, kind) == 12);
+    assert!(size_of::<Node>() == 32 && offset_of!(Node, key_kind_next) == 28);
+};
 
 /// The name of a field.
 pub(crate) struct Key {
@@ -568,6 +595,125 @@ mod tests {
                     other => panic!("unexpected {other:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_table_kept_by_the_registry_survives_collections_and_growth() {
+        let lua = Lua::new();
+        let entity = lua
+            .load("return { x = 1, components = { { size = 2 } } }")
+            .eval::<Table>()
+            .and_then(|table| crate::hierarchy::Entity::new(&lua, 1, &table))
+            .expect("entity");
+        let keys = ["x", "components", "size"].map(|name| Key::new(&lua, name).expect("key"));
+        let [x, components, size] = &keys;
+        let change: mlua::Function = lua
+            .load(
+                r#"
+                local entity, round = ...
+                -- Garbage of the same size as what is read, to reuse freed memory.
+                for i = 1, 20 do local _ = { x = -1, components = { { size = -1 } } } end
+                entity["extra" .. round % 90] = if round % 3 == 0 then nil else round
+                entity.x = round
+                if round % 7 == 0 then entity.components = { { size = round } } end
+                entity.components[1].size = round
+                table.insert(entity.components, { size = -round })
+                "#,
+            )
+            .into_function()
+            .expect("function");
+        for round in 0..3_000 {
+            let table: Table = lua.registry_value(&entity.luau_key).expect("table");
+            change.call::<()>((table, round)).expect("change");
+            // Leaves collections unfinished between reads.
+            lua.gc_step().expect("step");
+            let raw = entity.table();
+            assert_eq!(raw.get(x).number(), Some(f64::from(round)));
+            let first = raw.get(components).table().and_then(RawTable::list);
+            let first = first.and_then(|mut list| list.next()).expect("component");
+            let first = first.table().expect("table");
+            assert_eq!(first.get(size).number(), Some(f64::from(round)));
+            // Also while the collector has seen some tables and not others.
+            assert!(first.replace(size, 0.5f32) && raw.replace(x, true));
+            assert!(raw.get(x).truthy());
+        }
+    }
+
+    #[test]
+    fn compiled_code_and_the_engine_see_each_others_writes() {
+        for compiled in [false, true] {
+            let lua = Lua::new();
+            #[cfg(not(target_arch = "wasm32"))]
+            lua.enable_jit(compiled);
+            let _ = compiled;
+            let read = lua
+                .create_function(|lua, table: Table| {
+                    let [x, flag] = ["x", "flag"].map(|name| Key::new(lua, name));
+                    let (x, flag) = (x?, flag?);
+                    let raw = RawTable::new(&table);
+                    let seen = raw.get(&x).number().unwrap_or(-1.0);
+                    assert!(raw.replace(&x, seen * 2.0) && raw.replace(&flag, seen > 50.0));
+                    Ok(seen)
+                })
+                .expect("function");
+            lua.globals().set("read", read).expect("global");
+            lua.load(
+                r#"
+                --!native
+                local function run(t)
+                    for i = 1, 2000 do
+                        t.x = i - 1
+                        t.x += 1
+                        t.flag = nil == t
+                        local seen = read(t)
+                        assert(seen == i and t.x == i * 2 and t.flag == (i > 50))
+                    end
+                end
+                run({ x = 0, flag = false })
+                run({ flag = false, other = 1, x = 0 })
+                "#,
+            )
+            .exec()
+            .expect("the same values on both sides");
+        }
+    }
+
+    #[test]
+    fn tables_are_whole_after_a_script_error_and_metatables_are_noticed() {
+        let lua = Lua::new();
+        let x = Key::new(&lua, "x").expect("key");
+        let table: Table = lua.load("t = { x = 1 } return t").eval().expect("table");
+        for round in 0..200 {
+            lua.load(format!(
+                "for i = 1, 50 do t['a' .. i + {round}] = i end t.x = {round} error('stop')"
+            ))
+            .exec()
+            .expect_err("an error");
+            assert_eq!(
+                RawTable::new(&table).get(&x).number(),
+                Some(f64::from(round))
+            );
+        }
+        for (edit, plain, value) in [
+            (
+                "setmetatable(t, { __index = { x = 5 } }) t.x = nil",
+                false,
+                None,
+            ),
+            ("t.x = 6", false, Some(6.0)),
+            ("setmetatable(t, { __mode = 'kvs' })", false, Some(6.0)),
+            ("setmetatable(t, nil)", true, Some(6.0)),
+        ] {
+            lua.load(edit).exec().expect(edit);
+            // Tables with weak fields shrink when they are collected.
+            lua.gc_collect().expect("collect");
+            let raw = RawTable::new(&table);
+            assert_eq!(
+                (raw.is_plain(), raw.get(&x).number()),
+                (plain, value),
+                "{edit}"
+            );
         }
     }
 
