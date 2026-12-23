@@ -1468,7 +1468,10 @@ fn main() {
     };
 
     let app = Box::into_raw(Box::new(app));
+    // The last argument must stay 0. With 1, Emscripten leaves `main` by throwing a
+    // JavaScript exception through it. The compiler doesn't expect that from a C
+    // function, and `main` could then free memory that the loop still uses.
     unsafe {
-        emscripten_set_main_loop_arg(web_main_loop, app.cast::<c_void>(), 0, 1);
+        emscripten_set_main_loop_arg(web_main_loop, app.cast::<c_void>(), 0, 0);
     }
 }
