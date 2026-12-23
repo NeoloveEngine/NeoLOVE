@@ -55,6 +55,9 @@ mod studio;
 mod settings_dialog;
 #[path = "mesh_edit.rs"]
 mod mesh_edit;
+#[path = "docking.rs"]
+mod docking;
+pub use docking::{Panel, PanelPlace, Side};
 #[path = "drag_card.rs"]
 mod drag_card;
 #[path = "outline.rs"]
@@ -235,43 +238,12 @@ fn rotated_rect_bounds(rect: Rect, pivot_x: f32, pivot_y: f32, angle: f32) -> Re
     Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
 }
 
-/// Which side of the window a dockable panel lives on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Side {
-    Left,
-    Right,
-}
-
-impl Side {
-    fn toggled(self) -> Side {
-        match self {
-            Side::Left => Side::Right,
-            Side::Right => Side::Left,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Panel {
-    Hierarchy,
-    Inspector,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditorWidget {
     Docs,
     Hierarchy,
     Inspector,
     Project,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Splitter {
-    LeftWidth,
-    RightWidth,
-    LeftSplit,
-    RightSplit,
-    BinHeight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -883,8 +855,16 @@ pub struct Layout {
     pub right_w: f32,
     pub hierarchy_side: Side,
     pub inspector_side: Side,
-    pub left_split: f32,
-    pub right_split: f32,
+    pub project_side: Side,
+    pub hierarchy_place: PanelPlace,
+    pub inspector_place: PanelPlace,
+    pub project_place: PanelPlace,
+    /// The order of panels docked at the same side.
+    pub panel_order: Vec<Panel>,
+    /// Sizes in the Native app designer.
+    pub designer_left_w: f32,
+    pub designer_right_w: f32,
+    pub designer_bin_h: f32,
     pub snap: bool,
     pub grid: f32,
     /// 3D snapping is expressed in world units and intentionally remains
@@ -957,8 +937,14 @@ impl Default for Layout {
             right_w: 330.0,
             hierarchy_side: Side::Left,
             inspector_side: Side::Right,
-            left_split: 0.5,
-            right_split: 0.5,
+            project_side: Side::Bottom,
+            hierarchy_place: PanelPlace::default(),
+            inspector_place: PanelPlace::default(),
+            project_place: PanelPlace::default(),
+            panel_order: Panel::ALL.to_vec(),
+            designer_left_w: 200.0,
+            designer_right_w: 300.0,
+            designer_bin_h: 190.0,
             snap: true,
             grid: 32.0,
             grid_3d: 1.0,
@@ -1278,6 +1264,11 @@ enum Action {
     ToggleInspector,
     ToggleHierarchyUndocked,
     ToggleInspectorUndocked,
+    ToggleFloat(Panel),
+    DockPanel(Panel, Side),
+    OpenPanelWindow(Panel),
+    ClosePanel(Panel),
+    ResetPanels,
     ToggleProjectUndocked,
     ToggleDocs,
     SetSceneAntialiasing(String),
@@ -2241,7 +2232,7 @@ pub struct EditorApp {
     resizing: Option<ResizeDrag>,
     /// Active rotation drag via the gizmo knob.
     rotating: Option<RotateDrag>,
-    active_splitter: Option<Splitter>,
+    docking: docking::Docking,
     hierarchy_scroll: f32,
     /// The open document and its entities, to notice new ones.
     known_entities: Option<(usize, HashSet<u64>)>,
@@ -2529,7 +2520,7 @@ impl EditorApp {
             box_select: None,
             resizing: None,
             rotating: None,
-            active_splitter: None,
+            docking: docking::Docking::default(),
             hierarchy_scroll: 0.0,
             known_entities: None,
             new_entities: HashMap::new(),
@@ -2697,18 +2688,9 @@ impl EditorApp {
     }
 
     pub(crate) fn widget_undocked(&self, widget: EditorWidget) -> bool {
-        match widget {
-            EditorWidget::Docs => self.show_docs,
-            EditorWidget::Hierarchy => {
-                self.config.layout.show_hierarchy && self.config.layout.undock_hierarchy
-            }
-            EditorWidget::Inspector => {
-                self.config.layout.show_inspector && self.config.layout.undock_inspector
-            }
-            EditorWidget::Project => {
-                self.config.layout.show_project && self.config.layout.undock_project
-            }
-        }
+        widget.panel().map_or(self.show_docs, |panel| {
+            self.config.layout.shown(panel) && self.config.layout.undocked(panel)
+        })
     }
 
     pub(crate) fn close_detached_widget(&mut self, widget: EditorWidget) {
@@ -2719,22 +2701,13 @@ impl EditorApp {
         }
     }
 
+    /// Bring a panel back from its own window.
     pub(crate) fn dock_widget(&mut self, widget: EditorWidget) {
-        match widget {
-            EditorWidget::Docs => return,
-            EditorWidget::Hierarchy => {
-                self.config.layout.show_hierarchy = true;
-                self.config.layout.undock_hierarchy = false;
-            }
-            EditorWidget::Inspector => {
-                self.config.layout.show_inspector = true;
-                self.config.layout.undock_inspector = false;
-            }
-            EditorWidget::Project => {
-                self.config.layout.show_project = true;
-                self.config.layout.undock_project = false;
-            }
-        }
+        let Some(panel) = widget.panel() else {
+            return;
+        };
+        self.config.layout.set_shown(panel, true);
+        self.config.layout.set_undocked(panel, false);
         self.dirty = true;
     }
 
@@ -2781,11 +2754,8 @@ impl EditorApp {
             ui.input.escape = false;
         }
         ui.painter.clear(self.config.theme.panel);
-        match widget {
-            EditorWidget::Docs => unreachable!("Docs frames are handled above"),
-            EditorWidget::Hierarchy => self.render_panel(ui, area, Panel::Hierarchy),
-            EditorWidget::Inspector => self.render_panel(ui, area, Panel::Inspector),
-            EditorWidget::Project => self.project_bin(ui, area),
+        if let Some(panel) = widget.panel() {
+            self.render_panel(ui, area, panel);
         }
         if aside.is_none() {
             self.cancel_released_drags(ui);
@@ -4957,6 +4927,8 @@ impl EditorApp {
             // Last frame's popup area shields the panels drawn beneath it.
             ui.input_block = self.popup_block;
         }
+        let top_bar = self.top_bar_h();
+        self.follow_docking(ui, Rect::new(0.0, top_bar, w, (h - top_bar - STATUS_H).max(0.0)));
 
         // A maximized viewport must always have an immediate keyboard escape,
         // including while embedded Game View input owns the other shortcuts.
@@ -5134,93 +5106,7 @@ impl EditorApp {
             self.studio_ribbon(ui, w);
         }
         let top_bar = self.top_bar_h();
-        let body_top = top_bar;
-        let body_total = (h - top_bar - STATUS_H).max(0.0);
-        let bin_h = if self.maximize_view
-            || !self.config.layout.show_project
-            || self.config.layout.undock_project
-        {
-            0.0
-        } else {
-            self.config
-                .layout
-                .bin_h
-                .clamp(0.0, (body_total - 120.0).max(0.0))
-        };
-        let bin_h = bin_h * self.panel_reveal_factor(ui, 2, bin_h > 0.0);
-        let bin_gap = if bin_h > 0.0 { SPLIT_HALF * 2.0 } else { 0.0 };
-        let body_h = (body_total - bin_h - bin_gap).max(0.0);
-        let bin_split_y = body_top + body_h;
-        let bin_rect = Rect::new(0.0, bin_split_y + bin_gap, w, bin_h);
-
-        let left_panels = if self.maximize_view {
-            Vec::new()
-        } else {
-            self.panels_on(Side::Left)
-        };
-        let right_panels = if self.maximize_view {
-            Vec::new()
-        } else {
-            self.panels_on(Side::Right)
-        };
-        let max_col = (w - MIN_VIEWPORT_W).max(0.0);
-        let mut left_w = if left_panels.is_empty() {
-            0.0
-        } else {
-            self.config.layout.left_w
-        };
-        let mut right_w = if right_panels.is_empty() {
-            0.0
-        } else {
-            self.config.layout.right_w
-        };
-        if left_w > 0.0 {
-            left_w = clamp_range(left_w, MIN_PANEL_W.min(max_col), (max_col * 0.6).max(0.0));
-        }
-        if right_w > 0.0 {
-            right_w = clamp_range(right_w, MIN_PANEL_W.min(max_col), (max_col * 0.6).max(0.0));
-        }
-        if left_w + right_w > max_col {
-            let total = left_w + right_w;
-            if total > 0.0 {
-                let scale = max_col / total;
-                left_w *= scale;
-                right_w *= scale;
-            }
-        }
-
-        left_w *= self.panel_reveal_factor(ui, 0, left_w > 0.0);
-        right_w *= self.panel_reveal_factor(ui, 1, right_w > 0.0);
-        self.panels_shown = Some(self.panels_shown_next);
-        let viewport = Rect::new(left_w, body_top, (w - left_w - right_w).max(0.0), body_h);
-        let left_col = Rect::new(0.0, body_top, left_w, body_h);
-        let right_col = Rect::new(w - right_w, body_top, right_w, body_h);
-
-        // Splitters first so a press on a handle is consumed before panels.
-        let on_splitter = self.handle_splitters(
-            ui,
-            left_col,
-            right_col,
-            &left_panels,
-            &right_panels,
-            w,
-            bin_split_y,
-            body_total,
-        );
-        if on_splitter {
-            ui.input.mouse_pressed = false;
-        }
-
-        self.viewport(ui, viewport);
-        if !left_panels.is_empty() {
-            self.render_column(ui, left_col, &left_panels, Side::Left);
-        }
-        if !right_panels.is_empty() {
-            self.render_column(ui, right_col, &right_panels, Side::Right);
-        }
-        if bin_h > 0.0 {
-            self.project_bin(ui, bin_rect);
-        }
+        self.draw_docks(ui, Rect::new(0.0, top_bar, w, (h - top_bar - STATUS_H).max(0.0)));
         // A successful drop consumes these states while drawing the target.
         // Any remaining drag released elsewhere is cancelled.
         self.cancel_released_drags(ui);
@@ -5245,23 +5131,6 @@ impl EditorApp {
         if self.config.settings.show_tooltips && !self.is_dragging_item() {
             ui.draw_tooltip();
         }
-    }
-
-    fn panels_on(&self, side: Side) -> Vec<Panel> {
-        let mut panels = Vec::new();
-        if self.config.layout.show_hierarchy
-            && !self.config.layout.undock_hierarchy
-            && self.config.layout.hierarchy_side == side
-        {
-            panels.push(Panel::Hierarchy);
-        }
-        if self.config.layout.show_inspector
-            && !self.config.layout.undock_inspector
-            && self.config.layout.inspector_side == side
-        {
-            panels.push(Panel::Inspector);
-        }
-        panels
     }
 
     // ---- Toolbar -----------------------------------------------------------
@@ -5691,112 +5560,12 @@ impl EditorApp {
 
     // ---- Hierarchy ---------------------------------------------------------
 
-    fn render_column(&mut self, ui: &mut Ui, col: Rect, panels: &[Panel], side: Side) {
-        match panels.len() {
-            0 => {}
-            1 => self.render_panel(ui, col, panels[0]),
-            _ => {
-                let ratio = match side {
-                    Side::Left => self.config.layout.left_split,
-                    Side::Right => self.config.layout.right_split,
-                }
-                .clamp(0.15, 0.85);
-                let top_h = (col.h * ratio).round();
-                let top = Rect::new(col.x, col.y, col.w, top_h - SPLIT_HALF);
-                let bottom = Rect::new(
-                    col.x,
-                    col.y + top_h + SPLIT_HALF,
-                    col.w,
-                    (col.h - top_h - SPLIT_HALF).max(0.0),
-                );
-                self.render_panel(ui, top, panels[0]);
-                self.render_panel(ui, bottom, panels[1]);
-            }
-        }
-    }
-
     fn render_panel(&mut self, ui: &mut Ui, area: Rect, panel: Panel) {
+        if panel == Panel::Project {
+            return self.project_bin(ui, area);
+        }
         ui.painter.fill_rect(area, self.config.theme.panel);
-        let header = Rect::new(area.x, area.y, area.w, HEADER_H);
-        ui.painter.fill_rect(header, self.config.theme.header);
-        let (glyph, title, side) = match panel {
-            Panel::Hierarchy => (
-                icon::ACCOUNT_TREE,
-                "Hierarchy",
-                self.config.layout.hierarchy_side,
-            ),
-            Panel::Inspector => (icon::TUNE, "Inspector", self.config.layout.inspector_side),
-        };
-        let is_undocked = match panel {
-            Panel::Hierarchy => self.config.layout.undock_hierarchy,
-            Panel::Inspector => self.config.layout.undock_inspector,
-        };
-        ui.icon(
-            area.x + 16.0,
-            area.y + HEADER_H / 2.0,
-            glyph,
-            16.0,
-            self.config.theme.text,
-        );
-        ui.painter.text_clipped(
-            area.x + 30.0,
-            area.y + (HEADER_H - 14.0) / 2.0,
-            title,
-            14.0,
-            self.config.theme.text,
-            (area.w - 110.0).max(0.0),
-        );
-        let close = Rect::new(area.right() - 26.0, area.y + 3.0, 20.0, HEADER_H - 6.0);
-        ui.tooltip(close, if is_undocked { "Dock panel" } else { "Close panel" });
-        if ui.icon_toggle(close, icon::DELETE, false, self.config.theme.text_dim) {
-            if is_undocked {
-                let widget = match panel {
-                    Panel::Hierarchy => EditorWidget::Hierarchy,
-                    Panel::Inspector => EditorWidget::Inspector,
-                };
-                self.close_detached_widget(widget);
-            } else {
-                match panel {
-                    Panel::Hierarchy => self.config.layout.show_hierarchy = false,
-                    Panel::Inspector => self.config.layout.show_inspector = false,
-                }
-                self.dirty = true;
-            }
-        }
-        let swap = Rect::new(area.right() - 50.0, area.y + 3.0, 20.0, HEADER_H - 6.0);
-        if !is_undocked {
-            ui.tooltip(swap, "Dock to other side");
-            if ui.icon_toggle(swap, icon::SWAP, false, self.config.theme.text_dim) {
-                match panel {
-                    Panel::Hierarchy => self.config.layout.hierarchy_side = side.toggled(),
-                    Panel::Inspector => self.config.layout.inspector_side = side.toggled(),
-                }
-                self.dirty = true;
-            }
-        }
-        let undock = Rect::new(area.right() - 74.0, area.y + 3.0, 20.0, HEADER_H - 6.0);
-        ui.tooltip(
-            undock,
-            if is_undocked {
-                "Dock back into main window"
-            } else {
-                "Undock to separate window"
-            },
-        );
-        if ui.icon_toggle(undock, icon::OPEN_IN_NEW, false, self.config.theme.text_dim) {
-            if is_undocked {
-                match panel {
-                    Panel::Hierarchy => self.dock_widget(EditorWidget::Hierarchy),
-                    Panel::Inspector => self.dock_widget(EditorWidget::Inspector),
-                }
-            } else {
-                match panel {
-                    Panel::Hierarchy => self.config.layout.undock_hierarchy = true,
-                    Panel::Inspector => self.config.layout.undock_inspector = true,
-                }
-                self.dirty = true;
-            }
-        }
+        self.panel_header(ui, area, panel, area.w - 110.0, 0.0);
         ui.painter.stroke_rect(area, self.config.theme.border);
 
         let content = Rect::new(
@@ -5807,7 +5576,7 @@ impl EditorApp {
         );
         let (scroll, content_h) = match panel {
             Panel::Hierarchy => (&mut self.hierarchy_scroll, self.hierarchy_content_h),
-            Panel::Inspector => (&mut self.inspector_scroll, self.inspector_content_h),
+            _ => (&mut self.inspector_scroll, self.inspector_content_h),
         };
         if content.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.scroll != 0.0 {
             *scroll -= ui.input.scroll * 32.0;
@@ -5822,7 +5591,7 @@ impl EditorApp {
         let start_y = content.y + PAD - scroll_value;
         let consumed = match panel {
             Panel::Hierarchy => self.hierarchy_content(ui, content, start_y),
-            Panel::Inspector => self.inspector_content(ui, content, start_y),
+            _ => self.inspector_content(ui, content, start_y),
         };
         ui.reset_input_clip();
         ui.painter.set_clip_raw(prev_clip);
@@ -5830,7 +5599,7 @@ impl EditorApp {
         let total = consumed - (content.y - scroll_value);
         match panel {
             Panel::Hierarchy => self.hierarchy_content_h = total,
-            Panel::Inspector => self.inspector_content_h = total,
+            _ => self.inspector_content_h = total,
         }
         ui.scroll_thumb(content, total, scroll_value);
     }
@@ -6583,10 +6352,12 @@ impl EditorApp {
             }
         }
         if self.run_pending() && self.game_view_focused {
-            let mouse_x = ((ui.input.mouse_x - image_rect.x) / image_rect.w.max(1.0)
+            // Its real place, also while a floating panel is in front.
+            let pointer = self.docking.pointer;
+            let mouse_x = ((pointer.0 - image_rect.x) / image_rect.w.max(1.0)
                 * self.game_view_size.0 as f32)
                 .clamp(0.0, self.game_view_size.0.saturating_sub(1) as f32);
-            let mouse_y = ((ui.input.mouse_y - image_rect.y) / image_rect.h.max(1.0)
+            let mouse_y = ((pointer.1 - image_rect.y) / image_rect.h.max(1.0)
                 * self.game_view_size.1 as f32)
                 .clamp(0.0, self.game_view_size.1.saturating_sub(1) as f32);
             let mut mouse_buttons = Vec::new();
@@ -13048,120 +12819,6 @@ impl EditorApp {
         ui::motion::ease_out_cubic(t.max(0.0))
     }
 
-    // ---- Splitters ---------------------------------------------------------
-
-    #[allow(clippy::too_many_arguments)]
-    fn handle_splitters(
-        &mut self,
-        ui: &mut Ui,
-        left_col: Rect,
-        right_col: Rect,
-        left_panels: &[Panel],
-        right_panels: &[Panel],
-        w: f32,
-        bin_split_y: f32,
-        body_total: f32,
-    ) -> bool {
-        let mx = ui.input.mouse_x;
-        let my = ui.input.mouse_y;
-        let theme = self.config.theme.clone();
-        let left_edge = left_col.right();
-        let right_edge = right_col.x;
-
-        let near = |a: f32, b: f32| (a - b).abs() <= SPLIT_HALF + 1.0;
-        let mut hot: Option<Splitter> = None;
-        if self.config.layout.show_project
-            && !self.maximize_view
-            && near(my, bin_split_y)
-            && my >= self.top_bar_h()
-        {
-            hot = Some(Splitter::BinHeight);
-        } else if !left_panels.is_empty()
-            && near(mx, left_edge)
-            && my >= left_col.y
-            && my <= left_col.bottom()
-        {
-            hot = Some(Splitter::LeftWidth);
-        } else if !right_panels.is_empty()
-            && near(mx, right_edge)
-            && my >= right_col.y
-            && my <= right_col.bottom()
-        {
-            hot = Some(Splitter::RightWidth);
-        } else if left_panels.len() == 2 {
-            let sy = left_col.y + left_col.h * self.config.layout.left_split.clamp(0.15, 0.85);
-            if near(my, sy) && mx >= left_col.x && mx <= left_col.right() {
-                hot = Some(Splitter::LeftSplit);
-            }
-        }
-        if hot.is_none() && right_panels.len() == 2 {
-            let sy = right_col.y + right_col.h * self.config.layout.right_split.clamp(0.15, 0.85);
-            if near(my, sy) && mx >= right_col.x && mx <= right_col.right() {
-                hot = Some(Splitter::RightSplit);
-            }
-        }
-
-        if ui.input.mouse_pressed {
-            if let Some(s) = hot {
-                self.active_splitter = Some(s);
-            }
-        }
-        if !ui.input.mouse_down && self.active_splitter.take().is_some() {
-            self.dirty = true;
-        }
-
-        if let Some(splitter) = self.active_splitter {
-            ui.wants_redraw = true;
-            match splitter {
-                Splitter::LeftWidth => {
-                    self.config.layout.left_w = clamp_range(mx, MIN_PANEL_W, w * 0.6)
-                }
-                Splitter::RightWidth => {
-                    self.config.layout.right_w = clamp_range(w - mx, MIN_PANEL_W, w * 0.6)
-                }
-                Splitter::LeftSplit => {
-                    self.config.layout.left_split =
-                        ((my - left_col.y) / left_col.h.max(1.0)).clamp(0.15, 0.85)
-                }
-                Splitter::RightSplit => {
-                    self.config.layout.right_split =
-                        ((my - right_col.y) / right_col.h.max(1.0)).clamp(0.15, 0.85)
-                }
-                Splitter::BinHeight => {
-                    let from_bottom = (self.top_bar_h() + body_total) - my;
-                    self.config.layout.bin_h =
-                        from_bottom.clamp(0.0, (body_total - 120.0).max(0.0));
-                }
-            }
-        }
-
-        // Visuals.
-        // Splitters glow in as the cursor reaches them and widen while held.
-        let active = self.active_splitter;
-        let line = |ui: &mut Ui, r: Rect, which: Splitter, vertical: bool| {
-            let key = ui::motion::key("splitter", &format!("{which:?}"), 0.0, 0.0);
-            let lit = ui.animate(key, (active == Some(which) || hot == Some(which)) as u8 as f32, 0.0);
-            let held = ui.animate(key ^ 1, (active == Some(which)) as u8 as f32, 0.0);
-            let color = ui::mix_rgba(theme.splitter, theme.splitter_hover, lit);
-            let grow = held * 1.0;
-            let r = if vertical {
-                Rect::new(r.x - grow, r.y, r.w + grow * 2.0, r.h)
-            } else {
-                Rect::new(r.x, r.y - grow, r.w, r.h + grow * 2.0)
-            };
-            ui.painter.fill_rect(r, color);
-        };
-        line(ui, Rect::new(0.0, bin_split_y - 1.0, w, 2.0), Splitter::BinHeight, false);
-        if !left_panels.is_empty() {
-            line(ui, Rect::new(left_edge - 1.0, left_col.y, 2.0, left_col.h), Splitter::LeftWidth, true);
-        }
-        if !right_panels.is_empty() {
-            line(ui, Rect::new(right_edge - 1.0, right_col.y, 2.0, right_col.h), Splitter::RightWidth, true);
-        }
-
-        self.active_splitter.is_some() || (hot.is_some() && ui.input.mouse_pressed)
-    }
-
     // ---- Inspector ---------------------------------------------------------
 
     fn inspector_content(&mut self, ui: &mut Ui, area: Rect, start_y: f32) -> f32 {
@@ -15880,24 +15537,17 @@ impl EditorApp {
 
     fn project_bin(&mut self, ui: &mut Ui, area: Rect) {
         ui.painter.fill_rect(area, self.config.theme.panel);
-        let header = Rect::new(area.x, area.y, area.w, HEADER_H);
-        ui.painter.fill_rect(header, self.config.theme.header);
-        ui.icon(
-            area.x + 16.0,
-            area.y + HEADER_H / 2.0,
-            icon::FOLDER_OPEN,
-            16.0,
-            self.config.theme.text,
-        );
-        ui.painter.text_clipped(
-            area.x + 30.0,
-            area.y + (HEADER_H - 14.0) / 2.0,
-            "Project",
-            14.0,
-            self.config.theme.text,
-            (area.w - 38.0).min(54.0).max(0.0),
-        );
-
+        let compact = area.w < docking::PROJECT_WIDE;
+        // Buttons: new folder, new script, VS Code, reveal, up. A narrow panel
+        // has them in a row under its header.
+        let step = if compact { ((area.w - 8.0) / 7.0).min(28.0) } else { 28.0 };
+        let tools_w = if compact { 0.0 } else { step * 7.0 + 8.0 };
+        let buttons_x = self.panel_header(ui, area, Panel::Project, (area.w - 110.0).min(54.0), tools_w);
+        let button_y = area.y + if compact { HEADER_H } else { 0.0 };
+        if compact {
+            ui.painter.fill_rect(Rect::new(area.x, button_y, area.w, HEADER_H), self.config.theme.header);
+        }
+        let mut bx = if compact { area.right() - 4.0 } else { buttons_x - 8.0 } - step;
         let rel = self.bin_rel();
         ui.painter.text_clipped(
             area.x + 92.0,
@@ -15905,60 +15555,33 @@ impl EditorApp {
             &format!("/{rel}"),
             13.0,
             self.config.theme.text_dim,
-            area.w - 320.0,
+            (buttons_x - tools_w - area.x - 96.0).max(0.0),
         );
-
-        // Header buttons: new folder, new script, VS Code, reveal, up.
-        let mut bx = area.right() - 30.0;
         let btn = |ui: &mut Ui, x: f32, glyph: char, tip: &str| -> bool {
-            let r = Rect::new(x, area.y + 3.0, 24.0, HEADER_H - 6.0);
+            let r = Rect::new(x, button_y + 3.0, step - 4.0, HEADER_H - 6.0);
             let c = ui.icon_toggle(r, glyph, false, ui.theme.text);
             ui.tooltip(r, tip);
             c
         };
-        let is_undocked = self.config.layout.undock_project;
-        let close_tip = if is_undocked {
-            "Dock Project panel"
-        } else {
-            "Close Project panel"
-        };
-        if btn(ui, bx, icon::DELETE, close_tip) {
-            if is_undocked {
-                self.close_detached_widget(EditorWidget::Project);
-            } else {
-                self.config.layout.show_project = false;
-                self.dirty = true;
-            }
-        }
-        bx -= 28.0;
-        if is_undocked {
-            if btn(ui, bx, icon::OPEN_IN_NEW, "Dock Project panel") {
-                self.dock_widget(EditorWidget::Project);
-            }
-        } else if btn(ui, bx, icon::OPEN_IN_NEW, "Undock Project panel") {
-            self.config.layout.undock_project = true;
-            self.dirty = true;
-        }
-        bx -= 28.0;
         let at_root = self.bin_dir == self.project_root;
         if !at_root && btn(ui, bx, icon::ARROW_UPWARD, "Up one folder") {
             if let Some(parent) = self.bin_dir.parent().map(|p| p.to_path_buf()) {
                 self.navigate_bin(parent);
             }
         }
-        bx -= 28.0;
+        bx -= step;
         if btn(ui, bx, icon::OPEN_IN_NEW, "Reveal in file manager") {
             self.reveal_in_explorer();
         }
-        bx -= 28.0;
+        bx -= step;
         if btn(ui, bx, icon::CODE, "Open project in VS Code") {
             self.open_project_in_vscode();
         }
-        bx -= 28.0;
+        bx -= step;
         if btn(ui, bx, icon::CREATE_NEW_FOLDER, "New folder") {
             self.open_prompt("New folder name", Pending::CreateFolder, "NewFolder");
         }
-        bx -= 28.0;
+        bx -= step;
         if btn(ui, bx, icon::NOTE_ADD, "New script") {
             self.open_prompt(
                 "New script name",
@@ -15968,7 +15591,7 @@ impl EditorApp {
                     .script(),
             );
         }
-        bx -= 28.0;
+        bx -= step;
         if btn(
             ui,
             bx,
@@ -15985,8 +15608,8 @@ impl EditorApp {
             ui.wants_redraw = true;
         }
         let mut focus_search = false;
-        if bx - 28.0 > area.x + 90.0 {
-            let search = Rect::new(bx - 28.0, area.y + 3.0, 24.0, HEADER_H - 6.0);
+        {
+            let search = Rect::new(bx - step, button_y + 3.0, step - 4.0, HEADER_H - 6.0);
             if ui.icon_toggle(
                 search,
                 icon::SEARCH,
@@ -16025,6 +15648,9 @@ impl EditorApp {
                     self.config.theme.accent,
                     (area.w - 220.0).max(0.0),
                 );
+                if compact {
+                    self.hint_drop("Save as a prefab".to_string());
+                }
                 if !ui.input.mouse_down {
                     self.save_prefab(drag);
                     self.reparent_drag = None;
@@ -16032,7 +15658,7 @@ impl EditorApp {
             }
         }
 
-        let mut content_top = area.y + HEADER_H;
+        let mut content_top = button_y + HEADER_H;
         if self.bin_search_open {
             let y = content_top + 4.0;
             ui.icon(
@@ -17475,6 +17101,12 @@ impl EditorApp {
                 } else {
                     "Undock Inspector".into()
                 },
+                danger: false,
+            },
+            MenuItem {
+                action: Action::ResetPanels,
+                glyph: icon::RESTART_ALT,
+                label: "Reset Panel Layout".into(),
                 danger: false,
             },
         ];
@@ -21458,6 +21090,23 @@ impl EditorApp {
                 self.dirty = true;
             }
             Action::ToggleDocs => self.show_docs = !self.show_docs,
+            Action::ToggleFloat(panel) => self.toggle_float(panel),
+            Action::DockPanel(panel, side) => self.dock_panel(panel, side),
+            Action::OpenPanelWindow(panel) => {
+                self.config.layout.set_shown(panel, true);
+                self.config.layout.set_undocked(panel, true);
+                self.dirty = true;
+            }
+            Action::ClosePanel(panel) => {
+                self.config.layout.set_shown(panel, false);
+                self.dirty = true;
+            }
+            Action::ResetPanels => {
+                self.config.layout.reset_panels();
+                self.maximize_view = false;
+                self.dirty = true;
+                self.status = "Panels are back in their first places".to_string();
+            }
             Action::ToggleProjectUndocked => {
                 self.config.layout.show_project = true;
                 self.config.layout.undock_project = !self.config.layout.undock_project;
@@ -29900,7 +29549,8 @@ mod tests {
         draw(
             &mut h,
             FrameInput {
-                mouse_x: 520.0 - 30.0 - 7.0 * 28.0 + 12.0,
+                // The sixth tool, left of the header's three buttons.
+                mouse_x: 520.0 - 2.0 - 3.0 * 24.0 - 8.0 - 6.0 * 28.0 + 12.0,
                 mouse_y: 12.0,
                 mouse_pressed: true,
                 ..Default::default()
@@ -31676,6 +31326,200 @@ mod tests {
         }
         // A cannot become a child of B.
         assert!(h.app.scene.would_cycle(a, b));
+    }
+
+    fn pointer_at(x: f32, y: f32, pressed: bool, down: bool) -> FrameInput {
+        FrameInput { mouse_x: x, mouse_y: y, mouse_pressed: pressed, mouse_down: down, ..Default::default() }
+    }
+
+    fn drag_pointer(h: &mut Harness, from: (f32, f32), to: (f32, f32)) {
+        h.frame(pointer_at(from.0, from.1, true, true));
+        h.frame(pointer_at((from.0 + to.0) * 0.5, (from.1 + to.1) * 0.5, false, true));
+        h.frame(pointer_at(to.0, to.1, false, true));
+        h.frame(pointer_at(to.0, to.1, false, false));
+    }
+
+    #[test]
+    fn docked_panels_fill_their_sides_at_any_size() {
+        let mut layout = Layout::default();
+        for (hierarchy, inspector, project) in [(0, 1, 2), (0, 0, 0), (2, 2, 2), (1, 1, 2), (0, 2, 0)] {
+            layout.hierarchy_side = Side::ALL[hierarchy];
+            layout.inspector_side = Side::ALL[inspector];
+            layout.project_side = Side::ALL[project];
+            for share in [1.0, 0.001, 50.0, f32::NAN] {
+                layout.inspector_place.share = share;
+                for (w, h) in [(1280.0, 700.0), (500.0, 300.0), (120.0, 90.0), (0.0, 0.0)] {
+                    let docks = docking::arrange(&layout, Rect::new(0.0, 60.0, w, h), [1.0; 3]);
+                    assert_eq!(docks.panels.len(), 3);
+                    assert!((docks.left.w + docks.viewport.w + docks.right.w - w).abs() < 0.1);
+                    for side in Side::ALL {
+                        let area = docks.area(side);
+                        let mut end = if side == Side::Bottom { area.x } else { area.y };
+                        for (_, rect) in docks.at(side) {
+                            assert!(rect.w >= 0.0 && rect.h >= 0.0, "{rect:?}");
+                            let (from, to) = if side == Side::Bottom { (rect.x, rect.right()) } else { (rect.y, rect.bottom()) };
+                            assert!(from >= end - 0.01, "{side:?} overlaps: {docks:?}");
+                            end = to;
+                        }
+                        if w >= 500.0 && docks.at(side).next().is_some() {
+                            let last = if side == Side::Bottom { area.right() } else { area.bottom() };
+                            assert!((end - last).abs() < 0.1, "{side:?} isn't filled: {docks:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panels_are_dragged_loose_docked_and_put_back() {
+        let mut h = Harness::new(Scene::default());
+        h.frame(FrameInput::default());
+        let top = h.app.top_bar_h() + 10.0;
+        let view = h.app.last_viewport;
+        // A click, or a tiny wobble, moves nothing.
+        drag_pointer(&mut h, (90.0, top), (93.0, top + 1.0));
+        assert!(!h.app.config.layout.hierarchy_place.floating);
+        // Dragged over the scene, it floats there and the scene grows.
+        drag_pointer(&mut h, (90.0, top), (600.0, 300.0));
+        let place = h.app.config.layout.hierarchy_place.clone();
+        assert!(place.floating);
+        assert!((place.x..place.x + place.w).contains(&600.0) && (place.y..place.y + HEADER_H).contains(&300.0));
+        h.frame(FrameInput::default());
+        assert!(h.app.last_viewport.x < view.x);
+        // Escape puts a dragged panel back, and keeps the selection.
+        let id = h.app.scene.entities[0].id;
+        h.app.select_only(id);
+        h.frame(pointer_at(600.0, 300.0, true, true));
+        h.frame(pointer_at(700.0, 350.0, false, true));
+        assert_ne!(h.app.config.layout.hierarchy_place, place);
+        h.frame(FrameInput { escape: true, ..pointer_at(700.0, 350.0, false, true) });
+        h.frame(pointer_at(700.0, 350.0, false, false));
+        assert_eq!(h.app.config.layout.hierarchy_place, place);
+        assert_eq!(h.app.selected, Some(id));
+        // Ctrl keeps it loose over a dock; without it, it joins the dock.
+        for (ctrl, floating) in [(true, true), (false, false)] {
+            let at = h.app.config.layout.hierarchy_place.clone();
+            h.frame(pointer_at(at.x + 100.0, at.y + 10.0, true, true));
+            for down in [true, false] {
+                h.frame(FrameInput { ctrl, ..pointer_at(1200.0, 480.0, false, down) });
+            }
+            assert_eq!(h.app.config.layout.hierarchy_place.floating, floating);
+        }
+        assert_eq!(h.app.config.layout.docked_at(Side::Right), [Panel::Inspector, Panel::Hierarchy]);
+        // The bottom takes panels side by side, before or after others.
+        h.app.config.layout.dock(Panel::Hierarchy, Side::Bottom, 0);
+        assert_eq!(h.app.config.layout.docked_at(Side::Bottom), [Panel::Hierarchy, Panel::Project]);
+        h.frame(FrameInput::default());
+        // An empty side takes panels at the window's edge.
+        let y = h.h as f32 - STATUS_H - h.app.config.layout.bin_h + 10.0;
+        drag_pointer(&mut h, (100.0, y), (10.0, 300.0));
+        assert_eq!(h.app.config.layout.docked_at(Side::Left), [Panel::Hierarchy]);
+        h.app.perform(Action::ResetPanels);
+        assert_eq!(h.app.config.layout.docked_at(Side::Bottom), [Panel::Project]);
+        assert_eq!(h.app.config.layout.left_w, Layout::default().left_w);
+    }
+
+    #[test]
+    fn a_double_click_on_a_header_floats_and_docks() {
+        let mut h = Harness::new(Scene::default());
+        h.frame(FrameInput::default());
+        let top = h.app.top_bar_h() + 10.0;
+        h.frame(FrameInput { double_click: true, ..pointer_at(1050.0, top, true, true) });
+        h.frame(pointer_at(1050.0, top, false, false));
+        let place = h.app.config.layout.inspector_place.clone();
+        assert!(place.floating);
+        h.frame(FrameInput { double_click: true, ..pointer_at(place.x + 100.0, place.y + 10.0, true, true) });
+        assert!(!h.app.config.layout.inspector_place.floating);
+        assert_eq!(h.app.config.layout.docked_at(Side::Right), [Panel::Inspector]);
+    }
+
+    #[test]
+    fn floating_panels_resize_and_shield_the_scene() {
+        let mut h = Harness::new(Scene::default());
+        h.frame(FrameInput::default());
+        h.app.perform(Action::ToggleFloat(Panel::Inspector));
+        let place = &mut h.app.config.layout.inspector_place;
+        (place.x, place.y, place.w, place.h) = (500.0, 200.0, 300.0, 250.0);
+        h.frame(pointer_at(640.0, 451.0, false, false));
+        assert_eq!(h.app.cursor_icon(), winit::window::CursorIcon::NsResize);
+        // From the bottom right corner, then the top left one.
+        drag_pointer(&mut h, (801.0, 451.0), (861.0, 491.0));
+        drag_pointer(&mut h, (501.0, 201.0), (481.0, 191.0));
+        let place = h.app.config.layout.inspector_place.clone();
+        assert_eq!((place.x, place.y, place.w, place.h), (480.0, 190.0, 380.0, 300.0));
+        // It can't be made uselessly small, nor leave the window.
+        drag_pointer(&mut h, (861.0, 491.0), (100.0, 100.0));
+        let place = h.app.config.layout.inspector_place.clone();
+        assert_eq!((place.x, place.y, place.w, place.h), (480.0, 190.0, 180.0, 120.0));
+        h.app.config.layout.inspector_place.x = 5000.0;
+        let body = Rect::new(0.0, 100.0, 1280.0, 600.0);
+        assert_eq!(h.app.float_rect(Panel::Inspector, body).right(), 1280.0);
+
+        // Presses and the wheel over it don't reach the scene beneath.
+        let place = &mut h.app.config.layout.inspector_place;
+        (place.x, place.y, place.w, place.h) = (300.0, 150.0, 600.0, 450.0);
+        let id = h.app.scene.entities[0].id;
+        h.app.select_only(id);
+        let (camera, zoom) = ((h.app.cam_x, h.app.cam_y), h.app.cam_zoom);
+        h.frame(FrameInput { scroll: 3.0, ..pointer_at(600.0, 580.0, false, false) });
+        drag_pointer(&mut h, (600.0, 580.0), (700.0, 590.0));
+        assert_eq!(h.app.selected, Some(id));
+        assert!(h.app.box_select.is_none());
+        assert_eq!(((h.app.cam_x, h.app.cam_y), h.app.cam_zoom), (camera, zoom));
+        // A drag that began in the scene goes on beneath it.
+        h.frame(FrameInput { middle_down: true, middle_pressed: true, ..pointer_at(280.0, 400.0, false, false) });
+        h.frame(FrameInput { middle_down: true, ..pointer_at(400.0, 400.0, false, false) });
+        assert!((h.app.cam_x - camera.0).abs() > 50.0);
+    }
+
+    #[test]
+    fn boundaries_follow_the_pointer_without_jumping() {
+        let mut h = Harness::new(Scene::default());
+        h.frame(FrameInput::default());
+        let (left, bottom) = (h.app.config.layout.left_w, h.app.config.layout.bin_h);
+        let level = h.h as f32 - STATUS_H - bottom - 8.0;
+        // Caught a few pixels off, only the travel counts.
+        drag_pointer(&mut h, (left + 6.0, 300.0), (left + 46.0, 300.0));
+        assert_eq!(h.app.config.layout.left_w, left + 40.0);
+        // Where two lines meet, both move.
+        drag_pointer(&mut h, (left + 40.0, level + 3.0), (left + 10.0, level - 27.0));
+        assert_eq!((h.app.config.layout.left_w, h.app.config.layout.bin_h), (left + 10.0, bottom + 30.0));
+        // The other column doesn't give way.
+        let right = h.app.config.layout.right_w;
+        drag_pointer(&mut h, (left + 10.0, 300.0), (1100.0, 300.0));
+        assert_eq!(h.app.config.layout.right_w, right);
+        assert!(h.app.last_viewport.w >= MIN_VIEWPORT_W - 0.1);
+        // A double click restores the first size.
+        let edge = h.app.config.layout.left_w;
+        h.frame(FrameInput { double_click: true, ..pointer_at(edge, 300.0, true, true) });
+        assert_eq!(h.app.config.layout.left_w, left);
+        h.frame(pointer_at(edge, 300.0, false, false));
+        // Panels that share a side trade places' worth of room.
+        h.app.config.layout.dock(Panel::Inspector, Side::Left, 1);
+        h.frame(FrameInput::default());
+        let split = |h: &Harness| {
+            let body = Rect::new(0.0, h.app.top_bar_h(), 1280.0, h.h as f32 - STATUS_H - h.app.top_bar_h());
+            docking::arrange(&h.app.config.layout, body, [1.0; 3]).at(Side::Left).next().unwrap().1.bottom()
+        };
+        let before = split(&h);
+        drag_pointer(&mut h, (100.0, before + 4.0), (100.0, before - 56.0));
+        assert!((split(&h) - (before - 60.0)).abs() <= 1.0, "{} {before}", split(&h));
+    }
+
+    #[test]
+    fn layouts_from_before_floating_panels_still_load() {
+        let old = r#"{"left_w": 300.0, "hierarchy_side": "Right", "left_split": 0.4, "undock_project": true}"#;
+        let layout: Layout = serde_json::from_str(old).unwrap();
+        assert_eq!(layout.left_w, 300.0);
+        assert!(layout.undock_project);
+        assert_eq!(layout.docked_at(Side::Right), [Panel::Hierarchy, Panel::Inspector]);
+        let mut h = Harness::new(Scene::default());
+        h.app.config.layout.panel_order.clear();
+        h.app.widget_window_resized(EditorWidget::Project, 640.0, 360.0);
+        assert_eq!(h.app.widget_window_size(EditorWidget::Project), (640.0, 360.0));
+        assert_eq!(h.app.widget_window_size(EditorWidget::Inspector), (420.0, 620.0));
+        h.frame(FrameInput::default());
     }
 
     #[test]

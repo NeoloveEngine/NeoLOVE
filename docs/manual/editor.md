@@ -7,12 +7,32 @@ opening the editor does not require `main.luau`.
 
 The main window contains document tabs, a Hierarchy, a 2D Viewport, an
 Inspector, and a bottom Project browser. Hierarchy, Inspector, and Project can
-be hidden, docked, resized, or detached into native windows.
+be hidden, docked, resized, floated over the scene, or detached into native
+windows.
 
 Open **Window → Docs** to read the bundled manual in a separate editor widget.
 Browse topics, use **On this page** to jump between headings, or search for a
 component or API. Docs follows the editor theme and shows examples for the
 project language. Copy a code example directly from the widget.
+
+## Arranging panels
+
+- **Move** a panel by dragging its header. Over a side of the window it docks
+  there, and a highlight shows where it goes; anywhere else it floats over the
+  scene. Panels can share a side, in any order. Hold Ctrl to keep a panel
+  floating over a side, or press Esc while dragging to put it back.
+- **Float or dock** a panel by double-clicking its header, or with the first of
+  the three buttons at the header's right. The other two open the panel in its
+  own window and close it.
+- **Resize** docked panels by dragging the lines between them. Where two lines
+  meet, drag the corner to move both. Double-click a line to restore the first
+  size. Floating panels resize from any edge or corner.
+- **Right-click** a header to choose a side. **Window → Reset Panel Layout** puts
+  every panel back where it was at first.
+
+The layout is saved, including the sizes of panels in their own windows. The
+lines between the panels of the [native app](native-apps.md) designer can be
+dragged too.
 
 ## Scene workflow
 

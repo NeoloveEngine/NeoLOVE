@@ -31,10 +31,9 @@ use crate::native_app::form::{self, Control, ControlKind, Fit, Form, Look, PickM
 use crate::native_app::templates;
 
 mod bin;
+mod panes;
 
 const TOOLBAR_H: f32 = 48.0;
-const LEFT_W: f32 = 200.0;
-const RIGHT_W: f32 = 300.0;
 const STATUS_H: f32 = 26.0;
 const CONSOLE_H: f32 = 150.0;
 const GRID: f32 = 4.0;
@@ -120,6 +119,7 @@ pub(super) fn run(project_root: PathBuf) -> Result<(), String> {
                     *control_flow = ControlFlow::Exit;
                     return;
                 }
+                designer.save_panes();
                 let title = designer.title();
                 if title != last_title {
                     window.set_title(&title);
@@ -321,6 +321,7 @@ fn redraw(
         designer.pointer_capture.take(),
     );
     designer.frame(&mut ctx);
+    window.set_cursor_icon(designer.cursor_icon());
     let wants_redraw = ctx.wants_redraw || designer.drag.is_some();
     let (focus, edit_buffer, edit_cursor, edit_selection_anchor, pointer_capture) =
         ctx.into_focus_state();
@@ -476,6 +477,7 @@ pub(super) struct Designer {
     edit_selection_anchor: Option<usize>,
     pointer_capture: Option<String>,
     bin: bin::Bin,
+    panes: panes::Panes,
 }
 
 impl Designer {
@@ -521,6 +523,7 @@ impl Designer {
             edit_selection_anchor: None,
             pointer_capture: None,
             bin: bin::Bin::new(),
+            panes: panes::Panes::default(),
         })
     }
 
@@ -1193,16 +1196,17 @@ impl Designer {
         let console_h = if console_lines > 0 { CONSOLE_H } else { 0.0 };
         let body_y = TOOLBAR_H;
         let body_h = (h - TOOLBAR_H - STATUS_H - console_h).max(40.0);
-        let middle_w = (w - LEFT_W - RIGHT_W).max(80.0);
+        let body = Rect::new(0.0, body_y, w, body_h);
+        self.drag_panes(ui, body);
         // The Project bin sits under the form, between the side panels.
-        let bin_h = self.bin.height().min(body_h - 80.0).max(bin::BIN_HEADER_H);
-        let canvas = Rect::new(LEFT_W, body_y, middle_w, body_h - bin_h);
+        let at = self.arrange(body);
 
         // The canvas first, so the panels draw over a form panned beneath them.
-        self.draw_canvas(ui, canvas);
-        self.draw_toolbox(ui, Rect::new(0.0, body_y, LEFT_W, body_h));
-        self.draw_properties(ui, Rect::new(w - RIGHT_W, body_y, RIGHT_W, body_h));
-        self.draw_bin(ui, Rect::new(LEFT_W, canvas.bottom(), middle_w, bin_h));
+        self.draw_canvas(ui, at.canvas);
+        self.draw_toolbox(ui, at.toolbox);
+        self.draw_properties(ui, at.properties);
+        self.draw_bin(ui, at.bin);
+        self.draw_pane_line(ui, body);
         if console_h > 0.0 {
             self.draw_console(ui, Rect::new(0.0, body_y + body_h, w, console_h));
         }

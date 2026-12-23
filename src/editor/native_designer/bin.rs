@@ -14,7 +14,6 @@ use super::{Designer, Drag};
 use crate::editor::ui::{Rect, Ui, icon};
 use crate::native_app::form::{self, ControlKind};
 
-pub(super) const BIN_H: f32 = 190.0;
 pub(super) const BIN_HEADER_H: f32 = 30.0;
 const TILE_W: f32 = 92.0;
 const TILE_H: f32 = 82.0;
@@ -71,11 +70,6 @@ impl Bin {
             renaming: None,
             thumbs: HashMap::new(),
         }
-    }
-
-    /// The panel's height for the layout.
-    pub(super) fn height(&self) -> f32 {
-        if self.open { BIN_H } else { BIN_HEADER_H }
     }
 
     fn refresh(&mut self) {

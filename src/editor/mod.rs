@@ -447,19 +447,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                             MouseButton::Left => {
                                 input.mouse_down = pressed;
                                 if pressed {
-                                    input.mouse_pressed = true;
-                                    // Double-click detection.
-                                    let now = Instant::now();
-                                    if now.duration_since(input.last_click)
-                                        < Duration::from_millis(400)
-                                        && (input.mouse_x - input.last_click_x).abs() < 4.0
-                                        && (input.mouse_y - input.last_click_y).abs() < 4.0
-                                    {
-                                        input.double_click = true;
-                                    }
-                                    input.last_click = now;
-                                    input.last_click_x = input.mouse_x;
-                                    input.last_click_y = input.mouse_y;
+                                    input.press_left();
                                 }
                             }
                             MouseButton::Right => {
@@ -876,6 +864,20 @@ struct PendingInput {
     last_click_y: f32,
 }
 
+impl PendingInput {
+    /// The left button went down, maybe for the second time in a row.
+    fn press_left(&mut self) {
+        self.mouse_pressed = true;
+        let now = Instant::now();
+        self.double_click |= now.duration_since(self.last_click) < Duration::from_millis(400)
+            && (self.mouse_x - self.last_click_x).abs() < 4.0
+            && (self.mouse_y - self.last_click_y).abs() < 4.0;
+        self.last_click = now;
+        self.last_click_x = self.mouse_x;
+        self.last_click_y = self.mouse_y;
+    }
+}
+
 impl Default for PendingInput {
     fn default() -> Self {
         Self {
@@ -1103,6 +1105,7 @@ fn create_detached_widget(
     event_loop: &EventLoopWindowTarget<()>,
     editor_surface: &EditorSurface,
     widget: EditorWidget,
+    (width, height): (f32, f32),
 ) -> Result<DetachedWidgetWindow, String> {
     let builder = editor_window_builder().with_title(EditorApp::widget_title(widget));
     let builder = if widget == EditorWidget::Docs {
@@ -1110,7 +1113,9 @@ fn create_detached_widget(
             .with_inner_size(LogicalSize::new(1000.0, 720.0))
             .with_min_inner_size(LogicalSize::new(650.0, 420.0))
     } else {
-        builder.with_inner_size(LogicalSize::new(420.0, 620.0))
+        builder
+            .with_inner_size(LogicalSize::new(width, height))
+            .with_min_inner_size(LogicalSize::new(200.0, 200.0))
     };
     let window = builder
         .build(event_loop)
@@ -1147,7 +1152,7 @@ fn sync_detached_widgets(
         EditorWidget::Docs,
     ] {
         if editor.widget_undocked(widget) && !windows.iter().any(|window| window.widget == widget) {
-            match create_detached_widget(target, editor_surface, widget) {
+            match create_detached_widget(target, editor_surface, widget, editor.widget_window_size(widget)) {
                 Ok(window) => windows.push(window),
                 Err(error) => {
                     editor.close_detached_widget(widget);
@@ -1191,7 +1196,7 @@ fn handle_detached_widget_event(
                 MouseButton::Left => {
                     widget.input.mouse_down = pressed;
                     if pressed {
-                        widget.input.mouse_pressed = true;
+                        widget.input.press_left();
                     }
                 }
                 MouseButton::Right => {
@@ -1259,9 +1264,15 @@ fn handle_detached_widget_event(
             }
             widget.window.request_redraw();
         }
-        WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+        WindowEvent::Resized(size) => {
+            let size = size.to_logical::<f32>(widget.window.scale_factor().max(1.0));
+            // A maximized window opens at its normal size the next time.
+            if !widget.window.is_maximized() {
+                editor.widget_window_resized(widget.widget, size.width, size.height);
+            }
             widget.window.request_redraw()
         }
+        WindowEvent::ScaleFactorChanged { .. } => widget.window.request_redraw(),
         _ => {}
     }
 }
@@ -1345,6 +1356,7 @@ fn redraw(
         editor.take_pointer_capture(),
     );
     editor.frame(&mut ctx);
+    window.set_cursor_icon(editor.cursor_icon());
     let animating = ctx.wants_redraw;
     let (focus, edit_buffer, edit_cursor, edit_selection_anchor, pointer_capture) =
         ctx.into_focus_state();

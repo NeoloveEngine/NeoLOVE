@@ -79,8 +79,10 @@ pub mod icon {
     pub const RESTART_ALT: char = '\u{f053}';
     pub const CENTER_FOCUS: char = '\u{e3b4}';
     pub const MY_LOCATION: char = '\u{e55c}';
-    /// Used for the "swap dock side" affordance on a panel header.
     pub const SWAP: char = '\u{e8f1}';
+    /// A panel header's buttons to float it and to dock it.
+    pub const FLOAT: char = '\u{e8aa}';
+    pub const DOCK: char = '\u{e949}';
     pub const CHECK: char = '\u{e5ca}';
     pub const MORE_VERT: char = '\u{e5d4}';
     pub const LOCK: char = '\u{e897}';
