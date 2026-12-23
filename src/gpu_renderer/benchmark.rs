@@ -7,7 +7,8 @@
 //! ```
 //!
 //! `NEOLOVE_BENCH_CAPTURES=/some/dir` also saves the last frame of every scene
-//! as a PNG, to compare images before and after a renderer change.
+//! as a PNG, to compare images before and after a renderer change, and where
+//! every entity ended up as text.
 //! `NEOLOVE_BENCH_SCENES=rects,pile` runs only the named scenes, and
 //! `NEOLOVE_BENCH_INTERPRET=1` interprets Luau, as web and Android builds do.
 
@@ -354,6 +355,30 @@ fn benchmark_system_frames() {
     run_scenes(SYSTEM_SCENES.map(|(name, kind, source)| (name, kind, source.to_string())));
 }
 
+/// Lists every entity with the numbers of its components.
+const PLACES: &str = r#"
+local lines = {}
+local function visit(entity)
+    local line = { string.format("%d %.9g %.9g %.9g", entity.id, entity.x, entity.y, entity.rotation) }
+    for _, component in entity.components do
+        local numbers = {}
+        for name, value in component do
+            if type(value) == "number" and name ~= "__neolove_template" and name ~= "id" then
+                table.insert(numbers, string.format("%s=%.9g", name, value))
+            end
+        end
+        table.sort(numbers)
+        table.insert(line, table.concat(numbers, " "))
+    end
+    table.insert(lines, table.concat(line, " | "))
+    for _, child in entity.children do
+        visit(child)
+    end
+end
+visit(ecs.root)
+return table.concat(lines, "\n")
+"#;
+
 /// Time the frames of each scene: its name, project kind and main script.
 fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, String)>) {
     let mut builder = EventLoopBuilder::new();
@@ -429,8 +454,18 @@ fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, Stri
         );
         if let Some(directory) = &captures {
             std::fs::create_dir_all(directory).expect("capture directory");
+            // As many frames as were timed depends on how fast they were.
+            for _ in samples.len()..120 {
+                frame(&mut runtime, &mut presenter);
+            }
             presenter.set_frame_capture_enabled(true);
             frame(&mut runtime, &mut presenter);
+            let places: String = runtime
+                .lua()
+                .load(PLACES)
+                .eval()
+                .expect("where the entities are");
+            std::fs::write(directory.join(format!("{name}.txt")), places).expect("save places");
             let (width, height, pixels) = presenter.captured_pixels().expect("captured frame");
             image::RgbaImage::from_raw(width, height, pixels.to_vec())
                 .expect("capture size")
