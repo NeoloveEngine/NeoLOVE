@@ -963,10 +963,20 @@ pub(crate) struct LightMapCache {
     occluders: Vec<Occluder>,
     map: Option<Arc<LightMap>>,
     image: Option<Arc<LightMapImage>>,
+    /// Whether the image also holds light above 1, and the bloom it causes.
+    over_bright: bool,
     generation: u64,
 }
 
 impl LightMapCache {
+    pub(crate) fn set_over_bright(&mut self, over_bright: bool) {
+        if self.over_bright != over_bright {
+            self.over_bright = over_bright;
+            self.image = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     fn matches(
         &self,
         width: u32,
@@ -2047,13 +2057,28 @@ pub(crate) fn apply_lighting_cached(
 /// A downsampled light map encoded as RGBA8, for uploading to the GPU. Each
 /// texel is the clamped light color (× exposure); the GPU multiplies it over
 /// the scene with a linear sampler, matching the software composite. Bloom and
-/// over-bright (> 1) light are not represented — the GPU path is a plain
-/// multiply.
+/// over-bright (> 1) light are only represented if `over_bright` is set. The
+/// texels then have three 9-bit channels with a shared exponent.
 #[derive(Clone)]
 pub(crate) struct LightMapImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub over_bright: bool,
+    pub texels: Vec<u8>,
+}
+
+/// Packs a color like `VK_FORMAT_E5B9G9R9_UFLOAT_PACK32`.
+fn encode_shared_exponent(color: [f32; 3]) -> u32 {
+    let color = color.map(|channel| channel.clamp(0.0, 65408.0));
+    let brightest = color[0].max(color[1]).max(color[2]);
+    // The power of two above the brightest channel, from the float's own bits.
+    let mut exponent = ((brightest.to_bits() >> 23) as i32 - 126).max(-15);
+    let scale = |exponent: i32| f32::from_bits(((9 - exponent + 127) as u32) << 23);
+    if (brightest * scale(exponent)).round() >= 512.0 {
+        exponent += 1;
+    }
+    let [r, g, b] = color.map(|channel| (channel * scale(exponent)).round() as u32);
+    ((exponent + 15) as u32) << 27 | b << 18 | g << 9 | r
 }
 
 /// Build the light map for a GPU composite, or `None` when lighting would not
@@ -2094,7 +2119,21 @@ pub(crate) fn render_light_map_cached(
     } else {
         1.0
     };
-    let (width, height, rgba) = match &cache.map {
+    let over_bright = cache.over_bright;
+    if over_bright {
+        cache.prepare(fb_width, fb_height, config, lights, occluders);
+    }
+    let (width, height, texels) = match &cache.map {
+        Some(map) if over_bright => {
+            let texels = map.data.chunks_exact(3).flat_map(|light| {
+                let light = [light[0], light[1], light[2]].map(|channel| {
+                    let lit = channel * exposure;
+                    lit + (lit - 1.0).max(0.0) * config.bloom.max(0.0)
+                });
+                encode_shared_exponent(light).to_ne_bytes()
+            });
+            (map.width, map.height, texels.collect())
+        }
         Some(map) => {
             let mut rgba = vec![0u8; map.width * map.height * 4];
             encode_light(&map.data, exposure, &mut rgba);
@@ -2115,7 +2154,8 @@ pub(crate) fn render_light_map_cached(
     cache.image = Some(Arc::new(LightMapImage {
         width: width as u32,
         height: height as u32,
-        rgba,
+        over_bright,
+        texels,
     }));
     // The encoded RGBA8 map is now the GPU cache. Releasing its float source
     // cuts steady-state light-map storage from 16 to 4 bytes per texel.
@@ -2882,6 +2922,59 @@ mod tests {
             cache.image.is_none(),
             "software cache should release GPU RGBA8"
         );
+    }
+
+    #[test]
+    fn shared_exponents_keep_colors_brighter_than_white() {
+        let decode = |bits: u32| {
+            let scale = 2f32.powi((bits >> 27) as i32 - 24);
+            [bits, bits >> 9, bits >> 18].map(|channel| (channel & 511) as f32 * scale)
+        };
+        for color in [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.5, 0.25],
+            [0.9999, 0.1, 0.0],
+            [3.7, 0.02, 1.4],
+            [250.0, 1.0, 90.0],
+            [1.0e-4, 0.0, 2.0e-5],
+        ] {
+            let brightest = color.into_iter().fold(0.0, f32::max);
+            for (channel, decoded) in color.into_iter().zip(decode(encode_shared_exponent(color))) {
+                assert!(
+                    (channel - decoded).abs() <= brightest / 500.0 + 1.0e-7,
+                    "{color:?}"
+                );
+            }
+        }
+        assert_eq!(
+            decode(encode_shared_exponent([-1.0, f32::NAN, 1.0]))[0],
+            0.0
+        );
+    }
+
+    #[test]
+    fn over_bright_light_maps_replace_the_cached_ones() {
+        let mut config = LightConfig::default();
+        config.enabled = true;
+        let lights = [Light {
+            x: 32.0,
+            y: 32.0,
+            radius: 40.0,
+            intensity: 4.0,
+            ..Light::default()
+        }];
+        let mut cache = LightMapCache::default();
+        let mut render = |over_bright| {
+            cache.set_over_bright(over_bright);
+            render_light_map_cached(64, 64, &config, &lights, &[], &mut cache).expect("light map")
+        };
+        let (generation, plain) = render(false);
+        let (bright_generation, bright) = render(true);
+        assert!(!plain.over_bright && bright.over_bright);
+        assert_eq!(plain.texels.len(), bright.texels.len());
+        assert_ne!(generation, bright_generation);
+        assert_eq!(render(true).0, bright_generation);
+        assert_eq!(render(false).1.texels, plain.texels);
     }
 
     #[test]

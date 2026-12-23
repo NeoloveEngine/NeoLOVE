@@ -380,7 +380,7 @@ return table.concat(lines, "\n")
 "#;
 
 /// Time the frames of each scene: its name, project kind and main script.
-fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, String)>) {
+pub(super) fn run_scenes(scenes: impl IntoIterator<Item = (&'static str, &'static str, String)>) {
     let mut builder = EventLoopBuilder::new();
     winit::platform::x11::EventLoopBuilderExtX11::with_any_thread(&mut builder, true);
     winit::platform::wayland::EventLoopBuilderExtWayland::with_any_thread(&mut builder, true);
@@ -509,7 +509,7 @@ sky.ambient_intensity = 0.4
 
 /// Renders `source` off screen and hands over the means to change and
 /// capture it.
-fn with_captures(
+pub(super) fn with_captures(
     source: &str,
     test: impl FnOnce(
         &mut crate::window::Runtime,

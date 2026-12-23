@@ -277,9 +277,9 @@ Other accepted names: `tonemap` and `exposure` (`exposure_tonemap`), `sepia` and
   [ScreenSpace](component-screenspace.md) component, which draws after the
   effects.
 - **`depth_of_field` does nothing in 2D**, where nothing has a distance.
-- **Cost.** 3D on Vulkan runs effects on the GPU. 2D, the software renderer and
-  web exports run them on the CPU, where wide blurs and `bloom` cost the most;
-  lower `radius` or the window size if a game slows down.
+- **Cost.** Vulkan runs effects on the GPU, in 2D and 3D. The software renderer
+  and web exports run them on the CPU, where wide blurs and `bloom` cost the
+  most; lower `radius` or the window size if a game slows down.
 - **`motion_blur` in the first frame** has nothing to blend with and does
   nothing.
 

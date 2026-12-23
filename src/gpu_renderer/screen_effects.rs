@@ -4,6 +4,9 @@
 //! stack holds one that reads neighbouring pixels, depth or the last frame,
 //! the scene is tone-mapped into a target here and every effect then runs as
 //! its own pass. The formulas match `post_process/effects.rs`.
+//!
+//! 2D scenes without shaders of their own are drawn in display colours, and
+//! all their effects run here, bloom and tone mapping included.
 use super::*;
 use crate::post_process::{DepthLens, Effect, PostProcessStack};
 
@@ -15,10 +18,13 @@ pub(super) struct ScreenPass {
     palette: &'static [u32],
 }
 
-/// The passes of a frame and what they need to know about it.
-#[derive(Clone, Debug, PartialEq)]
+/// The passes of a frame and what they need to know about it. Without passes
+/// the frame is only tone-mapped into a target of its own.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct FrameEffects {
     passes: Vec<ScreenPass>,
+    /// The scene is drawn in display colours instead of linear light.
+    display_colors: bool,
     time: f32,
     history_epoch: u32,
     lens: DepthLens,
@@ -27,6 +33,13 @@ pub(super) struct FrameEffects {
 const KIND_COPY: u32 = 0;
 const KIND_MOTION_BLUR: u32 = 6;
 const KIND_DEPTH_OF_FIELD: u32 = 22;
+/// Bloom of a frame in display colours. The highlights go to a target of
+/// their own, are blurred there, and return with the last blur.
+const KIND_BLOOM_HIGHLIGHTS: u32 = 26;
+const KIND_BLOOM_BLUR: u32 = 27;
+const KIND_BLOOM_ADD: u32 = 28;
+/// Drawn by the tone-map shader: exposure, operator and gamma.
+const KIND_TONEMAP: u32 = 29;
 
 impl FrameEffects {
     /// The chain for a stack, or `None` when the present shader can do it all.
@@ -58,10 +71,47 @@ impl FrameEffects {
         }
         Some(Self {
             passes,
+            display_colors: false,
             time: stack.time(),
             history_epoch: stack.history_epoch(),
             lens,
         })
+    }
+
+    /// The whole stack, in its order, for a 2D scene in display colours.
+    pub(super) fn in_display_colors(stack: &PostProcessStack) -> Self {
+        let mut passes = Vec::new();
+        for pass in stack.effects.iter().filter(|pass| pass.enabled) {
+            match pass.effect.sanitized() {
+                Effect::Bloom(config) => push_bloom(config, &mut passes),
+                Effect::ExposureTonemap(config) => {
+                    let tonemap = NativeTonemapSettings::from(config);
+                    passes.push(ScreenPass {
+                        kind: KIND_TONEMAP,
+                        settings: [
+                            [tonemap.exposure, tonemap.operator, tonemap.gamma, 0.0],
+                            [0.0; 4],
+                            [0.0; 4],
+                        ],
+                        palette: &[],
+                    });
+                }
+                // Nothing in 2D has a distance.
+                Effect::DepthOfField(_) => {}
+                effect => push_passes(effect, &mut passes),
+            }
+        }
+        Self {
+            passes,
+            display_colors: true,
+            time: stack.time(),
+            history_epoch: stack.history_epoch(),
+            lens: DepthLens::default(),
+        }
+    }
+
+    pub(super) fn starts_in_display_colors(&self) -> bool {
+        self.display_colors
     }
 
     pub(super) fn needs_depth(&self) -> bool {
@@ -71,6 +121,33 @@ impl FrameEffects {
     fn keeps_history(&self) -> bool {
         self.passes.iter().any(|pass| pass.kind == KIND_MOTION_BLUR)
     }
+
+    fn has_bloom(&self) -> bool {
+        self.passes.iter().any(|pass| pass.kind == KIND_BLOOM_HIGHLIGHTS)
+    }
+}
+
+/// The passes of `post_process::apply_bloom`.
+fn push_bloom(config: crate::post_process::BloomConfig, passes: &mut Vec<ScreenPass>) {
+    let radius = config.radius.min(64);
+    let intensity = if config.intensity.is_finite() { config.intensity.max(0.0) } else { 0.0 };
+    if radius == 0 || intensity == 0.0 {
+        return;
+    }
+    let threshold = if config.threshold.is_finite() { config.threshold.clamp(0.0, 1.0) } else { 0.0 };
+    let span = (1.0 - threshold).max(1.0 / 255.0);
+    let knee = if config.soft { 0.15 * threshold.min(span) } else { 0.0 };
+    let mut push = |kind, settings| {
+        passes.push(ScreenPass { kind, settings: [settings, [0.0; 4], [0.0; 4]], palette: &[] });
+    };
+    push(KIND_BLOOM_HIGHLIGHTS, [threshold, span, knee, 0.0]);
+    let last = if config.soft { radius.div_ceil(2) } else { radius };
+    if config.soft && radius > 1 {
+        push(KIND_BLOOM_BLUR, [1.0, 0.0, (radius / 2) as f32, 0.0]);
+        push(KIND_BLOOM_BLUR, [0.0, 1.0, (radius / 2) as f32, 0.0]);
+    }
+    push(KIND_BLOOM_BLUR, [1.0, 0.0, last as f32, 0.0]);
+    push(KIND_BLOOM_ADD, [0.0, 1.0, last as f32, intensity]);
 }
 
 fn push_passes(effect: Effect, passes: &mut Vec<ScreenPass>) {
@@ -80,7 +157,7 @@ fn push_passes(effect: Effect, passes: &mut Vec<ScreenPass>) {
         passes.push(ScreenPass { kind, settings: [a, b, c], palette: &[] });
     };
     match effect {
-        // Both happen while the scene is developed, in linear light.
+        // Both happen while a 3D scene is developed, in linear light.
         Effect::Bloom(_) | Effect::ExposureTonemap(_) => {}
         Effect::Quantization(c) => push(1, [f32::from(c.levels), c.dither_strength, 0.0, 0.0], none, none),
         Effect::Vignette(c) => push(2, [c.strength, c.radius, c.softness.max(0.0001), 0.0], none, none),
@@ -447,6 +524,34 @@ vec3 blurred(vec3 base, vec2 p, int kind) {
     return base;
 }
 
+// To the nearest of the 256 steps the CPU stack keeps between its passes.
+vec3 stepped(vec3 value) { return floor(value * 255.0 + 0.5) / 255.0; }
+
+vec3 bloom_highlights(vec3 base) {
+    float excess = luma(base) - a.x;
+    if (a.z > 0.0) {
+        float ramp = clamp(excess + a.z, 0.0, 2.0 * a.z);
+        excess = max(excess, ramp * ramp / max(4.0 * a.z, 0.000001));
+    }
+    return stepped(base * clamp(excess / a.y, 0.0, 1.0));
+}
+
+// The average of the pixels up to a.z away along an axis, inside the frame.
+// Sampling between two pixels reads both at once.
+vec3 box_blurred(vec2 p) {
+    float here = floor(dot(p, a.xy));
+    float first = max(here - a.z, 0.0);
+    float last = min(here + a.z, dot(frame.xy, a.xy) - 1.0);
+    vec3 total = vec3(0.0);
+    for (int i = 0; i <= 64; i++) {
+        float pixel = first + float(i) * 2.0;
+        if (pixel > last) break;
+        float both = pixel < last ? 1.0 : 0.0;
+        total += at(p + a.xy * (pixel + 0.5 * both - here)) * (1.0 + both);
+    }
+    return total / (last - first + 1.0);
+}
+
 void main() {
     vec2 p = uv * frame.xy;
     vec4 source = textureLod(sampler2D(Source, SourceSampler), uv, 0.0);
@@ -458,6 +563,16 @@ void main() {
         result = recolored(result, p, kind);
     } else if (kind >= 18 && kind <= 22) {
         result = blurred(result, p, kind);
+    } else if (kind == 26) {
+        result = bloom_highlights(result);
+    } else if (kind == 27) {
+        vec3 value = box_blurred(p) * 255.0;
+        // The CPU rounds down along rows, which keeps faint glows short.
+        result = floor(value + (a.x > 0.5 ? 0.01 : 0.5)) / 255.0;
+    } else if (kind == 28) {
+        vec4 scene = textureLod(sampler2D(History, SourceSampler), uv, 0.0);
+        result = scene.rgb + box_blurred(p) * a.w;
+        source.a = scene.a;
     } else {
         result = resampled(result, p, kind);
     }
@@ -495,6 +610,8 @@ type Target = (Arc<Framebuffer>, Arc<ImageView>);
 pub(super) struct EffectTargets {
     extent: [u32; 2],
     colors: [Target; 2],
+    /// Highlights of a bloom that is part of the chain.
+    bloom: Option<[Target; 2]>,
     history: Option<Target>,
     /// The epoch and use of the history the target holds.
     history_epoch: Option<u32>,
@@ -627,10 +744,19 @@ impl VulkanPresenter {
             self.effect_targets = Some(EffectTargets {
                 extent,
                 colors,
+                bloom: None,
                 history: None,
                 history_epoch: None,
                 depth: None,
             });
+        }
+        if effects.has_bloom()
+            && self.effect_targets.as_ref().is_some_and(|targets| targets.bloom.is_none())
+        {
+            let bloom = [self.scene_sized_target(extent)?, self.scene_sized_target(extent)?];
+            if let Some(targets) = &mut self.effect_targets {
+                targets.bloom = Some(bloom);
+            }
         }
         if effects.keeps_history()
             && self.effect_targets.as_ref().is_some_and(|targets| targets.history.is_none())
@@ -694,20 +820,36 @@ impl VulkanPresenter {
         effects: &FrameEffects,
         tonemap: NativeTonemapSettings,
         bloom: Option<&(Arc<ImageView>, f32)>,
+        lit: bool,
     ) -> Result<Arc<ImageView>, String> {
         self.prepare_effect_chain(effects)?;
         let (Some(pipelines), Some(targets)) = (&self.effect_pipelines, &self.effect_targets) else {
             return Err("effect chain was not prepared".into());
         };
-        let develop = self.descriptor_for_tonemap(
-            pipelines.develop.clone(),
-            &self.hdr_view,
-            TonemapStage::Develop,
-            tonemap,
-            bloom,
-            None,
-        )?;
-        self.draw_effect(builder, &targets.colors[0], &pipelines.develop, develop)?;
+        let develop = |builder: &mut Commands,
+                       source: &Arc<ImageView>,
+                       settings: NativeTonemapSettings,
+                       target: &Target| {
+            let stage = if effects.display_colors {
+                TonemapStage::DevelopDisplay
+            } else {
+                TonemapStage::Develop
+            };
+            let pipeline = &pipelines.develop;
+            let descriptor =
+                self.descriptor_for_tonemap(pipeline.clone(), source, stage, settings, bloom, None)?;
+            self.draw_effect(builder, target, pipeline, descriptor)
+        };
+        // The frame so far, and which target is free for the next pass.
+        let mut shown = &self.hdr_view;
+        let mut free = 0;
+        // Display colours are ready for the first effect, except that lights
+        // can make them brighter than white and a transparent window multiplies
+        // them by their alpha.
+        if !effects.display_colors || lit || self.transparent_window || effects.passes.is_empty() {
+            develop(builder, shown, tonemap, &targets.colors[0])?;
+            (shown, free) = (&targets.colors[0].1, 1);
+        }
 
         let white = self
             .texture_cache
@@ -774,28 +916,47 @@ impl VulkanPresenter {
             self.draw_effect(builder, target, &pipelines.effect, descriptor)
         };
 
-        let mut current = 0;
         let mut kept = None;
+        // Which bloom target holds the highlights.
+        let mut glow = 0;
         for pass in &effects.passes {
-            if pass.kind != KIND_MOTION_BLUR {
-                let (source, target) = (&targets.colors[current].1, &targets.colors[1 - current]);
-                draw(builder, pass, source, &white, target)?;
-                current = 1 - current;
-                continue;
+            let target = &targets.colors[free];
+            match (pass.kind, &targets.bloom, &targets.history) {
+                (KIND_BLOOM_HIGHLIGHTS, Some(bloom), _) => {
+                    draw(builder, pass, shown, &white, &bloom[0])?;
+                    glow = 0;
+                    continue;
+                }
+                (KIND_BLOOM_BLUR, Some(bloom), _) => {
+                    draw(builder, pass, &bloom[glow].1, &white, &bloom[1 - glow])?;
+                    glow = 1 - glow;
+                    continue;
+                }
+                (KIND_BLOOM_ADD, Some(bloom), _) => {
+                    draw(builder, pass, &bloom[glow].1, shown, target)?;
+                }
+                (KIND_MOTION_BLUR, _, Some(history)) => {
+                    let known = kept.or(targets.history_epoch) == Some(effects.history_epoch);
+                    // Without an earlier frame to blend with, this one passes through.
+                    let blend = if known { *pass } else { ScreenPass::default() };
+                    draw(builder, &blend, shown, &history.1, target)?;
+                    // Remember the frame as it came in, before the blend.
+                    let copy = ScreenPass { kind: KIND_COPY, ..Default::default() };
+                    draw(builder, &copy, shown, &white, history)?;
+                    kept = Some(effects.history_epoch);
+                }
+                (KIND_TONEMAP, ..) => {
+                    let [exposure, operator, gamma, _] = pass.settings[0];
+                    let settings = NativeTonemapSettings { exposure, operator, gamma };
+                    develop(builder, shown, settings, target)?;
+                }
+                (KIND_BLOOM_HIGHLIGHTS | KIND_BLOOM_BLUR | KIND_BLOOM_ADD | KIND_MOTION_BLUR, ..) => continue,
+                _ => draw(builder, pass, shown, &white, target)?,
             }
-            let Some(history) = &targets.history else { continue };
-            let source = &targets.colors[current].1;
-            let known = kept.or(targets.history_epoch) == Some(effects.history_epoch);
-            // Without an earlier frame to blend with, this one passes through.
-            let blend = if known { *pass } else { ScreenPass::default() };
-            draw(builder, &blend, source, &history.1, &targets.colors[1 - current])?;
-            // Remember the frame as it came in, before the blend.
-            let copy = ScreenPass { kind: KIND_COPY, ..Default::default() };
-            draw(builder, &copy, source, &white, history)?;
-            kept = Some(effects.history_epoch);
-            current = 1 - current;
+            shown = &target.1;
+            free = 1 - free;
         }
-        let finished = targets.colors[current].1.clone();
+        let finished = shown.clone();
         if let Some(targets) = &mut self.effect_targets {
             targets.history_epoch = kept;
         }
@@ -810,5 +971,45 @@ impl VulkanPresenter {
             .find(|view| view.format().aspects().intersects(ImageAspects::DEPTH))
             .cloned()
             .ok_or_else(|| "scene has no depth attachment".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::post_process::{BloomConfig, EffectPass};
+
+    #[test]
+    fn effects_in_display_colors_keep_their_order() {
+        let mut stack = PostProcessStack::with_effects([
+            Effect::Invert(Default::default()),
+            Effect::DepthOfField(Default::default()),
+            Effect::ExposureTonemap(Default::default()),
+            Effect::Bloom(BloomConfig { radius: 9, intensity: 1.0, soft: true, ..Default::default() }),
+        ]);
+        let mut hidden = EffectPass::new(Effect::MotionBlur(Default::default()));
+        hidden.enabled = false;
+        stack.effects.push(hidden);
+        let effects = FrameEffects::in_display_colors(&stack);
+        let kinds = effects.passes.iter().map(|pass| pass.kind).collect::<Vec<_>>();
+        assert_eq!(kinds[1..], [
+            KIND_TONEMAP,
+            KIND_BLOOM_HIGHLIGHTS,
+            KIND_BLOOM_BLUR,
+            KIND_BLOOM_BLUR,
+            KIND_BLOOM_BLUR,
+            KIND_BLOOM_ADD,
+        ]);
+        assert!(effects.starts_in_display_colors() && effects.has_bloom());
+        assert!(!effects.needs_depth() && !effects.keeps_history());
+    }
+
+    #[test]
+    fn bloom_that_adds_nothing_has_no_passes() {
+        for (radius, intensity) in [(0, 1.0), (8, 0.0), (8, f32::NAN)] {
+            let mut passes = Vec::new();
+            push_bloom(BloomConfig { radius, intensity, ..Default::default() }, &mut passes);
+            assert!(passes.is_empty());
+        }
     }
 }

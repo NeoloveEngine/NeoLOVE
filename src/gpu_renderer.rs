@@ -89,7 +89,11 @@ void main() {
 }
 "#;
 
-const BUILTIN_FRAGMENT_SHADER: &str = r#"#version 450
+/// The fragment shader of 2D shapes, sprites and texts, with `$output` writing
+/// the colour from `sampled`, `color` and `coverage`.
+macro_rules! sprite_fragment_shader {
+    ($output:literal) => {
+        concat!(r#"#version 450
 layout(binding = 0) uniform texture2D Texture;
 layout(binding = 1) uniform sampler TextureSampler;
 
@@ -124,11 +128,23 @@ void main() {
         // Shapes have no texture, whatever texture their batch has.
         sampled = vec4(1.0);
     }
-    vec3 linear_sample = pow(max(sampled.rgb, vec3(0.0)), vec3(2.2));
+"#, $output, "}\n")
+    };
+}
+
+const BUILTIN_FRAGMENT_SHADER: &str = sprite_fragment_shader!(
+    r#"    vec3 linear_sample = pow(max(sampled.rgb, vec3(0.0)), vec3(2.2));
     vec3 linear_tint = pow(max(color.rgb, vec3(0.0)), vec3(2.2));
     f_color = vec4(linear_sample * linear_tint, sampled.a * color.a * coverage);
-}
-"#;
+"#
+);
+
+/// Draws in display colours, as they are authored, which is how a HUD and 2D
+/// scenes with post-processing blend.
+const DISPLAY_FRAGMENT_SHADER: &str = sprite_fragment_shader!(
+    r#"    f_color = vec4(sampled.rgb * color.rgb, sampled.a * color.a * coverage);
+"#
+);
 
 // Light maps store linear multipliers, unlike ordinary authored RGBA images.
 // Decoding them as sRGB would make the multiply composite far too dark.
@@ -229,6 +245,9 @@ void main() {
         hdr.b = texture(sampler2D(HdrScene, HdrSampler), sample_uv(p, -effect_uv.yz)).b;
     }
     if (alpha_settings.y > 0.5) hdr.rgb = hdr.a > 0.00001 ? hdr.rgb / hdr.a : vec3(0.0);
+    float gamma = clamp(settings.z, 0.1, 8.0);
+    // A frame in display colours becomes light first, like on the CPU.
+    if (alpha_settings.w > 0.5) hdr.rgb = pow(clamp(hdr.rgb, 0.0, 1.0), vec3(gamma));
     vec3 mapped = max(hdr.rgb + bloom * max(settings.w, 0.0), vec3(0.0))
         * exp2(clamp(settings.x, -24.0, 24.0));
     int tonemap_operator = int(settings.y + 0.5);
@@ -247,7 +266,6 @@ void main() {
     } else if (tonemap_operator == 5) {
         mapped = neutral(mapped);
     }
-    float gamma = clamp(settings.z, 0.1, 8.0);
     vec3 output_rgb = pow(mapped, vec3(1.0 / gamma));
     // Colour effects work on the display-encoded image, as on the CPU.
     int effect_count = int(effect_info.z + 0.5);
@@ -1526,6 +1544,28 @@ struct NativeMaterialTextureKeys {
     emissive: Option<TextureKey>,
 }
 
+/// The draws of a frame, while its commands are gone through.
+#[derive(Default)]
+struct BatchList {
+    batches: Vec<RenderBatch>,
+    /// The batch that the next shape may join.
+    current: Option<TextureBatch>,
+    /// Shapes are trimmed to it, in clip space.
+    clip: Option<[f32; 4]>,
+}
+
+impl BatchList {
+    /// Whatever comes next is drawn separately.
+    fn close(&mut self) {
+        self.batches.extend(self.current.take().map(RenderBatch::Transient));
+    }
+
+    fn finish(mut self) -> Vec<RenderBatch> {
+        self.close();
+        self.batches
+    }
+}
+
 enum RenderBatch {
     Canvas(canvas::CanvasBatch),
     Transient(TextureBatch),
@@ -1598,9 +1638,9 @@ fn environment_clear_color(
     }
 }
 
-// The native HDR path implements only bloom and tone mapping. For ordinary
-// 2D scenes, run the shared RGBA8 stack so every effect and its authored order
-// are honored. Keep this path lazy when no passes are enabled.
+// The native HDR path does bloom and tone mapping first, in linear light. 2D
+// scenes are drawn in display colours instead and go through every effect in
+// its authored order, like in the software renderer.
 fn needs_2d_post_process(
     commands: &[DrawCommand],
     stack: &crate::post_process::PostProcessStack,
@@ -1630,19 +1670,7 @@ fn native_tonemap_settings(stack: &crate::post_process::PostProcessStack) -> Nat
             let crate::post_process::Effect::ExposureTonemap(config) = pass.effect else {
                 return None;
             };
-            Some(NativeTonemapSettings {
-                exposure: if config.exposure.is_finite() {
-                    config.exposure.clamp(-24.0, 24.0)
-                } else {
-                    0.0
-                },
-                operator: config.operator as u8 as f32,
-                gamma: if config.gamma.is_finite() {
-                    config.gamma.clamp(0.1, 8.0)
-                } else {
-                    2.2
-                },
-            })
+            Some(config.into())
         })
         .unwrap_or_default()
 }
@@ -1898,6 +1926,8 @@ enum TonemapStage {
     Whole,
     /// Tone-map the scene for the effect chain.
     Develop,
+    /// The same for a frame that is in display colours already.
+    DevelopDisplay,
     /// Lay the HUD over what the effect chain made.
     Finish,
 }
@@ -1915,6 +1945,16 @@ struct NativeBloomSettings {
     threshold: f32,
     intensity: f32,
     radius: f32,
+}
+
+impl From<crate::post_process::ExposureTonemapConfig> for NativeTonemapSettings {
+    fn from(config: crate::post_process::ExposureTonemapConfig) -> Self {
+        Self {
+            exposure: if config.exposure.is_finite() { config.exposure.clamp(-24.0, 24.0) } else { 0.0 },
+            operator: config.operator as u8 as f32,
+            gamma: if config.gamma.is_finite() { config.gamma.clamp(0.1, 8.0) } else { 2.2 },
+        }
+    }
 }
 
 impl Default for NativeTonemapSettings {
@@ -1935,6 +1975,8 @@ mod canvas;
 mod text_atlas;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod benchmark;
+#[cfg(all(test, target_os = "linux"))]
+mod benchmark_2d;
 
 struct PerfOverlayDraw {
     pipeline: Arc<GraphicsPipeline>,
@@ -2016,12 +2058,13 @@ pub(crate) struct VulkanPresenter {
     skin_cache: HashMap<usize, (u64, SkinPalette, u64)>,
     /// Lazily-created multiply-blend pipeline for the light-map composite.
     composite_pipeline: Option<Arc<GraphicsPipeline>>,
+    /// Draws 2D batches in display colours. Made when a frame needs it.
+    display_pipeline: Option<Arc<GraphicsPipeline>>,
     light_map_cache: crate::lighting::LightMapCache,
     light_composite_cache: Option<CachedLightComposite>,
     /// The light map of `light_composite_cache`, until a frame has uploaded it.
     light_map_upload: Option<(Subbuffer<[u8]>, Arc<Image>)>,
-    post_process_2d_renderer: Option<renderer::SoftwareRenderer>,
-    post_process_2d_texture: Option<TextureKey>,
+    /// Draws a HUD that has custom shaders.
     hud_renderer: Option<renderer::SoftwareRenderer>,
     hud_texture: Option<TextureKey>,
     recreate_swapchain: bool,
@@ -2487,11 +2530,10 @@ impl VulkanPresenter {
             empty_skin: None,
             skin_cache: HashMap::new(),
             composite_pipeline: None,
+            display_pipeline: None,
             light_map_cache: crate::lighting::LightMapCache::default(),
             light_composite_cache: None,
             light_map_upload: None,
-            post_process_2d_renderer: None,
-            post_process_2d_texture: None,
             hud_renderer: None,
             hud_texture: None,
             recreate_swapchain: false,
@@ -3644,6 +3686,7 @@ impl VulkanPresenter {
         self.shader_cache.clear();
         self.canvas_pipeline = None;
         self.composite_pipeline = None;
+        self.display_pipeline = None;
         self.light_composite_cache = None;
         self.recreate_swapchain = false;
         Ok(())
@@ -3685,6 +3728,7 @@ impl VulkanPresenter {
         self.shader_cache.clear();
         self.canvas_pipeline = None;
         self.composite_pipeline = None;
+        self.display_pipeline = None;
         self.light_composite_cache = None;
         Ok(())
     }
@@ -3784,17 +3828,20 @@ impl VulkanPresenter {
             let camera_3d = state.camera_3d();
             let tonemap = native_tonemap_settings(state.post_process());
             let bloom = native_bloom_settings(state.post_process());
-            self.frame_effects =
-                screen_effects::FrameEffects::new(state.post_process(), state.depth_lens());
+            let hud_start = state.hud_start();
+            let (scene, _) = renderer::split_hud_commands(&all_commands, hud_start);
+            let post_process_2d =
+                !environment.enabled && needs_2d_post_process(scene, state.post_process());
+            self.frame_effects = if post_process_2d {
+                Some(screen_effects::FrameEffects::in_display_colors(state.post_process()))
+            } else {
+                screen_effects::FrameEffects::new(state.post_process(), state.depth_lens())
+            };
             self.screen_effects = if self.frame_effects.is_some() {
                 NativeScreenEffects::default()
             } else {
                 native_screen_effects(state.post_process())
             };
-            let hud_start = state.hud_start();
-            let (scene, _) = renderer::split_hud_commands(&all_commands, hud_start);
-            let post_process_2d =
-                !environment.enabled && needs_2d_post_process(scene, state.post_process());
             (
                 config,
                 lights,
@@ -3809,24 +3856,30 @@ impl VulkanPresenter {
                 hud_start,
             )
         };
-        // Retain the GPU-native UI path for ordinary frames. Full-frame effects
-        // need the HUD composited in display color space after processing.
         if post_process_2d {
-            // The CPU stack has applied every effect already.
-            self.screen_effects = NativeScreenEffects::default();
-            self.frame_effects = None;
+            // Both are passes of the effect chain.
+            tonemap = NativeTonemapSettings::default();
+            bloom = None;
         }
+        // Draw the HUD along with the scene in ordinary frames. Full-frame
+        // effects need it composited in display colours after them.
         self.screen_effects_size = [logical_width.max(1), logical_height.max(1)];
         let separate_hud = config.enabled || post_process_2d || bloom.is_some()
             || tonemap != NativeTonemapSettings::default()
             || !self.screen_effects.is_empty()
             || self.frame_effects.is_some();
+        let (width, height) = (logical_width.max(1), logical_height.max(1));
         let (commands, hud) = renderer::split_hud_commands(&all_commands, if separate_hud { hud_start } else { None });
-        let hud_view = if hud.is_empty() {
+        // Custom shaders give linear colours, so the software renderer has to
+        // draw a HUD with one.
+        let hud_on_gpu = !hud.is_empty() && !hud.iter().any(renderer::command_uses_custom_shader);
+        if hud_on_gpu && self.frame_effects.is_none() {
+            // The scene's target is reused for the HUD, so empty it first.
+            self.frame_effects = Some(screen_effects::FrameEffects::default());
+        }
+        let hud_view = if hud.is_empty() || hud_on_gpu {
             None
         } else {
-            let width = logical_width.max(1);
-            let height = logical_height.max(1);
             let software = self.hud_renderer.get_or_insert_with(|| renderer::SoftwareRenderer::new(width, height));
             software.resize(width, height);
             software.set_antialiasing(lock_platform_state(platform).antialiasing());
@@ -3868,27 +3921,22 @@ impl VulkanPresenter {
             self.shadow_initialized = false;
         }
         #[cfg(not(neolove_2d))]
-        let batches = if post_process_2d {
-            Vec::new()
-        } else {
-            self.build_batches(
+        let batches = self
+            .build_batches(
                 commands,
-                logical_width.max(1),
-                logical_height.max(1),
+                width,
+                height,
                 &lights_3d,
                 &reflection_probes_3d,
                 &environment,
                 camera_3d,
                 shadow,
             )
-            .map_err(|error| format!("3D batch preparation failed: {error}"))?
-        };
+            .map_err(|error| format!("3D batch preparation failed: {error}"))?;
         #[cfg(neolove_2d)]
-        let batches = if post_process_2d {
-            Vec::new()
-        } else {
-            self.build_batches_2d(commands, logical_width.max(1), logical_height.max(1))?
-        };
+        let batches = self.build_batches_2d(commands, width, height)?;
+        let hud_batches =
+            if hud_on_gpu { self.build_batches_2d(hud, width, height)? } else { Vec::new() };
         #[cfg(not(neolove_2d))]
         let shadow_frame = {
             let batches = self.build_shadow_batches(commands, shadow)
@@ -3911,94 +3959,22 @@ impl VulkanPresenter {
         };
         self.prune_gpu_mesh_cache();
         self.prune_dynamic_texture_caches();
-        let batches = if post_process_2d {
-            let width = logical_width.max(1);
-            let height = logical_height.max(1);
-            let software = self
-                .post_process_2d_renderer
-                .get_or_insert_with(|| renderer::SoftwareRenderer::new(width, height));
-            software.resize(width, height);
-            software.render_post_processed_2d(
-                platform,
-                render_state,
-                commands,
-                &config,
-                &lights,
-                &occluders,
-            )?;
-            let mut image = RgbaImage::from_raw(width, height, software.pixels().to_vec())
-                .ok_or_else(|| "invalid 2D post-process framebuffer".to_string())?;
-            if self.transparent_window {
-                // The software frame is premultiplied; the texture shader takes straight RGBA.
-                for pixel in image.pixels_mut() {
-                    let alpha = pixel[3] as u32;
-                    for channel in &mut pixel.0[..3] {
-                        *channel = if alpha == 0 {
-                            0
-                        } else {
-                            ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8
-                        };
-                    }
-                }
-            }
-            let key = if let Some(key) = self.post_process_2d_texture {
-                key
-            } else {
-                let key = self.allocate_texture_key();
-                self.post_process_2d_texture = Some(key);
-                key
-            };
-            self.upload_rgba_texture(key, self.frame_serial, &image)?;
-            // The complete ordered stack and lighting have already been applied.
-            tonemap = NativeTonemapSettings::default();
-            bloom = None;
-            vec![RenderBatch::Transient(TextureBatch {
-                texture: key,
-                filter: TextureFilter::Nearest,
-                shader: BatchShaderState::default_pipeline(),
-                vertices: quad_vertices(
-                    width,
-                    height,
-                    [
-                        Vec2 { x: 0.0, y: 0.0 },
-                        Vec2 {
-                            x: width as f32,
-                            y: 0.0,
-                        },
-                        Vec2 {
-                            x: width as f32,
-                            y: height as f32,
-                        },
-                        Vec2 {
-                            x: 0.0,
-                            y: height as f32,
-                        },
-                    ],
-                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                    Color::WHITE,
-                )
-                .to_vec(),
-            })]
-        } else {
-            batches
-        };
         renderer::remember_last_frame_commands(render_state, all_commands)?;
 
         // Build the per-pixel light map and prepare its GPU composite. Any
         // failure here is non-fatal: the scene simply renders unlit rather than
         // taking down the frame.
-        let light_map = if post_process_2d {
-            None
-        } else {
-            crate::lighting::render_light_map_cached(
-                logical_width.max(1),
-                logical_height.max(1),
-                &config,
-                &lights,
-                &occluders,
-                &mut self.light_map_cache,
-            )
-        };
+        // Drawn in display colours, a lit scene keeps what is brighter than
+        // white until the lights are applied, like in the software renderer.
+        self.light_map_cache.set_over_bright(post_process_2d);
+        let light_map = crate::lighting::render_light_map_cached(
+            width,
+            height,
+            &config,
+            &lights,
+            &occluders,
+            &mut self.light_map_cache,
+        );
         let light_composite = if let Some((generation, map)) = light_map {
             if let Some(cached) = self
                 .light_composite_cache
@@ -4057,6 +4033,7 @@ impl VulkanPresenter {
                 update_shadow_map,
                 shadow_batches,
                 batches,
+                hud_batches,
                 light_composite,
                 tonemap,
                 bloom,
@@ -4182,7 +4159,11 @@ impl VulkanPresenter {
         let image = Image::new(
             self.memory_allocator.clone(),
             ImageCreateInfo {
-                format: Format::R8G8B8A8_UNORM,
+                format: if map.over_bright {
+                    Format::E5B9G9R9_UFLOAT_PACK32
+                } else {
+                    Format::R8G8B8A8_UNORM
+                },
                 extent: [map.width.max(1), map.height.max(1), 1],
                 usage: ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED,
                 ..Default::default()
@@ -4204,10 +4185,10 @@ impl VulkanPresenter {
                     | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
                 ..Default::default()
             },
-            map.rgba.len() as u64,
+            map.texels.len() as u64,
         )
         .map_err(|e| e.to_string())?;
-        upload.write().map_err(|e| e.to_string())?.copy_from_slice(&map.rgba);
+        upload.write().map_err(|e| e.to_string())?.copy_from_slice(&map.texels);
         self.light_map_upload = Some((upload, image.clone()));
 
         let view = ImageView::new_default(image).map_err(|e| e.to_string())?;
@@ -4345,10 +4326,11 @@ impl VulkanPresenter {
         update_shadow_map: bool,
         shadow_batches: &[NativeShadowBatch],
         batches: Vec<RenderBatch>,
+        hud_batches: Vec<RenderBatch>,
         light_composite: Option<LightComposite>,
         tonemap: NativeTonemapSettings,
         bloom: Option<NativeBloomSettings>,
-        hud_view: Option<Arc<ImageView>>,
+        mut hud_view: Option<Arc<ImageView>>,
         overlay: Option<PerfOverlayDraw>,
     ) -> Result<Arc<PrimaryAutoCommandBuffer>, String> {
         let empty_skin = self.empty_skin()?;
@@ -4485,28 +4467,17 @@ impl VulkanPresenter {
             .frame_effects
             .as_ref()
             .is_some_and(screen_effects::FrameEffects::needs_depth);
-        let clear_values = if self.msaa_samples == SampleCount::Sample1 {
-            vec![
-                Some(ClearValue::Float([
-                    (clear.r as f32 / 255.0).powf(2.2),
-                    (clear.g as f32 / 255.0).powf(2.2),
-                    (clear.b as f32 / 255.0).powf(2.2),
-                    clear.a as f32 / 255.0,
-                ])),
-                Some(ClearValue::Depth(1.0)),
-            ]
-        } else {
-            vec![
-                Some(ClearValue::Float([
-                    (clear.r as f32 / 255.0).powf(2.2),
-                    (clear.g as f32 / 255.0).powf(2.2),
-                    (clear.b as f32 / 255.0).powf(2.2),
-                    clear.a as f32 / 255.0,
-                ])),
-                None,
-                Some(ClearValue::Depth(1.0)),
-            ]
-        };
+        let display_colors = self
+            .frame_effects
+            .as_ref()
+            .is_some_and(screen_effects::FrameEffects::starts_in_display_colors);
+        let gamma = if display_colors { 1.0 } else { 2.2 };
+        let clear_values = self.scene_clear_values([
+            (clear.r as f32 / 255.0).powf(gamma),
+            (clear.g as f32 / 255.0).powf(gamma),
+            (clear.b as f32 / 255.0).powf(gamma),
+            clear.a as f32 / 255.0,
+        ]);
 
         builder
             .begin_render_pass(
@@ -4545,6 +4516,7 @@ impl VulkanPresenter {
         // actual draws even though every batch uses the same vertex layout.
         let transient_vertex_count = batches
             .iter()
+            .chain(&hud_batches)
             .map(|batch| match batch {
                 RenderBatch::Transient(batch) => batch.vertices.len() as u64,
                 RenderBatch::NativeMesh(_) | RenderBatch::Canvas(_) => 0,
@@ -4572,7 +4544,7 @@ impl VulkanPresenter {
                     .write()
                     .map_err(|error| format!("transient vertex upload failed: {error}"))?;
                 let mut offset = 0;
-                for batch in &batches {
+                for batch in batches.iter().chain(&hud_batches) {
                     let RenderBatch::Transient(batch) = batch else {
                         continue;
                     };
@@ -4584,6 +4556,14 @@ impl VulkanPresenter {
             Some(buffer)
         };
         let mut transient_vertex_offset = 0_u64;
+        let mut take_vertices = |batch: &TextureBatch| {
+            let start = transient_vertex_offset;
+            transient_vertex_offset += batch.vertices.len() as u64;
+            // Vulkano has no empty slices, and there is nothing to draw then.
+            (start != transient_vertex_offset)
+                .then(|| transient_vertex_buffer.clone().map(|buffer| buffer.slice(start..transient_vertex_offset)))
+                .flatten()
+        };
 
         for batch in batches {
             match batch {
@@ -4591,49 +4571,8 @@ impl VulkanPresenter {
                     self.record_canvas_batch(&mut builder,batch,width,height)?;
                 }
                 RenderBatch::Transient(batch) => {
-                    if batch.vertices.is_empty() {
-                        continue;
-                    }
-                    let pipeline = self
-                        .pipeline_for_batch(&batch.shader, width, height)
-                        .map_err(|error| format!("transient pipeline creation failed: {error}"))?;
-                    let descriptor = self
-                        .descriptor_for_batch(
-                            pipeline.clone(),
-                            batch.texture,
-                            batch.filter,
-                            &batch.shader,
-                        )
-                        .map_err(|error| {
-                            format!("transient descriptor creation failed: {error}")
-                        })?;
-                    let vertex_count = batch.vertices.len() as u32;
-                    let vertex_end = transient_vertex_offset + vertex_count as u64;
-                    let vertex_buffer = transient_vertex_buffer
-                        .as_ref()
-                        .expect("a non-empty transient batch has a shared vertex buffer")
-                        .clone()
-                        .slice(transient_vertex_offset..vertex_end);
-                    transient_vertex_offset = vertex_end;
-
-                    builder
-                        .bind_pipeline_graphics(pipeline.clone())
-                        .map_err(|error| format!("transient pipeline bind failed: {error:?}"))?;
-                    if let Some(descriptor) = descriptor {
-                        builder
-                            .bind_descriptor_sets(
-                                PipelineBindPoint::Graphics,
-                                pipeline.layout().clone(),
-                                0,
-                                descriptor,
-                            )
-                            .map_err(|error| format!("transient descriptor bind failed: {error:?}"))?;
-                    }
-                    builder
-                        .bind_vertex_buffers(0, vertex_buffer)
-                        .map_err(|error| format!("transient vertex-buffer bind failed: {error:?}"))?
-                        .draw(vertex_count, 1, 0, 0)
-                        .map_err(|error| format!("transient draw failed: {error:?}"))?;
+                    let vertices = take_vertices(&batch);
+                    self.record_transient_batch(&mut builder, &batch, vertices, display_colors, width, height)?;
                 }
                 RenderBatch::NativeMesh(batch) => {
                     if batch.index_count == 0 || batch.instances.is_empty() {
@@ -4684,6 +4623,7 @@ impl VulkanPresenter {
         }
 
         // Composite the light map over the finished scene (multiply blend).
+        let lit = light_composite.is_some();
         if let Some(composite) = light_composite {
             builder
                 .bind_pipeline_graphics(composite.pipeline.clone())
@@ -4848,7 +4788,7 @@ impl VulkanPresenter {
         let chain = self.frame_effects.take();
         let (scene_view, stage, tonemap, bloom_output) = match &chain {
             Some(effects) => (
-                self.record_effect_chain(&mut builder, effects, tonemap, bloom_output.as_ref())?,
+                self.record_effect_chain(&mut builder, effects, tonemap, bloom_output.as_ref(), lit)?,
                 TonemapStage::Finish,
                 // The chain is tone-mapped and display-encoded already.
                 NativeTonemapSettings { gamma: 1.0, ..Default::default() },
@@ -4856,6 +4796,39 @@ impl VulkanPresenter {
             ),
             None => (self.hdr_view.clone(), TonemapStage::Whole, tonemap, bloom_output),
         };
+
+        if !hud_batches.is_empty() {
+            // The effect chain has read the scene, so its target is free.
+            builder
+                .begin_render_pass(
+                    RenderPassBeginInfo {
+                        clear_values: self.scene_clear_values([0.0; 4]),
+                        ..RenderPassBeginInfo::framebuffer(self.hdr_framebuffer.clone())
+                    },
+                    SubpassBeginInfo { contents: SubpassContents::Inline, ..Default::default() },
+                )
+                .map_err(|e| e.to_string())?
+                .set_viewport(
+                    0,
+                    [Viewport {
+                        offset: [0.0, 0.0],
+                        extent: [width as f32, height as f32],
+                        depth_range: 0.0..=1.0,
+                    }]
+                    .into_iter()
+                    .collect(),
+                )
+                .map_err(|e| e.to_string())?;
+            for batch in &hud_batches {
+                let RenderBatch::Transient(batch) = batch else { continue };
+                let vertices = take_vertices(batch);
+                self.record_transient_batch(&mut builder, batch, vertices, true, width, height)?;
+            }
+            builder
+                .end_render_pass(SubpassEndInfo::default())
+                .map_err(|e| e.to_string())?;
+            hud_view = Some(self.hdr_view.clone());
+        }
 
         // A headless presenter never acquires a swapchain image, so it only
         // draws the captured copy below.
@@ -4983,6 +4956,70 @@ impl VulkanPresenter {
         builder.build().map_err(|e| e.to_string())
     }
 
+    /// What the attachments of the scene's render pass start as.
+    fn scene_clear_values(&self, color: [f32; 4]) -> Vec<Option<ClearValue>> {
+        let (color, depth) = (Some(ClearValue::Float(color)), Some(ClearValue::Depth(1.0)));
+        if self.msaa_samples == SampleCount::Sample1 {
+            vec![color, depth]
+        } else {
+            vec![color, None, depth]
+        }
+    }
+
+    /// Draws a 2D batch from its `vertices` in the frame's buffer.
+    fn record_transient_batch(
+        &mut self,
+        builder: &mut AutoCommandBufferBuilder<PrimaryAutoCommandBuffer>,
+        batch: &TextureBatch,
+        vertices: Option<Subbuffer<[GpuVertex]>>,
+        display_colors: bool,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let Some(vertices) = vertices else { return Ok(()) };
+        let pipeline = if display_colors {
+            self.display_pipeline(width, height)
+        } else {
+            self.pipeline_for_batch(&batch.shader, width, height)
+        }
+        .map_err(|error| format!("transient pipeline creation failed: {error}"))?;
+        let descriptor = self
+            .descriptor_for_batch(pipeline.clone(), batch.texture, batch.filter, &batch.shader)
+            .map_err(|error| format!("transient descriptor creation failed: {error}"))?;
+        builder
+            .bind_pipeline_graphics(pipeline.clone())
+            .map_err(|error| format!("transient pipeline bind failed: {error:?}"))?;
+        if let Some(descriptor) = descriptor {
+            builder
+                .bind_descriptor_sets(
+                    PipelineBindPoint::Graphics,
+                    pipeline.layout().clone(),
+                    0,
+                    descriptor,
+                )
+                .map_err(|error| format!("transient descriptor bind failed: {error:?}"))?;
+        }
+        builder
+            .bind_vertex_buffers(0, vertices)
+            .map_err(|error| format!("transient vertex-buffer bind failed: {error:?}"))?
+            .draw(batch.vertices.len() as u32, 1, 0, 0)
+            .map_err(|error| format!("transient draw failed: {error:?}"))?;
+        Ok(())
+    }
+
+    fn display_pipeline(&mut self, width: u32, height: u32) -> Result<Arc<GraphicsPipeline>, String> {
+        if let Some(pipeline) = &self.display_pipeline {
+            return Ok(pipeline.clone());
+        }
+        let pipeline = Self::create_pipeline_with_sources(
+            self.device.clone(), self.render_pass.clone(), width, height, self.msaa_samples,
+            BuiltinShader::SpriteVertex.into(), BuiltinShader::SpriteDisplayFragment.into(),
+            Self::source_over_blend(),
+        )?;
+        self.display_pipeline = Some(pipeline.clone());
+        Ok(pipeline)
+    }
+
     fn descriptor_for_tonemap(
         &self,
         pipeline: Arc<GraphicsPipeline>,
@@ -5010,14 +5047,19 @@ impl VulkanPresenter {
                 ..Default::default()
             },
             {
-                let (effect_info, effect_uv, effects) =
-                    self.screen_effects.uniforms(self.screen_effects_size);
+                // The effect chain is done with these before it finishes.
+                let effects = match stage {
+                    TonemapStage::Whole | TonemapStage::Develop => self.screen_effects,
+                    TonemapStage::DevelopDisplay | TonemapStage::Finish => Default::default(),
+                };
+                let (effect_info, effect_uv, effects) = effects.uniforms(self.screen_effects_size);
                 TonemapUniformBuffer {
                     alpha_settings: [
-                        (self.premultiplied_window_alpha && stage != TonemapStage::Develop) as u8 as f32,
-                        (self.transparent_window && stage != TonemapStage::Finish) as u8 as f32,
+                        (self.premultiplied_window_alpha
+                            && matches!(stage, TonemapStage::Whole | TonemapStage::Finish)) as u8 as f32,
+                        (self.transparent_window && Arc::ptr_eq(scene, &self.hdr_view)) as u8 as f32,
                         hud_view.is_some() as u8 as f32,
-                        0.0,
+                        (stage == TonemapStage::DevelopDisplay) as u8 as f32,
                     ],
                     settings: [
                         settings.exposure,
@@ -6039,191 +6081,177 @@ impl VulkanPresenter {
         }
     }
 
-    /// Lean batch preparation used by packaged 2D games. Keeping this separate
-    /// from the universal editor/3D path avoids per-frame 3D material, probe,
-    /// shadow, mesh-reuse, and environment setup and lets LTO discard it from
-    /// the specialized executable.
-    #[cfg(neolove_2d)]
+    /// The batches of commands that draw in 2D only. Packaged 2D games use it
+    /// for the whole scene, so that none of the 3D preparation is linked, and
+    /// other games for a HUD that is drawn after the scene's effects.
     fn build_batches_2d(
         &mut self,
         commands: &[DrawCommand],
         width: u32,
         height: u32,
     ) -> Result<Vec<RenderBatch>, String> {
-        let mut batches = Vec::with_capacity(commands.len().min(64));
-        let mut current: Option<TextureBatch> = None;
-
-        let mut clip = None;
+        let mut list = BatchList::default();
         for command in commands {
             if let DrawCommand::Clip(next) = command {
-                clip = next.map(|rect| clip_bounds(rect, width, height));
-                continue;
+                list.clip = next.map(|rect| clip_bounds(rect, width, height));
+            } else if renderer::command_intersects_viewport(command, width, height) {
+                self.push_command_2d(command, width, height, &mut list)?;
             }
-            if !renderer::command_intersects_viewport(command, width, height) {
-                continue;
-            }
-            match command {
-                DrawCommand::Canvas(draw) => {
-                    if let Some(batch)=current.take() {batches.push(RenderBatch::Transient(batch));}
-                    let texture=self.texture_for_image(&draw.image)?;
-                    batches.push(RenderBatch::Canvas(canvas::CanvasBatch{texture,vertices:draw.vertices.clone(),logical:[width,height]}));
-                }
+        }
+        Ok(list.finish())
+    }
 
-                DrawCommand::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    rotation,
-                    offset,
-                    color,
+    /// Adds what a 2D command draws to `list`.
+    fn push_command_2d(
+        &mut self,
+        command: &DrawCommand,
+        width: u32,
+        height: u32,
+        list: &mut BatchList,
+    ) -> Result<(), String> {
+        match command {
+            DrawCommand::Canvas(draw) => {
+                list.close();
+                let texture=self.texture_for_image(&draw.image)?;
+                list.batches.push(RenderBatch::Canvas(canvas::CanvasBatch{texture,vertices:draw.vertices.clone(),logical:[width,height]}));
+            }
+
+            DrawCommand::Rect {
+                x,
+                y,
+                w,
+                h,
+                rotation,
+                offset,
+                color,
+                shader,
+            } => {
+                let pivot_x = x + w * offset.x;
+                let pivot_y = y + h * offset.y;
+                let vertices = quad_vertices(
+                    width,
+                    height,
+                    renderer::rotated_rect_corners(
+                        Rect { x: *x, y: *y, w: *w, h: *h },
+                        Vec2 { x: pivot_x, y: pivot_y },
+                        *rotation,
+                    ),
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    *color,
+                );
+                let shader = self.batch_shader_for_command(shader.as_ref())?;
+                push_vertices(
+                    list,
+                    self.white_texture,
+                    TextureFilter::Nearest,
                     shader,
-                } => {
-                    let pivot_x = x + w * offset.x;
-                    let pivot_y = y + h * offset.y;
-                    let vertices = quad_vertices(
-                        width,
-                        height,
-                        renderer::rotated_rect_corners(
-                            Rect { x: *x, y: *y, w: *w, h: *h },
-                            Vec2 { x: pivot_x, y: pivot_y },
-                            *rotation,
-                        ),
-                        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                        *color,
-                    );
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        vertices,
-                    );
-                }
-                DrawCommand::RoundedRect { bounds, pivot, rotation, color, radius } => {
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        BatchShaderState::default_pipeline(),
-                        rounded_rect_vertices(width, height, *bounds, *pivot, *rotation, *radius, *color),
-                    );
-                }
-                DrawCommand::Triangle {
-                    a,
-                    b,
-                    c,
-                    color,
+                    vertices,
+                );
+            }
+            DrawCommand::RoundedRect { bounds, pivot, rotation, color, radius } => {
+                push_vertices(
+                    list,
+                    self.white_texture,
+                    TextureFilter::Nearest,
+                    BatchShaderState::default_pipeline(),
+                    rounded_rect_vertices(width, height, *bounds, *pivot, *rotation, *radius, *color),
+                );
+            }
+            DrawCommand::Triangle {
+                a,
+                b,
+                c,
+                color,
+                shader,
+            } => {
+                let shader = self.batch_shader_for_command(shader.as_ref())?;
+                push_vertices(
+                    list,
+                    self.white_texture,
+                    TextureFilter::Nearest,
                     shader,
-                } => {
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        [
-                            vertex_from_point(width, height, *a, *color, [0.0, 0.0]),
-                            vertex_from_point(width, height, *b, *color, [1.0, 0.0]),
-                            vertex_from_point(width, height, *c, *color, [0.5, 1.0]),
-                        ],
-                    );
-                }
-                DrawCommand::Circle {
-                    center,
-                    radius,
-                    color,
+                    [
+                        vertex_from_point(width, height, *a, *color, [0.0, 0.0]),
+                        vertex_from_point(width, height, *b, *color, [1.0, 0.0]),
+                        vertex_from_point(width, height, *c, *color, [0.5, 1.0]),
+                    ],
+                );
+            }
+            DrawCommand::Circle {
+                center,
+                radius,
+                color,
+                shader,
+            } => {
+                let vertices = circle_vertices(
+                    width,
+                    height,
+                    *center,
+                    *radius,
+                    *color,
+                    shader.is_some(),
+                    self.msaa_samples != SampleCount::Sample1,
+                );
+                let shader = self.batch_shader_for_command(shader.as_ref())?;
+                push_vertices(
+                    list,
+                    self.white_texture,
+                    TextureFilter::Nearest,
                     shader,
-                } => {
-                    let vertices = circle_vertices(
-                        width,
-                        height,
-                        *center,
-                        *radius,
-                        *color,
-                        shader.is_some(),
-                        self.msaa_samples != SampleCount::Sample1,
-                    );
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        vertices,
-                    );
-                }
-                DrawCommand::Image {
-                    image,
-                    dest,
-                    source,
-                    rotation,
-                    pivot,
-                    tint,
+                    vertices,
+                );
+            }
+            DrawCommand::Image {
+                image,
+                dest,
+                source,
+                rotation,
+                pivot,
+                tint,
+                filter,
+                shader,
+            } => {
+                let texture = self.texture_for_image(image)?;
+                let mut vertices = quad_vertices(
+                    width,
+                    height,
+                    image_corners(*dest, *rotation, *pivot),
+                    image_uvs(image, *source)?,
+                    *tint,
+                );
+                let filter = sharp_rotated_filter(&mut vertices, *filter, *rotation, shader.is_some());
+                let shader = self.batch_shader_for_command(shader.as_ref())?;
+                push_vertices(
+                    list,
+                    texture,
                     filter,
                     shader,
-                } => {
-                    let texture = self.texture_for_image(image)?;
-                    let mut vertices = quad_vertices(
-                        width,
-                        height,
-                        image_corners(*dest, *rotation, *pivot),
-                        image_uvs(image, *source)?,
-                        *tint,
-                    );
-                    let filter = sharp_rotated_filter(&mut vertices, *filter, *rotation, shader.is_some());
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        texture,
-                        filter,
-                        shader,
-                        vertices,
-                    );
-                }
-                DrawCommand::Text(request) => {
-                    let Some(sprite) = renderer::rasterize_text_sprite(request) else {
-                        continue;
-                    };
-                    let (texture, [left, top, right, bottom]) = self.texture_for_text(request, sprite.image.as_ref())?;
-                    let vertices = quad_vertices(
-                        width,
-                        height,
-                        image_corners(sprite.dest, sprite.rotation, sprite.pivot),
-                        [[left, top], [right, top], [right, bottom], [left, bottom]],
-                        Color::WHITE,
-                    );
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        texture,
-                        sprite.filter,
-                        BatchShaderState::default_pipeline(),
-                        vertices,
-                    );
-                }
-                // These variants cannot be emitted because their component and
-                // asset APIs are absent from a packaged 2D runtime.
-                DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) | DrawCommand::Clip(_) => {}
+                    vertices,
+                );
             }
+            DrawCommand::Text(request) => {
+                let Some(sprite) = renderer::rasterize_text_sprite(request) else {
+                    return Ok(());
+                };
+                let (texture, [left, top, right, bottom]) = self.texture_for_text(request, sprite.image.as_ref())?;
+                let vertices = quad_vertices(
+                    width,
+                    height,
+                    image_corners(sprite.dest, sprite.rotation, sprite.pivot),
+                    [[left, top], [right, top], [right, bottom], [left, bottom]],
+                    Color::WHITE,
+                );
+                push_vertices(
+                    list,
+                    texture,
+                    sprite.filter,
+                    BatchShaderState::default_pipeline(),
+                    vertices,
+                );
+            }
+            DrawCommand::Mesh3D(_) | DrawCommand::Particles3D(_) | DrawCommand::Clip(_) => {}
         }
-
-        if let Some(batch) = current {
-            batches.push(RenderBatch::Transient(batch));
-        }
-        Ok(batches)
+        Ok(())
     }
 
     fn build_batches(
@@ -6237,9 +6265,8 @@ impl VulkanPresenter {
         camera_3d: crate::render3d::Camera3D,
         shadow: Option<NativeShadowConfig>,
     ) -> Result<Vec<RenderBatch>, String> {
-        let mut batches = Vec::with_capacity(commands.len().min(64));
+        let mut list = BatchList::default();
         let mut particles = Vec::new();
-        let mut current: Option<TextureBatch> = None;
         self.materials.clear();
         let mut native_batch_indices = FastMap::<NativeMeshBatchKey, usize>::default();
         let mut native_mesh_snapshots = FastMap::<usize, crate::mesh::MeshSnapshot>::default();
@@ -6339,10 +6366,9 @@ impl VulkanPresenter {
 
         let background = self.environment_batch(environment, camera_3d, width, height);
 
-        let mut clip = None;
         for (source_index, command) in commands.iter().enumerate() {
             if let DrawCommand::Clip(next) = command {
-                clip = next.map(|rect| clip_bounds(rect, width, height));
+                list.clip = next.map(|rect| clip_bounds(rect, width, height));
                 continue;
             }
             if !renderer::command_intersects_viewport(&command, width, height) {
@@ -6357,131 +6383,9 @@ impl VulkanPresenter {
                 native_mesh_reuse.clear();
             }
             match command {
-                DrawCommand::Canvas(draw) => {
-                    if let Some(batch)=current.take() {batches.push(RenderBatch::Transient(batch));}
-                    let texture=self.texture_for_image(&draw.image)?;
-                    batches.push(RenderBatch::Canvas(canvas::CanvasBatch{texture,vertices:draw.vertices.clone(),logical:[width,height]}));
-                }
-
-                DrawCommand::Rect {
-                    x,
-                    y,
-                    w,
-                    h,
-                    rotation,
-                    offset,
-                    color,
-                    shader,
-                } => {
-                    let (x, y, w, h, rotation, offset, color) =
-                        (*x, *y, *w, *h, *rotation, *offset, *color);
-                    let pivot_x = x + w * offset.x;
-                    let pivot_y = y + h * offset.y;
-                    let verts = quad_vertices(
-                        width,
-                        height,
-                        renderer::rotated_rect_corners(
-                            Rect { x, y, w, h },
-                            Vec2 { x: pivot_x, y: pivot_y },
-                            rotation,
-                        ),
-                        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-                        color,
-                    );
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        verts,
-                    );
-                }
-                DrawCommand::RoundedRect { bounds, pivot, rotation, color, radius } => {
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        BatchShaderState::default_pipeline(),
-                        rounded_rect_vertices(width, height, *bounds, *pivot, *rotation, *radius, *color),
-                    );
-                }
-                DrawCommand::Triangle {
-                    a,
-                    b,
-                    c,
-                    color,
-                    shader,
-                } => {
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    let color = *color;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        [
-                            vertex_from_point(width, height, *a, color, [0.0, 0.0]),
-                            vertex_from_point(width, height, *b, color, [1.0, 0.0]),
-                            vertex_from_point(width, height, *c, color, [0.5, 1.0]),
-                        ],
-                    );
-                }
-                DrawCommand::Circle {
-                    center,
-                    radius,
-                    color,
-                    shader,
-                } => {
-                    let vertices = circle_vertices(
-                        width,
-                        height,
-                        *center,
-                        *radius,
-                        *color,
-                        shader.is_some(),
-                        self.msaa_samples != SampleCount::Sample1,
-                    );
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        self.white_texture,
-                        TextureFilter::Nearest,
-                        shader,
-                        vertices,
-                    );
-                }
-                DrawCommand::Image {
-                    image,
-                    dest,
-                    source,
-                    rotation,
-                    pivot,
-                    tint,
-                    filter,
-                    shader,
-                } => {
-                    let texture = self.texture_for_image(image)?;
-                    let uv = image_uvs(image, *source)?;
-                    let corners = image_corners(*dest, *rotation, *pivot);
-                    let mut verts = quad_vertices(width, height, corners, uv, *tint);
-                    let filter = sharp_rotated_filter(&mut verts, *filter, *rotation, shader.is_some());
-                    let shader = self.batch_shader_for_command(shader.as_ref())?;
-                    push_vertices(clip, &mut current, &mut batches, texture, filter, shader, verts);
-                }
                 DrawCommand::Mesh3D(command) => {
                     if command.shader.is_none() {
-                        if let Some(batch) = current.take() {
-                            batches.push(RenderBatch::Transient(batch));
-                        }
+                        list.close();
                         let mesh_identity = command.mesh.identity();
                         let snapshot = match native_mesh_snapshots.entry(mesh_identity) {
                             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
@@ -6560,7 +6464,7 @@ impl VulkanPresenter {
                             // The batch list is append-only until the final ordering pass.
                             for &(index, material) in indices {
                                 instance.set_material(material);
-                                let RenderBatch::NativeMesh(existing) = &mut batches[index] else {
+                                let RenderBatch::NativeMesh(existing) = &mut list.batches[index] else {
                                     unreachable!("instance batch changed type");
                                 };
                                 existing.instances.push(instance);
@@ -6584,7 +6488,7 @@ impl VulkanPresenter {
                         )? {
                             match part {
                                 NativeMeshPart::Joins(index, instance) => {
-                                    let RenderBatch::NativeMesh(existing) = &mut batches[index] else {
+                                    let RenderBatch::NativeMesh(existing) = &mut list.batches[index] else {
                                         unreachable!("instance batch changed type");
                                     };
                                     existing.instances.push(instance);
@@ -6593,10 +6497,10 @@ impl VulkanPresenter {
                                 NativeMeshPart::New(batch) => {
                                     all_instancing_allowed &= batch.instancing_allowed;
                                     if batch.instancing_allowed {
-                                        reusable_indices.push((batches.len(), batch.instances[0].material()));
-                                        native_batch_indices.insert(batch.key.clone(), batches.len());
+                                        reusable_indices.push((list.batches.len(), batch.instances[0].material()));
+                                        native_batch_indices.insert(batch.key.clone(), list.batches.len());
                                     }
-                                    batches.push(RenderBatch::NativeMesh(batch));
+                                    list.batches.push(RenderBatch::NativeMesh(batch));
                                 }
                             }
                         }
@@ -6652,7 +6556,7 @@ impl VulkanPresenter {
                             fog,
                         );
                     }
-                    if let Some(batch) = current.take() { batches.push(RenderBatch::Transient(batch)); }
+                    list.close();
                     let filter = command.filter.unwrap_or(TextureFilter::Linear);
                     if custom_shader_mesh_is_opaque(command) {
                         // Opaque: depth testing orders it, so the whole mesh is
@@ -6676,7 +6580,7 @@ impl VulkanPresenter {
                                 }),
                             }
                         }
-                        batches.extend(by_texture.into_iter().map(RenderBatch::Transient));
+                        list.batches.extend(by_texture.into_iter().map(RenderBatch::Transient));
                     } else {
                         // Translucent: sort this mesh's triangles back to front
                         // and draw each run of one texture as a single batch.
@@ -6696,7 +6600,7 @@ impl VulkanPresenter {
                                 .and_then(|index| material_textures.get(index)).copied().flatten())
                                 .unwrap_or(self.white_texture);
                             if run.as_ref().is_some_and(|batch| batch.texture != texture) {
-                                batches.extend(run.take().map(RenderBatch::Transient));
+                                list.batches.extend(run.take().map(RenderBatch::Transient));
                             }
                             let batch = run.get_or_insert_with(|| TextureBatch {
                                 texture, filter, shader: transparent_shader.clone(), vertices: Vec::new(),
@@ -6705,18 +6609,18 @@ impl VulkanPresenter {
                                 position: vertex.clip_position, color: vertex.color, uv: vertex.uv, texel_aa: 0.0,
                             }));
                         }
-                        batches.extend(run.map(RenderBatch::Transient));
+                        list.batches.extend(run.map(RenderBatch::Transient));
                     }
                 }
                 DrawCommand::Particles3D(command) => {
-                    if let Some(batch) = current.take() { batches.push(RenderBatch::Transient(batch)); }
+                    list.close();
                     let texture = match command.texture.as_ref() {
                         Some(image) => self.texture_for_image(image)?,
                         None => self.white_texture,
                     };
                     let view = crate::render3d::ParticleView::new(command)?;
                     particles.push(ParticleRun {
-                        after: batches.len(), texture, filter: command.filter,
+                        after: list.batches.len(), texture, filter: command.filter,
                         depths: view.depths().collect(),
                         quad: Box::new(move |index| {
                             let corners = view.corners(index, fog);
@@ -6727,37 +6631,11 @@ impl VulkanPresenter {
                         }),
                     });
                 }
-                DrawCommand::Clip(_) => {}
-                DrawCommand::Text(request) => {
-                    let Some(sprite) = renderer::rasterize_text_sprite(request) else {
-                        continue;
-                    };
-                    let (texture, [left, top, right, bottom]) = self.texture_for_text(request, sprite.image.as_ref())?;
-                    let corners = image_corners(sprite.dest, sprite.rotation, sprite.pivot);
-                    let verts = quad_vertices(
-                        width,
-                        height,
-                        corners,
-                        [[left, top], [right, top], [right, bottom], [left, bottom]],
-                        Color::WHITE,
-                    );
-                    push_vertices(
-                        clip,
-                        &mut current,
-                        &mut batches,
-                        texture,
-                        sprite.filter,
-                        BatchShaderState::default_pipeline(),
-                        verts,
-                    );
-                }
+                command => self.push_command_2d(command, width, height, &mut list)?,
             }
         }
 
-        if let Some(batch) = current.take() {
-            batches.push(RenderBatch::Transient(batch));
-        }
-        let mut batches = order_scene_batches(batches, &particles);
+        let mut batches = order_scene_batches(list.finish(), &particles);
         if let Some(background) = background {
             batches.insert(0, RenderBatch::Transient(background));
         }
@@ -7893,9 +7771,7 @@ fn mix_vertices(from: GpuVertex, to: GpuVertex, amount: f32) -> GpuVertex {
 }
 
 fn push_vertices(
-    clip: Option<[f32; 4]>,
-    current: &mut Option<TextureBatch>,
-    batches: &mut Vec<RenderBatch>,
+    list: &mut BatchList,
     texture: TextureKey,
     filter: TextureFilter,
     shader: BatchShaderState,
@@ -7903,7 +7779,7 @@ fn push_vertices(
 ) {
     // Most quads fit entirely within their clip. Append their stack arrays
     // straight into the active batch, allocating only at batch boundaries.
-    if let Some(bounds) = clip {
+    if let Some(bounds) = list.clip {
         let inside = |v: &GpuVertex| {
             v.position[0] >= bounds[0] && v.position[0] <= bounds[2]
                 && v.position[1] >= bounds[1] && v.position[1] <= bounds[3]
@@ -7911,17 +7787,16 @@ fn push_vertices(
         if !vertices.as_ref().iter().all(inside) {
             let clipped = clip_triangles(vertices.as_ref(), bounds);
             if !clipped.is_empty() {
-                append_vertices(current, batches, texture, filter, shader, clipped);
+                append_vertices(list, texture, filter, shader, clipped);
             }
             return;
         }
     }
-    append_vertices(current, batches, texture, filter, shader, vertices);
+    append_vertices(list, texture, filter, shader, vertices);
 }
 
 fn append_vertices(
-    current: &mut Option<TextureBatch>,
-    batches: &mut Vec<RenderBatch>,
+    list: &mut BatchList,
     texture: TextureKey,
     filter: TextureFilter,
     shader: BatchShaderState,
@@ -7929,36 +7804,24 @@ fn append_vertices(
 ) {
     // Shapes without a texture can join a batch with any.
     let plain = |texture: TextureKey| texture == WHITE_TEXTURE && shader.custom.is_none();
-    let start = match current {
-        Some(batch)
-            if batch.shader == shader
-                && (batch.texture == texture && batch.filter == filter
-                    || plain(texture)
-                    || plain(batch.texture)) =>
-        {
-            if plain(batch.texture) {
-                (batch.texture, batch.filter) = (texture, filter);
-            }
-            let start = batch.vertices.len();
-            batch.vertices.extend_from_slice(vertices.as_ref());
-            start
-        }
-        _ => {
-            batches.extend(current.take().map(RenderBatch::Transient));
-            *current = Some(TextureBatch {
-                texture, filter, shader: shader.clone(),
-                vertices: {
-                    let mut list = spare_vertices();
-                    list.extend_from_slice(vertices.as_ref());
-                    list
-                },
-            });
-            0
-        }
+    let joins = |batch: &TextureBatch| {
+        batch.shader == shader
+            && (batch.texture == texture && batch.filter == filter
+                || plain(texture)
+                || plain(batch.texture))
     };
-    if plain(texture)
-        && let Some(batch) = current
-    {
+    if !list.current.as_ref().is_some_and(joins) {
+        list.close();
+    }
+    let batch = list.current.get_or_insert_with(|| TextureBatch {
+        texture, filter, shader: shader.clone(), vertices: spare_vertices(),
+    });
+    if plain(batch.texture) {
+        (batch.texture, batch.filter) = (texture, filter);
+    }
+    let start = batch.vertices.len();
+    batch.vertices.extend_from_slice(vertices.as_ref());
+    if plain(texture) {
         for vertex in &mut batch.vertices[start..] {
             if vertex.texel_aa == 0.0 {
                 vertex.texel_aa = 4.0;
@@ -8940,17 +8803,16 @@ mod environment_shader_tests {
     fn benchmark_quad_batches() {
         let vertices = quad_vertices(800, 600, [Vec2::default(); 4], [[0.0; 2]; 4], Color::WHITE);
         for clip in [None, Some([-1.0, -1.0, 1.0, 1.0])] {
-            let mut current = None;
-            let mut batches = Vec::new();
+            let mut list = BatchList { clip, ..Default::default() };
             let start = std::time::Instant::now();
             for _ in 0..50_000 {
-                push_vertices(clip, &mut current, &mut batches, TextureKey(1),
+                push_vertices(&mut list, TextureKey(1),
                     TextureFilter::Nearest, BatchShaderState::default_pipeline(),
                     std::hint::black_box(vertices));
             }
             eprintln!("50000 quads clip={clip:?}: {:?}", start.elapsed());
-            assert_eq!(current.unwrap().vertices.len(), 300_000);
-            assert!(batches.is_empty());
+            assert!(list.batches.is_empty());
+            assert_eq!(list.current.unwrap().vertices.len(), 300_000);
         }
     }
 

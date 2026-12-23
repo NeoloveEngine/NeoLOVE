@@ -81,6 +81,7 @@ builtin_shaders! {
     ScreenEffect: Fragment = screen_effects::SCREEN_EFFECT_FRAGMENT_SHADER,
     DepthCopy: Fragment = screen_effects::DEPTH_COPY_FRAGMENT_SHADER,
     DepthCopyMultisampled: Fragment = screen_effects::DEPTH_COPY_MULTISAMPLED_FRAGMENT_SHADER,
+    SpriteDisplayFragment: Fragment = DISPLAY_FRAGMENT_SHADER,
 }
 
 /// One entry per shader (its fingerprint and its length in words, both as
@@ -244,8 +245,9 @@ mod tests {
         }
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let found = count(&source.join("gpu_renderer.rs")) + count(&source.join("gpu_renderer"));
+        // `sprite_fragment_shader!` makes two shaders of one source.
         assert_eq!(
-            found,
+            found + 1,
             BuiltinShader::ALL.len(),
             "add the new shader to builtin_shaders! in gpu_renderer/builtin_shaders.rs"
         );
