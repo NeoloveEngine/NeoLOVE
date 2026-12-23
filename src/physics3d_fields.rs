@@ -1,10 +1,9 @@
 //! Reads and writes what 3D physics needs of a body or collider, one call each.
 //!
-//! The same idea as `physics2d_fields.rs`: small Luau functions handle what
-//! components and entities normally look like, and leave the rest, such as
+//! A body has about forty of them, and accessing one through the Lua API costs a
+//! call, so small Luau functions handle what components and entities normally look like, and leave the rest, such as
 //! metatables, meshes and callbacks, to the general code in `core.rs`.
 use crate::entity_placement::load;
-use crate::physics2d_fields::fields;
 use mlua::{Buffer, Function, Lua, Table};
 
 /// Entity and parents read with the fields.
@@ -20,6 +19,103 @@ const WRITTEN: usize = 15;
 
 /// What `__last_world_x` is when nothing set it.
 const NO_PLACE: f32 = -3.0e38;
+
+/// Defines a structure of component fields, a Luau function that writes them
+/// to a buffer, and the general way of reading them. The value of a number is
+/// its default. Flags are false when unset, except where noted.
+macro_rules! fields {
+    ($(#[$meta:meta])* $name:ident {
+        numbers { $($number:ident = $default:literal,)* }
+        flags { $($flag:ident,)* }
+        flags_on_when_unset { $($on:ident,)* }
+        bits { $($bits:ident = $bits_default:literal,)* }
+        texts { $($text:ident,)* }
+    }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        #[allow(non_snake_case)]
+        pub(crate) struct $name {
+            $(pub $number: f32,)*
+            $(pub $flag: bool,)*
+            $(pub $on: bool,)*
+            $(pub $bits: u32,)*
+            // A number for each distinct text; 0 when unset.
+            $(pub $text: u32,)*
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self {
+                    $($number: $default,)*
+                    $($flag: false,)*
+                    $($on: true,)*
+                    $($bits: $bits_default,)*
+                    $($text: 0,)*
+                }
+            }
+        }
+
+        impl $name {
+            const BYTES: usize = 4 * [
+                $(stringify!($number),)* $(stringify!($flag),)* $(stringify!($on),)*
+                $(stringify!($bits),)* $(stringify!($text),)*
+            ].len();
+
+            /// Defines `local function NAME(component, out, at)`, which returns
+            /// false if a field needs the general way.
+            fn reader(name: &str) -> String {
+                let mut source = format!("local function {name}(component, out: buffer, at: number)\nlocal value\n");
+                let mut at = 0;
+                let mut read = |field: &str, code: String| {
+                    source += &format!("value = component.{field}\n{}\n", code.replace("OUT", &format!("out, at + {at}")));
+                    at += 4;
+                };
+                $(read(stringify!($number), format!(
+                    "if value == nil then value = {} elseif type(value) ~= 'number' then return false end\nwritef32(OUT, value)",
+                    stringify!($default),
+                ));)*
+                $(read(stringify!($flag), "writeu32(OUT, if value then 1 else 0)".to_string());)*
+                $(read(stringify!($on), "writeu32(OUT, if value or value == nil then 1 else 0)".to_string());)*
+                $(read(stringify!($bits), format!(
+                    "if value == nil then value = {} elseif type(value) ~= 'number' or value % 1 ~= 0 \
+                     or value < 0 or value > 0xffffffff then return false end\nwriteu32(OUT, value)",
+                    stringify!($bits_default),
+                ));)*
+                $(read(stringify!($text), "if value ~= nil and type(value) ~= 'string' then return false end\n\
+                    writeu32(OUT, codes[value or ''] or code(value))".to_string());)*
+                debug_assert_eq!(at, Self::BYTES);
+                source + "return true\nend\n"
+            }
+
+            fn from_bytes(bytes: &[u8]) -> Self {
+                let mut words = bytes.chunks_exact(4).map(|word| <[u8; 4]>::try_from(word).expect("four bytes"));
+                let mut next = || words.next().expect("a word for each field");
+                Self {
+                    $($number: f32::from_le_bytes(next()),)*
+                    $($flag: u32::from_le_bytes(next()) != 0,)*
+                    $($on: u32::from_le_bytes(next()) != 0,)*
+                    $($bits: u32::from_le_bytes(next()),)*
+                    $($text: u32::from_le_bytes(next()),)*
+                }
+            }
+
+            /// Read the fields one by one, with every conversion Lua allows.
+            #[allow(dead_code, unused_variables)]
+            fn read(component: &Table, code: &Function) -> mlua::Result<Self> {
+                Ok(Self {
+                    $($number: component.get::<f32>(stringify!($number)).unwrap_or($default),)*
+                    $($flag: component.get::<bool>(stringify!($flag)).unwrap_or(false),)*
+                    $($on: component.get::<Option<bool>>(stringify!($on)).ok().flatten().unwrap_or(true),)*
+                    $($bits: component.get::<u32>(stringify!($bits)).unwrap_or($bits_default),)*
+                    $($text: match component.get::<String>(stringify!($text)) {
+                        Ok(text) => code.call(text)?,
+                        Err(_) => 0,
+                    },)*
+                })
+            }
+        }
+    };
+}
 
 fields! {
     BodyFields {

@@ -57,6 +57,8 @@ mod prefabs;
 #[cfg(target_os = "android")]
 mod project_language;
 #[cfg(target_os = "android")]
+mod raw_table;
+#[cfg(target_os = "android")]
 mod render3d;
 #[cfg(target_os = "android")]
 mod renderer;

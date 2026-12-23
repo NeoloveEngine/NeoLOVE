@@ -354,11 +354,6 @@ impl StaticMeshCache {
         self.compared.clear();
     }
 
-    /// Whether this component was drawn last frame.
-    pub(crate) fn knows(&self, address: usize) -> bool {
-        self.slots.contains_key(&address)
-    }
-
     /// Drop components that no longer render.
     pub(crate) fn end_frame(&mut self) -> mlua::Result<()> {
         if self.slots.len() > self.seen {
@@ -800,14 +795,7 @@ mod tests {
             };
             let mut commands = Vec::new();
             let entities = {
-                let key = lua.create_registry_value(entity).expect("registry key");
-                let entity = crate::hierarchy::Entity {
-                    components: Vec::new(),
-                    children: Vec::new(),
-                    parent: None,
-                    id: 7,
-                    luau_key: key,
-                };
+                let entity = crate::hierarchy::Entity::new(lua, 7, entity).expect("registry key");
                 EntityMap::from_iter([(7, entity)])
             };
             let handled = cache

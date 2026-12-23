@@ -1,7 +1,6 @@
 //! Finds the components that the renderer can draw without running their
 //! `update` through Lua, without creating a Lua reference for each.
-use mlua::{Lua, ffi};
-use std::os::raw::c_int;
+use crate::raw_table::{RawTable, keys};
 
 /// Which cache draws a component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,152 +30,92 @@ pub(crate) struct ComponentRecord {
     pub address: usize,
 }
 
-struct Keys {
-    components: mlua::String,
-    clip_children: mlua::String,
-    update: mlua::String,
-    rendering: mlua::String,
-    camera: mlua::String,
-    is_static: mlua::String,
-}
-
-#[derive(Default)]
-pub(crate) struct ComponentScanner {
-    keys: Option<Keys>,
-}
-
-impl ComponentScanner {
-    /// List the entity's components that the caches can draw, if the others
-    /// have nothing to update. Otherwise returns false, having added nothing.
-    ///
-    /// `known` tells which cache drew a component last frame. Those are listed
-    /// without reading them. If one has changed since, its cache notices when
-    /// it is drawn, and the caller then runs whatever `update` it has now.
-    /// `kind_of_update` tells what an `update` function does, if known.
-    pub(crate) fn scan(
-        &mut self,
-        lua: &Lua,
-        id: usize,
-        entity: &mlua::RegistryKey,
-        known: impl Fn(usize) -> Option<CachedKind>,
-        kind_of_update: impl Fn(usize) -> Option<UpdateKind>,
-        records: &mut Vec<ComponentRecord>,
-    ) -> mlua::Result<bool> {
-        if self.keys.is_none() {
-            self.keys = Some(Keys {
-                components: lua.create_string("components")?,
-                clip_children: lua.create_string("clip_children")?,
-                update: lua.create_string("update")?,
-                rendering: lua.create_string("NEOLOVE_RENDERING")?,
-                camera: lua.create_string("NEOLOVE_CAMERA")?,
-                is_static: lua.create_string("is_static")?,
-            });
-        }
-        let keys = self.keys.as_ref().expect("keys were just created");
-        let found = records.len();
-        let complete = lua.exec_raw_lua(|raw| {
-            let state = raw.state();
-            // SAFETY: every push is matched by the final `settop`,
-            // `checkstack` reserves room for them, and raw reads run no
-            // metamethods, so no Lua error can unwind through this frame.
-            unsafe {
-                let top = ffi::lua_gettop(state);
-                if ffi::lua_checkstack(state, 12) == 0 {
-                    return false;
-                }
-                let push = |key: &mlua::String| mlua::IntoLua::push_into_stack(key, raw).is_ok();
-                let complete = mlua::IntoLua::push_into_stack(entity, raw).is_ok()
-                    && scan_raw(state, keys, &push, id, &known, &kind_of_update, records);
-                ffi::lua_settop(state, top);
-                complete
-            }
-        });
-        if !complete {
-            records.truncate(found);
-        }
-        Ok(complete)
+keys! {
+    /// What decides how an entity and its components are updated.
+    ScanKeys {
+        z, components, clip_children, update, enabled, is_static, NEOLOVE_RENDERING, NEOLOVE_CAMERA,
     }
 }
 
-/// List the components of the entity on top of the stack; see
-/// [`ComponentScanner::scan`].
+/// List the entity's components that the caches can draw, if the others have
+/// nothing to update. Otherwise returns false, having added nothing.
 ///
-/// SAFETY: `state` must be the current state of the Lua instance that owns the
-/// keys, with at least 8 free stack slots. Leaves values pushed.
-unsafe fn scan_raw(
-    state: *mut ffi::lua_State,
-    keys: &Keys,
-    push: &impl Fn(&mlua::String) -> bool,
+/// `kind_of_update` tells what an `update` function does, if known.
+pub(crate) fn scan(
+    entity: RawTable,
+    keys: &ScanKeys,
     id: usize,
-    known: &impl Fn(usize) -> Option<CachedKind>,
-    kind_of_update: &impl Fn(usize) -> Option<UpdateKind>,
+    kind_of_update: impl Fn(usize) -> Option<UpdateKind>,
     records: &mut Vec<ComponentRecord>,
 ) -> bool {
-    unsafe {
-        let entity = ffi::lua_gettop(state);
-        let plain_table = |index: c_int| {
-            ffi::lua_type(state, index) == ffi::LUA_TTABLE
-                && ffi::lua_getmetatablepointer(state, index).is_null()
-        };
-        // Leaves the field on top of the stack.
-        let get = |table: c_int, key: &mlua::String| {
-            push(key) && {
-                ffi::lua_rawget(state, table);
-                true
-            }
-        };
-        if !plain_table(entity)
-            || !get(entity, &keys.clip_children)
-            || ffi::lua_toboolean(state, -1) != 0
-            || !get(entity, &keys.components)
-            || !plain_table(-1)
-        {
-            return false;
-        }
-        let components = ffi::lua_gettop(state);
-        for index in 1.. {
-            if ffi::lua_rawgeti_(state, components, index) == ffi::LUA_TNIL {
-                return true;
-            }
-            let component = components + 1;
-            let address = ffi::lua_topointer(state, component) as usize;
-            let kind = known(address).map(UpdateKind::Draw).or_else(|| {
-                if !plain_table(component)
-                    || !get(component, &keys.update)
-                    || ffi::lua_type(state, -1) != ffi::LUA_TFUNCTION
-                {
-                    return None;
-                }
-                let kind = kind_of_update(ffi::lua_topointer(state, -1) as usize)?;
-                let renders = get(component, &keys.rendering) && ffi::lua_toboolean(state, -1) != 0;
+    if !entity.is_plain() || entity.get(&keys.clip_children).truthy() {
+        return false;
+    }
+    let Some(components) = entity
+        .get(&keys.components)
+        .table()
+        .filter(|components| components.is_plain())
+        .and_then(RawTable::list)
+    else {
+        return false;
+    };
+    let found = records.len();
+    for (index, component) in components.enumerate() {
+        let kind = component
+            .table()
+            .filter(|component| component.is_plain())
+            .and_then(|component| {
+                let is_set = |key| component.get(key).truthy();
+                let update = component.get(&keys.update);
+                let kind = kind_of_update(update.identity())?;
+                let renders = is_set(&keys.NEOLOVE_RENDERING);
                 let expected = match kind {
-                    UpdateKind::Draw(_) => {
-                        renders
-                            && get(component, &keys.camera)
-                            && ffi::lua_toboolean(state, -1) == 0
-                    }
-                    UpdateKind::Idle => {
-                        !renders
-                            && get(component, &keys.is_static)
-                            && ffi::lua_toboolean(state, -1) == 0
-                    }
+                    UpdateKind::Draw(_) => renders && !is_set(&keys.NEOLOVE_CAMERA),
+                    UpdateKind::Idle => !renders && !is_set(&keys.is_static),
                 };
                 expected.then_some(kind)
             });
-            match kind {
-                Some(UpdateKind::Draw(kind)) => {
-                    records.push(ComponentRecord {
-                        kind,
-                        entity: id,
-                        index: index as usize,
-                        address,
-                    });
-                }
-                Some(UpdateKind::Idle) => {}
-                None => return false,
+        match kind {
+            Some(UpdateKind::Draw(kind)) => records.push(ComponentRecord {
+                kind,
+                entity: id,
+                index: index + 1,
+                address: component.identity(),
+            }),
+            Some(UpdateKind::Idle) => {}
+            None => {
+                records.truncate(found);
+                return false;
             }
-            ffi::lua_settop(state, components);
         }
-        unreachable!("the loop returns at the end of the components")
+    }
+    true
+}
+
+/// Ask the processor to load what [`scan`] needs of some entities, one step
+/// for all of them at a time. In large scenes most of it is not in its cache.
+pub(crate) fn prefetch<'a>(entities: impl Iterator<Item = RawTable<'a>> + Clone, keys: &ScanKeys) {
+    let components = || {
+        entities
+            .clone()
+            .filter_map(|entity| entity.get(&keys.components).table())
+    };
+    for entity in entities.clone() {
+        entity.prefetch_field(&keys.components);
+        entity.prefetch_field(&keys.clip_children);
+    }
+    components().for_each(RawTable::prefetch);
+    components().for_each(RawTable::prefetch_contents);
+    let each = || {
+        components()
+            .filter_map(RawTable::list)
+            .flatten()
+            .filter_map(|component| component.table())
+    };
+    each().for_each(RawTable::prefetch);
+    for component in each() {
+        component.prefetch_field(&keys.update);
+        component.prefetch_field(&keys.NEOLOVE_RENDERING);
+        component.prefetch_field(&keys.NEOLOVE_CAMERA);
     }
 }

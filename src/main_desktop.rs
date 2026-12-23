@@ -78,6 +78,7 @@ mod prefabs;
 mod render3d;
 mod renderer;
 mod rng;
+mod raw_table;
 #[path = "editor/scene.rs"]
 mod scene;
 mod servers;

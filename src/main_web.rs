@@ -18,6 +18,7 @@ mod websocket;
 mod lighting;
 mod lua_error;
 mod rng;
+mod raw_table;
 mod mobile_emulation;
 mod mobile_module;
 mod media;

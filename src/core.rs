@@ -1254,8 +1254,8 @@ fn sibling_rendered_mesh(entity: &Table) -> mlua::Result<Option<AnyUserData>> {
 
 #[path = "core/component_scan.rs"]
 pub(crate) mod component_scan;
-#[path = "core/drawable_cache.rs"]
-pub(crate) mod drawable_cache;
+#[path = "core/drawables.rs"]
+pub(crate) mod drawables;
 #[path = "core/look_cache.rs"]
 mod look_cache;
 #[cfg(not(neolove_2d))]
@@ -2651,31 +2651,22 @@ fn draw_context(placement: crate::window::Placement) -> EntityDrawContext {
     }
 }
 
-/// What a Rect2D, or a Sprite2D or Image2D, draws.
+/// What a Rect2D, or a Sprite2D or Image2D, draws: nothing while `visible` is
+/// false, for example. [`drawables`] does the same for ordinary components.
 fn prepare_drawable(
     component: &Table,
     entity: &Table,
     is_image: bool,
     default_filter: TextureFilter,
-) -> mlua::Result<drawable_cache::Drawable> {
-    let filter = if is_image {
-        component_override_filter(component)
-    } else {
-        None
-    };
-    let mut drawable = drawable_cache::Drawable {
-        command: None,
-        filter,
-        is_image,
-    };
+) -> mlua::Result<Option<DrawCommand>> {
     if !component.get::<bool>("visible").unwrap_or(true) || component_disabled(component) {
-        return Ok(drawable);
+        return Ok(None);
     }
     let draw = get_entity_draw_context(entity)?;
     let color = color4_to_color(component.get("color")?)?;
     let shader = shader_from_component(component)?;
     if !is_image {
-        drawable.command = Some(DrawCommand::Rect {
+        return Ok(Some(DrawCommand::Rect {
             x: draw.bounds.x,
             y: draw.bounds.y,
             w: draw.bounds.w,
@@ -2684,11 +2675,10 @@ fn prepare_drawable(
             offset: rect_offset(draw.bounds, draw.pivot),
             color,
             shader,
-        });
-        return Ok(drawable);
+        }));
     }
     let Some(image) = component.get::<Option<AnyUserData>>("image")? else {
-        return Ok(drawable);
+        return Ok(None);
     };
     let image = image.borrow::<crate::assets::ImageHandle>()?;
     let (image_w, image_h) = image.dimensions()?;
@@ -2701,66 +2691,29 @@ fn prepare_drawable(
     let source = get_source_rect(component, "source")
         .map(|source| clamp_rect_to_bounds(source, image_bounds))
         .filter(|source| source.w > 0.0 && source.h > 0.0);
-    drawable.command = Some(DrawCommand::Image {
+    Ok(Some(DrawCommand::Image {
         image: image.clone(),
         dest: draw.bounds,
         source,
         rotation: draw.rotation,
         pivot: draw.pivot,
         tint: color,
-        filter: filter.unwrap_or(default_filter),
+        filter: component_override_filter(component).unwrap_or(default_filter),
         shader,
-    });
-    Ok(drawable)
+    }))
 }
 
 fn queue_drawable(
     render_state: &SharedRenderState,
-    drawable: drawable_cache::Drawable,
+    command: Option<DrawCommand>,
 ) -> mlua::Result<()> {
-    if let Some(command) = drawable.command {
+    if let Some(command) = command {
         render_state
             .lock()
             .map_err(|_| mlua::Error::external("render state lock poisoned"))?
             .queue(command);
     }
     Ok(())
-}
-
-/// The core components [`drawable_cache`] draws.
-pub(crate) struct DrawableUpdates {
-    rect: Function,
-    image: Function,
-}
-
-impl DrawableUpdates {
-    pub(crate) fn new(core: &Table) -> mlua::Result<Self> {
-        Ok(Self {
-            rect: core.get::<Table>("Rect2D")?.get("update")?,
-            image: core.get::<Table>("Sprite2D")?.get("update")?,
-        })
-    }
-
-    /// Whether `update` belongs to one of them.
-    pub(crate) fn contains(&self, update: usize) -> bool {
-        [&self.rect, &self.image]
-            .iter()
-            .any(|known| known.to_pointer() as usize == update)
-    }
-
-    /// What the component draws, if it is one of them.
-    pub(crate) fn prepare(
-        &self,
-        update: &Function,
-        component: &Table,
-        entity: &Table,
-        default_filter: TextureFilter,
-    ) -> Option<mlua::Result<drawable_cache::Drawable>> {
-        (self.contains(update.to_pointer() as usize)
-            && !entity.has_metatable()
-            && !component.has_metatable())
-        .then(|| prepare_drawable(component, entity, *update == self.image, default_filter))
-    }
 }
 
 /// Whether a component was switched off. Only an explicit `false` does that:
@@ -9506,105 +9459,14 @@ pub fn add_core_components(
                 if !component.get::<bool>("visible").unwrap_or(true) {
                     return Ok(());
                 }
-                let (origin_x, origin_y, rotation) = crate::window::get_global_transform(&entity)?;
-                let (entity_w, entity_h) = crate::window::get_global_size(&entity)?;
-                let entity_scale = crate::window::get_global_scale(&entity)?;
-                let offset_x = component.get::<f32>("offset_x").unwrap_or(0.0);
-                let offset_y = component.get::<f32>("offset_y").unwrap_or(0.0);
-                let draw_w = {
-                    let w = component.get::<f32>("size_x").unwrap_or(0.0);
-                    if w > 0.0 { w * entity_scale } else { entity_w }
-                };
-                let draw_h = {
-                    let h = component.get::<f32>("size_y").unwrap_or(0.0);
-                    if h > 0.0 { h * entity_scale } else { entity_h }
-                };
-                if draw_w <= 0.0 || draw_h <= 0.0 {
-                    return Ok(());
-                }
-
+                let placement = crate::window::get_placement(&entity)?;
                 let color = color4_to_color(component.get("color")?)?;
                 let shader = shader_from_component(&component)?;
-                let shape = component
-                    .get::<String>("shape")
-                    .unwrap_or_else(|_| "box".to_string())
-                    .to_ascii_lowercase();
-                let triangle_corner = component
-                    .get::<String>("triangle_corner")
-                    .unwrap_or_else(|_| "bl".to_string())
-                    .to_ascii_lowercase();
-
-                let to_world = |lx: f32, ly: f32| -> Vec2 {
-                    let (rx, ry) = rotate_local(lx, ly, rotation);
-                    Vec2 {
-                        x: origin_x + rx,
-                        y: origin_y + ry,
-                    }
-                };
-
+                let shape = drawables::ShapeFields::read(&component);
                 let mut renderer = render_state
                     .lock()
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
-
-                match shape.as_str() {
-                    "circle" => {
-                        let center_local_x = offset_x + draw_w * 0.5;
-                        let center_local_y = offset_y + draw_h * 0.5;
-                        let center = to_world(center_local_x, center_local_y);
-                        let radius = (draw_w.min(draw_h) * 0.5).max(0.0001);
-                        renderer.queue(DrawCommand::Circle {
-                            center,
-                            radius,
-                            color,
-                            shader: shader.clone(),
-                        });
-                    }
-                    "triangle" | "right_triangle" | "righttriangle" | "rightangledtriangle" => {
-                        let x0 = offset_x;
-                        let y0 = offset_y;
-                        let x1 = offset_x + draw_w;
-                        let y1 = offset_y + draw_h;
-                        let (a, b, c) = match triangle_corner.as_str() {
-                            "br" | "bottomright" | "rightbottom" => {
-                                (to_world(x1, y1), to_world(x1, y0), to_world(x0, y1))
-                            }
-                            "tl" | "topleft" | "lefttop" => {
-                                (to_world(x0, y0), to_world(x1, y0), to_world(x0, y1))
-                            }
-                            "tr" | "topright" | "righttop" => {
-                                (to_world(x1, y0), to_world(x0, y0), to_world(x1, y1))
-                            }
-                            _ => (to_world(x0, y1), to_world(x0, y0), to_world(x1, y1)),
-                        };
-                        renderer.queue(DrawCommand::Triangle {
-                            a,
-                            b,
-                            c,
-                            color,
-                            shader: shader.clone(),
-                        });
-                    }
-                    _ => {
-                        let p0 = to_world(offset_x, offset_y);
-                        let p1 = to_world(offset_x + draw_w, offset_y);
-                        let p2 = to_world(offset_x + draw_w, offset_y + draw_h);
-                        let p3 = to_world(offset_x, offset_y + draw_h);
-                        renderer.queue(DrawCommand::Triangle {
-                            a: p0,
-                            b: p1,
-                            c: p2,
-                            color,
-                            shader: shader.clone(),
-                        });
-                        renderer.queue(DrawCommand::Triangle {
-                            a: p0,
-                            b: p2,
-                            c: p3,
-                            color,
-                            shader,
-                        });
-                    }
-                }
+                shape.draw(placement, color, shader, |command| renderer.queue(command));
                 Ok(())
             })?,
         )?;
@@ -12825,82 +12687,18 @@ pub fn add_core_components(
                 };
                 let image = image.borrow::<crate::assets::ImageHandle>()?;
                 image.ensure_uploaded()?;
-                let (image_w, image_h) = image.dimensions()?;
-                let frame_w = component
-                    .get::<f32>("frame_width")
-                    .unwrap_or(32.0)
-                    .max(1.0)
-                    .min(image_w as f32);
-                let frame_h = component
-                    .get::<f32>("frame_height")
-                    .unwrap_or(32.0)
-                    .max(1.0)
-                    .min(image_h as f32);
-                let spacing = component.get::<f32>("spacing").unwrap_or(0.0).max(0.0);
-                let margin = component
-                    .get::<f32>("margin")
-                    .unwrap_or(0.0)
-                    .max(0.0)
-                    .min(((image_w as f32 - frame_w) * 0.5).max(0.0))
-                    .min(((image_h as f32 - frame_h) * 0.5).max(0.0));
-                let usable_w = (image_w as f32 - margin * 2.0).max(frame_w);
-                let usable_h = (image_h as f32 - margin * 2.0).max(frame_h);
-                let available_columns =
-                    (((usable_w + spacing) / (frame_w + spacing)).floor() as i64).max(1);
-                let columns = component.get::<i64>("columns").unwrap_or(0).max(0);
-                let columns = if columns == 0 {
-                    available_columns
-                } else {
-                    columns.min(available_columns).max(1)
-                };
-                let available_rows =
-                    (((usable_h + spacing) / (frame_h + spacing)).floor() as i64).max(1);
-                let available_frames = columns.saturating_mul(available_rows).max(1);
-                let configured_count = component.get::<i64>("frame_count").unwrap_or(0);
-                let frame_count = if configured_count <= 0 {
-                    available_frames
-                } else {
-                    configured_count.min(available_frames).max(1)
-                };
-                let mut frame = component.get::<i64>("frame").unwrap_or(0).max(0);
-
-                let fps = component.get::<f32>("fps").unwrap_or(12.0);
-                if component.get::<bool>("playing").unwrap_or(true) && fps.is_finite() && fps > 0.0
-                {
-                    let frame_duration = 1.0 / fps;
-                    let mut elapsed =
-                        component.get::<f32>("__frame_time").unwrap_or(0.0) + dt.max(0.0);
-                    let steps = (elapsed / frame_duration).floor() as i64;
-                    if steps > 0 {
-                        elapsed -= steps as f32 * frame_duration;
-                        frame = frame.saturating_add(steps);
-                        if component.get::<bool>("looping").unwrap_or(true) {
-                            frame %= frame_count;
-                        } else if frame >= frame_count {
-                            frame = frame_count - 1;
-                            component.set("playing", false)?;
-                        }
-                        component.set("frame", frame)?;
-                    }
-                    component.set("__frame_time", elapsed)?;
+                let step =
+                    drawables::SheetFields::read(&component).advance(image.dimensions()?, dt);
+                if step.stopped {
+                    component.set("playing", false)?;
                 }
-                frame = frame.min(frame_count - 1);
-
-                let source = Rect {
-                    x: margin + (frame % columns) as f32 * (frame_w + spacing),
-                    y: margin + (frame / columns) as f32 * (frame_h + spacing),
-                    w: frame_w,
-                    h: frame_h,
-                };
-                let (x, y, rotation) = crate::window::get_global_transform(&entity)?;
-                let (w, h) = crate::window::get_global_size(&entity)?;
-                let use_middle_pivot = crate::window::uses_middle_pivot(&entity);
-                let (draw_x, draw_y, pivot) = if use_middle_pivot {
-                    let (px, py) = crate::window::get_global_rotation_pivot(&entity)?;
-                    (px - w * 0.5, py - h * 0.5, Vec2 { x: px, y: py })
-                } else {
-                    (x, y, Vec2 { x, y })
-                };
+                if let Some(frame) = step.frame {
+                    component.set("frame", frame)?;
+                }
+                if let Some(time) = step.frame_time {
+                    component.set("__frame_time", time)?;
+                }
+                let draw = get_entity_draw_context(&entity)?;
                 let tint: Color = color4_to_color(component.get("color")?)?;
                 let shader = shader_from_component(&component)?;
                 let mut renderer = sprite_sheet_render_state
@@ -12908,15 +12706,10 @@ pub fn add_core_components(
                     .map_err(|_| mlua::Error::external("render state lock poisoned"))?;
                 renderer.queue(DrawCommand::Image {
                     image: image.clone(),
-                    dest: Rect {
-                        x: draw_x,
-                        y: draw_y,
-                        w,
-                        h,
-                    },
-                    source: Some(source),
-                    rotation,
-                    pivot,
+                    dest: draw.bounds,
+                    source: Some(step.source),
+                    rotation: draw.rotation,
+                    pivot: draw.pivot,
                     tint,
                     filter: component_texture_filter(ctx, &component),
                     shader,
@@ -13851,7 +13644,7 @@ mod tests {
         );
     }
 
-    fn lua_with_core_components() -> (Lua, SharedRenderState) {
+    pub(super) fn lua_with_core_components() -> (Lua, SharedRenderState) {
         let lua = Lua::new();
         let platform = crate::platform::new_shared_platform_state();
         let render_state = crate::renderer::new_shared_render_state();
@@ -14052,6 +13845,7 @@ mod tests {
         .exec()
         .unwrap();
         let at = |x: f32| crate::window::Placement {
+            scale: 1.0,
             transform: (x, 0.0, 0.0),
             size: (1.0, 1.0),
             middle_pivot: false,

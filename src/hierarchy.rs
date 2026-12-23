@@ -39,14 +39,24 @@ impl std::hash::Hasher for IdHasher {
 }
 
 pub struct Entity {
-    pub components: Vec<Component>,
-    pub children: Vec<EntityId>,
-    pub parent: Option<EntityId>,
     pub id: EntityId,
     pub luau_key: RegistryKey,
+    /// Address of its table, which `luau_key` keeps alive.
+    address: usize,
 }
 
-pub struct Component {
-    pub name: String,
-    pub this: mlua::Table,
+impl Entity {
+    pub fn new(lua: &mlua::Lua, id: EntityId, table: &mlua::Table) -> mlua::Result<Self> {
+        Ok(Self {
+            id,
+            luau_key: lua.create_registry_value(table)?,
+            address: table.to_pointer() as usize,
+        })
+    }
+
+    /// The entity's table, to be read before any Lua code runs.
+    pub(crate) fn table(&self) -> crate::raw_table::RawTable<'_> {
+        // SAFETY: the registry keeps the table alive as long as `self`.
+        unsafe { crate::raw_table::RawTable::from_address(self.address) }
+    }
 }
