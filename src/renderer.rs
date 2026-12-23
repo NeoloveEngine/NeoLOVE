@@ -9,7 +9,7 @@ pub(crate) use shaded_2d::Shaded2D;
 use crate::assets::ImageHandle;
 use crate::platform::{Antialiasing, Color, SharedPlatformState, lock_platform_state};
 use fontdue::Font;
-use image::{ImageBuffer, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -364,6 +364,8 @@ struct TextSpriteCacheKey {
 /// Bytes of rasterized text kept for reuse. Enough for a screen full of
 /// labels: one missing from the cache is rasterized again every frame.
 const TEXT_SPRITE_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// Bytes of glyphs kept to rasterize other texts with.
+const GLYPH_MASK_CACHE_BYTES: usize = 2 * 1024 * 1024;
 /// Laid out letters kept for reuse.
 const TEXT_LAYOUT_CACHE_LETTERS: usize = 256 * 1024;
 
@@ -1618,6 +1620,11 @@ pub(crate) fn text_letter_bounds(request: &TextRenderRequest) -> Vec<Rect> {
 
 fn blend_text_pixel(image: &mut RgbaImage, x: u32, y: u32, source: [u8; 4]) {
     let destination = image.get_pixel(x, y).0;
+    if destination[3] == 0 || source[3] == 255 {
+        // Letters rarely overlap, so this is nearly every pixel.
+        image.put_pixel(x, y, Rgba(source));
+        return;
+    }
     let source_alpha = source[3] as f32 / 255.0;
     let destination_alpha = destination[3] as f32 / 255.0;
     let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
@@ -1642,41 +1649,112 @@ fn blend_text_pixel(image: &mut RgbaImage, x: u32, y: u32, source: [u8; 4]) {
     );
 }
 
-fn downsample_text_image(source: &RgbaImage, factor: u32, width: u32, height: u32) -> RgbaImage {
-    let mut output = ImageBuffer::from_pixel(width, height, Rgba([0, 0, 0, 0]));
-    let sample_count = (factor * factor) as f32;
-    for y in 0..height {
-        for x in 0..width {
-            let mut alpha_sum = 0.0f32;
-            let mut premultiplied = [0.0f32; 3];
-            for sy in 0..factor {
-                for sx in 0..factor {
-                    let pixel = source.get_pixel(x * factor + sx, y * factor + sy).0;
-                    let alpha = pixel[3] as f32 / 255.0;
-                    alpha_sum += alpha;
-                    for channel in 0..3 {
-                        premultiplied[channel] += pixel[channel] as f32 * alpha;
-                    }
-                }
-            }
-            let output_alpha = alpha_sum / sample_count;
-            if output_alpha <= f32::EPSILON {
+/// Averages blocks of 2×2 pixels, weighing colors by their alpha.
+fn halve_text_image(source: &RgbaImage) -> RgbaImage {
+    let (width, height) = (source.width() / 2, source.height() / 2);
+    let mut output = RgbaImage::new(width, height);
+    if output.is_empty() {
+        return output;
+    }
+    let row_bytes = width as usize * 4;
+    let rows = source.as_raw().chunks_exact(row_bytes * 4);
+    for (output, rows) in output.chunks_exact_mut(row_bytes).zip(rows) {
+        let (top, bottom) = rows.split_at(row_bytes * 2);
+        let blocks = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for (output, (top, bottom)) in output.as_chunks_mut::<4>().0.iter_mut().zip(blocks) {
+            // Most blocks are outside the letters or well within them.
+            let (upper, lower) = (u64::from_ne_bytes(*top), u64::from_ne_bytes(*bottom));
+            if upper | lower == 0 {
                 continue;
             }
-            let color_divisor = alpha_sum.max(f32::EPSILON);
-            output.put_pixel(
-                x,
-                y,
-                Rgba([
-                    (premultiplied[0] / color_divisor).round() as u8,
-                    (premultiplied[1] / color_divisor).round() as u8,
-                    (premultiplied[2] / color_divisor).round() as u8,
-                    (output_alpha * 255.0).round() as u8,
-                ]),
+            if upper == lower && upper == upper.rotate_left(32) {
+                output.copy_from_slice(&top[..4]);
+                continue;
+            }
+            *output = average_text_pixels(
+                [
+                    [top[0], top[1], top[2]],
+                    [top[4], top[5], top[6]],
+                    [bottom[0], bottom[1], bottom[2]],
+                    [bottom[4], bottom[5], bottom[6]],
+                ],
+                [top[3], top[7], bottom[3], bottom[7]],
             );
         }
     }
     output
+}
+
+fn average_text_pixels(colors: [[u8; 3]; 4], alphas: [u8; 4]) -> [u8; 4] {
+    let total: u32 = alphas.iter().map(|alpha| u32::from(*alpha)).sum();
+    let alpha = ((total + 2) / 4) as u8;
+    if total == 0 {
+        return [0; 4];
+    }
+    let mut visible = colors.iter().zip(alphas).filter(|(_, alpha)| *alpha != 0);
+    // Text usually has one color, which is then the average too.
+    let first = visible.next().map_or([0; 3], |(color, _)| *color);
+    let [r, g, b] = if visible.all(|(color, _)| *color == first) {
+        first
+    } else {
+        let weights = alphas.map(|alpha| f32::from(alpha) / 255.0);
+        let total: f32 = weights.iter().sum();
+        std::array::from_fn(|channel| {
+            let sum: f32 = colors
+                .iter()
+                .zip(weights)
+                .map(|(c, w)| f32::from(c[channel]) * w)
+                .sum();
+            (sum / total).round() as u8
+        })
+    };
+    [r, g, b, alpha]
+}
+
+/// How a glyph covers pixels: its metrics at the size it is laid out with and
+/// at the size of the mask, and the mask.
+struct GlyphMask {
+    layout: fontdue::Metrics,
+    metrics: fontdue::Metrics,
+    coverage: Vec<u8>,
+}
+
+/// Font, character, size and samples per pixel along an axis.
+type GlyphMaskKey = (FontHandle, char, u32, u32);
+
+/// The mask of a glyph, from the glyphs drawn recently if it is one of them,
+/// as texts that change mostly use the same few.
+fn glyph_mask(font: &Font, source: &FontHandle, ch: char, px: f32, samples: u32) -> Arc<GlyphMask> {
+    static CACHE: OnceLock<
+        Mutex<crate::generation_cache::GenerationCache<GlyphMaskKey, Arc<GlyphMask>>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(crate::generation_cache::GenerationCache::new(
+            GLYPH_MASK_CACHE_BYTES,
+        ))
+    });
+    let key = (source.clone(), ch, px.to_bits(), samples);
+    if let Ok(mut cache) = cache.lock()
+        && let Some(mask) = cache.get(&key)
+    {
+        return mask;
+    }
+    let (metrics, coverage) = font.rasterize(ch, px * samples as f32);
+    let layout = if samples == 1 {
+        metrics
+    } else {
+        font.metrics(ch, px)
+    };
+    let bytes = coverage.len() + 256;
+    let mask = Arc::new(GlyphMask {
+        layout,
+        metrics,
+        coverage,
+    });
+    if let Ok(mut cache) = cache.lock() {
+        cache.insert(key, mask.clone(), bytes);
+    }
+    mask
 }
 
 pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<RasterizedTextSprite> {
@@ -1723,46 +1801,22 @@ fn rasterize_local_text_sprite(request: &TextRenderRequest) -> Option<Rasterized
         TextAntialiasing::High => 2u32,
         TextAntialiasing::Off | TextAntialiasing::Standard => 1u32,
     };
-    let mut text_image: RgbaImage = ImageBuffer::from_pixel(
-        width * supersample,
-        height * supersample,
-        Rgba([0, 0, 0, 0]),
-    );
+    let mut text_image = RgbaImage::new(width * supersample, height * supersample);
 
-    // Reuse coverage across repeated letters and different paint styles.
-    // Bound temporary storage even for text with many distinct sizes.
-    let mut masks = std::collections::HashMap::new();
-    let mut mask_bytes = 0;
     for glyph in &layout.glyphs {
         let px = glyph.style.scale.max(1.0);
-        let key = (&glyph.style.font, glyph.ch, px.to_bits());
-        let uncached;
-        let (layout_metrics, metrics, bitmap) = match masks.entry(key) {
-            std::collections::hash_map::Entry::Occupied(entry) => &*entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                let override_font = if glyph.style.font == request.font {
-                    None
-                } else {
-                    load_font(&glyph.style.font)
-                };
-                let glyph_font = override_font.as_deref().unwrap_or(&font);
-                let (metrics, bitmap) = glyph_font.rasterize(glyph.ch, px * supersample as f32);
-                let layout_metrics = if supersample == 1 {
-                    metrics
-                } else {
-                    glyph_font.metrics(glyph.ch, px)
-                };
-                let cost = bitmap.len() + 256;
-                let mask = (layout_metrics, metrics, bitmap);
-                if mask_bytes + cost <= 1024 * 1024 {
-                    mask_bytes += cost;
-                    &*entry.insert(mask)
-                } else {
-                    uncached = mask;
-                    &uncached
-                }
-            }
+        let override_font = if glyph.style.font == request.font {
+            None
+        } else {
+            load_font(&glyph.style.font)
         };
+        let glyph_font = override_font.as_deref().unwrap_or(&font);
+        let mask = glyph_mask(glyph_font, &glyph.style.font, glyph.ch, px, supersample);
+        let GlyphMask {
+            layout: layout_metrics,
+            metrics,
+            coverage: bitmap,
+        } = &*mask;
         let glyph_origin_x = glyph.x - layout_metrics.xmin as f32;
         let glyph_baseline_y = glyph.y + layout_metrics.height as f32 + layout_metrics.ymin as f32;
         let base_x = ((glyph_origin_x - min_x) * supersample as f32 + metrics.xmin as f32).round()
@@ -1774,44 +1828,38 @@ fn rasterize_local_text_sprite(request: &TextRenderRequest) -> Option<Rasterized
             .round() as i32
             + (border * supersample) as i32;
         let passes = if glyph.style.bold { 2 } else { 1 };
+        let color = glyph.style.color;
         for pass in 0..passes {
             for gy in 0..metrics.height {
-                for gx in 0..metrics.width {
-                    let coverage = bitmap[gy * metrics.width + gx];
+                let ty = top_y + gy as i32;
+                if ty < 0 || ty >= text_image.height() as i32 {
+                    continue;
+                }
+                let slant = if glyph.style.italic {
+                    ((metrics.height - gy) as f32 * 0.18).round() as i32
+                } else {
+                    0
+                };
+                let left = base_x + pass * supersample as i32 + slant;
+                // The part of the row that is inside the image.
+                let columns = (-left).clamp(0, metrics.width as i32) as usize
+                    ..(text_image.width() as i32 - left).clamp(0, metrics.width as i32) as usize;
+                let row = &bitmap[gy * metrics.width..][..metrics.width];
+                for gx in columns {
                     let coverage = if matches!(request.antialiasing, TextAntialiasing::Off) {
-                        if coverage >= 128 { 255 } else { 0 }
+                        if row[gx] >= 128 { 255 } else { 0 }
                     } else {
-                        coverage
+                        row[gx]
                     };
-                    let alpha = modulate_alpha(coverage, glyph.style.color.a);
-                    if alpha == 0 {
-                        continue;
+                    let alpha = modulate_alpha(coverage, color.a);
+                    if alpha != 0 {
+                        blend_text_pixel(
+                            &mut text_image,
+                            (left + gx as i32) as u32,
+                            ty as u32,
+                            [color.r, color.g, color.b, alpha],
+                        );
                     }
-                    let slant = if glyph.style.italic {
-                        ((metrics.height - gy) as f32 * 0.18).round() as i32
-                    } else {
-                        0
-                    };
-                    let tx = base_x + gx as i32 + pass as i32 * supersample as i32 + slant;
-                    let ty = top_y + gy as i32;
-                    if tx < 0
-                        || ty < 0
-                        || tx >= text_image.width() as i32
-                        || ty >= text_image.height() as i32
-                    {
-                        continue;
-                    }
-                    blend_text_pixel(
-                        &mut text_image,
-                        tx as u32,
-                        ty as u32,
-                        [
-                            glyph.style.color.r,
-                            glyph.style.color.g,
-                            glyph.style.color.b,
-                            alpha,
-                        ],
-                    );
                 }
             }
         }
@@ -1840,7 +1888,7 @@ fn rasterize_local_text_sprite(request: &TextRenderRequest) -> Option<Rasterized
 
     let transformed = rotated || stretched;
     if supersample > 1 && !transformed {
-        text_image = downsample_text_image(&text_image, supersample, width, height);
+        text_image = halve_text_image(&text_image);
     }
 
     let filter = if matches!(request.antialiasing, TextAntialiasing::Off) {
@@ -4989,6 +5037,38 @@ mod tests {
                 .pixels()
                 .any(|pixel| pixel.0[3] > 0 && pixel.0[3] < 255)
         );
+    }
+
+    #[test]
+    fn averaged_text_pixels_weigh_colors_by_alpha() {
+        let mut rng = crate::rng::Rng::from_seed(5);
+        for round in 0..20_000 {
+            let [a, b] = [rng.next_u64().to_le_bytes(), rng.next_u64().to_le_bytes()];
+            let color = |index: usize| [b[index], b[index + 1], b[index + 2]];
+            // One color, as in most texts, and then several.
+            let colors = [0, 1, 2, 3].map(|index| color(if round % 2 == 0 { 0 } else { index }));
+            let alphas = [a[0], a[1], a[2] & a[5], a[3] & a[6] & a[7]];
+            if alphas == [0; 4] {
+                continue;
+            }
+            let weights = alphas.map(|alpha| alpha as f32 / 255.0);
+            let total: f32 = weights.iter().sum();
+            let mean = |channel: usize| {
+                let sum: f32 = colors
+                    .iter()
+                    .zip(weights)
+                    .map(|(c, w)| c[channel] as f32 * w)
+                    .sum();
+                (sum / total).round() as u8
+            };
+            let expected = [
+                mean(0),
+                mean(1),
+                mean(2),
+                (total / 4.0 * 255.0).round() as u8,
+            ];
+            assert_eq!(average_text_pixels(colors, alphas), expected);
+        }
     }
 
     #[test]
