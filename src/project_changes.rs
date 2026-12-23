@@ -6,21 +6,38 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fs,
     path::Path,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stamp {
     modified: Option<SystemTime>,
     created: Option<SystemTime>,
     len: u64,
     #[cfg(unix)]
     identity: (u64, u64),
+    /// A hash of the contents, where `modified` can't show the next change.
+    recent: Option<u64>,
+}
+/// A file system's clock moves in steps, of up to 16 ms on Windows. A file that
+/// changed this recently can change again without getting another time.
+const CLOCK_STEP: Duration = Duration::from_millis(100);
+fn contents_hash(path: &Path) -> Option<u64> {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(&fs::read(path).ok()?);
+    Some(hasher.finish())
 }
 pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
     let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok();
+    let recent = metadata.is_file()
+        && modified.is_some_and(|modified| match modified.elapsed() {
+            Ok(age) => age < CLOCK_STEP,
+            Err(ahead) => ahead.duration() < CLOCK_STEP,
+        });
     Some(Stamp {
-        modified: metadata.modified().ok(),
+        modified,
         created: metadata.created().ok(),
         len: metadata.len(),
         #[cfg(unix)]
@@ -28,7 +45,23 @@ pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
             use std::os::unix::fs::MetadataExt;
             (metadata.dev(), metadata.ino())
         },
+        recent: if recent { contents_hash(path) } else { None },
     })
+}
+/// The stamp of `path` now, and whether the file changed since `previous`.
+/// Keep the new stamp also when it did not: it is cheaper to compare with.
+pub(crate) fn restamp(path: &Path, previous: &Option<Stamp>) -> (Option<Stamp>, bool) {
+    let current = stamp(path);
+    let changed = match (previous, &current) {
+        (None, None) => false,
+        (Some(old), Some(new)) => {
+            (Stamp { recent: None, ..old.clone() }) != (Stamp { recent: None, ..new.clone() })
+                || (old.recent.is_some()
+                    && old.recent != new.recent.or_else(|| contents_hash(path)))
+        }
+        _ => true,
+    };
+    (current, changed)
 }
 pub(crate) fn marker(root: &Path) -> Option<String> {
     use std::io::Read;
@@ -476,6 +509,34 @@ pub(crate) fn asset_dependencies(path: &Path) -> Vec<std::path::PathBuf> {
 mod tests {
     use super::*;
     use crate::scene::{ComponentReference, ScriptVar, VarControl};
+
+    #[test]
+    fn changes_within_one_step_of_the_file_clock_are_noticed() {
+        let path = std::env::temp_dir().join(format!("neolove_stamp_{}", uuid::Uuid::new_v4()));
+        let write = |text: &str, time: SystemTime| {
+            fs::write(&path, text).unwrap();
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let now = SystemTime::now();
+        write("1.0", now);
+        let (first, changed) = restamp(&path, &None);
+        assert!(changed);
+        let (second, changed) = restamp(&path, &first);
+        assert!(!changed);
+        // The same size and time, but other contents.
+        write("3.0", now);
+        let (third, changed) = restamp(&path, &second);
+        assert!(changed);
+        assert!(!restamp(&path, &third).1);
+        // An older file is compared by its time alone.
+        write("3.0", now - Duration::from_secs(60));
+        let (old, changed) = restamp(&path, &third);
+        assert!(changed && old.as_ref().unwrap().recent.is_none());
+        assert!(!restamp(&path, &old).1);
+        fs::remove_file(&path).unwrap();
+        assert!(restamp(&path, &old).1);
+    }
 
     #[test]
     fn external_merge_preserves_independent_and_conflicting_unsaved_fields() {

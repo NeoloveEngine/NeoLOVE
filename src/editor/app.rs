@@ -4562,8 +4562,11 @@ impl EditorApp {
         if !editing {
             let mut active_synced = false;
             for index in 0..self.documents.len() {
-                let next_stamp = crate::project_changes::stamp(&self.documents[index].path);
-                if next_stamp == self.documents[index].disk_stamp {
+                let document = &mut self.documents[index];
+                let (next_stamp, changed) =
+                    crate::project_changes::restamp(&document.path, &document.disk_stamp);
+                if !changed {
+                    document.disk_stamp = next_stamp;
                     continue;
                 }
                 if !active_synced {
@@ -4727,10 +4730,10 @@ impl EditorApp {
         }
         let mut changed_assets = Vec::new();
         for (path, previous) in &mut self.asset_stamps {
-            let current = crate::project_changes::stamp(path);
-            if current != *previous {
+            let (current, changed) = crate::project_changes::restamp(path, previous);
+            *previous = current;
+            if changed {
                 changed_assets.push(path.clone());
-                *previous = current;
             }
         }
         if notified || !changed_assets.is_empty() {
