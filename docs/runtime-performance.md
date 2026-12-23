@@ -160,7 +160,7 @@ cargo test --release --bin neolove benchmark_prepared_cone_sampling -- --ignored
 Regression tests compare optimized output against scalar references, including all byte pairs for half-strength motion blur, all channel values across tone-mapping parameter extremes, dither row alignment and lookup thresholds, blur edge windows, nondivisible pixel blocks, changing motion-blur strength, Unicode and whitespace wrapping, duplicate animation keys, callback reentrancy, and deterministic particle sampling.
 
 ```sh
-cargo test --bin neolove --no-default-features
-cargo test --release --bin neolove --no-default-features -- --include-ignored --test-threads=1
+cargo test --bin neolove --no-default-features --features everything
+cargo test --release --bin neolove --no-default-features --features everything -- --include-ignored --test-threads=1
 cargo check --bin neolove --features vulkan
 ```

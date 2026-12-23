@@ -55,10 +55,22 @@ jobs:
       - name: Lint
         # Native Node needs matching shared libnode development files; setup-node
         # provides the standalone executable used by the worker tests instead.
-        run: cargo clippy --all-targets --features embedded-python,embedded-csharp,vulkan,packaged-launcher -- -D clippy::dbg_macro -D clippy::todo -D clippy::unwrap_used
+        run: cargo clippy --all-targets --features embedded-python,embedded-csharp,vulkan -- -D clippy::dbg_macro -D clippy::todo -D clippy::unwrap_used
 
       - name: Test
-        run: cargo test --all-targets --features embedded-python,embedded-csharp,vulkan,packaged-launcher
+        run: cargo test --all-targets --features embedded-python,embedded-csharp,vulkan
+
+      # An exported game has only the engine parts it uses, and starts through
+      # a launcher that has no standard library.
+      - name: Check exported games
+        env:
+          NEOLOVE_PACKAGED_RUNTIME: "1"
+          CARGO_TARGET_DIR: target/packaged-check
+        shell: bash
+        run: |
+          NEOLOVE_PACKAGED_PROJECT_KIND=2d cargo check --bin neolove --no-default-features --features vulkan
+          NEOLOVE_PACKAGED_PROJECT_KIND=3d cargo check --bin neolove --no-default-features --features vulkan,net,scripting
+          cargo build --release --locked --manifest-path launcher/Cargo.toml
 
       - name: Build 3D visual parity runner
         if: runner.os == 'Linux'

@@ -923,6 +923,7 @@ pub(crate) fn add_media_module(lua: &Lua) -> mlua::Result<()> {
 #[cfg(all(
     not(target_os = "emscripten"),
     not(target_os = "android"),
+    feature = "capture",
     any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 mod backend {
@@ -2275,13 +2276,14 @@ mod backend {
 // Keep the module available on less common native targets even when NeoLOVE
 // has no capture backend for them yet. This avoids accidentally compiling the
 // Linux/Windows/macOS nokhwa implementation where its dependency is absent.
-#[cfg(not(any(
-    target_os = "emscripten",
-    target_os = "android",
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos"
-)))]
+// Games exported without capture use it too.
+#[cfg(all(
+    not(any(target_os = "emscripten", target_os = "android")),
+    not(all(
+        feature = "capture",
+        any(target_os = "linux", target_os = "windows", target_os = "macos")
+    ))
+))]
 mod backend {
     use super::*;
 

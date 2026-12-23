@@ -8,8 +8,16 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
+#[cfg(feature = "shader-compiler")]
+mod software;
+#[cfg(not(feature = "shader-compiler"))]
+#[path = "shader/unavailable.rs"]
 mod software;
 pub(crate) use software::{FragmentInput, SoftwareShader};
+
+/// Exported games without shaders leave the compiler out.
+pub(crate) const NO_COMPILER: &str = "this game was exported without the shader compiler; \
+    add \"shaders\" to [build] include in neolove.toml";
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ShaderUniforms {
@@ -181,7 +189,7 @@ impl ShaderHandle {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "shader-compiler"))]
 fn load_shader_from_sources(vertex_source: &str, fragment_source: &str) -> ShaderHandle {
     ShaderHandle::new(
         vertex_source,
@@ -194,9 +202,8 @@ fn load_shader_from_sources(vertex_source: &str, fragment_source: &str) -> Shade
 /// WebGL 1 instead needs no version directive and explicit matching varyings.
 /// Keeping this normalization here also makes one shader asset usable for 2D
 /// drawables and MeshRenderer3D on both GPU backends.
-#[cfg(any(target_os = "emscripten", test))]
+#[cfg(any(target_os = "emscripten", all(test, feature = "shader-compiler")))]
 fn build_web_fragment_source(layout: &PortableFragment) -> String {
-    use std::fmt::Write;
     let mut out = String::from(
         "#ifdef GL_FRAGMENT_PRECISION_HIGH\n\
 precision highp float;\n\
@@ -685,6 +692,13 @@ fn shader_userdata(
     program: Arc<ShaderProgram>,
     _options: Option<Table>,
 ) -> mlua::Result<AnyUserData> {
+    // Browsers compile WebGL shaders themselves.
+    if cfg!(not(any(
+        feature = "shader-compiler",
+        target_os = "emscripten"
+    ))) {
+        return Err(mlua::Error::external(NO_COMPILER));
+    }
     let shader = ShaderHandle::new(vertex, program);
     #[cfg(target_os = "emscripten")]
     let shader = {
@@ -765,7 +779,19 @@ pub(crate) fn add_shader_module(lua: &Lua, env_root: PathBuf) -> mlua::Result<()
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "shader-compiler")))]
+#[test]
+fn custom_shaders_name_the_missing_compiler() {
+    let lua = Lua::new();
+    add_shader_module(&lua, PathBuf::from(".")).expect("shader module");
+    let error = lua
+        .load("return shaders.fromFragmentSource('void main() { gl_FragColor = color; }')")
+        .eval::<AnyUserData>()
+        .expect_err("no shader compiler");
+    assert!(error.to_string().contains(NO_COMPILER));
+}
+
+#[cfg(all(test, feature = "shader-compiler"))]
 mod tests {
     use super::*;
 

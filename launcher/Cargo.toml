@@ -1,0 +1,47 @@
+# The program that an exported desktop game starts as. It unpacks the engine
+# that is appended to it and runs that.
+#
+# It is a crate of its own, without the standard library, because that alone
+# takes 300 KB. This way the whole program is a tenth of it.
+[package]
+name = "neolove-launcher"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "neolove-launcher"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc = { version = "0.2.185", default-features = false }
+lzma-rust2 = { version = "0.16.5", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+cc = "1.2.43"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

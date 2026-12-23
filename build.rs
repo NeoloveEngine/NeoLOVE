@@ -1,5 +1,10 @@
+#[path = "launcher/windows_icon.rs"]
+mod windows_icon;
+use windows_icon::find_tool_on_path;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=launcher/windows_icon.rs");
     println!("cargo:rerun-if-changed=src/web_bridge.c");
     println!("cargo:rerun-if-env-changed=CC_wasm32-unknown-emscripten");
     println!("cargo:rerun-if-env-changed=CC_wasm32_unknown_emscripten");
@@ -49,7 +54,7 @@ fn main() {
         embed_macos_privacy_plist();
     }
     if target_os == "windows" {
-        embed_windows_icon();
+        windows_icon::embed("neolove", "src/editor/assets/neolove.ico");
     }
 
     if target_arch == "wasm32" && target_os == "emscripten" {
@@ -234,65 +239,6 @@ fn build_node_host(target_os: &str) {
     }
 }
 
-fn embed_windows_icon() {
-    use std::{env, fs, path::PathBuf, process::Command};
-
-    const ICON: &str = "src/editor/assets/neolove.ico";
-    println!("cargo:rerun-if-changed={ICON}");
-    let target = env::var("TARGET").expect("Cargo should set TARGET");
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets this"));
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets this"));
-    fs::copy(root.join(ICON), out.join("neolove.ico")).expect("copy bundled Windows icon");
-    fs::write(out.join("neolove.rc"), "1 ICON \"neolove.ico\"\n")
-        .expect("write Windows icon resource");
-
-    let (mut command, resource) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        let mut command = cc::windows_registry::find_tool(&target, "rc.exe")
-            .map(|tool| tool.to_command())
-            .unwrap_or_else(|| Command::new("rc.exe"));
-        command.args(["/nologo", "/fo", "neolove.res", "neolove.rc"]);
-        (command, "neolove.res")
-    } else {
-        let cross_tool = format!(
-            "{}-w64-mingw32-windres",
-            target.split('-').next().unwrap_or("x86_64")
-        );
-        let compiler = find_tool_on_path(&cross_tool)
-            .or_else(|| find_tool_on_path("windres"))
-            .unwrap_or_else(|| panic!("Windows icon resources require {cross_tool} or windres"));
-        let mut command = Command::new(compiler);
-        // windres defaults to a host C preprocessor on some installations.
-        let cross_gcc = cross_tool.replace("-windres", "-gcc");
-        if let Some(gcc) = find_tool_on_path(&cross_gcc) {
-            command.arg("--preprocessor").arg(gcc).args([
-                "--preprocessor-arg=-E",
-                "--preprocessor-arg=-xc",
-                "--preprocessor-arg=-DRC_INVOKED",
-            ]);
-        }
-        command.args(["neolove.rc", "-O", "coff", "-o", "neolove-icon.o"]);
-        (command, "neolove-icon.o")
-    };
-    let status = command
-        .current_dir(&out)
-        .status()
-        .expect("run Windows resource compiler");
-    assert!(
-        status.success(),
-        "Windows resource compiler failed: {status}"
-    );
-    println!(
-        "cargo:rustc-link-arg-bin=neolove={}",
-        out.join(resource).display()
-    );
-    if env::var_os("CARGO_FEATURE_PACKAGED_LAUNCHER").is_some() {
-        println!(
-            "cargo:rustc-link-arg-bin=neolove-launcher={}",
-            out.join(resource).display()
-        );
-    }
-}
-
 /// Bare command-line Mach-O executables do not have an app-bundle plist for
 /// TCC to inspect. Embed the required capture purpose strings in the binary's
 /// `__TEXT,__info_plist` section so both `neolove run` and single-file packaged
@@ -400,14 +346,6 @@ fn configured_tool<const N: usize>(variables: [&str; N]) -> Option<std::path::Pa
         .filter_map(std::env::var_os)
         .find(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
-}
-
-fn find_tool_on_path(tool_name: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(tool_name))
-            .find(|candidate| candidate.is_file())
-    })
 }
 
 fn find_local_emsdk_tool(tool_name: &str) -> Option<std::path::PathBuf> {

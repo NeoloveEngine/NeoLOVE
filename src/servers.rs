@@ -1,4 +1,4 @@
-#[cfg(not(target_os = "emscripten"))]
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
 mod native {
     use mlua::{
         Buffer, Compiler, Function, Lua, MultiValue, RegistryKey, Table, TextRequirer, Value,
@@ -2966,16 +2966,20 @@ Path("started.txt").write_text("Python server ready")
     }
 }
 
-#[cfg(target_os = "emscripten")]
+#[cfg(any(target_os = "emscripten", not(feature = "net")))]
 mod native {
     use mlua::Lua;
     use std::path::PathBuf;
 
     pub(crate) fn add_servers_module(lua: &Lua, _env_root: PathBuf) -> mlua::Result<()> {
         let module = lua.create_table()?;
-        let error = "servers are not available in web builds";
+        let error = if cfg!(target_os = "emscripten") {
+            "servers are not available in web builds".to_string()
+        } else {
+            crate::platform::left_out("networking", "net")
+        };
         let unsupported = lua.create_function(move |_lua, _: mlua::MultiValue| {
-            Err::<(), _>(mlua::Error::external(error))
+            Err::<(), _>(mlua::Error::external(error.clone()))
         })?;
 
         module.set("host", unsupported.clone())?;
@@ -3103,7 +3107,10 @@ pub(crate) fn shutdown_steam(lua: &mlua::Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[cfg(any(
+    not(feature = "net"),
+    not(any(target_os = "linux", target_os = "windows", target_os = "macos"))
+))]
 fn install_steam_unavailable(lua: &mlua::Lua, module: &mlua::Table) -> mlua::Result<()> {
     module.set(
         "initSteam",

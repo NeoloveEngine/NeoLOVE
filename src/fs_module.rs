@@ -93,7 +93,11 @@ fn path_to_project_string(root: &Path, path: &Path) -> String {
     }
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[cfg(all(
+    feature = "dialogs",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 fn picked_path_to_string(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -110,27 +114,53 @@ fn is_android_target() -> bool {
     cfg!(target_os = "android")
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[cfg(all(
+    feature = "dialogs",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 fn pick_file() -> Option<String> {
     rfd::FileDialog::new()
         .pick_file()
         .map(picked_path_to_string)
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[cfg(any(
+    not(feature = "dialogs"),
+    target_arch = "wasm32",
+    target_os = "android"
+))]
 fn pick_file() -> Option<String> {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    eprintln!(
+        "fs.pickFile: {}",
+        crate::platform::left_out("file dialogs", "dialogs")
+    );
     None
 }
 
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[cfg(all(
+    feature = "dialogs",
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 fn pick_folder() -> Option<String> {
     rfd::FileDialog::new()
         .pick_folder()
         .map(picked_path_to_string)
 }
 
-#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+#[cfg(any(
+    not(feature = "dialogs"),
+    target_arch = "wasm32",
+    target_os = "android"
+))]
 fn pick_folder() -> Option<String> {
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    eprintln!(
+        "fs.pickFolder: {}",
+        crate::platform::left_out("file dialogs", "dialogs")
+    );
     None
 }
 

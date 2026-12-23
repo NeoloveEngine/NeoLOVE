@@ -37,11 +37,18 @@ pub struct Runtime {
     editor_hud_layout: bool,
     editor_camera_3d: Option<crate::render3d::Camera3D>,
     editor_camera_2d: Option<crate::renderer::Vec2>,
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+    #[cfg(all(
+        feature = "scripting",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
     script_runtime: Option<crate::script_runtime::ProjectRuntime>,
     /// The project's Rust/C/C++ library (`native/`), built on first use. Web
     /// exports link it into the engine instead.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(all(
+        any(feature = "scripting", target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
     native_modules: Option<Rc<crate::native_module::NativeModules>>,
     viewport_scene: Option<String>,
     viewport_depth: usize,
@@ -3002,9 +3009,16 @@ impl Runtime {
             editor_hud_layout: false,
             editor_camera_3d: None,
             editor_camera_2d: None,
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            #[cfg(all(
+                feature = "scripting",
+                not(target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
             script_runtime: None,
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(
+                any(feature = "scripting", target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
             native_modules: None,
             viewport_scene: None,
             viewport_depth: 0,
@@ -5116,20 +5130,31 @@ impl Runtime {
         self.lua.globals().set("transforms", transforms)?;
         crate::prefabs::add_prefab_module(&self.lua, &env_root)?;
 
-        #[cfg(not(target_os = "android"))]
+        #[cfg(all(
+            any(feature = "scripting", target_arch = "wasm32"),
+            not(target_os = "android")
+        ))]
         {
             self.native_modules = Some(crate::native_module::NativeModules::install(
                 &self.lua, &env_root,
             )?);
         }
         if language != crate::project_language::ProjectLanguage::Luau && !language.is_native() {
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            #[cfg(all(
+                feature = "scripting",
+                not(target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
             {
                 self.script_runtime = Some(crate::script_runtime::ProjectRuntime::start(
                     &self.lua, &env_root, language,
                 )?);
             }
-            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+            #[cfg(any(
+                not(feature = "scripting"),
+                target_arch = "wasm32",
+                target_os = "android"
+            ))]
             return Err(mlua::Error::external(
                 "Non-Luau projects currently require the desktop runtime",
             ));
@@ -5154,19 +5179,29 @@ impl Runtime {
         } else if entry_file.extension().is_some_and(|extension| {
             matches!(extension.to_str(), Some("rs" | "c" | "cc" | "cpp" | "cxx"))
         }) {
-            #[cfg(not(target_os = "android"))]
+            #[cfg(all(
+                any(feature = "scripting", target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
             self.native_modules
                 .as_ref()
                 .ok_or_else(|| mlua::Error::external("Native code runtime was not started"))?
                 .run_entry(&entry_file)?;
-            #[cfg(target_os = "android")]
+            #[cfg(not(all(
+                any(feature = "scripting", target_arch = "wasm32"),
+                not(target_os = "android")
+            )))]
             return Err(mlua::Error::external(
-                "Rust, C and C++ projects do not run on Android yet",
+                "Rust, C and C++ projects do not run in this export",
             ));
         } else if entry_file.extension().is_some_and(|extension| {
             extension == "py" || extension == "cs" || extension == "js" || extension == "ts"
         }) {
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+            #[cfg(all(
+                feature = "scripting",
+                not(target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
             self.script_runtime
                 .as_ref()
                 .ok_or_else(|| {
@@ -7073,7 +7108,11 @@ impl Runtime {
         panic_stage: &Cell<&'static str>,
     ) -> Result<(), String> {
         panic_stage.set("runtime.update startup");
-        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+        #[cfg(all(
+            feature = "scripting",
+            not(target_arch = "wasm32"),
+            not(target_os = "android")
+        ))]
         if let Some(runtime) = &self.script_runtime {
             runtime
                 .tick()

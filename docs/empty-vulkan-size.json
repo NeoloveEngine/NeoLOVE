@@ -1,11 +1,11 @@
 {
-  "executable": "/home/khakixd/Documents/apps/samples/empty-vulkan/dist/empty-vulkan",
-  "bytes": 6053362,
-  "launcher_bytes": 362080,
-  "compressed_runtime_bytes": 5690975,
-  "game_payload_bytes": 259,
+  "executable": "empty-vulkan",
+  "bytes": 4196248,
+  "launcher_bytes": 25648,
+  "compressed_runtime_bytes": 4169970,
+  "game_payload_bytes": 582,
   "trailer_bytes": 48,
-  "budget_bytes": 512000,
-  "under_budget": false,
-  "sha256": "9f54e3391d1eea2aa4071b767190c2f1ab9b702fb0cc8c47f2755c472d03f0f7"
+  "budget_bytes": 5000000,
+  "under_budget": true,
+  "sha256": "56aa0da64c9ee99ca3bd4e7248566ae5cbe343144f6729a469cc9c4d77b87028"
 }

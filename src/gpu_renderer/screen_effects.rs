@@ -174,7 +174,7 @@ struct ScreenEffectUniforms {
     palette: [[f32; 4]; 16],
 }
 
-const SCREEN_EFFECT_FRAGMENT_SHADER: &str = r#"#version 450
+pub(super) const SCREEN_EFFECT_FRAGMENT_SHADER: &str = r#"#version 450
 layout(binding = 0) uniform texture2D Source;
 layout(binding = 1) uniform sampler SourceSampler;
 layout(binding = 2) uniform ScreenEffectUniforms {
@@ -466,7 +466,7 @@ void main() {
 "#;
 
 /// Copies scene depth into a texture effects can read, one sample a pixel.
-const DEPTH_COPY_FRAGMENT_SHADER: &str = r#"#version 450
+pub(super) const DEPTH_COPY_FRAGMENT_SHADER: &str = r#"#version 450
 layout(binding = 0) uniform texture2D Depth;
 layout(binding = 1) uniform sampler DepthSampler;
 layout(location = 0) in vec4 color;
@@ -477,7 +477,7 @@ void main() {
 }
 "#;
 
-const DEPTH_COPY_MULTISAMPLED_FRAGMENT_SHADER: &str = r#"#version 450
+pub(super) const DEPTH_COPY_MULTISAMPLED_FRAGMENT_SHADER: &str = r#"#version 450
 layout(binding = 0) uniform texture2DMS Depth;
 layout(binding = 1) uniform sampler DepthSampler;
 layout(location = 0) in vec4 color;
@@ -617,8 +617,8 @@ impl VulkanPresenter {
                 )
             };
             self.effect_pipelines = Some(EffectPipelines {
-                develop: pipeline(TONEMAP_FRAGMENT_SHADER)?,
-                effect: pipeline(SCREEN_EFFECT_FRAGMENT_SHADER)?,
+                develop: pipeline(BuiltinShader::Tonemap)?,
+                effect: pipeline(BuiltinShader::ScreenEffect)?,
                 depth: None,
             });
         }
@@ -661,9 +661,9 @@ impl VulkanPresenter {
                     )
                     .map_err(|error| error.to_string())?;
                     let source = if samples == SampleCount::Sample1 {
-                        DEPTH_COPY_FRAGMENT_SHADER
+                        BuiltinShader::DepthCopy
                     } else {
-                        DEPTH_COPY_MULTISAMPLED_FRAGMENT_SHADER
+                        BuiltinShader::DepthCopyMultisampled
                     };
                     let pipeline = Self::create_bloom_pipeline(
                         self.device.clone(),

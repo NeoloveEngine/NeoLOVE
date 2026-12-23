@@ -215,7 +215,7 @@ fn install_http_module(
     Ok(())
 }
 
-#[cfg(not(target_os = "emscripten"))]
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
 mod native {
     use super::*;
     use rustls::pki_types::ServerName;
@@ -863,13 +863,43 @@ mod native {
     fn _unused(_: *mut c_void) {}
 }
 
+/// For games exported without networking: every request fails and says why.
+#[cfg(all(not(target_os = "emscripten"), not(feature = "net")))]
+mod native {
+    use super::*;
+
+    pub(crate) fn fetch_bytes(_url: &str) -> Result<(u16, Vec<u8>), String> {
+        Err(crate::platform::left_out("networking", "net"))
+    }
+
+    pub(crate) fn add_http_module(lua: &Lua) -> mlua::Result<()> {
+        install_http_module(
+            lua,
+            |request_id, request, sender| {
+                let _ = sender.send(HttpResponseEvent {
+                    request_id,
+                    url: request.url,
+                    status: None,
+                    headers: Vec::new(),
+                    body: String::new(),
+                    error: Some(crate::platform::left_out("networking", "net")),
+                });
+            },
+            |_sender| {},
+        )
+    }
+}
+
 pub(crate) use native::add_http_module;
 #[cfg(not(target_os = "emscripten"))]
 #[allow(unused_imports)]
 pub(crate) use native::fetch_bytes;
-#[cfg(not(target_os = "emscripten"))]
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
 #[allow(unused_imports)]
 pub(crate) use native::fetch_bytes_following_redirects;
-#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+#[cfg(all(
+    not(any(target_arch = "wasm32", target_os = "android")),
+    feature = "net"
+))]
 #[allow(unused_imports)]
 pub(crate) use native::stream;

@@ -51,14 +51,15 @@ neolove --version
 
 The default build includes the Vulkan presenter and renders on the GPU. The
 software renderer supports the same portable 2D and 3D fragment shaders and takes
-over if Vulkan initialization fails. `--no-default-features` builds a CPU-only
-engine, which is much slower in 3D and prints a warning when a game starts.
+over if Vulkan initialization fails.
+`--no-default-features --features everything` builds a CPU-only engine, which is
+much slower in 3D and prints a warning when a game starts.
 
 ## Release profiles
 
 ```sh
 cargo build --release
-cargo build --release --no-default-features   # CPU-only, no Vulkan
+cargo build --release --no-default-features --features everything   # CPU-only, no Vulkan
 ```
 
 Release builds use speed optimization (opt-level 3), fat LTO, one codegen unit, stripped

@@ -18,7 +18,12 @@ pub use params::*;
 pub const DEFAULT_MAX_POST_PROCESS_PIXELS: usize = 33_554_432;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "settings", rename_all = "snake_case")]
+#[serde(
+    tag = "type",
+    content = "settings",
+    rename_all = "snake_case",
+    remote = "Self"
+)]
 pub enum Effect {
     Bloom(BloomConfig),
     Pixelate(PixelateConfig),
@@ -47,6 +52,29 @@ pub enum Effect {
     Glitch(GlitchConfig),
     Halftone(HalftoneConfig),
     Palette(PaletteConfig),
+}
+
+impl Serialize for Effect {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // The derived function, which `remote` makes an inherent one.
+        Self::serialize(self, serializer)
+    }
+}
+
+/// Reads any format through a JSON value. The derived code for these 27 types
+/// is large, and would otherwise be compiled again for every format, twice.
+impl<'de> Deserialize<'de> for Effect {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut effect = serde_json::Value::deserialize(deserializer)?;
+        // JSON has no NaN or infinity. Use the default instead of failing.
+        if let Some(settings) = effect
+            .get_mut("settings")
+            .and_then(|value| value.as_object_mut())
+        {
+            settings.retain(|_, value| !value.is_null());
+        }
+        Self::deserialize(effect).map_err(serde::de::Error::custom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1110,6 +1138,43 @@ fn apply_exposure_tonemap(width: usize, pixels: &mut [u8], config: ExposureTonem
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effects_load_from_every_scene_format() {
+        let bloom = Effect::Bloom(BloomConfig {
+            threshold: 0.123,
+            ..Default::default()
+        });
+        for effect in Effect::all().into_iter().chain([bloom]) {
+            let json = serde_json::to_string(&effect).expect("write JSON");
+            assert_eq!(
+                serde_json::from_str::<Effect>(&json).expect("read JSON"),
+                effect
+            );
+            let mut packed = Vec::new();
+            effect
+                .serialize(&mut rmp_serde::Serializer::new(&mut packed).with_struct_map())
+                .expect("write MessagePack");
+            assert_eq!(
+                rmp_serde::from_slice::<Effect>(&packed).expect("read"),
+                effect
+            );
+        }
+        let reordered = r#"{"settings": {"threshold": 0.123}, "type": "bloom"}"#;
+        assert_eq!(
+            serde_json::from_str::<Effect>(reordered).expect("any order"),
+            bloom
+        );
+        assert!(serde_json::from_str::<Effect>(r#"{"type": "nonsense"}"#).is_err());
+
+        let broken = Effect::Bloom(BloomConfig {
+            threshold: f32::NAN,
+            ..Default::default()
+        });
+        let packed = rmp_serde::to_vec_named(&broken).expect("write NaN");
+        let loaded = rmp_serde::from_slice::<Effect>(&packed).expect("NaN becomes the default");
+        assert_eq!(loaded, Effect::Bloom(Default::default()));
+    }
 
     fn apply(effect: Effect, width: usize, height: usize, pixels: &mut [u8]) {
         PostProcessStack::with_effects([effect])

@@ -36,6 +36,7 @@ resizable = true
 | `window.height` | finite number | `720` | Logical starting height, clamped to `1..16384`. |
 | `window.fullscreen` | boolean-like | `false` | Starts in borderless fullscreen. |
 | `window.resizable` | boolean-like | `true` | Allows desktop window resizing. |
+| `build.include` | list of quoted strings | `[]` | Engine parts that exports contain even if the project does not seem to use them, such as `["net", "jpeg"]`, or `["everything"]`. See [Packaging and Builds](builds.md). |
 
 Boolean-like values are case-insensitive `true`, `false`, `yes`, `no`, `on`,
 `off`, `1`, or `0`.

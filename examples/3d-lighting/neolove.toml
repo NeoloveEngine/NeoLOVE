@@ -1,5 +1,12 @@
-name = "3D Lighting"
+[package]
+name = "3d-lighting"
+version = "0.1.0"
+
+[project]
 kind = "3d"
+
+[window]
+title = "3D Lighting"
 width = 1280
 height = 720
 resizable = true

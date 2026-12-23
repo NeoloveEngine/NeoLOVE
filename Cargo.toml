@@ -11,20 +11,50 @@ path = "src/main_android.rs"
 
 [features]
 # CLR hosting is loaded only when a C# project runs; building the engine does
-# not require .NET. Keep the worker available via --no-default-features.
+# not require .NET. Keep the worker available without it.
 # `vulkan` is the GPU renderer. Without it every 3D frame is drawn on the CPU,
-# so it is on by default; `--no-default-features` builds a CPU-only engine.
-default = ["embedded-csharp", "vulkan"]
+# so it is on by default; `--no-default-features --features everything`
+# builds a CPU-only engine.
+default = ["embedded-csharp", "vulkan", "everything"]
 embedded-python = ["dep:pyo3"]
 embedded-csharp = []
 embedded-node = []
-vulkan = ["naga/spv-out", "dep:vulkano"]
-packaged-launcher = []
+vulkan = ["naga?/spv-out", "dep:vulkano"]
 
-[[bin]]
-name = "neolove-launcher"
-path = "src/packaged_launcher.rs"
-required-features = ["packaged-launcher"]
+# Parts that only some games use. The engine and editor have them all. A game is
+# exported with `--no-default-features` and the ones its files call for; see
+# src/export_features.rs, which must name every feature listed here.
+everything = [
+    "net", "capture", "scripting", "native-ui", "dialogs", "shader-compiler",
+    "jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "dds", "ico",
+    "mp3", "flac", "vorbis",
+]
+# http, websocket, servers (with Steam) and updater.
+net = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pemfile", "dep:ring"]
+# Microphones and cameras.
+capture = ["dep:nokhwa"]
+# Languages other than Luau, and native/ code.
+scripting = []
+# Projects of kind "native".
+native-ui = ["dialogs"]
+# Open-file and open-folder windows.
+dialogs = ["dep:rfd"]
+# Shaders of the game's own. The engine's come precompiled, see
+# src/gpu_renderer/builtin_shaders.rs.
+shader-compiler = ["dep:naga"]
+jpeg = ["image/jpeg"]
+gif = ["image/gif"]
+bmp = ["image/bmp"]
+tga = ["image/tga"]
+tiff = ["image/tiff"]
+pnm = ["image/pnm"]
+webp = ["image/webp"]
+hdr = ["image/hdr"]
+dds = ["image/dds"]
+ico = ["image/ico"]
+mp3 = ["rodio/mp3"]
+flac = ["rodio/flac"]
+vorbis = ["rodio/vorbis"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pyo3 = { version = "0.29.2", features = ["auto-initialize"], optional = true }
@@ -33,22 +63,23 @@ hound = "3.5.1"
 rapier2d = "0.23"
 bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
-image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "dds", "ico"] }
+image = { version = "0.24.9", default-features = false, features = ["png"] }
 base64 = "0.21.7"
-rodio = { version = "0.20.1", default-features = false, features = ["wav", "mp3", "flac", "vorbis"] }
+rodio = { version = "0.20.1", default-features = false, features = ["wav"] }
 vulkano = { version = "0.34.1", optional = true }
 winit = { version = "0.28.7", features = ["android-native-activity"] }
-rustls = { version = "0.23.18", default-features = false, features = ["std", "tls12", "ring"] }
-webpki-roots = "0.26.7"
+rustls = { version = "0.23.18", default-features = false, features = ["std", "tls12", "ring"], optional = true }
+webpki-roots = { version = "0.26.7", optional = true }
+lzma-rust2 = { version = "0.16.5", default-features = false, features = ["std", "encoder", "optimization"] }
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 rmp-serde = "1.3.1"
 flate2 = "1.1.9"
 tar = { version = "0.4.44", default-features = false }
-ring = "0.17.14"
-rustls-pemfile = "1.0.4"
+ring = { version = "0.17.14", optional = true }
+rustls-pemfile = { version = "1.0.4", optional = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
-naga = { version = "29.0.1", default-features = false, features = ["glsl-in"] }
+naga = { version = "29.0.1", default-features = false, features = ["glsl-in"], optional = true }
 uuid = { version = "1.22.0", features = ["v4", "v7"] }
 
 [target.'cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))'.dependencies]
@@ -59,21 +90,22 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Native apps: canvas drawing (already in the dependency graph).
 tiny-skia = "0.8.4"
 libloading = "0.8.9"
-softbuffer = "0.3.4"
-rfd = "0.17.2"
+# Without `kms`, which draws to a console that has no window system.
+softbuffer = { version = "0.3.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+rfd = { version = "0.17.2", optional = true }
 arboard = { version = "3.6.1", features = ["wayland-data-control"] }
 cpal = "0.15.3"
 mimalloc = { version = "0.1.52", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11-dl = "2.21.0"
-nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-v4l"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-v4l"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-msmf"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-msmf"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-avfoundation"] }
+nokhwa = { version = "0.10.11", default-features = false, features = ["decoding", "input-avfoundation"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"
@@ -82,13 +114,13 @@ ndk-sys = "0.4.1"
 raw-window-handle = "0.5.2"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "emscripten"))'.dependencies]
-naga = { version = "29.0.1", default-features = false, features = ["glsl-in"] }
+naga = { version = "29.0.1", default-features = false, features = ["glsl-in"], optional = true }
 mlua = { version = "0.11.5", features = ["luau"] }
 hound = "3.5.1"
 rapier2d = "0.23"
 bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
-image = { version = "0.24.9", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "dds"] }
+image = { version = "0.24.9", default-features = false, features = ["png"] }
 base64 = "0.21.7"
 flate2 = "1.1.9"
 serde = { version = "1.0.228", features = ["derive"] }
@@ -115,5 +147,46 @@ panic = "unwind"
 debug = false
 incremental = false
 
+# Code that runs when a window opens, for each input event or while loading. Its
+# speed doesn't show, so make it small.
+[profile.release.package.winit]
+opt-level = "z"
+[profile.release.package.wayland-client]
+opt-level = "z"
+[profile.release.package.wayland-commons]
+opt-level = "z"
+[profile.release.package.wayland-backend]
+opt-level = "z"
+[profile.release.package.smithay-client-toolkit]
+opt-level = "z"
+[profile.release.package.sctk-adwaita]
+opt-level = "z"
+[profile.release.package.x11-dl]
+opt-level = "z"
+[profile.release.package.x11rb]
+opt-level = "z"
+[profile.release.package.x11rb-protocol]
+opt-level = "z"
+[profile.release.package.rfd]
+opt-level = "z"
+[profile.release.package.calloop]
+opt-level = "z"
+[profile.release.package.mio]
+opt-level = "z"
+[profile.release.package.encoding_rs]
+opt-level = "z"
+[profile.release.package.symphonia-metadata]
+opt-level = "z"
+[profile.release.package.zip]
+opt-level = "z"
+[profile.release.package.libloading]
+opt-level = "z"
+[profile.release.package.uuid]
+opt-level = "z"
+
 [profile.release.build-override]
 debug = false
+
+# Compresses exported games, which takes minutes without optimization.
+[profile.dev.package.lzma-rust2]
+opt-level = 3

@@ -758,8 +758,13 @@ fn asset_io_error(action: &str, path: &Path, error: impl std::fmt::Display) -> m
 }
 
 fn asset_decode_error(kind: &str, path: &Path, error: impl std::fmt::Display) -> mlua::Error {
+    let hint = if cfg!(all(neolove_packaged, not(feature = "everything"))) {
+        " (exported games only have the decoders for the formats in the project; name others in [build] include in neolove.toml)"
+    } else {
+        ""
+    };
     mlua::Error::external(format!(
-        "failed to decode {kind} '{}': {error}",
+        "failed to decode {kind} '{}': {error}{hint}",
         path.display()
     ))
 }

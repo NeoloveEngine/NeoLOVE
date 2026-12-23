@@ -109,8 +109,9 @@ neolove --version
 
 The default build renders on the GPU through Vulkan, and falls back to a
 software Vulkan driver or the CPU renderer when no GPU driver is found.
-`cargo install --path . --no-default-features` builds a smaller CPU-only
-engine; it runs the same 2D and 3D fragment shaders, but 3D is much slower.
+`cargo install --path . --no-default-features --features everything` builds a
+smaller CPU-only engine; it runs the same 2D and 3D fragment shaders, but 3D is
+much slower.
 Web builds require WebGL for custom 3D fragments.
 
 ## Quick Start
@@ -1954,16 +1955,17 @@ async task examples.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --all-targets --features embedded-python,vulkan,packaged-launcher
-cargo test --all-targets --features embedded-python,vulkan,packaged-launcher
+cargo clippy --all-targets --features embedded-python,vulkan
+cargo test --all-targets --features embedded-python,vulkan
 cargo check --target wasm32-unknown-unknown
 ```
 
 Release builds use performance-oriented optimization, fat LTO, a single codegen unit,
-and stripped symbols. Desktop game exports build a specialized runtime, append
-the deflated project payload, and Deflate-compress the complete native image
-inside a small self-extracting launcher. Web upload ZIPs use deflate compression
-as well.
+and stripped symbols. Game exports build a specialized runtime with only the
+engine parts the project uses (see
+[Packaging and Builds](docs/manual/builds.md)). On desktop, a 25 KB launcher
+holds the LZMA-compressed runtime and the deflated project payload. Web upload
+ZIPs use deflate compression.
 
 ## License
 
@@ -1973,7 +1975,7 @@ NeoLOVE is licensed under the [GNU AGPL v3](LICENSE).
 
 See [platform APIs, crash reports, installation and samples](docs/platform-diagnostics.md) for binary filesystem I/O, metadata, microphone meters, and Windows update recovery.
 
-The standalone empty Vulkan export currently exceeds 512 KB. See the [measured size breakdown and repeatable check](docs/desktop-size.md).
+An empty 2D game exports to 4.2 MB on Linux and 3.7 MB on Windows. See [the measurements and what makes exports small](docs/desktop-size.md).
 
 ### JavaScript and TypeScript
 

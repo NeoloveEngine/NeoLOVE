@@ -1,3 +1,6 @@
+#[cfg(all(not(neolove_packaged), not(feature = "everything")))]
+compile_error!("only exported games can leave parts of the engine out: with --no-default-features, add --features everything");
+
 mod desktop_icon;
 #[cfg(feature = "embedded-python")]
 mod python_embedded;
@@ -5,6 +8,7 @@ mod python_embedded;
 mod csharp_embedded;
 #[cfg(feature = "embedded-csharp")]
 mod csharp_host;
+#[cfg(feature = "native-ui")]
 mod native_app;
 mod native_module;
 mod native_runtime;
@@ -40,6 +44,8 @@ mod editor;
 #[cfg(not(neolove_packaged))]
 mod editor_ipc;
 mod environment3d;
+#[cfg(not(neolove_packaged))]
+mod export_features;
 mod fs_module;
 #[cfg(feature = "vulkan")]
 mod gpu_renderer;
@@ -121,7 +127,7 @@ use crate::renderer::SoftwareRenderer;
 const EMBED_TRAILER_MAGIC: &[u8; 16] = b"NEOLOVE_EMBED_V1";
 const PAYLOAD_MAGIC: &[u8; 8] = b"NLPKGv1\0";
 const COMPRESSED_PAYLOAD_MAGIC: &[u8; 8] = b"NLPKGv2\0";
-const WRAPPER_MAGIC: &[u8; 16] = b"NEOLOVE_WRAPPED1";
+const WRAPPER_MAGIC: &[u8; 16] = b"NEOLOVE_WRAPPED2";
 const TEMPLATE_LUAURC: &str = include_str!("project_template/.luaurc");
 const TEMPLATE_VSCODE_SETTINGS: &str = include_str!("project_template/vscode_settings.json");
 const TEMPLATE_NEOLOVE_ENGINE_API: &str =
@@ -529,6 +535,8 @@ struct ProjectSettings {
     window_transparent: Option<bool>,
     window_decorations: Option<bool>,
     window_allow_movement: Option<bool>,
+    /// `[build] include`: engine parts to export whatever the project looks like.
+    build_include: Vec<String>,
 }
 
 fn resolve_from_cwd(user_path: &str) -> std::io::Result<PathBuf> {
@@ -989,6 +997,14 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
                 if let Some(value) = parse_quoted(value_raw) {
                     settings.start_scene = Some(value);
                 }
+            }
+            "build" if key == "include" => {
+                settings.build_include = value_raw
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .map(|name| name.trim().to_ascii_lowercase())
+                    .collect();
             }
             "window" if key == "title" => {
                 if let Some(value) = parse_quoted(value_raw) {
@@ -1587,6 +1603,10 @@ impl DesktopPackageTarget {
         )
     }
 
+    fn is_arm64(self) -> bool {
+        self.target_triple().is_none() && cfg!(target_arch = "aarch64")
+    }
+
     fn is_windows(self) -> bool {
         match self {
             Self::Windows => true,
@@ -1702,9 +1722,6 @@ fn executable_file_name(output_stem: &str, target: DesktopPackageTarget) -> Stri
     output_name
 }
 
-fn runtime_executable_file_name(target: DesktopPackageTarget) -> String {
-    executable_file_name(env!("CARGO_PKG_NAME"), target)
-}
 
 fn find_on_path(program: &str) -> Option<PathBuf> {
     env::var_os("PATH").and_then(|path| {
@@ -1755,7 +1772,35 @@ fn ensure_rust_target_installed(target_triple: &str) -> Result<(), String> {
     run_checked_command(&mut rustup, "installing desktop Rust target")
 }
 
+/// The Cargo arguments that compile the engine with only the parts that this
+/// project uses. `platform` are the features the target always has.
+#[cfg(not(neolove_packaged))]
+fn export_feature_args(project_root: &Path, platform: &[&str]) -> Result<Vec<String>, String> {
+    let settings = parse_project_settings(project_root);
+    let mut files = Vec::new();
+    collect_project_files(project_root, project_root, &mut files)?;
+    let language = ProjectLanguage::read(project_root)?;
+    let parts =
+        export_features::detect(&files, settings.kind, language, &settings.build_include)?;
+    println!(
+        "Optional engine parts in this game: {}",
+        if parts.is_empty() {
+            "none".to_string()
+        } else {
+            parts.iter().copied().collect::<Vec<_>>().join(", ")
+        }
+    );
+    let features = platform.iter().copied().chain(parts).collect::<Vec<_>>();
+    Ok(vec!["--no-default-features".into(), "--features".into(), features.join(",")])
+}
+
+#[cfg(neolove_packaged)]
+fn export_feature_args(_: &Path, _: &[&str]) -> Result<Vec<String>, String> {
+    Err("exported games cannot export games".to_string())
+}
+
 fn build_packaged_runtime(
+    project_root: &Path,
     target: DesktopPackageTarget,
     project_kind: ProjectKind,
 ) -> Result<(PathBuf, PathBuf), String> {
@@ -1770,78 +1815,61 @@ fn build_packaged_runtime(
     let linker_env = ensure_cross_desktop_linker(target)?;
     let cpp_runtime_dir = mingw_cpp_runtime_dir(target)?;
 
+    let mut platform_features = vec!["embedded-csharp"];
+    if cfg!(feature = "vulkan") {
+        platform_features.push("vulkan");
+    }
     println!("Building compact {} runtime...", target.label());
     println!("This can take a few minutes the first time; Cargo output will be shown below.");
-    let mut cargo = std::process::Command::new("cargo");
-    apply_size_optimized_release_env(&mut cargo);
-    // A desktop game runs the renderer and every script-to-engine call each
-    // frame; optimising those for size made exported games far slower than
-    // `neolove run`. The runtime is deflated into the launcher, so the extra
-    // bytes cost little on disk.
-    cargo.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3");
-    if let Some(config) = cross_target_rustflags_config(target, cpp_runtime_dir.as_deref()) {
-        cargo.arg("--config").arg(config);
-    }
-    if let Some((key, value)) = cross_target_cpp_stdlib(target) {
-        cargo.env(key, value);
-    }
-    cargo
-        .env("NEOLOVE_PACKAGED_RUNTIME", "1")
-        .env("NEOLOVE_PACKAGED_PROJECT_KIND", project_kind.as_str())
-        .env("CARGO_TARGET_DIR", &cargo_target_dir)
-        .arg("build")
-        .arg("--release")
-        .arg("--locked")
-        .arg("--bin")
-        .arg(env!("CARGO_PKG_NAME"))
-        .arg("--bin")
-        .arg("neolove-launcher")
-        .args(["--features", "packaged-launcher"]);
-    if let Some(target_triple) = rust_target {
-        cargo.arg("--target").arg(target_triple);
-    }
-    if let Some((env_key, linker)) = linker_env {
-        cargo.env(env_key, linker);
-    }
-    if cfg!(feature = "vulkan") {
-        cargo.args(["--features", "vulkan"]);
-    }
-    cargo.current_dir(&engine_root);
-    run_checked_command(&mut cargo, "building compact packaged runtime")?;
+    let build = |package: &Path, target_dir: &Path, program: &str, options: &[String]| {
+        let mut cargo = std::process::Command::new("cargo");
+        if let Some(config) = cross_target_rustflags_config(target, cpp_runtime_dir.as_deref()) {
+            cargo.arg("--config").arg(config);
+        }
+        if let Some((key, value)) = cross_target_cpp_stdlib(target) {
+            cargo.env(key, value);
+        }
+        if let Some((key, linker)) = linker_env {
+            cargo.env(key, linker);
+        }
+        cargo
+            .env("NEOLOVE_PACKAGED_RUNTIME", "1")
+            .env("NEOLOVE_PACKAGED_PROJECT_KIND", project_kind.as_str())
+            .args(["build", "--release", "--locked", "--bin", program, "--target-dir"])
+            .arg(target_dir)
+            .args(options)
+            .current_dir(package);
+        let mut output = target_dir.to_path_buf();
+        if let Some(target_triple) = rust_target {
+            cargo.arg("--target").arg(target_triple);
+            output.push(target_triple);
+        }
+        output.push("release");
+        output.push(executable_file_name(program, target));
+        run_checked_command(&mut cargo, &format!("building {program}"))?;
+        if output.is_file() {
+            Ok(output)
+        } else {
+            Err(format!("the build succeeded but {} was not found", output.display()))
+        }
+    };
 
-    let artifact = if rust_target.is_some() {
-        cargo_target_dir
-            .join(rust_target.expect("checked above"))
-            .join("release")
-            .join(runtime_executable_file_name(target))
-    } else {
-        cargo_target_dir
-            .join("release")
-            .join(runtime_executable_file_name(target))
-    };
-    if !artifact.is_file() {
-        return Err(format!(
-            "packaged runtime build succeeded but output was not found: {}",
-            artifact.display()
-        ));
-    }
-    let launcher = if rust_target.is_some() {
-        cargo_target_dir
-            .join(rust_target.expect("checked above"))
-            .join("release")
-            .join(executable_file_name("neolove-launcher", target))
-    } else {
-        cargo_target_dir
-            .join("release")
-            .join(executable_file_name("neolove-launcher", target))
-    };
-    if !launcher.is_file() {
-        return Err(format!(
-            "packaged launcher build succeeded but output was not found: {}",
-            launcher.display()
-        ));
-    }
-    Ok((artifact, launcher))
+    // The release profiles in the two manifests: the engine is optimised for
+    // speed, because it runs the renderer and every script-to-engine call each
+    // frame, and the launcher for size.
+    let engine = build(
+        &engine_root,
+        &cargo_target_dir,
+        env!("CARGO_PKG_NAME"),
+        &export_feature_args(project_root, &platform_features)?,
+    )?;
+    let launcher = build(
+        &engine_root.join("launcher"),
+        &cargo_target_dir.join("launcher"),
+        "neolove-launcher",
+        &[],
+    )?;
+    Ok((engine, launcher))
 }
 
 /// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
@@ -1867,6 +1895,26 @@ fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> 
     Ok(())
 }
 
+/// Compresses the engine for the launcher, which reverses this in
+/// `launcher/src/main.rs`.
+fn compress_runtime(engine: &[u8], arm64: bool) -> std::io::Result<Vec<u8>> {
+    use lzma_rust2::{LzmaOptions, LzmaWriter, filter::bcj::BcjWriter};
+
+    let mut options = LzmaOptions::with_preset(9);
+    options.dict_size = (engine.len() as u32).next_power_of_two().clamp(1 << 20, 1 << 26);
+    options.nice_len = LzmaOptions::NICE_LEN_MAX;
+    let encoder =
+        LzmaWriter::new_use_header(Vec::new(), &options, Some(engine.len() as u64))?;
+    // Stores jump targets as absolute addresses, which repeat more.
+    let mut filter = if arm64 {
+        BcjWriter::new_arm64(encoder, 0)
+    } else {
+        BcjWriter::new_x86(encoder, 0)
+    };
+    filter.write_all(engine)?;
+    filter.finish()?.finish()
+}
+
 fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result<PathBuf, String> {
     let settings = parse_project_settings(project_root);
     let project_kind = settings.kind;
@@ -1877,7 +1925,7 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
     let payload = build_payload(project_root)?;
 
     report_build_progress(0.40, "Building desktop runtime");
-    let (packaged_runtime, packaged_launcher) = build_packaged_runtime(target, project_kind)?;
+    let (packaged_runtime, packaged_launcher) = build_packaged_runtime(project_root, target, project_kind)?;
     #[allow(unused_mut)]
     let mut engine_bytes = fs::read(&packaged_runtime).map_err(|e| {
         format!(
@@ -1904,13 +1952,8 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
     let output_path = output_dir.join(output_name);
 
     report_build_progress(0.75, "Compressing desktop runtime");
-    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
-    encoder
-        .write_all(&engine_bytes)
+    let compressed_runtime = compress_runtime(&engine_bytes, target.is_arm64())
         .map_err(|error| format!("failed to compress packaged runtime: {error}"))?;
-    let compressed_runtime = encoder
-        .finish()
-        .map_err(|error| format!("failed to finalize packaged runtime: {error}"))?;
 
     let mut launcher_bytes = fs::read(&packaged_launcher).map_err(|error| {
         format!(
@@ -2295,6 +2338,7 @@ fn create_webasm_zip(bundle_dir: &Path, zip_path: &Path) -> Result<(), String> {
     let mut archive = zip::ZipWriter::new(file);
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(9))
         .unix_permissions(0o644);
 
     let mut files = Vec::new();
@@ -2876,6 +2920,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .arg("wasm32-unknown-emscripten")
         .arg("--bin")
         .arg(env!("CARGO_PKG_NAME"))
+        .args(export_feature_args(project_root, &[])?)
         .arg("--")
         .arg("-C")
         .arg("link-arg=--preload-file")
@@ -3549,6 +3594,7 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
         .arg("build")
         .arg("--release")
         .arg("--lib")
+        .args(export_feature_args(project_root, &[])?)
         .arg("--target")
         .arg(ANDROID_RUST_TARGET)
         .current_dir(&engine_root);
@@ -3621,7 +3667,10 @@ fn build_android(project_root: &Path) -> Result<PathBuf, String> {
     zip_command
         .current_dir(&stage_dir)
         .arg("-q")
-        .arg("-0")
+        // Android unpacks the libraries when it installs the game (see
+        // extractNativeLibs), which halves the download. The payload already
+        // is compressed.
+        .args(["-9", "-n", ".payload"])
         .arg(&linked_apk)
         .arg(format!("assets/{ANDROID_PAYLOAD_ASSET}"))
         .arg(format!("lib/{ANDROID_ABI}/libneolove.so"))
@@ -4784,7 +4833,10 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
         if perf {
             return Err("--perf is available for 2D and 3D games".to_string());
         }
+        #[cfg(feature = "native-ui")]
         return native_app::run(&project_root, data_root);
+        #[cfg(not(feature = "native-ui"))]
+        return Err(platform::left_out("native app windows", "native-ui"));
     }
     let (title, icon, mut window_width, mut window_height, fullscreen, resizable) =
         window_options_for_project(&project_root, &settings);
@@ -5495,6 +5547,7 @@ resizable = true
         fs::write(&entry_path, format!("// Generated by the NeoLOVE visual editor. Edits may be overwritten.\nusing NeoLOVE;\npublic class Game : IGame {{ public void Start(GameContext game) {{ game.Print({greeting}); }} }}\n")).map_err(|e| e.to_string())?;
     }
     if project_kind == ProjectKind::Native {
+        #[cfg(feature = "native-ui")]
         native_app::templates::create_project(project_path, project_name, language)?;
     }
     let assets_path = project_path.join("assets");
@@ -6774,6 +6827,29 @@ mod build_compression_tests {
             "steamworks/linux64/libsteam_api.so",
         ] {
             assert!(!should_skip_in_build(Path::new(path)), "{path}");
+        }
+    }
+
+    #[test]
+    fn compressed_runtimes_unpack_to_the_same_bytes() {
+        use lzma_rust2::{LzmaReader, filter::bcj::BcjReader};
+        // Calls (0xE8), which the filter rewrites, up to and across the end.
+        let engine = (0..200_003u32)
+            .map(|index| if index % 5 == 0 { 0xE8 } else { (index / 700) as u8 })
+            .collect::<Vec<_>>();
+        for arm64 in [false, true] {
+            let compressed = compress_runtime(&engine, arm64).expect("compress");
+            assert!(compressed.len() < engine.len() / 4);
+            assert_eq!(compressed[5..13], (engine.len() as u64).to_le_bytes());
+            let decoder =
+                LzmaReader::new_mem_limit(&compressed[..], u32::MAX, None).expect("header");
+            let mut unpacked = Vec::new();
+            if arm64 {
+                BcjReader::new_arm64(decoder, 0).read_to_end(&mut unpacked).expect("unpack");
+            } else {
+                BcjReader::new_x86(decoder, 0).read_to_end(&mut unpacked).expect("unpack");
+            }
+            assert!(unpacked == engine);
         }
     }
 

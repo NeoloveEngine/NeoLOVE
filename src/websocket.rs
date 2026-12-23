@@ -203,7 +203,37 @@ pub(crate) fn add_websocket_module(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "emscripten"))]
+/// For games exported without networking: every socket closes and says why.
+#[cfg(all(not(target_os = "emscripten"), not(feature = "net")))]
+mod native {
+    use super::SocketEvent;
+
+    pub(super) struct Connection {
+        reported: std::cell::Cell<bool>,
+    }
+
+    impl Connection {
+        pub(super) fn start(_id: u64, _url: &str) -> Self {
+            Self {
+                reported: std::cell::Cell::new(false),
+            }
+        }
+
+        pub(super) fn send(&self, _data: Vec<u8>, _binary: bool) -> bool {
+            false
+        }
+
+        pub(super) fn close(&self) {}
+
+        pub(super) fn next_event(&self) -> Option<SocketEvent> {
+            (!self.reported.replace(true)).then(|| SocketEvent::Close {
+                reason: crate::platform::left_out("networking", "net"),
+            })
+        }
+    }
+}
+
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
 mod native {
     use super::{MAX_MESSAGE, SocketEvent};
     use base64::Engine;

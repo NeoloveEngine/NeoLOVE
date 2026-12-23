@@ -414,7 +414,7 @@ targeting pack, including for desktop exports.
 
 `NEOLOVE_CSHARP_BACKEND=auto` selects the embedded adapter when compiled in.
 Use `NEOLOVE_CSHARP_BACKEND=worker` for a separate process, or `embedded` to
-require native hosting. A `--no-default-features` build retains the worker;
+require native hosting. A `--no-default-features --features everything` build retains the worker;
 requesting embedded mode from such a build reports an error. Explicitly include
 `--features embedded-csharp` to restore the native backend. Invalid backend
 names also report an error.

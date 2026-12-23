@@ -4,7 +4,7 @@
 ## Desktop
 
 Desktop export first builds a compact packaged runtime and appends a compressed
-copy of the project. The complete native image is then Deflate-compressed inside
+copy of the project. The complete native image is then LZMA-compressed inside
 a small launcher. On first launch it is atomically cached in the operating
 system's user cache directory; later launches reuse the cache. Project resources
 use a separate temporary resource directory and writes still use `<game>_data`
@@ -21,6 +21,43 @@ Cross-building Windows from Linux requires the
 `x86_64-pc-windows-gnu` Rust target and MinGW-w64. The MinGW C/C++ runtimes are
 linked statically. Cross-building Linux from Windows requires a Linux GNU cross
 linker.
+
+## Smaller games
+
+An exported game contains the engine, but only the parts of it that the project
+uses. The exporter reads the project's files to find out, and prints its choice:
+
+```text
+Optional engine parts in this game: jpeg, vorbis
+```
+
+| Part | Included when the project |
+| --- | --- |
+| `net` | mentions `http`, `https`, `websocket`, `servers`, `updater` or `steam` in code |
+| `capture` | mentions `media` or `microphone` |
+| `dialogs` | mentions `fs.pickFile` or `fs.pickFolder` |
+| `shader-compiler` | has a shader file, or mentions shaders |
+| `scripting` | uses a language other than Luau, or `native/` code |
+| `native-ui` | has the kind `native` |
+| `jpeg`, `gif`, `bmp`, `tga`, `tiff`, `pnm`, `webp`, `hdr`, `dds`, `ico` | contains an image in that format |
+| `mp3`, `flac`, `vorbis` | contains a sound in that format |
+
+PNG and WAV always work. `net` and `dialogs` bring in every format, because
+downloaded and picked files can have any. Code that makes up names as it runs,
+such as `loadstring` or `_G[name]`, brings in everything.
+
+To add a part that the exporter can't know about, for example because players
+add their own JPEG files to a folder, name it in `neolove.toml`:
+
+```toml
+[build]
+include = ["jpeg"] # or ["everything"]
+```
+
+Using a part that was left out is an error that names the part to add.
+
+To keep a game small, remove the files it doesn't use, and avoid having a single
+file in a format that nothing else uses.
 
 ## WebAssembly
 

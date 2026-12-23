@@ -7,7 +7,7 @@ pub(super) struct CanvasBatch {
     pub vertices: Vec<CanvasVertex>,
     pub logical: [u32; 2],
 }
-const VERTEX: &str = r#"#version 450
+pub(super) const VERTEX: &str = r#"#version 450
 layout(location=0) in vec4 position;
 layout(location=1) in vec4 color;
 layout(location=2) in vec2 uv;
@@ -25,7 +25,7 @@ void main() {
     v_screen=position.zw;v_color=color;v_uv=uv;v_clip=clip;v_shape=shape;v_line=line;
 }
 "#;
-const FRAGMENT: &str = r#"#version 450
+pub(super) const FRAGMENT: &str = r#"#version 450
 layout(binding=0) uniform texture2D Texture;
 layout(binding=1) uniform sampler TextureSampler;
 layout(location=0) in vec4 color;
@@ -121,8 +121,8 @@ impl VulkanPresenter {
             width,
             height,
             self.msaa_samples,
-            VERTEX,
-            FRAGMENT,
+            BuiltinShader::CanvasVertex.into(),
+            BuiltinShader::CanvasFragment.into(),
             Some(Self::source_over_blend()),
             input,
             RasterizationState::default(),
@@ -194,9 +194,14 @@ impl VulkanPresenter {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "shader-compiler"))]
 mod tests {
     use super::*;
+    use naga::{
+        front::glsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+
     #[test]
     fn engine_canvas_shaders_parse_and_validate() {
         for (stage, source) in [

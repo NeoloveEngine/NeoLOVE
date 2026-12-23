@@ -1,5 +1,12 @@
-name = "CSG and HUD"
+[package]
+name = "csg-hud"
+version = "0.1.0"
+
+[project]
 kind = "3d"
+
+[window]
+title = "CSG and HUD"
 width = 960
 height = 540
 resizable = true

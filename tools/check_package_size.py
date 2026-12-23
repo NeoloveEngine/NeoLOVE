@@ -20,14 +20,14 @@ if len(data) < 48 or data[-16:] != b'NEOLOVE_EMBED_V1':
     parser.error('not a NeoLOVE desktop export (missing game trailer)')
 payload_size = struct.unpack_from('<Q', data, len(data)-24)[0]
 wrapper_end = len(data)-24-payload_size
-if wrapper_end < 24 or data[wrapper_end-16:wrapper_end] != b'NEOLOVE_WRAPPED1':
+if wrapper_end < 24 or data[wrapper_end-16:wrapper_end] != b'NEOLOVE_WRAPPED2':
     parser.error('missing or invalid compressed runtime trailer')
 runtime_size = struct.unpack_from('<Q', data, wrapper_end-24)[0]
 launcher_size = wrapper_end-24-runtime_size
 if launcher_size < 0:
     parser.error('invalid runtime length')
 report = {
-    'executable': str(args.executable.resolve()),
+    'executable': args.executable.name,
     'bytes': len(data),
     'launcher_bytes': launcher_size,
     'compressed_runtime_bytes': runtime_size,

@@ -3,9 +3,6 @@ use crate::platform::{Antialiasing, Color, SharedPlatformState, lock_platform_st
 use crate::renderer::{self, DrawCommand, Rect, SharedRenderState, TextureFilter, Vec2};
 use bytemuck::{Pod, Zeroable};
 use image::RgbaImage;
-use naga::back::spv;
-use naga::front::glsl;
-use naga::valid::{Capabilities, ValidationFlags, Validator};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -1742,7 +1739,7 @@ struct BatchShaderState {
 #[derive(Debug, PartialEq)]
 struct CustomShaderState {
     pipeline_key: u64,
-    fragment_source: Arc<str>,
+    fragment_source: ShaderSource,
     uses_uniform_buffer: bool,
     uniform_slots: [[f32; 4]; crate::shader::MAX_SHADER_FLOAT_UNIFORMS],
     extra_textures: Vec<(u32, TextureKey)>,
@@ -1930,6 +1927,8 @@ impl Default for NativeTonemapSettings {
     }
 }
 
+mod builtin_shaders;
+use builtin_shaders::{BuiltinShader, ShaderSource};
 mod render_target;
 mod screen_effects;
 mod canvas;
@@ -2351,13 +2350,13 @@ impl VulkanPresenter {
             device.clone(),
             bloom_render_pass.clone(),
             bloom_extent,
-            BLOOM_EXTRACT_FRAGMENT_SHADER,
+            BuiltinShader::BloomExtract,
         )?;
         let bloom_blur_pipeline = Self::create_bloom_pipeline(
             device.clone(),
             bloom_render_pass.clone(),
             bloom_extent,
-            BLOOM_BLUR_FRAGMENT_SHADER,
+            BuiltinShader::BloomBlur,
         )?;
         let (shadow_render_pass, shadow_framebuffer, shadow_view) =
             Self::create_shadow_target(device.clone(), memory_allocator.clone())?;
@@ -3004,8 +3003,7 @@ impl VulkanPresenter {
     ) -> Result<Arc<GraphicsPipeline>, String> {
         let vertex = Self::compile_shader_module(
             device.clone(),
-            NATIVE_SHADOW_VERTEX_SHADER,
-            naga::ShaderStage::Vertex,
+            &BuiltinShader::ShadowVertex.into(),
             "neolove_shadow_vertex.glsl",
         )?;
         let vertex_entry = vertex
@@ -3013,8 +3011,7 @@ impl VulkanPresenter {
             .ok_or_else(|| "missing shadow vertex shader entry point".to_string())?;
         let fragment = Self::compile_shader_module(
             device.clone(),
-            NATIVE_SHADOW_FRAGMENT_SHADER,
-            naga::ShaderStage::Fragment,
+            &BuiltinShader::ShadowFragment.into(),
             "neolove_shadow_fragment.glsl",
         )?;
         let fragment_entry = fragment
@@ -3090,8 +3087,8 @@ impl VulkanPresenter {
             width,
             height,
             msaa_samples,
-            SPRITE_VERTEX_SHADER,
-            BUILTIN_FRAGMENT_SHADER,
+            BuiltinShader::SpriteVertex.into(),
+            BuiltinShader::SpriteFragment.into(),
             Self::source_over_blend(),
         )
     }
@@ -3108,8 +3105,8 @@ impl VulkanPresenter {
             width,
             height,
             SampleCount::Sample1,
-            BUILTIN_VERTEX_SHADER,
-            TONEMAP_FRAGMENT_SHADER,
+            BuiltinShader::PlainVertex.into(),
+            BuiltinShader::Tonemap.into(),
             None,
             Self::gpu_vertex_input_state()?,
             RasterizationState::default(),
@@ -3121,7 +3118,7 @@ impl VulkanPresenter {
         device: Arc<Device>,
         render_pass: Arc<RenderPass>,
         extent: [u32; 2],
-        fragment_source: &str,
+        fragment_source: BuiltinShader,
     ) -> Result<Arc<GraphicsPipeline>, String> {
         Self::create_pipeline_with_sources_and_state(
             device,
@@ -3129,8 +3126,8 @@ impl VulkanPresenter {
             extent[0],
             extent[1],
             SampleCount::Sample1,
-            BUILTIN_VERTEX_SHADER,
-            fragment_source,
+            BuiltinShader::PlainVertex.into(),
+            fragment_source.into(),
             None,
             Self::gpu_vertex_input_state()?,
             RasterizationState::default(),
@@ -3197,29 +3194,10 @@ impl VulkanPresenter {
 
     fn compile_shader_module(
         device: Arc<Device>,
-        source: &str,
-        stage: naga::ShaderStage,
+        source: &ShaderSource,
         label: &str,
     ) -> Result<Arc<ShaderModule>, String> {
-        let mut frontend = glsl::Frontend::default();
-        let options = glsl::Options::from(stage);
-        let module = frontend
-            .parse(&options, source)
-            .map_err(|e| format!("failed to parse {label}: {e}"))?;
-        let module_info = Validator::new(ValidationFlags::all(), Capabilities::all())
-            .validate(&module)
-            .map_err(|e| format!("failed to validate {label}: {e}"))?;
-        let pipeline_options = spv::PipelineOptions {
-            shader_stage: stage,
-            entry_point: "main".to_string(),
-        };
-        let words = spv::write_vec(
-            &module,
-            &module_info,
-            &spv::Options::default(),
-            Some(&pipeline_options),
-        )
-        .map_err(|e| format!("failed to generate SPIR-V for {label}: {e}"))?;
+        let words = builtin_shaders::spirv(source, label)?;
         unsafe { ShaderModule::new(device, ShaderModuleCreateInfo::new(&words)) }
             .map_err(|e| e.to_string())
     }
@@ -3402,8 +3380,8 @@ impl VulkanPresenter {
         width: u32,
         height: u32,
         msaa_samples: SampleCount,
-        vertex_source: &str,
-        fragment_source: &str,
+        vertex_source: ShaderSource,
+        fragment_source: ShaderSource,
         blend: AttachmentBlend,
     ) -> Result<Arc<GraphicsPipeline>, String> {
         Self::create_pipeline_with_sources_and_state(
@@ -3449,8 +3427,8 @@ impl VulkanPresenter {
             width,
             height,
             msaa_samples,
-            NATIVE_MESH_VERTEX_SHADER,
-            NATIVE_MESH_FRAGMENT_SHADER,
+            BuiltinShader::MeshVertex.into(),
+            BuiltinShader::MeshFragment.into(),
             Some(Self::source_over_blend()),
             Self::native_mesh_vertex_input_state()?,
             rasterization_state,
@@ -3464,8 +3442,8 @@ impl VulkanPresenter {
         width: u32,
         height: u32,
         msaa_samples: SampleCount,
-        vertex_source: &str,
-        fragment_source: &str,
+        vertex_source: ShaderSource,
+        fragment_source: ShaderSource,
         blend: Option<AttachmentBlend>,
         vertex_input_state: VertexInputState,
         rasterization_state: RasterizationState,
@@ -3473,14 +3451,12 @@ impl VulkanPresenter {
     ) -> Result<Arc<GraphicsPipeline>, String> {
         let vs = Self::compile_shader_module(
             device.clone(),
-            vertex_source,
-            naga::ShaderStage::Vertex,
+            &vertex_source,
             "neolove_builtin_vertex.glsl",
         )?;
         let fs = Self::compile_shader_module(
             device.clone(),
-            fragment_source,
-            naga::ShaderStage::Fragment,
+            &fragment_source,
             "neolove_fragment.glsl",
         )?;
         let vs_entry = vs
@@ -3591,8 +3567,8 @@ impl VulkanPresenter {
 
         let pipeline = Self::create_pipeline_with_sources_and_state(
             self.device.clone(), self.render_pass.clone(), width, height, self.msaa_samples,
-            if shader.custom.is_some() { BUILTIN_VERTEX_SHADER } else { SPRITE_VERTEX_SHADER },
-            shader.custom.as_ref().map_or(BUILTIN_FRAGMENT_SHADER, |custom| &custom.fragment_source),
+            if shader.custom.is_some() { BuiltinShader::PlainVertex } else { BuiltinShader::SpriteVertex }.into(),
+            shader.custom.as_ref().map_or(BuiltinShader::SpriteFragment.into(), |custom| custom.fragment_source.clone()),
             Some(Self::source_over_blend()), Self::gpu_vertex_input_state()?,
             RasterizationState::default(), shader.depth,
         )?;
@@ -4192,8 +4168,8 @@ impl VulkanPresenter {
                 1,
                 1,
                 self.msaa_samples,
-                BUILTIN_VERTEX_SHADER,
-                LIGHT_COMPOSITE_FRAGMENT_SHADER,
+                BuiltinShader::PlainVertex.into(),
+                BuiltinShader::LightComposite.into(),
                 Self::multiply_blend(),
             )?);
         }
@@ -4331,7 +4307,8 @@ impl VulkanPresenter {
             };
             let pipeline = Self::create_pipeline_with_sources(
                 self.device.clone(), self.present_render_pass.clone(), surface[0], surface[1],
-                SampleCount::Sample1, BUILTIN_VERTEX_SHADER, PERF_OVERLAY_FRAGMENT_SHADER, blend,
+                SampleCount::Sample1, BuiltinShader::PlainVertex.into(),
+                BuiltinShader::PerfOverlay.into(), blend,
             )?;
             self.perf_pipeline = Some(pipeline.clone());
             pipeline
@@ -6897,7 +6874,7 @@ impl VulkanPresenter {
                 };
                 (
                     texture,
-                    EQUIRECTANGULAR_ENVIRONMENT_FRAGMENT_SHADER,
+                    BuiltinShader::EquirectangularSky,
                     Vec::new(),
                 )
             }
@@ -6910,7 +6887,7 @@ impl VulkanPresenter {
                 };
                 (
                     self.white_texture,
-                    CUBEMAP_ENVIRONMENT_FRAGMENT_SHADER,
+                    BuiltinShader::CubemapSky,
                     vec![(3, cubemap)],
                 )
             }
@@ -6962,7 +6939,7 @@ impl VulkanPresenter {
             depth: DepthMode::Disabled,
             custom: Some(Arc::new(CustomShaderState {
                 pipeline_key: snapshot.pipeline_key,
-                fragment_source: snapshot.fragment_source,
+                fragment_source: ShaderSource::Custom(snapshot.fragment_source),
                 uses_uniform_buffer: snapshot.uses_uniform_buffer,
                 uniform_slots: snapshot.uniform_slots,
                 extra_textures,
@@ -8170,6 +8147,11 @@ fn image_uvs(image: &ImageHandle, source: Option<Rect>) -> Result<[[f32; 2]; 4],
 #[cfg(test)]
 mod environment_shader_tests {
     use super::*;
+    #[cfg(feature = "shader-compiler")]
+    use naga::{
+        front::glsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
 
     #[test]
     fn scene_passes_sort_translucency_and_preserve_overlay_order() {
@@ -8281,6 +8263,7 @@ mod environment_shader_tests {
         assert_eq!(double_sided.front_face, FrontFace::CounterClockwise);
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn environment_shaders_parse_and_validate() {
         for (name, source) in [
@@ -8300,6 +8283,7 @@ mod environment_shader_tests {
         }
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn linear_hdr_and_tonemap_shaders_parse_and_validate() {
         for (name, source) in [
@@ -8321,6 +8305,7 @@ mod environment_shader_tests {
         assert!(!NATIVE_MESH_FRAGMENT_SHADER.contains("1.0 / 2.2"));
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn builtin_vertex_shader_parses_and_sharp_filter_only_applies_off_grid() {
         for source in [BUILTIN_VERTEX_SHADER, SPRITE_VERTEX_SHADER] {
@@ -8523,6 +8508,7 @@ mod environment_shader_tests {
         assert_eq!(native_bloom_settings(&stack), None);
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn native_mesh_vertex_shader_parses_and_validates() {
         let mut frontend = glsl::Frontend::default();
@@ -8596,6 +8582,7 @@ mod environment_shader_tests {
         assert_eq!(vertex.weights, influences.weights);
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn native_mesh_pbr_fragment_shader_parses_and_validates() {
         let mut frontend = glsl::Frontend::default();
@@ -8618,6 +8605,7 @@ mod environment_shader_tests {
             .expect("native mesh PBR fragment shader should validate");
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn native_shadow_shader_and_configuration_validate() {
         let mut frontend = glsl::Frontend::default();

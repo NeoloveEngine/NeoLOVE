@@ -36313,6 +36313,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "shader-compiler")]
     #[test]
     fn three_d_custom_fragment_executes_in_scene_view() {
         let mut scene = Scene::new_for_kind(SceneKind::ThreeD);

@@ -35,7 +35,8 @@ cargo test
 python3 tools/generate_apis.py --check
 ```
 
-- CI also tests `--features embedded-python,embedded-csharp,vulkan,packaged-launcher`.
+- CI also tests `--features embedded-python,embedded-csharp,vulkan`, and checks an
+  exported game (`NEOLOVE_PACKAGED_RUNTIME=1`, `--no-default-features`) and `launcher/`.
 - After changing the script API, run `python3 tools/generate_apis.py`. Never edit the
   generated bindings by hand.
 - `python3 tools/update_language_downloads.py --latest` updates the runtimes that

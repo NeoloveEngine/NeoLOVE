@@ -2,6 +2,15 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+/// The error for using a part that the exporter left out of a game, see
+/// `export_features.rs`.
+#[allow(dead_code)]
+pub(crate) fn left_out(what: &str, feature: &str) -> String {
+    format!(
+        "this game was exported without {what}; add include = [\"{feature}\"] under [build] in neolove.toml and export it again"
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Color {
     pub r: u8,
