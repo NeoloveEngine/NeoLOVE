@@ -245,10 +245,9 @@ mod native {
 
     fn canonicalize_project_path(root: &Path, input: &str) -> Result<PathBuf, String> {
         let resolved = resolve_project_path(root, input)?;
-        let canonical = resolved
-            .canonicalize()
+        let canonical = dunce::canonicalize(&resolved)
             .map_err(|error| format!("failed to resolve '{}': {error}", resolved.display()))?;
-        if !canonical.starts_with(root) {
+        if !crate::fs_module::is_inside(root, &canonical) {
             return Err(format!("path escapes project root: {input}"));
         }
         Ok(canonical)
@@ -2848,6 +2847,20 @@ mod native {
             assert_eq!(v7.get_version_num(), 7);
         }
 
+        /// A stopped server ends soon afterwards, and until then its folder is in
+        /// use. Windows doesn't delete a folder that is in use.
+        fn remove_server_folder(root: &Path) -> mlua::Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match std::fs::remove_dir_all(root) {
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    result => return result.map_err(mlua::Error::external),
+                }
+            }
+        }
+
         #[test]
         fn python_server_script_uses_the_shared_server_api() -> mlua::Result<()> {
             let root =
@@ -2872,7 +2885,7 @@ Path("started.txt").write_text("Python server ready")
                 std::fs::read_to_string(root.join("started.txt")).map_err(mlua::Error::external)?,
                 "Python server ready"
             );
-            std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+            remove_server_folder(&root)?;
             Ok(())
         }
 
@@ -2894,7 +2907,7 @@ Path("started.txt").write_text("Python server ready")
                         .map_err(mlua::Error::external)?,
                     "V8 server ready"
                 );
-                std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
+                remove_server_folder(&root)?;
             }
             Ok(())
         }

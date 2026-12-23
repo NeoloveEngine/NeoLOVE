@@ -70,9 +70,24 @@ class EngineOutput:
         return False
 
 
+def real_path(path):
+    """The one name of a file: Windows also has short (`RUNNER~1`) and `\\\\?\\` names."""
+    path = os.path.realpath(path)
+    if os.name == "nt" and path.startswith("\\\\?\\"):
+        path = "\\\\" + path[8:] if path[4:8].upper() == "UNC\\" else path[4:]
+    return path
+
+
+def is_inside(root, path):
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # Another drive.
+        return False
+
+
 class Environment:
     def __init__(self, neo, api, identity, root):
-        self.root = os.path.realpath(root) if root is not None else None
+        self.root = real_path(root) if root is not None else None
         self.prefix = "_neolove_project_" + str(identity)
         self.modules, self.files, self.registered = {}, {}, {}
         self.output = EngineOutput(neo)
@@ -152,15 +167,15 @@ class Environment:
         module.__dict__["__builtins__"] = self.builtins
         self.modules[name] = module
         self._register(unique, module)
-        real_path = os.path.realpath(path)
-        self.files[real_path] = module
+        file = real_path(path)
+        self.files[file] = module
         try:
             if os.path.isfile(path):
                 with open(path, "rb") as source:
                     exec(compile(source.read(), path, "exec"), vars(module))
         except BaseException:
             self.modules.pop(name, None)
-            self.files.pop(real_path, None)
+            self.files.pop(file, None)
             self.registered.pop(unique, None)
             if sys.modules.get(unique) is module:
                 del sys.modules[unique]
@@ -204,8 +219,8 @@ class Environment:
     def _project_path(self, path):
         if self.root is None:
             raise RuntimeError("Python runtime has no project root")
-        path = os.path.realpath(os.path.join(self.root, path))
-        if os.path.commonpath([self.root, path]) != self.root:
+        path = real_path(os.path.join(self.root, path))
+        if not is_inside(self.root, path):
             raise ValueError("Python script must be inside the project")
         return path
 

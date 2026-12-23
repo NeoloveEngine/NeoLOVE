@@ -20,6 +20,15 @@ fn normalize_path(path: &Path) -> PathBuf {
     normalized
 }
 
+/// Whether the existing `path` is in the folder `root`, wherever links lead and
+/// however either is spelled: Windows also has short (`RUNNER~1`) and `\\?\` names.
+pub(crate) fn is_inside(root: &Path, path: &Path) -> bool {
+    match (fs::canonicalize(root), fs::canonicalize(path)) {
+        (Ok(root), Ok(path)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
 fn resolve_path(root: &Path, input: &str) -> mlua::Result<PathBuf> {
     let path = PathBuf::from(input);
     let candidate = if path.is_absolute() {

@@ -11,7 +11,12 @@ Object.defineProperty(process, 'stdout', {configurable: true, enumerable: true, 
 const fs = require('node:fs');
 const path = require('node:path');
 const util = require('node:util');
-const projectRoot = fs.realpathSync(native?.root || process.cwd());
+// The native version also resolves Windows' short (`RUNNER~1`) names, but does
+// not support every kind of drive.
+function realPath(file) {
+    try { return fs.realpathSync.native(file); } catch { return fs.realpathSync(file); }
+}
+const projectRoot = realPath(native?.root || process.cwd());
 const projectRequire = require('node:module').createRequire(path.join(projectRoot, '__neolove.cjs'));
 const callbacks = new Map();
 const refs = new WeakMap();
@@ -354,7 +359,7 @@ function dispatch(message) {
         }
         case 'run':
         case 'module': {
-            const filename = fs.realpathSync(path.resolve(projectRoot, message.path));
+            const filename = realPath(path.resolve(projectRoot, message.path));
             const relative = path.relative(projectRoot, filename);
             if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('Script must be inside the project');
             const loaded = projectRequire(filename);

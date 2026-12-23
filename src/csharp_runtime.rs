@@ -100,7 +100,7 @@ fn write_changed(path: &Path, contents: &str) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn prepare(root: &Path) -> Result<Command, String> {
-    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
     let cache = root.join(".neolove/csharp");
     std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
     let build_lock = std::fs::File::options()
@@ -120,9 +120,7 @@ pub(crate) fn prepare(root: &Path) -> Result<Command, String> {
     let mut files = Vec::new();
     sources(&root, &mut files)?;
     if let Some(entry) = std::env::var_os("NEOLOVE_EDITOR_ENTRY") {
-        let entry = PathBuf::from(entry)
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
+        let entry = dunce::canonicalize(PathBuf::from(entry)).map_err(|e| e.to_string())?;
         if entry.extension().is_some_and(|extension| extension == "cs")
             && entry != root.join("main.cs")
         {

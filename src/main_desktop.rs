@@ -2847,7 +2847,7 @@ fn build_web_native(
                 String::from_utf8_lossy(&output.stderr).trim_end()
             ));
         }
-        let manifest = fs::canonicalize(native.join("Cargo.toml")).unwrap_or_default();
+        let manifest = dunce::canonicalize(native.join("Cargo.toml")).unwrap_or_default();
         let rlib = String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -2956,7 +2956,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
 
     let stage_dir = output_dir.join(".webasm-stage");
     stage_web_project(project_root, &stage_dir)?;
-    let staged_project = fs::canonicalize(&stage_dir).map_err(|e| {
+    let staged_project = dunce::canonicalize(&stage_dir).map_err(|e| {
         format!(
             "failed to resolve staged webasm project {}: {e}",
             stage_dir.display()
@@ -6809,6 +6809,15 @@ mod build_compression_tests {
 
     #[test]
     fn linux_to_windows_builds_link_mingw_runtimes_statically() {
+        // On Windows this is no cross build, and MinGW is not involved.
+        if cfg!(windows) {
+            for target in [DesktopPackageTarget::Windows, DesktopPackageTarget::Host] {
+                assert_eq!(target.target_triple(), None);
+                assert_eq!(cross_target_rustflags_config(target, None), None);
+                assert_eq!(cross_target_cpp_stdlib(target), None);
+            }
+            return;
+        }
         let config = cross_target_rustflags_config(
             DesktopPackageTarget::Windows,
             Some(Path::new("/mingw/lib")),

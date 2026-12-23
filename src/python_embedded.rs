@@ -103,7 +103,7 @@ impl EmbeddedPython {
         Self::with_root(lua, None)
     }
     pub(crate) fn start(lua: &Lua, root: &Path) -> mlua::Result<Rc<Self>> {
-        let root = root.canonicalize().map_err(mlua::Error::external)?;
+        let root = dunce::canonicalize(root).map_err(mlua::Error::external)?;
         let runtime =
             Self::with_root(lua, Some(&root)).map_err(|e| Python::attach(|py| traceback(py, e)))?;
         let weak = Rc::downgrade(&runtime);

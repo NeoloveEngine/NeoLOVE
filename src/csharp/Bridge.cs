@@ -715,7 +715,8 @@ internal static class Bridge
     }
     public static void Main() {
         thread = Environment.CurrentManagedThreadId;
-        input = Console.In; output = new StreamWriter(Console.OpenStandardOutput());
+        // Console.In would decode with the console's code page on Windows.
+        input = new StreamReader(Console.OpenStandardInput(), bufferSize: 65536); output = new StreamWriter(Console.OpenStandardOutput());
         Console.SetOut(Console.Error); Console.SetIn(TextReader.Null);
         try { while (true) Respond(Read()); } catch (EndOfStreamException) { }
     }

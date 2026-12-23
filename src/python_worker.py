@@ -44,6 +44,24 @@ _next_callback = 1
 _engine_thread = threading.get_ident()
 
 
+def real_path(path):
+    """The one name of a file: Windows also has short (`RUNNER~1`) and `\\\\?\\` names."""
+    path = os.path.realpath(path)
+    if os.name == "nt" and path.startswith("\\\\?\\"):
+        path = "\\\\" + path[8:] if path[4:8].upper() == "UNC\\" else path[4:]
+    return path
+
+
+def is_inside(root, path):
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # Another drive.
+        return False
+
+
+_root = real_path(os.getcwd())
+
+
 def encode(value):
     global _next_callback
     if type(value) in _PLAIN:
@@ -380,18 +398,18 @@ def dispatch(message):
         if "IComponentPicker" not in module.__all__: module.__all__.append("IComponentPicker")
         sys.modules["neolove"] = module
         builtins.print = engine_print
-        sys.path.insert(0, os.getcwd())
+        sys.path.insert(0, _root)
         return None
     if op in ("run", "module"):
-        path = os.path.realpath(message["path"])
-        if os.path.commonpath([os.getcwd(), path]) != os.getcwd():
+        path = real_path(os.path.join(_root, message["path"]))
+        if not is_inside(_root, path):
             raise ValueError("Python script must be inside the project")
         if op == "module" and path in _modules:
             return _modules[path]
         if op == "run":
             runpy.run_path(path, init_globals={"print": engine_print}, run_name="__main__")
             return None
-        parts = os.path.relpath(path, os.getcwd())[:-3].split(os.sep)
+        parts = os.path.relpath(path, _root)[:-3].split(os.sep)
         if all(part.isidentifier() for part in parts):
             module = importlib.import_module(".".join(parts))
         else:
@@ -482,8 +500,9 @@ def inspect_source(source):
 
 if len(sys.argv) > 1 and sys.argv[1] == "--inspect":
     try:
-        _write(inspect_source(_wire_in.read()).encode("utf-8"))
+        _write(inspect_source(_wire_in.buffer.read().decode("utf-8")).encode("utf-8"))
     except Exception as error:
+        sys.stderr.reconfigure(encoding="utf-8")
         sys.stderr.write(str(error))
         sys.exit(1)
 else:

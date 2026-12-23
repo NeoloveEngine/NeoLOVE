@@ -1335,6 +1335,39 @@ if (result[1].x !== 1 || result[2].x !== 1) throw Error('shared argument is not 
     }
 
     #[test]
+    fn workers_run_only_scripts_of_the_project() -> mlua::Result<()> {
+        let folder = std::env::temp_dir().join(format!("neolove_inside_{}", uuid::Uuid::new_v4()));
+        let root = folder.join("project");
+        // Its name starts like the project's.
+        let sibling = folder.join("project2");
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::create_dir_all(&sibling).map_err(mlua::Error::external)?;
+        for name in ["main.py", "main.js"] {
+            for folder in [&root, &sibling] {
+                std::fs::write(folder.join(name), "").map_err(mlua::Error::external)?;
+            }
+        }
+        // On Windows the canonical path is spelled `\\?\C:\...`.
+        let canonical = root.canonicalize().map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        for (name, start) in [
+            ("main.py", ScriptRuntime::start as fn(&Lua, &Path) -> _),
+            ("main.js", ScriptRuntime::start_javascript),
+        ] {
+            for runtime in [start(&lua, &root)?, start(&lua, &canonical)?] {
+                runtime.run(&lua, &root.join(name))?;
+                runtime.run(&lua, &canonical.join(name))?;
+                for outside in [sibling.join(name), root.join("..").join("project2").join(name)] {
+                    let error = runtime.run(&lua, &outside).unwrap_err().to_string();
+                    assert!(error.contains("must be inside the project"), "{error}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(folder).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    #[test]
     fn compact_error_result_releases_temporary_handles() -> mlua::Result<()> {
         let root =
             std::env::temp_dir().join(format!("neolove_error_leases_{}", uuid::Uuid::new_v4()));

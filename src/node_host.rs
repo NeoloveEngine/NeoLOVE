@@ -60,7 +60,7 @@ impl Host {
         context: u64,
         callback: usize,
     ) -> Result<(u64, usize), String> {
-        let root = root.canonicalize().map_err(|e| e.to_string())?;
+        let root = dunce::canonicalize(root).map_err(|e| e.to_string())?;
         let root = CString::new(root.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let bootstrap =
             CString::new(include_str!("javascript_worker.cjs")).map_err(|e| e.to_string())?;

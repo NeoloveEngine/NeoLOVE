@@ -1025,9 +1025,9 @@ fn resolve_existing_softrequire_path(root: &Path, input: &str) -> Result<Option<
     if !resolved.exists() {
         return Ok(None);
     }
-    let canonical = fs::canonicalize(&resolved)
+    let canonical = dunce::canonicalize(&resolved)
         .map_err(|e| format!("failed to resolve softrequire path '{}': {e}", input))?;
-    if !canonical.starts_with(root) {
+    if !crate::fs_module::is_inside(root, &canonical) {
         return Err(format!("softrequire path escapes project root: {}", input));
     }
     Ok(Some(canonical))
@@ -4233,15 +4233,10 @@ impl Runtime {
             self.lua.globals().set("app", app)?;
         }
 
-        let env_root = self
-            .environment
-            .canonicalize()
-            .map_err(mlua::Error::external)?;
+        // Not `\\?\C:\...`, which compilers and language runtimes mishandle.
+        let env_root = dunce::canonicalize(&self.environment).map_err(mlua::Error::external)?;
         fs::create_dir_all(&self.data_root).map_err(mlua::Error::external)?;
-        let data_root = self
-            .data_root
-            .canonicalize()
-            .map_err(mlua::Error::external)?;
+        let data_root = dunce::canonicalize(&self.data_root).map_err(mlua::Error::external)?;
 
         {
             let softrequire_root = env_root.clone();

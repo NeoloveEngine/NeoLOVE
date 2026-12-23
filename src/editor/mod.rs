@@ -224,7 +224,7 @@ fn project_recent_name(path: &Path) -> String {
 }
 
 fn normalize_recent_project_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 pub(crate) fn load_recent_projects() -> Vec<RecentProject> {
