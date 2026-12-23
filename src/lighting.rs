@@ -919,25 +919,47 @@ fn build_ao_field(
     })
 }
 
-/// Bilinearly sample a 3-channel light map at fractional texel coordinates.
-fn sample_lightmap(map: &[f32], lw: usize, lh: usize, fx: f32, fy: f32) -> (f32, f32, f32) {
-    let x0 = fx.floor().max(0.0) as usize;
-    let y0 = fy.floor().max(0.0) as usize;
-    let x1 = (x0 + 1).min(lw - 1);
-    let y1 = (y0 + 1).min(lh - 1);
-    let tx = fx - x0 as f32;
-    let ty = fy - y0 as f32;
+/// The two light-map texels along one axis that a framebuffer pixel lies between,
+/// and how far it is from the first.
+#[derive(Clone, Copy)]
+struct BetweenTexels {
+    first: usize,
+    second: usize,
+    weight: f32,
+}
 
-    let at = |x: usize, y: usize, c: usize| map[(y * lw + x) * 3 + c];
-    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-
-    let mut out = [0.0f32; 3];
-    for c in 0..3 {
-        let top = lerp(at(x0, y0, c), at(x1, y0, c), tx);
-        let bottom = lerp(at(x0, y1, c), at(x1, y1, c), tx);
-        out[c] = lerp(top, bottom, ty);
+impl BetweenTexels {
+    fn new(pixel: usize, inverse_scale: f32, size: usize) -> Self {
+        let at = (pixel as f32 * inverse_scale).min(size as f32 - 1.0);
+        let first = at.max(0.0) as usize;
+        Self {
+            first,
+            second: (first + 1).min(size - 1),
+            weight: at - first as f32,
+        }
     }
-    (out[0], out[1], out[2])
+}
+
+/// Stretch one row of a 3-channel light map over the framebuffer's columns.
+fn stretch_lightmap_row(texels: &[f32], columns: &[BetweenTexels], output: &mut [[f32; 3]]) {
+    let (texels, _) = texels.as_chunks::<3>();
+    for (output, column) in output.iter_mut().zip(columns) {
+        let left = texels[column.first];
+        let right = texels[column.second];
+        *output = [
+            left[0] + (right[0] - left[0]) * column.weight,
+            left[1] + (right[1] - left[1]) * column.weight,
+            left[2] + (right[2] - left[2]) * column.weight,
+        ];
+    }
+}
+
+/// `value.round()` for 0 to 255, without calling a function on targets such as
+/// WebAssembly that have no instruction for it.
+#[inline(always)]
+fn round_to_byte(value: f32) -> u8 {
+    let whole = value as i32;
+    (whole + i32::from(value - whole as f32 >= 0.5)) as u8
 }
 
 /// The light map produced by [`build_light_map`], plus its dimensions and the
@@ -1998,43 +2020,64 @@ pub(crate) fn apply_lighting_cached(
     };
     let inv_scale = 1.0 / scale as f32;
     let bloom = config.bloom;
+    let columns: Vec<_> = (0..w)
+        .map(|x| BetweenTexels::new(x, inv_scale, lw))
+        .collect();
+    let columns = columns.as_slice();
+    let unit: [f32; 256] = std::array::from_fn(|value| value as f32 / 255.0);
+    let light_row = |y: usize| &lightmap[y * lw * 3..(y + 1) * lw * 3];
+    let shade = |channel: &mut u8, light: f32| {
+        let scene = unit[usize::from(*channel)];
+        let mut lit = scene * light;
+        if bloom > 0.0 && light > 1.0 {
+            lit += (light - 1.0) * bloom * scene;
+        }
+        // Comparing is faster than calling `clamp` where that isn't one instruction.
+        *channel = if lit >= 1.0 {
+            255
+        } else if lit > 0.0 {
+            round_to_byte(lit * 255.0)
+        } else {
+            0
+        };
+    };
     // Composite one band of framebuffer rows (multiply scene by the light map).
+    // Alpha is left untouched.
     let composite_rows = move |chunk: &mut [u8], row0: usize| {
-        let rows = chunk.len() / (w * 4);
-        for local in 0..rows {
-            let y = row0 + local;
-            let fy = (y as f32 * inv_scale).min(lh as f32 - 1.0);
-            for x in 0..w {
-                let (mut lr, mut lg, mut lb) = if scale == 1 {
-                    let idx = (y * lw + x) * 3;
-                    (lightmap[idx], lightmap[idx + 1], lightmap[idx + 2])
-                } else {
-                    let fx = (x as f32 * inv_scale).min(lw as f32 - 1.0);
-                    sample_lightmap(lightmap, lw, lh, fx, fy)
-                };
-                lr *= exposure;
-                lg *= exposure;
-                lb *= exposure;
-
-                let idx = (local * w + x) * 4;
-                let sr = chunk[idx] as f32 / 255.0;
-                let sg = chunk[idx + 1] as f32 / 255.0;
-                let sb = chunk[idx + 2] as f32 / 255.0;
-
-                let mut or = sr * lr;
-                let mut og = sg * lg;
-                let mut ob = sb * lb;
-
-                if bloom > 0.0 {
-                    or += (lr - 1.0).max(0.0) * bloom * sr;
-                    og += (lg - 1.0).max(0.0) * bloom * sg;
-                    ob += (lb - 1.0).max(0.0) * bloom * sb;
+        let rows = chunk.chunks_exact_mut(w * 4).enumerate();
+        if scale == 1 {
+            for (local, pixels) in rows {
+                let (light, _) = light_row(row0 + local).as_chunks::<3>();
+                for (pixel, light) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(light) {
+                    shade(&mut pixel[0], light[0] * exposure);
+                    shade(&mut pixel[1], light[1] * exposure);
+                    shade(&mut pixel[2], light[2] * exposure);
                 }
-
-                chunk[idx] = (clamp01(or) * 255.0).round() as u8;
-                chunk[idx + 1] = (clamp01(og) * 255.0).round() as u8;
-                chunk[idx + 2] = (clamp01(ob) * 255.0).round() as u8;
-                // Alpha (chunk[idx + 3]) is left untouched.
+            }
+            return;
+        }
+        // The light-map rows above and below, stretched to the framebuffer's
+        // width. Several framebuffer rows lie between the same two.
+        let mut above = vec![[0.0f32; 3]; w];
+        let mut below = above.clone();
+        let mut stretched = None;
+        for (local, pixels) in rows {
+            let y = BetweenTexels::new(row0 + local, inv_scale, lh);
+            if stretched != Some((y.first, y.second)) {
+                if stretched.is_some_and(|(_, second)| second == y.first) {
+                    std::mem::swap(&mut above, &mut below);
+                } else {
+                    stretch_lightmap_row(light_row(y.first), columns, &mut above);
+                }
+                stretch_lightmap_row(light_row(y.second), columns, &mut below);
+                stretched = Some((y.first, y.second));
+            }
+            let pixels = pixels.as_chunks_mut::<4>().0.iter_mut();
+            for ((pixel, above), below) in pixels.zip(&above).zip(&below) {
+                let light = |c: usize| (above[c] + (below[c] - above[c]) * y.weight) * exposure;
+                shade(&mut pixel[0], light(0));
+                shade(&mut pixel[1], light(1));
+                shade(&mut pixel[2], light(2));
             }
         }
     };
@@ -2345,6 +2388,69 @@ mod tests {
             nodes[node_index].kind = OccluderNodeKind::Branch { left, right };
         }
         node_index
+    }
+
+    #[test]
+    fn compositing_rows_matches_lighting_single_pixels() {
+        let (width, height) = (61usize, 47usize);
+        let scene: Vec<u8> = (0..width * height * 4)
+            .map(|i| (i * 37 % 256) as u8)
+            .collect();
+        for scale in [1usize, 2, 3] {
+            let (lw, lh) = (width.div_ceil(scale), height.div_ceil(scale));
+            let config = LightConfig {
+                enabled: true,
+                exposure: 1.3,
+                bloom: 0.4,
+                ..Default::default()
+            };
+            let map: Vec<f32> = (0..lw * lh * 3)
+                .map(|i| (i * 53 % 97) as f32 / 50.0)
+                .collect();
+            let mut cache = LightMapCache::default();
+            cache.update_inputs(width as u32, height as u32, &config, &[], &[]);
+            cache.map = Some(Arc::new(LightMap {
+                data: map.clone(),
+                width: lw,
+                height: lh,
+                scale,
+            }));
+            let mut lit = scene.clone();
+            apply_lighting_cached(
+                &mut lit,
+                width as u32,
+                height as u32,
+                &config,
+                &[],
+                &[],
+                &mut cache,
+            );
+            let inverse_scale = 1.0 / scale as f32;
+            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            for (index, (&lit, &scene)) in lit.iter().zip(&scene).enumerate() {
+                let (x, y, channel) = (index / 4 % width, index / 4 / width, index % 4);
+                if channel == 3 {
+                    assert_eq!(lit, scene);
+                    continue;
+                }
+                let fx = (x as f32 * inverse_scale).min(lw as f32 - 1.0);
+                let fy = (y as f32 * inverse_scale).min(lh as f32 - 1.0);
+                let (x0, y0) = (fx.floor(), fy.floor());
+                let at = |x: f32, y: f32| {
+                    let (x, y) = ((x as usize).min(lw - 1), (y as usize).min(lh - 1));
+                    map[(y * lw + x) * 3 + channel]
+                };
+                let light = config.exposure
+                    * lerp(
+                        lerp(at(x0, y0), at(x0 + 1.0, y0), fx - x0),
+                        lerp(at(x0, y0 + 1.0), at(x0 + 1.0, y0 + 1.0), fx - x0),
+                        fy - y0,
+                    );
+                let scene = f32::from(scene) / 255.0;
+                let expected = scene * light + (light - 1.0).max(0.0) * config.bloom * scene;
+                assert_eq!(lit, (clamp01(expected) * 255.0).round() as u8);
+            }
+        }
     }
 
     #[test]
