@@ -9,8 +9,8 @@ use std::sync::Arc;
 use vulkano::buffer::{Buffer, BufferContents, BufferCreateInfo, BufferUsage, Subbuffer};
 use vulkano::command_buffer::allocator::StandardCommandBufferAllocator;
 use vulkano::command_buffer::{
-    AutoCommandBufferBuilder, CommandBufferUsage, CopyBufferInfo, CopyImageToBufferInfo,
-    PrimaryAutoCommandBuffer, RenderPassBeginInfo, SubpassBeginInfo, SubpassContents,
+    AutoCommandBufferBuilder, BufferImageCopy, CommandBufferUsage, CopyBufferInfo,
+    CopyBufferToImageInfo, CopyImageToBufferInfo, PrimaryAutoCommandBuffer, RenderPassBeginInfo, SubpassBeginInfo, SubpassContents,
     SubpassEndInfo,
 };
 use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
@@ -20,7 +20,8 @@ use vulkano::format::{ClearValue, Format, FormatFeatures};
 use vulkano::image::sampler::{Filter, Sampler, SamplerAddressMode, SamplerCreateInfo};
 use vulkano::image::view::{ImageView, ImageViewCreateInfo, ImageViewType};
 use vulkano::image::{
-    Image, ImageAspects, ImageCreateFlags, ImageCreateInfo, ImageLayout, ImageUsage, SampleCount,
+    Image, ImageAspects, ImageCreateFlags, ImageCreateInfo, ImageLayout, ImageSubresourceLayers,
+    ImageUsage, SampleCount,
     SampleCounts,
 };
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator};
@@ -1544,6 +1545,22 @@ struct NativeMaterialTextureKeys {
     emissive: Option<TextureKey>,
 }
 
+/// Draws the 2D batches of a frame from one buffer.
+struct TransientDraws {
+    vertices: Subbuffer<[GpuVertex]>,
+    /// The first vertex of the next batch.
+    first: u32,
+    /// The pipeline of the last batch. `None` once anything but a 2D batch
+    /// was drawn, which can also leave another vertex buffer.
+    pipeline: Option<Arc<GraphicsPipeline>>,
+}
+
+impl TransientDraws {
+    fn new(vertices: Subbuffer<[GpuVertex]>) -> Self {
+        Self { vertices, first: 0, pipeline: None }
+    }
+}
+
 /// The draws of a frame, while its commands are gone through.
 #[derive(Default)]
 struct BatchList {
@@ -1581,6 +1598,14 @@ struct CachedGpuMesh {
     last_used: u64,
 }
 
+/// An image that the current frame draws.
+#[derive(Clone, Copy)]
+struct FrameImage {
+    texture: TextureKey,
+    size: (u32, u32),
+    has_mipmaps: bool,
+}
+
 struct CachedTexture {
     has_alpha: bool,
     revision: u64,
@@ -1588,6 +1613,17 @@ struct CachedTexture {
     descriptor_nearest: Arc<PersistentDescriptorSet>,
     descriptor_linear: Arc<PersistentDescriptorSet>,
     descriptor_smooth: Arc<PersistentDescriptorSet>,
+}
+
+impl CachedTexture {
+    /// Whether every smaller version there can be is there. Render targets
+    /// never have any.
+    fn has_mipmaps(&self) -> bool {
+        let image = self.view.image();
+        let [width, height, _] = image.extent();
+        !image.usage().intersects(ImageUsage::TRANSFER_DST)
+            || image.mip_levels() == vulkano::image::max_mip_levels([width, height, 1])
+    }
 }
 
 struct CachedCubemap {
@@ -1973,6 +2009,7 @@ mod render_target;
 mod screen_effects;
 mod canvas;
 mod text_atlas;
+mod texture_uploads;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod benchmark;
 #[cfg(all(test, target_os = "linux"))]
@@ -2080,13 +2117,16 @@ pub(crate) struct VulkanPresenter {
     msaa_samples: SampleCount,
     white_texture: TextureKey,
     white_cubemap: CubemapTextureKey,
-    texture_cache: HashMap<TextureKey, CachedTexture>,
+    texture_cache: FastMap<TextureKey, CachedTexture>,
     cubemap_cache: HashMap<CubemapTextureKey, CachedCubemap>,
     cubemap_cache_keys: HashMap<[usize; 6], CubemapTextureKey>,
     shader_cache: HashMap<(u64, DepthMode), Arc<GraphicsPipeline>>,
     frame_shader_states: HashMap<usize, BatchShaderState>,
-    image_cache_keys: HashMap<usize, TextureKey>,
-    image_cache_last_used: HashMap<usize, u64>,
+    /// The images this frame draws, which are looked up once each.
+    frame_images: FastMap<usize, FrameImage>,
+    image_cache_keys: FastMap<usize, TextureKey>,
+    image_cache_last_used: FastMap<usize, u64>,
+    pending_uploads: texture_uploads::PendingUploads,
     text_atlas: text_atlas::TextAtlas,
     /// Texts with a texture of their own.
     text_cache: HashMap<u64, TextureKey>,
@@ -2545,13 +2585,15 @@ impl VulkanPresenter {
             msaa_samples,
             white_texture: WHITE_TEXTURE,
             white_cubemap: CubemapTextureKey(0),
-            texture_cache: HashMap::new(),
+            texture_cache: FastMap::default(),
             cubemap_cache: HashMap::new(),
             cubemap_cache_keys: HashMap::new(),
             shader_cache: HashMap::new(),
             frame_shader_states: HashMap::new(),
-            image_cache_keys: HashMap::new(),
-            image_cache_last_used: HashMap::new(),
+            frame_images: FastMap::default(),
+            image_cache_keys: FastMap::default(),
+            image_cache_last_used: FastMap::default(),
+            pending_uploads: Default::default(),
             text_atlas: Default::default(),
             text_cache: HashMap::new(),
             text_cache_last_used: HashMap::new(),
@@ -3801,6 +3843,7 @@ impl VulkanPresenter {
 
         self.frame_serial = self.frame_serial.wrapping_add(1);
         self.frame_shader_states.clear();
+        self.frame_images.clear();
         self.begin_text_atlas();
 
         let all_commands = renderer::drain_commands_without_remembering(render_state)?;
@@ -4068,6 +4111,7 @@ impl VulkanPresenter {
             Ok(future) => {
                 self.previous_submission = Some(future);
                 self.text_atlas.submitted();
+                self.pending_uploads.submitted();
                 self.shadow_initialized = true;
                 self.shadow_frame = shadow_frame;
                 if self.capture_enabled {
@@ -4346,12 +4390,13 @@ impl VulkanPresenter {
         )
         .map_err(|e| e.to_string())?;
 
+        self.pending_uploads.record(&mut builder)?;
         self.upload_text_atlas(&mut builder)?;
         if light_composite.is_some()
             && let Some((upload, image)) = self.light_map_upload.take()
         {
             builder
-                .copy_buffer_to_image(vulkano::command_buffer::CopyBufferToImageInfo::buffer_image(upload, image))
+                .copy_buffer_to_image(CopyBufferToImageInfo::buffer_image(upload, image))
                 .map_err(|error| format!("light map upload failed: {error}"))?;
         }
 
@@ -4555,15 +4600,7 @@ impl VulkanPresenter {
             }
             Some(buffer)
         };
-        let mut transient_vertex_offset = 0_u64;
-        let mut take_vertices = |batch: &TextureBatch| {
-            let start = transient_vertex_offset;
-            transient_vertex_offset += batch.vertices.len() as u64;
-            // Vulkano has no empty slices, and there is nothing to draw then.
-            (start != transient_vertex_offset)
-                .then(|| transient_vertex_buffer.clone().map(|buffer| buffer.slice(start..transient_vertex_offset)))
-                .flatten()
-        };
+        let mut transient = transient_vertex_buffer.map(TransientDraws::new);
 
         for batch in batches {
             match batch {
@@ -4571,8 +4608,9 @@ impl VulkanPresenter {
                     self.record_canvas_batch(&mut builder,batch,width,height)?;
                 }
                 RenderBatch::Transient(batch) => {
-                    let vertices = take_vertices(&batch);
-                    self.record_transient_batch(&mut builder, &batch, vertices, display_colors, width, height)?;
+                    let Some(draws) = &mut transient else { continue };
+                    self.record_transient_batch(&mut builder, &batch, draws, display_colors, width, height)?;
+                    continue;
                 }
                 RenderBatch::NativeMesh(batch) => {
                     if batch.index_count == 0 || batch.instances.is_empty() {
@@ -4619,6 +4657,10 @@ impl VulkanPresenter {
                         .draw_indexed(batch.index_count, instance_count, batch.first_index, 0, 0)
                         .map_err(|error| format!("native mesh draw failed: {error:?}"))?;
                 }
+            }
+            // Something else is bound now.
+            if let Some(draws) = &mut transient {
+                draws.pipeline = None;
             }
         }
 
@@ -4798,6 +4840,9 @@ impl VulkanPresenter {
         };
 
         if !hud_batches.is_empty() {
+            if let Some(draws) = &mut transient {
+                draws.pipeline = None;
+            }
             // The effect chain has read the scene, so its target is free.
             builder
                 .begin_render_pass(
@@ -4821,8 +4866,8 @@ impl VulkanPresenter {
                 .map_err(|e| e.to_string())?;
             for batch in &hud_batches {
                 let RenderBatch::Transient(batch) = batch else { continue };
-                let vertices = take_vertices(batch);
-                self.record_transient_batch(&mut builder, batch, vertices, true, width, height)?;
+                let Some(draws) = &mut transient else { continue };
+                self.record_transient_batch(&mut builder, batch, draws, true, width, height)?;
             }
             builder
                 .end_render_pass(SubpassEndInfo::default())
@@ -4966,17 +5011,19 @@ impl VulkanPresenter {
         }
     }
 
-    /// Draws a 2D batch from its `vertices` in the frame's buffer.
+    /// Draws a 2D batch, whose vertices follow those of the last one.
     fn record_transient_batch(
         &mut self,
         builder: &mut AutoCommandBufferBuilder<PrimaryAutoCommandBuffer>,
         batch: &TextureBatch,
-        vertices: Option<Subbuffer<[GpuVertex]>>,
+        draws: &mut TransientDraws,
         display_colors: bool,
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        let Some(vertices) = vertices else { return Ok(()) };
+        if batch.vertices.is_empty() {
+            return Ok(());
+        }
         let pipeline = if display_colors {
             self.display_pipeline(width, height)
         } else {
@@ -4986,9 +5033,16 @@ impl VulkanPresenter {
         let descriptor = self
             .descriptor_for_batch(pipeline.clone(), batch.texture, batch.filter, &batch.shader)
             .map_err(|error| format!("transient descriptor creation failed: {error}"))?;
-        builder
-            .bind_pipeline_graphics(pipeline.clone())
-            .map_err(|error| format!("transient pipeline bind failed: {error:?}"))?;
+        if draws.pipeline.is_none() {
+            builder
+                .bind_vertex_buffers(0, draws.vertices.clone())
+                .map_err(|error| format!("transient vertex-buffer bind failed: {error:?}"))?;
+        }
+        if !draws.pipeline.as_ref().is_some_and(|bound| Arc::ptr_eq(bound, &pipeline)) {
+            builder
+                .bind_pipeline_graphics(pipeline.clone())
+                .map_err(|error| format!("transient pipeline bind failed: {error:?}"))?;
+        }
         if let Some(descriptor) = descriptor {
             builder
                 .bind_descriptor_sets(
@@ -4999,11 +5053,12 @@ impl VulkanPresenter {
                 )
                 .map_err(|error| format!("transient descriptor bind failed: {error:?}"))?;
         }
+        let count = batch.vertices.len() as u32;
         builder
-            .bind_vertex_buffers(0, vertices)
-            .map_err(|error| format!("transient vertex-buffer bind failed: {error:?}"))?
-            .draw(batch.vertices.len() as u32, 1, 0, 0)
+            .draw(count, 1, draws.first, 0)
             .map_err(|error| format!("transient draw failed: {error:?}"))?;
+        draws.first += count;
+        draws.pipeline = Some(pipeline);
         Ok(())
     }
 
@@ -6211,12 +6266,12 @@ impl VulkanPresenter {
                 filter,
                 shader,
             } => {
-                let texture = self.texture_for_image(image)?;
+                let FrameImage { texture, size, .. } = self.image_for_filter(image, *filter)?;
                 let mut vertices = quad_vertices(
                     width,
                     height,
                     image_corners(*dest, *rotation, *pivot),
-                    image_uvs(image, *source)?,
+                    image_uvs(size, *source),
                     *tint,
                 );
                 let filter = sharp_rotated_filter(&mut vertices, *filter, *rotation, shader.is_some());
@@ -6829,25 +6884,45 @@ impl VulkanPresenter {
     }
 
     fn texture_for_image(&mut self, image: &ImageHandle) -> Result<TextureKey, String> {
+        Ok(self.image_for_filter(image, TextureFilter::Smooth)?.texture)
+    }
+
+    /// The texture and size of an image that is only drawn with `filter`.
+    fn image_for_filter(
+        &mut self,
+        image: &ImageHandle,
+        filter: TextureFilter,
+    ) -> Result<FrameImage, String> {
         let id = image.id().map_err(|e| e.to_string())?;
+        if let Some(known) = self.frame_images.get(&id)
+            && (known.has_mipmaps || filter != TextureFilter::Smooth)
+        {
+            return Ok(*known);
+        }
+        let size = image.dimensions().map_err(|e| e.to_string())?;
         self.image_cache_last_used.insert(id, self.frame_serial);
         let revision = image.revision().map_err(|e| e.to_string())?;
-        if let Some(key) = self.image_cache_keys.get(&id).copied()
-            && let Some(cached) = self.texture_cache.get(&key)
+        let known = self.image_cache_keys.get(&id).copied();
+        let cached = known.and_then(|key| Some((key, self.texture_cache.get(&key)?)));
+        // An image that was drawn smoothly once probably will be again.
+        let has_mipmaps = cached.is_some_and(|(_, cached)| cached.has_mipmaps());
+        let mipmaps = filter == TextureFilter::Smooth || has_mipmaps;
+        if let Some((key, cached)) = cached
             && cached.revision == revision
+            && has_mipmaps == mipmaps
         {
-            return Ok(key);
+            let known = FrameImage { texture: key, size, has_mipmaps };
+            self.frame_images.insert(id, known);
+            return Ok(known);
         }
 
-        let key = self
-            .image_cache_keys
-            .get(&id)
-            .copied()
-            .unwrap_or_else(|| self.allocate_texture_key());
+        let key = known.unwrap_or_else(|| self.allocate_texture_key());
         let rgba = image.clone_rgba_image().map_err(|e| e.to_string())?;
-        let key = self.upload_rgba_texture_with(key, revision, &rgba, true)?;
+        let key = self.upload_sprite_texture(key, revision, rgba, mipmaps)?;
         self.image_cache_keys.insert(id, key);
-        Ok(key)
+        let known = FrameImage { texture: key, size, has_mipmaps: mipmaps };
+        self.frame_images.insert(id, known);
+        Ok(known)
     }
 
     fn texture_for_text(
@@ -7063,7 +7138,7 @@ impl VulkanPresenter {
         .map_err(|error| format!("cubemap command allocation failed: {error:?}"))?;
         builder
             .copy_buffer_to_image(
-                vulkano::command_buffer::CopyBufferToImageInfo::buffer_image(upload, image.clone()),
+                CopyBufferToImageInfo::buffer_image(upload, image.clone()),
             )
             .map_err(|error| format!("cubemap buffer-to-image copy failed: {error:?}"))?;
         let command_buffer = builder
@@ -7088,111 +7163,6 @@ impl VulkanPresenter {
                 last_used: self.frame_serial,
             },
         );
-        Ok(key)
-    }
-
-    fn upload_rgba_texture(
-        &mut self,
-        key: TextureKey,
-        revision: u64,
-        rgba: &RgbaImage,
-    ) -> Result<TextureKey, String> {
-        self.upload_rgba_texture_with(key, revision, rgba, false)
-    }
-
-    /// Uploads an RGBA image. With `sprite_quality`, transparent texels get
-    /// their neighbours' colors (so filtering never pulls a dark halo into a
-    /// sprite edge) and a full alpha-weighted mip chain is uploaded for
-    /// `TextureFilter::Smooth`. Nearest and linear samplers only read level 0.
-    fn upload_rgba_texture_with(
-        &mut self,
-        key: TextureKey,
-        revision: u64,
-        rgba: &RgbaImage,
-        sprite_quality: bool,
-    ) -> Result<TextureKey, String> {
-        let levels = if sprite_quality && rgba.width() > 0 && rgba.height() > 0 {
-            crate::texture_quality::build_mip_chain(rgba)
-        } else {
-            Vec::new()
-        };
-        let level_count = levels.len().max(1) as u32;
-        let image = Image::new(
-            self.memory_allocator.clone(),
-            ImageCreateInfo {
-                format: Format::R8G8B8A8_UNORM,
-                extent: [rgba.width().max(1), rgba.height().max(1), 1],
-                mip_levels: level_count,
-                usage: ImageUsage::TRANSFER_DST | ImageUsage::SAMPLED,
-                ..Default::default()
-            },
-            AllocationCreateInfo {
-                memory_type_filter: MemoryTypeFilter::PREFER_DEVICE,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        let upload = Buffer::from_iter(
-            self.memory_allocator.clone(),
-            BufferCreateInfo {
-                usage: BufferUsage::TRANSFER_SRC,
-                ..Default::default()
-            },
-            AllocationCreateInfo {
-                memory_type_filter: MemoryTypeFilter::PREFER_HOST
-                    | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
-                ..Default::default()
-            },
-            if levels.is_empty() {
-                rgba.as_raw().clone()
-            } else {
-                levels.iter().flat_map(|level| level.as_raw().iter().copied()).collect()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        let mut builder = AutoCommandBufferBuilder::primary(
-            &self.command_buffer_allocator,
-            self.queue.queue_family_index(),
-            CommandBufferUsage::OneTimeSubmit,
-        )
-        .map_err(|e| e.to_string())?;
-        let mut copy =
-            vulkano::command_buffer::CopyBufferToImageInfo::buffer_image(upload, image.clone());
-        if !levels.is_empty() {
-            let mut offset = 0u64;
-            copy.regions = levels
-                .iter()
-                .enumerate()
-                .map(|(mip_level, level)| {
-                    let region = vulkano::command_buffer::BufferImageCopy {
-                        buffer_offset: offset,
-                        image_subresource: vulkano::image::ImageSubresourceLayers {
-                            aspects: vulkano::image::ImageAspects::COLOR,
-                            mip_level: mip_level as u32,
-                            array_layers: 0..1,
-                        },
-                        image_extent: [level.width(), level.height(), 1],
-                        ..Default::default()
-                    };
-                    offset += level.as_raw().len() as u64;
-                    region
-                })
-                .collect();
-        }
-        builder
-            .copy_buffer_to_image(copy)
-            .map_err(|e| e.to_string())?;
-        let command_buffer = builder.build().map_err(|e| e.to_string())?;
-        sync::now(self.device.clone())
-            .then_execute(self.queue.clone(), command_buffer)
-            .map_err(|e| e.to_string())?
-            .then_signal_fence_and_flush()
-            .map_err(|e| e.to_string())?
-            .wait(None)
-            .map_err(|e| e.to_string())?;
-
-        let view = ImageView::new_default(image).map_err(|e| e.to_string())?;
-        self.cache_texture_view(key, revision, rgba.pixels().any(|pixel| pixel[3] < 255), view)?;
         Ok(key)
     }
 
@@ -7992,8 +7962,7 @@ fn vertex_from_point(
     }
 }
 
-fn image_uvs(image: &ImageHandle, source: Option<Rect>) -> Result<[[f32; 2]; 4], String> {
-    let (img_w, img_h) = image.dimensions().map_err(|e| e.to_string())?;
+fn image_uvs((img_w, img_h): (u32, u32), source: Option<Rect>) -> [[f32; 2]; 4] {
     let source = source.unwrap_or(Rect {
         x: 0.0,
         y: 0.0,
@@ -8004,7 +7973,58 @@ fn image_uvs(image: &ImageHandle, source: Option<Rect>) -> Result<[[f32; 2]; 4],
     let v0 = source.y / img_h.max(1) as f32;
     let u1 = (source.x + source.w) / img_w.max(1) as f32;
     let v1 = (source.y + source.h) / img_h.max(1) as f32;
-    Ok([[u0, v0], [u1, v0], [u1, v1], [u0, v1]])
+    [[u0, v0], [u1, v0], [u1, v1], [u0, v1]]
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    fn push(list: &mut BatchList, texture: u64, filter: TextureFilter, x: f32) {
+        let vertex = |x, y| GpuVertex { position: [x, y, 0.0, 1.0], ..Default::default() };
+        let shader = BatchShaderState { depth: DepthMode::Disabled, custom: None };
+        push_vertices(list, TextureKey(texture), filter, shader, [vertex(x, 0.0), vertex(x + 0.1, 0.0), vertex(x, 0.1)]);
+    }
+
+    fn drawn(list: BatchList) -> Vec<(u64, usize)> {
+        let batches = list.finish().into_iter().map(|batch| match batch {
+            RenderBatch::Transient(batch) => (batch.texture.0, batch.vertices.len()),
+            _ => panic!("only shapes were pushed"),
+        });
+        batches.collect()
+    }
+
+    #[test]
+    fn shapes_share_a_draw_until_the_texture_or_filter_changes() {
+        let (nearest, smooth) = (TextureFilter::Nearest, TextureFilter::Smooth);
+        let mut list = BatchList::default();
+        push(&mut list, WHITE_TEXTURE.0, nearest, 0.0);
+        push(&mut list, 7, smooth, 0.0);
+        push(&mut list, WHITE_TEXTURE.0, nearest, 0.0);
+        push(&mut list, 7, nearest, 0.0);
+        push(&mut list, 8, nearest, 0.0);
+        push(&mut list, 7, nearest, 0.0);
+        // Draw order matters, so the last one can't join the earlier 7.
+        assert_eq!(drawn(list), [(7, 9), (7, 3), (8, 3), (7, 3)]);
+    }
+
+    #[test]
+    fn closing_a_batch_keeps_the_next_shape_apart() {
+        let mut list = BatchList::default();
+        list.close();
+        push(&mut list, 7, TextureFilter::Linear, 0.0);
+        list.close();
+        push(&mut list, 7, TextureFilter::Linear, 0.0);
+        assert_eq!(drawn(list), [(7, 3), (7, 3)]);
+    }
+
+    #[test]
+    fn shapes_outside_the_clip_are_not_drawn() {
+        let mut list = BatchList { clip: Some([-0.5, -0.5, 0.5, 0.5]), ..Default::default() };
+        push(&mut list, 7, TextureFilter::Linear, 0.8);
+        push(&mut list, 8, TextureFilter::Linear, 0.0);
+        assert_eq!(drawn(list), [(8, 3)]);
+    }
 }
 
 #[cfg(test)]

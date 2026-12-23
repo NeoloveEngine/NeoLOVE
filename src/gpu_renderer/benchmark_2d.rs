@@ -5,9 +5,10 @@
 //! cargo test --release --features vulkan --bin neolove benchmark_drawing_2d -- --ignored --nocapture
 //! ```
 
-/// Name and script. Each starts with `SCENE`, which `COUNT` things fill.
-const SCENES: [(&str, &str); 15] = [
+/// Name and script. Each starts with `SCENE`.
+const SCENES: [(&str, &str); 16] = [
     ("empty", "scene(1)"),
+    ("many", "scene(20000)"),
     ("textures", "scene(2000, 64)"),
     ("changing_text", r#"
 local labels = {}
@@ -109,7 +110,9 @@ end
 #[test]
 #[ignore = "full-frame 2D drawing benchmark; needs a Vulkan GPU and a display"]
 fn benchmark_drawing_2d() {
-    super::benchmark::run_scenes(SCENES.map(|(name, script)| (name, "2d", format!("{SCENE}\n{script}"))));
+    super::benchmark::run_scenes(
+        SCENES.iter().map(|(name, script)| (*name, "2d", format!("{SCENE}\n{script}"))),
+    );
 }
 
 /// 2D scenes are drawn in display colours and then run every effect on the
@@ -142,6 +145,50 @@ fn effects_of_2d_scenes_match_the_cpu_stack() {
                 as f64 / drawn.len() as f64;
             println!("{:>24}: mean difference {difference:.3}", effect.name());
             assert!(difference < 2.0, "{} differs by {difference}", effect.name());
+        }
+    });
+}
+
+/// The frame that shows an image also uploads it. Every frame must have the
+/// newest pixels, whichever filter draws them and however much there is to copy.
+#[test]
+#[ignore = "needs a Vulkan GPU and a display"]
+fn changed_images_are_shown_in_the_same_frame() {
+    let script = r#"
+app.bg = Color4(0, 0, 0)
+local images, sprites = {}, {}
+for index = 1, 3 do
+    -- Together they are larger than what one frame uploads.
+    images[index] = assets.newImage(if index == 3 then 40 else 3000, if index == 3 then 40 else 3000)
+    local entity = ecs.newEntity("Picture", ecs.root, (index - 1) * 300, 0)
+    entity.size_x, entity.size_y = 200, 200
+    sprites[index] = entity:AddComponent(core.Sprite2D)
+    sprites[index].image = images[index]
+    sprites[index].filter = "nearest"
+end
+local frame = 0
+ecs.addSystem({ update = function()
+    frame += 1
+    if frame == 4 then sprites[3].filter = "smooth" end
+    for index, image in images do
+        if index == 3 or frame < 3 then
+            image:fill(Color4(255, 255, 255))
+            image:upload()
+            image:fill(Color4(frame * 20, index * 40, 90))
+            image:upload()
+        end
+    end
+end })
+"#;
+    super::benchmark::with_captures(script, |runtime, capture| {
+        // The script ran once before.
+        for frame in 2..7u8 {
+            let drawn = capture(runtime);
+            for index in 1..=3u8 {
+                let changed = if index == 3 { frame } else { 2 };
+                let pixel = drawn.get_pixel(u32::from(index - 1) * 300 + 100, 100).0;
+                assert_eq!(pixel, [changed * 20, index * 40, 90, 255], "image {index}, frame {frame}");
+            }
         }
     });
 }
