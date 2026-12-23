@@ -319,6 +319,10 @@ class CppEmitter(api_ir.Model):
             out += comment(f.doc, "    ")
             init = "{}" if typ in ("double", "bool") else ""
             out.append(f"    {typ} {cpp}{init};")
+            if cpp in api_ir.STDIO_MACROS:
+                out.append(f"    /// `{cpp}`, also where <cstdio> defines that as a macro (Windows).")
+                out.append(f"    {typ} &{cpp}_() {{ return {cpp}; }}")
+                out.append(f"    const {typ} &{cpp}_() const {{ return {cpp}; }}")
         out.append("};")
         reads = " ".join(f'out.{cpp} = Convert<{typ}>::from(value.get("{f.name}"));' for cpp, typ, f in fields)
         writes = ", ".join(f'{{"{f.name}", Convert<{typ}>::to(value.{cpp})}}' for cpp, typ, f in fields)
@@ -513,6 +517,8 @@ class CppEmitter(api_ir.Model):
 #include <utility>
 #include <vector>
 
+''' + api_ir.HIDE_MACROS + '''
+
 namespace neo {
 namespace api {
 
@@ -629,6 +635,8 @@ template <typename F> void on_destroy(F fn) {
 } // namespace api
 } // namespace neo
 
+''' + api_ir.RESTORE_MACROS + '''
+
 #endif
 '''
         return (header + "\n".join(literals) + "\n\n" + "\n".join(forwards) + "\n\n" + "\n".join(body)
@@ -637,7 +645,7 @@ template <typename F> void on_destroy(F fn) {
 
 def generate() -> str:
     text = CppEmitter(api_ir.load()).emit()
-    OUT.write_text(text)
+    OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 
 

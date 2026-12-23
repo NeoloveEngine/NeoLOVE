@@ -342,7 +342,7 @@ class PythonEmitter:
 
 def generate() -> str:
     text = PythonEmitter(api_ir.load()).emit()
-    OUT.write_text(text)
+    OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 
 

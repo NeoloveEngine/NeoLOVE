@@ -129,6 +129,16 @@ class Api:
         return list(merged.values())
 
 
+# Names in the API that C and Windows headers may define as macros. The generated
+# headers put these aside, and then back, so that they can declare them. On Windows
+# `stdout` is an expression, so a member of that name can't be used where <stdio.h>
+# is included; such members get a second name.
+HEADER_MACROS = ("stdout", "stderr", "min", "max")
+STDIO_MACROS = ("stdout", "stderr")
+HIDE_MACROS = "\n".join(f'#pragma push_macro("{name}")\n#undef {name}' for name in HEADER_MACROS)
+RESTORE_MACROS = "\n".join(f'#pragma pop_macro("{name}")' for name in reversed(HEADER_MACROS))
+
+
 class Model:
     """Classification shared by the typed emitters.
 
@@ -492,7 +502,7 @@ class Parser:
 
 
 def load(path: Path = SOURCE) -> Api:
-    api = Parser(path.read_text()).parse()
+    api = Parser(path.read_text(encoding="utf-8")).parse()
     _inline_function_aliases(api)
     return api
 

@@ -41,6 +41,10 @@ Web builds expose the same functions but always return `ok = false` with
 also includes `statusCode = status_code = -1`, `pid = 0`, and empty
 `stdout`/`stderr`, regardless of which function was called.
 
+In C and C++, `<stdio.h>` may define `stdout` and `stderr` as macros, which hides
+the members with those names on Windows. `result.stdout_` and `result.stderr_` in
+C, and `result.stdout_()` and `result.stderr_()` in C++, work on every platform.
+
 ::: tabs
 == Luau
 ```luau

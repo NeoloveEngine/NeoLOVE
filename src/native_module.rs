@@ -944,7 +944,7 @@ mod tests {
         modules.run_entry(&staged).unwrap();
         assert_eq!(lua.globals().get::<String>("loaded").unwrap(), "scenes/level.neoscene");
         drop(modules);
-        std::fs::remove_dir_all(root).ok();
+        remove_project(root);
     }
 
     const C_COMPONENT: &str = r#"
@@ -999,6 +999,15 @@ NEO_COMPONENT(mover) {
 }
 "#;
 
+    /// Windows can't delete a library that is loaded, and the engine never
+    /// unloads one (see `Library`), so there the folder is left behind.
+    fn remove_project(root: impl AsRef<Path>) {
+        let removed = std::fs::remove_dir_all(root);
+        if !cfg!(windows) {
+            removed.unwrap();
+        }
+    }
+
     fn tool(name: &str) -> bool {
         Command::new(name).arg("--version").output().is_ok_and(|o| o.status.success())
     }
@@ -1025,7 +1034,7 @@ NEO_COMPONENT(mover) {
                 eprintln!("{language:?} {:?} {code}", start.elapsed());
             }
             drop(modules);
-            std::fs::remove_dir_all(root).unwrap();
+            remove_project(root);
         }
     }
 
@@ -1223,7 +1232,7 @@ NEO_COMPONENT(typed) {
             "#,
         ).exec().expect("typed C engine calls");
         drop(modules);
-        std::fs::remove_dir_all(root).ok();
+        remove_project(root);
     }
 
     #[test]
@@ -1279,7 +1288,7 @@ NEO_COMPONENT(typed) {
         .exec()
         .unwrap();
         drop(modules);
-        std::fs::remove_dir_all(root).unwrap();
+        remove_project(root);
     }
 
     #[test]
@@ -1336,7 +1345,7 @@ pub fn component(c: &mut Component) {
         .exec()
         .unwrap();
         drop(modules);
-        std::fs::remove_dir_all(root).unwrap();
+        remove_project(root);
     }
 
     #[test]

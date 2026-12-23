@@ -508,7 +508,7 @@ class CSharpEmitter(api_ir.Model):
 
 def generate() -> str:
     text = CSharpEmitter(api_ir.load()).emit()
-    OUT.write_text(text)
+    OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 
 

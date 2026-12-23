@@ -9,6 +9,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#pragma push_macro("stdout")
+#undef stdout
+#pragma push_macro("stderr")
+#undef stderr
+#pragma push_macro("min")
+#undef min
+#pragma push_macro("max")
+#undef max
+
 typedef struct NeoApiBytes { const uint8_t *data; size_t length; } NeoApiBytes;
 static inline NeoValue neo_api_number_to_value(double value) { return neo_number(value); }
 static inline double neo_api_number_from_value(NeoValue value) {
@@ -432,8 +441,10 @@ typedef struct NeoApiHttpModule { NeoValue raw; } NeoApiHttpModule;
 typedef struct NeoApiCommandRunResult {
     bool ok;
     double status_code;
-    const char * stdout;
-    const char * stderr;
+    // stdout_ also works where <stdio.h> defines stdout as a macro (Windows).
+    union { const char * stdout; const char * stdout_; };
+    // stderr_ also works where <stdio.h> defines stderr as a macro (Windows).
+    union { const char * stderr; const char * stderr_; };
     const char * error;
 } NeoApiCommandRunResult;
 typedef struct NeoApiCommandDetachedResult {
@@ -17682,5 +17693,10 @@ static inline void neo_api_define_string_field(const char *name, const char *val
         return neo_nil();                                                     \
     }                                                                         \
     static void name##_frame(NeoApiEntity entity, NeoApiComponentInstance state, double dt)
+
+#pragma pop_macro("max")
+#pragma pop_macro("min")
+#pragma pop_macro("stderr")
+#pragma pop_macro("stdout")
 
 #endif

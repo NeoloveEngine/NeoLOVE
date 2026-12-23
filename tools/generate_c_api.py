@@ -235,7 +235,11 @@ class CEmitter(api_ir.Model):
         self.definitions.append(f"typedef struct {typ.name} {{")
         for name, member, field in members:
             self.definitions.extend("    " + comment for comment in comments(field.doc))
-            self.definitions.append(f"    {member.name} {name};")
+            if name in api_ir.STDIO_MACROS:
+                self.definitions.append(f"    // {name}_ also works where <stdio.h> defines {name} as a macro (Windows).")
+                self.definitions.append(f"    union {{ {member.name} {name}; {member.name} {name}_; }};")
+            else:
+                self.definitions.append(f"    {member.name} {name};")
         if not members:
             self.definitions.append("    unsigned char unused;")
         self.definitions.append(f"}} {typ.name};")
@@ -508,6 +512,8 @@ HEADER = """/* Generated C11 type-safe NeoLOVE engine API. Regenerate with tools
 #include <stdlib.h>
 #include <string.h>
 
+""" + api_ir.HIDE_MACROS + """
+
 typedef struct NeoApiBytes { const uint8_t *data; size_t length; } NeoApiBytes;
 static inline NeoValue neo_api_number_to_value(double value) { return neo_number(value); }
 static inline double neo_api_number_from_value(NeoValue value) {
@@ -601,12 +607,14 @@ static inline void neo_api_define_string_field(const char *name, const char *val
     }                                                                         \
     static void name##_frame(NeoApiEntity entity, NeoApiComponentInstance state, double dt)
 
+""" + api_ir.RESTORE_MACROS + """
+
 #endif
 """
 
 
 def generate() -> None:
-    OUT.write_text(CEmitter(api_ir.load()).generate())
+    OUT.write_text(CEmitter(api_ir.load()).generate(), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

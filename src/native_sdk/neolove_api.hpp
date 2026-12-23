@@ -27,6 +27,15 @@
 #include <utility>
 #include <vector>
 
+#pragma push_macro("stdout")
+#undef stdout
+#pragma push_macro("stderr")
+#undef stderr
+#pragma push_macro("min")
+#undef min
+#pragma push_macro("max")
+#undef max
+
 namespace neo {
 namespace api {
 
@@ -4709,7 +4718,13 @@ struct CommandRunResult {
     bool ok{};
     double status_code{};
     std::string stdout;
+    /// `stdout`, also where <cstdio> defines that as a macro (Windows).
+    std::string &stdout_() { return stdout; }
+    const std::string &stdout_() const { return stdout; }
     std::string stderr;
+    /// `stderr`, also where <cstdio> defines that as a macro (Windows).
+    std::string &stderr_() { return stderr; }
+    const std::string &stderr_() const { return stderr; }
     std::optional<std::string> error;
 };
 
@@ -8137,5 +8152,10 @@ template <typename F> void on_destroy(F fn) {
 
 } // namespace api
 } // namespace neo
+
+#pragma pop_macro("max")
+#pragma pop_macro("min")
+#pragma pop_macro("stderr")
+#pragma pop_macro("stdout")
 
 #endif

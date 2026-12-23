@@ -41,7 +41,7 @@ OUTPUTS = [
 
 def main() -> int:
     check = "--check" in sys.argv
-    before = {path: path.read_text() if path.exists() else None for path in OUTPUTS}
+    before = {path: path.read_text(encoding="utf-8") if path.exists() else None for path in OUTPUTS}
     times = {path: path.stat() for path in OUTPUTS if path.exists()}
     shutil.copyfile(api_ir.SOURCE, ROOT / "neolove_engine_api.d.luau")
     generate_python_api.generate()
@@ -50,10 +50,10 @@ def main() -> int:
     generate_rust_api.generate()
     generate_cpp_api.generate()
     generate_c_api.generate()
-    stale = [path for path in OUTPUTS if before[path] != path.read_text()]
+    stale = [path for path in OUTPUTS if before[path] != path.read_text(encoding="utf-8")]
     if check:
         for path in stale:
-            path.write_text(before[path]) if before[path] is not None else path.unlink()
+            path.write_text(before[path], encoding="utf-8", newline="\n") if before[path] is not None else path.unlink()
     # Cargo compiles the engine again when a file is newer, even with the same contents.
     for path, time in times.items():
         if check or path not in stale:
