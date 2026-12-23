@@ -3,6 +3,7 @@
 mod opaque_cache;
 mod raster_3d;
 mod shaded_2d;
+mod spans;
 mod texture_mips;
 pub(crate) use shaded_2d::Shaded2D;
 
@@ -1997,10 +1998,6 @@ fn rotate_local(x: f32, y: f32, rotation: f32) -> (f32, f32) {
     (x * cos_r - y * sin_r, x * sin_r + y * cos_r)
 }
 
-fn inverse_rotate(x: f32, y: f32, rotation: f32) -> (f32, f32) {
-    rotate_local(x, y, -rotation)
-}
-
 fn world_point(x: f32, y: f32, pivot_x: f32, pivot_y: f32, rotation: f32) -> Vec2 {
     let local_x = x - pivot_x;
     let local_y = y - pivot_y;
@@ -2554,6 +2551,34 @@ impl TriangleEdge {
     fn maximum(&self, x: f32, y: f32) -> f32 {
         self.distance(x + self.max_corner_x, y + self.max_corner_y)
     }
+
+    /// About where the edge passes through a row.
+    fn crossing(&self, y: f32) -> f32 {
+        self.origin.x + (y - self.origin.y) * self.dx / self.dy
+    }
+}
+
+/// The pixels of a row, out of `start..end`, that pass a test for all three edges.
+/// The test also guesses where its result changes. Along a row the distance to an
+/// edge only grows or only shrinks, so each edge cuts off one side.
+fn triangle_span(
+    edges: &[TriangleEdge; 3],
+    start: i32,
+    end: i32,
+    test: impl Fn(&TriangleEdge, i32) -> (f32, bool),
+) -> (i32, i32) {
+    let (mut left, mut right) = (start, end);
+    for edge in edges {
+        let guess = test(edge, start).0;
+        if edge.dy > 0.0 {
+            left = spans::first_inside(left, right, guess, |px| test(edge, px).1);
+        } else if edge.dy < 0.0 {
+            right = spans::first_inside(left, right, guess, |px| !test(edge, px).1);
+        } else if !test(edge, start).1 {
+            return (start, start);
+        }
+    }
+    (left, right.max(left))
 }
 
 impl SoftwareRenderer {
@@ -3646,17 +3671,7 @@ impl SoftwareRenderer {
                 return;
             }
             for py in min_y..max_y {
-                let row_start = py as usize * self.width as usize * 4;
-                let row = &mut self.pixels
-                    [row_start + min_x as usize * 4..row_start + max_x as usize * 4];
-                let (pixels, _) = row.as_chunks_mut::<4>();
-                if color.a == 255 {
-                    pixels.fill([color.r, color.g, color.b, 255]);
-                } else {
-                    for pixel in pixels {
-                        blend(pixel, color);
-                    }
-                }
+                spans::blend_color(self.row(py, min_x, max_x), color);
             }
             return;
         }
@@ -3665,29 +3680,38 @@ impl SoftwareRenderer {
         let max_x = ((x + w).ceil().min(self.width as f32) as i32).min(self.clip[2]);
         let min_y = (y.floor().max(0.0) as i32).max(self.clip[1]);
         let max_y = ((y + h).ceil().min(self.height as f32) as i32).min(self.clip[3]);
-        for py in min_y..max_y {
-            for px in min_x..max_x {
-                let coverage = if matches!(self.antialiasing, Antialiasing::Off) {
-                    let cx = px as f32 + 0.5;
-                    let cy = py as f32 + 0.5;
-                    if cx >= x && cx <= x + w && cy >= y && cy <= y + h {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                } else {
-                    let overlap_x =
-                        ((px as f32 + 1.0).min(x + w) - (px as f32).max(x)).clamp(0.0, 1.0);
-                    let overlap_y =
-                        ((py as f32 + 1.0).min(y + h) - (py as f32).max(y)).clamp(0.0, 1.0);
-                    overlap_x * overlap_y
-                };
-                if coverage > 0.0 {
-                    let mut sampled = color;
-                    sampled.a = (color.a as f32 * coverage).round() as u8;
-                    self.put_pixel(px as u32, py as u32, sampled);
+        if max_x <= min_x {
+            return;
+        }
+        if self.antialiasing == Antialiasing::Off {
+            // Every row covers the same pixels: those whose center is inside.
+            let left = spans::first_inside(min_x, max_x, x, |px| px as f32 + 0.5 >= x);
+            let right = spans::first_inside(left, max_x, x + w, |px| px as f32 + 0.5 > x + w);
+            for py in min_y..max_y {
+                let cy = py as f32 + 0.5;
+                if cy >= y && cy <= y + h {
+                    spans::blend_color(self.row(py, left, right), color);
                 }
             }
+            return;
+        }
+        let overlap = |pixel: i32, start: f32, end: f32| {
+            ((pixel as f32 + 1.0).min(end) - (pixel as f32).max(start)).clamp(0.0, 1.0)
+        };
+        // Columns that the left and right edges don't cut through.
+        let left = spans::first_inside(min_x, max_x, x, |px| px as f32 >= x);
+        let right = spans::first_inside(left, max_x, x + w, |px| px as f32 + 1.0 > x + w);
+        for py in min_y..max_y {
+            let overlap_y = overlap(py, y, y + h);
+            let faded = |coverage: f32| Color {
+                a: (color.a as f32 * coverage).round() as u8,
+                ..color
+            };
+            for px in (min_x..left).chain(right..max_x) {
+                let color = faded(overlap(px, x, x + w) * overlap_y);
+                self.put_pixel(px as u32, py as u32, color);
+            }
+            spans::blend_color(self.row(py, left, right), faded(overlap_y));
         }
     }
 
@@ -3739,11 +3763,30 @@ impl SoftwareRenderer {
         } else {
             std::f32::consts::FRAC_1_SQRT_2
         };
+        let left = left.max(self.clip[0] as u32);
+        let top = top.max(self.clip[1] as u32);
+        let right = right.min(self.clip[2] as u32);
+        let bottom = bottom.min(self.clip[3] as u32);
+        // The distance is convex along a row, so pixels between two that are this
+        // far inside are inside too, with room for rounding errors.
+        let extent = center.x.abs() + center.y.abs() + bounds.w + bounds.h + radius;
+        let well_inside = -edge - 0.01 - extent * 1e-5;
         for y in top..bottom {
-            for x in left..right {
+            let dy = y as f32 + 0.5 - center.y;
+            let distance_at = |x: u32| distance(x as f32 + 0.5 - center.x, dy);
+            let solid_right = (left..right)
+                .rev()
+                .find(|&x| distance_at(x) <= well_inside)
+                .unwrap_or(left);
+            let mut x = left;
+            while x < right {
                 let dx = x as f32 + 0.5 - center.x;
-                let dy = y as f32 + 0.5 - center.y;
                 let center_distance = distance(dx, dy);
+                if center_distance <= well_inside && x < solid_right {
+                    spans::blend_color(self.row(y as i32, x as i32, solid_right as i32), color);
+                    x = solid_right;
+                    continue;
+                }
                 if center_distance <= -edge {
                     self.put_pixel(x, y, color);
                 } else if center_distance < edge {
@@ -3761,6 +3804,7 @@ impl SoftwareRenderer {
                         self.put_pixel(x, y, Color { a: alpha, ..color });
                     }
                 }
+                x += 1;
             }
         }
     }
@@ -3775,16 +3819,19 @@ impl SoftwareRenderer {
         let min_y = ((center.y - radius).floor().max(0.0) as i32).max(self.clip[1]);
         let max_y =
             ((center.y + radius).ceil().min(self.height as f32 - 1.0) as i32).min(self.clip[3] - 1);
+        if max_x < min_x {
+            return;
+        }
         let rr = radius * radius;
         if self.antialiasing == Antialiasing::Off && radius >= 0.0 && rr.is_finite() {
             for py in min_y..=max_y {
                 let dy = py as f32 + 0.5 - center.y;
-                for px in min_x..=max_x {
+                let reach = (rr - dy * dy).max(0.0).sqrt();
+                let (left, right) = spans::span_around(min_x, max_x + 1, center.x, reach, |px| {
                     let dx = px as f32 + 0.5 - center.x;
-                    if dx * dx + dy * dy <= rr {
-                        self.put_pixel(px as u32, py as u32, color);
-                    }
-                }
+                    dx * dx + dy * dy <= rr
+                });
+                spans::blend_color(self.row(py, left, right), color);
             }
             return;
         }
@@ -3795,32 +3842,38 @@ impl SoftwareRenderer {
             Antialiasing::Ultra => 6,
         };
         let total_samples = (samples * samples) as u32;
+        let offsets = spans::sample_offsets(samples);
         for py in min_y..=max_y {
             let center_dy = py as f32 + 0.5 - center.y;
-            for px in min_x..=max_x {
+            let distance = |px: i32| {
                 let center_dx = px as f32 + 0.5 - center.x;
-                let center_distance = (center_dx * center_dx + center_dy * center_dy).sqrt();
-                if center_distance <= radius - std::f32::consts::FRAC_1_SQRT_2 {
-                    self.put_pixel(px as u32, py as u32, color);
-                    continue;
-                }
-                if center_distance >= radius + std::f32::consts::FRAC_1_SQRT_2 {
-                    continue;
-                }
-                let mut covered = 0u32;
-                for sample_y in 0..samples {
-                    for sample_x in 0..samples {
-                        let dx = px as f32 + (sample_x as f32 + 0.5) / samples as f32 - center.x;
-                        let dy = py as f32 + (sample_y as f32 + 0.5) / samples as f32 - center.y;
-                        if dx * dx + dy * dy <= rr {
-                            covered += 1;
-                        }
-                    }
-                }
+                (center_dx * center_dx + center_dy * center_dy).sqrt()
+            };
+            let reach = |radius: f32| (radius * radius - center_dy * center_dy).max(0.0).sqrt();
+            let inner = radius - std::f32::consts::FRAC_1_SQRT_2;
+            let outer = radius + std::f32::consts::FRAC_1_SQRT_2;
+            let (left, right) =
+                spans::span_around(min_x, max_x + 1, center.x, reach(outer), |px| {
+                    distance(px) < outer
+                });
+            let (solid_left, solid_right) =
+                spans::span_around(left, right, center.x, reach(inner), |px| {
+                    distance(px) <= inner
+                });
+            spans::blend_color(self.row(py, solid_left, solid_right), color);
+            let squared = |pixel: i32, center: f32| {
+                offsets.map(|offset| {
+                    let distance = pixel as f32 + offset - center;
+                    distance * distance
+                })
+            };
+            let rows = squared(py, center.y);
+            for px in (left..solid_left).chain(solid_right..right) {
+                let columns = squared(px, center.x);
+                let covered = spans::count_samples(samples, &columns, &rows, |x, y| x + y <= rr);
                 if covered > 0 {
-                    let mut sampled = color;
-                    sampled.a = ((color.a as u32 * covered) / total_samples) as u8;
-                    self.put_pixel(px as u32, py as u32, sampled);
+                    let a = ((color.a as u32 * covered) / total_samples) as u8;
+                    self.put_pixel(px as u32, py as u32, Color { a, ..color });
                 }
             }
         }
@@ -3843,25 +3896,24 @@ impl SoftwareRenderer {
         let max_y = (a.y.max(b.y).max(c.y).ceil() as i32)
             .min(self.height as i32 - 1)
             .min(self.clip[3] - 1);
+        if max_x < min_x {
+            return;
+        }
         let winding = area.signum();
         let edges = [
             TriangleEdge::new(b, c, winding),
             TriangleEdge::new(c, a, winding),
             TriangleEdge::new(a, b, winding),
         ];
-        let inside = |x, y| {
-            edges[0].distance(x, y) >= 0.0
-                && edges[1].distance(x, y) >= 0.0
-                && edges[2].distance(x, y) >= 0.0
-        };
         let samples = match self.antialiasing {
             Antialiasing::Off => {
                 for py in min_y..=max_y {
-                    for px in min_x..=max_x {
-                        if inside(px as f32 + 0.5, py as f32 + 0.5) {
-                            self.put_pixel(px as u32, py as u32, color);
-                        }
-                    }
+                    let y = py as f32 + 0.5;
+                    let (left, right) = triangle_span(&edges, min_x, max_x + 1, |edge, px| {
+                        let x = px as f32 + 0.5;
+                        (edge.crossing(y) - 0.5, edge.distance(x, y) >= 0.0)
+                    });
+                    spans::blend_color(self.row(py, left, right), color);
                 }
                 return;
             }
@@ -3870,26 +3922,33 @@ impl SoftwareRenderer {
             Antialiasing::Ultra => 6,
         };
         let total_samples = (samples * samples) as u32;
+        let offsets = spans::sample_offsets(samples);
         for py in min_y..=max_y {
             let y = py as f32;
-            for px in min_x..=max_x {
+            // A linear edge function reaches its extrema at opposite pixel corners.
+            let (left, right) = triangle_span(&edges, min_x, max_x + 1, |edge, px| {
+                (edge.crossing(y), edge.maximum(px as f32, y) >= 0.0)
+            });
+            let (solid_left, solid_right) = triangle_span(&edges, left, right, |edge, px| {
+                (edge.crossing(y), edge.minimum(px as f32, y) >= 0.0)
+            });
+            spans::blend_color(self.row(py, solid_left, solid_right), color);
+            // The two products in `TriangleEdge::distance`, for the samples.
+            let rows = offsets.map(|offset| {
+                edges
+                    .each_ref()
+                    .map(|edge| (y + offset - edge.origin.y) * edge.dx)
+            });
+            for px in (left..solid_left).chain(solid_right..right) {
                 let x = px as f32;
-                // A linear edge function reaches its extrema at opposite pixel corners.
-                if edges.iter().any(|edge| edge.maximum(x, y) < 0.0) {
-                    continue;
-                }
-                if edges.iter().all(|edge| edge.minimum(x, y) >= 0.0) {
-                    self.put_pixel(px as u32, py as u32, color);
-                    continue;
-                }
-                let mut covered = 0;
-                for sample_y in 0..samples {
-                    for sample_x in 0..samples {
-                        let sx = x + (sample_x as f32 + 0.5) / samples as f32;
-                        let sy = y + (sample_y as f32 + 0.5) / samples as f32;
-                        covered += u32::from(inside(sx, sy));
-                    }
-                }
+                let columns = offsets.map(|offset| {
+                    edges
+                        .each_ref()
+                        .map(|edge| (x + offset - edge.origin.x) * edge.dy)
+                });
+                let covered = spans::count_samples(samples, &columns, &rows, |x, y| {
+                    (x[0] >= y[0]) & (x[1] >= y[1]) & (x[2] >= y[2])
+                });
                 if covered > 0 {
                     let a = ((color.a as u32 * covered) / total_samples) as u8;
                     self.put_pixel(px as u32, py as u32, Color { a, ..color });
@@ -3992,6 +4051,7 @@ impl SoftwareRenderer {
         // then rotates without stair-stepped edges or crawling texels while
         // each texel stays crisp.
         let smooth_edges = allow_smooth_edges && !matches!(self.antialiasing, Antialiasing::Off);
+        let (inverse_sin, inverse_cos) = ((-rotation).sin(), (-rotation).cos());
         let (sin, cos) = rotation.sin_cos();
         let spread = cos.abs() + sin.abs();
         let texel_width_x = (footprint_x * spread).max(1e-4);
@@ -4004,9 +4064,8 @@ impl SoftwareRenderer {
             for px in min_x..=max_x {
                 let local_x = px as f32 + 0.5 - pivot.x;
                 let local_y = py as f32 + 0.5 - pivot.y;
-                let (rx, ry) = inverse_rotate(local_x, local_y, rotation);
-                let image_x = rx + pivot.x;
-                let image_y = ry + pivot.y;
+                let image_x = local_x * inverse_cos - local_y * inverse_sin + pivot.x;
+                let image_y = local_x * inverse_sin + local_y * inverse_cos + pivot.y;
                 let coverage = if smooth_edges {
                     // Signed distance (in destination pixels) inside each
                     // pair of edges, turned into a one-pixel coverage ramp.
@@ -4107,9 +4166,7 @@ impl SoftwareRenderer {
                 if texels.iter().all(|pixel| pixel[3] == 255) {
                     output.copy_from_slice(input);
                 } else {
-                    for (&[r, g, b, a], pixel) in texels.iter().zip(output.as_chunks_mut::<4>().0) {
-                        blend(pixel, Color::rgba(r, g, b, a));
-                    }
+                    spans::blend_pixels(output.as_chunks_mut::<4>().0, texels, Color::WHITE);
                 }
                 src += src_stride;
                 dst += dst_stride;
@@ -4117,56 +4174,64 @@ impl SoftwareRenderer {
             return;
         }
 
-        let src_max_x = source_image.width().saturating_sub(1) as f32;
-        let src_max_y = source_image.height().saturating_sub(1) as f32;
-        let tint_is_white = tint == Color::WHITE;
-        let footprint_x = source.w / dest.w;
-        let footprint_y = source.h / dest.h;
-
-        for py in start_y..end_y {
-            let v = (py as f32 + 0.5 - dest.y) / dest.h;
-            if !(0.0..=1.0).contains(&v) {
-                continue;
+        // Both axes are independent, so work out the source columns once and fetch
+        // each row of texels before blending it.
+        let [center_x, center_y] = [(dest.x, dest.w), (dest.y, dest.h)]
+            .map(|(start, size)| move |pixel: i32| (pixel as f32 + 0.5 - start) / size);
+        let inside = 0.0..=1.0;
+        let start_x = (start_x..end_x)
+            .find(|&px| inside.contains(&center_x(px)))
+            .unwrap_or(end_x);
+        let end_x = (start_x..end_x)
+            .find(|&px| !inside.contains(&center_x(px)))
+            .unwrap_or(end_x);
+        let source_x = (start_x..end_x).map(|px| source.x + source.w * center_x(px));
+        let rows = (start_y..end_y).filter(|&py| inside.contains(&center_y(py)));
+        let source_y = |py: i32| source.y + source.h * center_y(py);
+        let mut texels = vec![[0u8; 4]; source_x.len()];
+        match filter {
+            TextureFilter::Nearest => {
+                let nearest = |at: f32, size: u32| {
+                    at.floor().clamp(0.0, size.saturating_sub(1) as f32) as usize
+                };
+                let columns: Vec<usize> =
+                    source_x.map(|x| nearest(x, source_image.width())).collect();
+                let (image, _) = source_image.as_raw().as_chunks::<4>();
+                let mut fetched = None;
+                for py in rows {
+                    let sy = nearest(source_y(py), source_image.height());
+                    // An enlarged image repeats its rows.
+                    if fetched.replace(sy) != Some(sy) {
+                        let row = &image[sy * source_image.width() as usize..];
+                        for (texel, &column) in texels.iter_mut().zip(&columns) {
+                            *texel = row[column];
+                        }
+                    }
+                    spans::blend_pixels(self.row(py, start_x, end_x), &texels, tint);
+                }
             }
-            let src_y = source.y + source.h * v;
-            let row_start = py as usize * self.width as usize * 4;
-
-            for px in start_x..end_x {
-                let u = (px as f32 + 0.5 - dest.x) / dest.w;
-                if !(0.0..=1.0).contains(&u) {
-                    continue;
-                }
-                let src_x = source.x + source.w * u;
-                let sample = match filter {
-                    TextureFilter::Nearest => {
-                        let sx = src_x.floor().clamp(0.0, src_max_x) as u32;
-                        let sy = src_y.floor().clamp(0.0, src_max_y) as u32;
-                        let [r, g, b, a] = source_image.get_pixel(sx, sy).0;
-                        Color::rgba(r, g, b, a)
+            TextureFilter::Linear => {
+                let columns: Vec<LinearTexels> = source_x
+                    .map(|x| LinearTexels::new(x, source_image.width()))
+                    .collect();
+                for py in rows {
+                    let row = LinearTexels::new(source_y(py), source_image.height());
+                    for (texel, &column) in texels.iter_mut().zip(&columns) {
+                        *texel = sample_linear(source_image, column, row);
                     }
-                    TextureFilter::Linear => sample_rgba(source_image, src_x, src_y, filter),
-                    TextureFilter::Smooth => {
-                        sample_rgba_smooth(source_image, src_x, src_y, footprint_x, footprint_y)
-                    }
-                };
-                let color = if tint_is_white {
-                    sample
-                } else {
-                    modulate(sample, tint)
-                };
-                if color.a == 0 {
-                    continue;
+                    spans::blend_pixels(self.row(py, start_x, end_x), &texels, tint);
                 }
-
-                let index = row_start + px as usize * 4;
-                let dest_pixel = &mut self.pixels[index..index + 4];
-                if color.a == 255 {
-                    dest_pixel[0] = color.r;
-                    dest_pixel[1] = color.g;
-                    dest_pixel[2] = color.b;
-                    dest_pixel[3] = color.a;
-                } else {
-                    blend(dest_pixel, color);
+            }
+            TextureFilter::Smooth => {
+                let footprint = (source.w / dest.w, source.h / dest.h);
+                for py in rows {
+                    let y = source_y(py);
+                    for (texel, x) in texels.iter_mut().zip(source_x.clone()) {
+                        let Color { r, g, b, a } =
+                            sample_rgba_smooth(source_image, x, y, footprint.0, footprint.1);
+                        *texel = [r, g, b, a];
+                    }
+                    spans::blend_pixels(self.row(py, start_x, end_x), &texels, tint);
                 }
             }
         }
@@ -4303,36 +4368,51 @@ fn sample_rgba(image: &RgbaImage, x: f32, y: f32, filter: TextureFilter) -> Colo
             Color::rgba(r, g, b, a)
         }
         TextureFilter::Linear | TextureFilter::Smooth => {
-            // Source coordinates address texel boundaries, while linear
-            // interpolation weights are measured from each texel's center.
-            let max_x = image.width().saturating_sub(1) as f32;
-            let max_y = image.height().saturating_sub(1) as f32;
-            let x = (x - 0.5).clamp(0.0, max_x);
-            let y = (y - 0.5).clamp(0.0, max_y);
-            let x0 = x.floor();
-            let y0 = y.floor();
-            let x1 = (x0 + 1.0).min(max_x);
-            let y1 = (y0 + 1.0).min(max_y);
-            let tx = x - x0;
-            let ty = y - y0;
-            let c00 = image.get_pixel(x0 as u32, y0 as u32).0;
-            let c10 = image.get_pixel(x1 as u32, y0 as u32).0;
-            let c01 = image.get_pixel(x0 as u32, y1 as u32).0;
-            let c11 = image.get_pixel(x1 as u32, y1 as u32).0;
-            let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-            let bilerp = |c00: u8, c10: u8, c01: u8, c11: u8| {
-                let top = lerp(c00 as f32, c10 as f32, tx);
-                let bottom = lerp(c01 as f32, c11 as f32, tx);
-                lerp(top, bottom, ty).round() as u8
-            };
-            Color::rgba(
-                bilerp(c00[0], c10[0], c01[0], c11[0]),
-                bilerp(c00[1], c10[1], c01[1], c11[1]),
-                bilerp(c00[2], c10[2], c01[2], c11[2]),
-                bilerp(c00[3], c10[3], c01[3], c11[3]),
-            )
+            let [r, g, b, a] = sample_linear(
+                image,
+                LinearTexels::new(x, image.width()),
+                LinearTexels::new(y, image.height()),
+            );
+            Color::rgba(r, g, b, a)
         }
     }
+}
+
+/// The two texels along one axis that a linear sample mixes, and how much of the
+/// second it takes.
+#[derive(Clone, Copy)]
+struct LinearTexels {
+    first: u32,
+    second: u32,
+    weight: f32,
+}
+
+impl LinearTexels {
+    fn new(at: f32, size: u32) -> Self {
+        // Source coordinates address texel boundaries, while linear
+        // interpolation weights are measured from each texel's center.
+        let last = size.saturating_sub(1) as f32;
+        let at = (at - 0.5).clamp(0.0, last);
+        let first = at.floor();
+        Self {
+            first: first as u32,
+            second: (first + 1.0).min(last) as u32,
+            weight: at - first,
+        }
+    }
+}
+
+fn sample_linear(image: &RgbaImage, column: LinearTexels, row: LinearTexels) -> [u8; 4] {
+    let c00 = image.get_pixel(column.first, row.first).0;
+    let c10 = image.get_pixel(column.second, row.first).0;
+    let c01 = image.get_pixel(column.first, row.second).0;
+    let c11 = image.get_pixel(column.second, row.second).0;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    std::array::from_fn(|i| {
+        let top = lerp(c00[i] as f32, c10[i] as f32, column.weight);
+        let bottom = lerp(c01[i] as f32, c11[i] as f32, column.weight);
+        lerp(top, bottom, row.weight).round() as u8
+    })
 }
 
 fn modulate(sample: Color, tint: Color) -> Color {
@@ -4525,26 +4605,71 @@ mod tests {
     #[ignore = "render performance diagnostic"]
     fn benchmark_sprite_pixels() {
         let mut renderer = SoftwareRenderer::new(800, 600);
-        let image = RgbaImage::from_fn(800, 600, |x, y| {
+        let striped = RgbaImage::from_fn(800, 600, |x, y| {
             Rgba([x as u8, y as u8, 130, if x % 8 == 0 { 130 } else { 255 }])
         });
-        let rect = Rect {
+        // Opaque inside, transparent around it, and soft at the edge.
+        let round = RgbaImage::from_fn(64, 64, |x, y| {
+            let distance = (x as f32 - 31.5).hypot(y as f32 - 31.5);
+            let alpha = ((31.0 - distance) * 128.0).clamp(0.0, 255.0);
+            Rgba([x as u8 * 4, y as u8 * 4, 130, alpha as u8])
+        });
+        let screen = Rect {
             x: 0.0,
             y: 0.0,
             w: 800.0,
             h: 600.0,
+        };
+        let whole = Rect {
+            w: 64.0,
+            h: 64.0,
+            ..screen
+        };
+        let orange = Color::rgba(255, 160, 40, 220);
+        let mut measure = |name: &str, draw: &dyn Fn(&mut SoftwareRenderer)| {
+            let mut times: Vec<_> = (0..60)
+                .map(|_| {
+                    renderer.pixels.fill(90);
+                    let start = std::time::Instant::now();
+                    draw(&mut renderer);
+                    std::hint::black_box(&renderer.pixels);
+                    start.elapsed()
+                })
+                .collect();
+            times.sort_unstable();
+            eprintln!("{name}: {:?} median", times[times.len() / 2]);
         };
         for filter in [
             TextureFilter::Nearest,
             TextureFilter::Linear,
             TextureFilter::Smooth,
         ] {
-            let start = std::time::Instant::now();
-            for _ in 0..5 {
-                renderer.draw_axis_aligned_image_pixels(&image, rect, rect, Color::WHITE, filter);
-                std::hint::black_box(&renderer.pixels);
+            measure(&format!("800x600 {filter:?}"), &|renderer| {
+                renderer.draw_axis_aligned_image_pixels(
+                    &striped,
+                    screen,
+                    screen,
+                    Color::WHITE,
+                    filter,
+                );
+            });
+            for (name, size, tint) in [
+                ("unscaled", 64.0, Color::WHITE),
+                ("scaled", 90.5, Color::WHITE),
+                ("tinted", 90.5, orange),
+            ] {
+                measure(&format!("100 {name} {filter:?}"), &|renderer| {
+                    for index in 0..100 {
+                        let dest = Rect {
+                            x: (index * 7) as f32,
+                            y: (index * 37 % 500) as f32,
+                            w: size,
+                            h: size,
+                        };
+                        renderer.draw_axis_aligned_image_pixels(&round, dest, whole, tint, filter);
+                    }
+                });
             }
-            eprintln!("800x600 {filter:?}: {:?}/frame", start.elapsed() / 5);
         }
     }
 
