@@ -1697,6 +1697,57 @@ struct VisibleTileCells {
 /// ordinary and rotated tilemaps while keeping large maps from queueing every
 /// off-screen tile each frame.
 #[allow(clippy::too_many_arguments)]
+/// Reads the `tiles` of tilemaps, which can be long.
+#[derive(Default)]
+struct TileLists {
+    /// Strings of the last maps drawn, most recent first, and what they say.
+    parsed: std::collections::VecDeque<(mlua::String, std::rc::Rc<[i32]>)>,
+}
+
+impl TileLists {
+    const REMEMBERED: usize = 64;
+
+    fn read(&mut self, tiles: Value) -> std::rc::Rc<[i32]> {
+        match tiles {
+            Value::Table(tiles) => {
+                let raw = crate::raw_table::RawTable::new(&tiles);
+                let whole = |value: crate::raw_table::RawValue| {
+                    let number = value.number()?;
+                    let tile = number as i32;
+                    (f64::from(tile) == number).then_some(tile)
+                };
+                let list = || raw.list()?.map(whole).collect::<Option<_>>();
+                list().filter(|_| raw.is_plain()).unwrap_or_else(|| {
+                    tiles
+                        .sequence_values::<i32>()
+                        .filter_map(Result::ok)
+                        .collect()
+                })
+            }
+            Value::String(text) => {
+                // Equal strings are the same object in Luau.
+                let same = |(known, _): &(mlua::String, _)| known.to_pointer() == text.to_pointer();
+                let entry = match self.parsed.iter().position(same) {
+                    Some(index) => self.parsed.remove(index).expect("a position in the list"),
+                    None => {
+                        let tiles = text
+                            .to_string_lossy()
+                            .split(|character: char| character == ',' || character.is_whitespace())
+                            .filter_map(|part| part.parse().ok())
+                            .collect();
+                        self.parsed.truncate(Self::REMEMBERED - 1);
+                        (text, tiles)
+                    }
+                };
+                let tiles = entry.1.clone();
+                self.parsed.push_front(entry);
+                tiles
+            }
+            _ => std::rc::Rc::default(),
+        }
+    }
+}
+
 fn visible_tile_cells(
     base_x: f32,
     base_y: f32,
@@ -13110,6 +13161,7 @@ pub fn add_core_components(
             })?,
         )?;
         let tilemap_platform = platform.clone();
+        let tile_lists = std::cell::RefCell::new(TileLists::default());
         let render_state = render_state.clone();
         tilemap.set(
             "update",
@@ -13140,19 +13192,7 @@ pub fn add_core_components(
                     .max(1) as usize;
                 let atlas_len = atlas_columns.saturating_mul(atlas_rows);
 
-                let tiles = match component.get::<Value>("tiles")? {
-                    Value::Table(values) => values
-                        .sequence_values::<i32>()
-                        .filter_map(Result::ok)
-                        .collect::<Vec<_>>(),
-                    Value::String(value) => value
-                        .to_string_lossy()
-                        .split(|character: char| character == ',' || character.is_whitespace())
-                        .filter(|part| !part.is_empty())
-                        .filter_map(|part| part.parse::<i32>().ok())
-                        .collect::<Vec<_>>(),
-                    _ => Vec::new(),
-                };
+                let tiles = tile_lists.borrow_mut().read(component.get("tiles")?);
 
                 let (x, y, rotation) = crate::window::get_global_transform(&entity)?;
                 let (width, height) = crate::window::get_global_size(&entity)?;
@@ -13825,6 +13865,36 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{missing:?}");
+    }
+
+    #[test]
+    fn tiles_are_read_from_lists_and_texts() {
+        let lua = Lua::new();
+        let mut lists = super::TileLists::default();
+        for (source, expected) in [
+            ("{ 1, -1, 3 }", vec![1, -1, 3]),
+            ("{ 1, nil, 3 }", vec![1]),
+            ("{ 1, '2', 3, layer = 'ground' }", vec![1, 2, 3]),
+            ("{ 1, 'x', {}, 3 }", vec![1, 3]),
+            ("'1, 2\\n-3,,x 4'", vec![1, 2, -3, 4]),
+            ("''", vec![]),
+            ("5", vec![]),
+        ] {
+            for _ in 0..2 {
+                let tiles = lua.load(source).eval().expect(source);
+                assert_eq!(*lists.read(tiles), *expected, "{source}");
+            }
+        }
+        // Editing a list in place shows at once.
+        let tiles: Table = lua.load("{ 1, 2 }").eval().expect("tiles");
+        assert_eq!(*lists.read(Value::Table(tiles.clone())), [1, 2]);
+        tiles.raw_set(2, 9).expect("tile");
+        assert_eq!(*lists.read(Value::Table(tiles)), [1, 9]);
+        for index in 0..200 {
+            let text = lua.create_string(index.to_string()).expect("text");
+            assert_eq!(*lists.read(Value::String(text)), [index]);
+        }
+        assert_eq!(lists.parsed.len(), super::TileLists::REMEMBERED);
     }
 
     #[test]
