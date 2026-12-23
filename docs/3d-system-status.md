@@ -21,7 +21,7 @@ Status meanings:
 | Component-based scene graph and transform hierarchy | Implemented | Entities retain parent/child component tables; 3D world TRS is composed down the hierarchy and covered by runtime/editor tests. |
 | Backend-neutral 3D preparation | Partial | `render3d` feeds software, Vulkan, and Web paths. Default Vulkan meshes retain indexed geometry, perform transforms/PBR lighting in shaders, and skin supported armatures from per-draw joint palettes. Custom mesh shaders, software/Web presentation, particles, and the cross-backend skinned snapshot still use CPU preparation. |
 | Cross-platform 3D behavior | Partial | Software fallback is deterministic and Vulkan/Web paths exist; ordinary Web meshes still use software compositing and separate WebGL mesh commands do not share one depth surface. |
-| Major subsystem documentation | Partial | Runtime foundations are documented in `README.md` and the [engine manual](manual/overview.md); the remaining systems below require architecture and user documentation as they land. |
+| Major subsystem documentation | Partial | Runtime foundations are documented in the [engine manual](manual/overview.md); the remaining systems below require architecture and user documentation as they land. |
 
 ## Rendering
 

@@ -1,0 +1,12 @@
+[package]
+name = "heart"
+version = "0.1.0"
+
+[project]
+kind = "2d"
+language = "luau"
+
+[window]
+title = "Heart"
+width = 640
+height = 360

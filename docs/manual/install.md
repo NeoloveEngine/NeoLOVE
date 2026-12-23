@@ -6,7 +6,7 @@
 - A current stable Rust toolchain for manual builds.
 - Linux: ALSA development files, `pkg-config`, Clang/libclang, and Linux V4L2
   headers. These cover native audio plus microphone/camera capture.
-- Vulkan is optional. The default desktop build uses the software renderer.
+- Vulkan is optional. Without a Vulkan driver, NeoLOVE uses its software renderer.
 
 On Debian or Ubuntu:
 

@@ -523,7 +523,9 @@ it therefore cannot soften UI overlays. See the backend quality table under
 
 `assets.loadMesh` supports OBJ, glTF 2.0 (`.gltf`), binary glTF (`.glb`), and
 ASCII/binary FBX geometry. `assets.newMesh(vertices, indices?)` creates a mesh
-from one-based Luau tables. Mesh handles are shared, revisioned assets:
+from one-based Luau tables. `assets.unloadMesh(path)` removes a mesh from the cache;
+handles that scripts or components already hold keep working. Mesh handles are
+shared, revisioned assets:
 
 ::: tabs
 == Luau

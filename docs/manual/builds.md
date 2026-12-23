@@ -66,8 +66,12 @@ file in a format that nothing else uses.
 - the browser bundle under `dist/webasm/`; and
 - `dist/<project-name>-webasm.zip`, ready for itch.io upload.
 
+The first web build may install the Emscripten Rust target and a toolchain under
+`~/.neolove/toolchains/emsdk`.
+
 Serve the bundle through `http://` or `https://`; browsers do not reliably load
-the Emscripten files from `file://`. Browser CORS, autoplay, filesystem, and
+the Emscripten files from `file://`. To test it, run `python3 -m http.server 8000`
+in `dist/webasm` and open `http://localhost:8000`. Browser CORS, autoplay, filesystem, and
 process restrictions apply.
 
 ## Android
