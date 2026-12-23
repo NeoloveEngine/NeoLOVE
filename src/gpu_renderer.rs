@@ -6426,14 +6426,14 @@ impl VulkanPresenter {
                 list.clip = next.map(|rect| clip_bounds(rect, width, height));
                 continue;
             }
-            if !renderer::command_intersects_viewport(&command, width, height) {
-                continue;
-            }
             // Opaque custom-shader meshes are depth tested like native meshes,
             // so they don't break native batching either.
             if !matches!(command, DrawCommand::Mesh3D(command)
                 if command.shader.is_none() || custom_shader_mesh_is_opaque(command))
             {
+                if !renderer::command_intersects_viewport(command, width, height) {
+                    continue;
+                }
                 native_batch_indices.clear();
                 native_mesh_reuse.clear();
             }
