@@ -1099,6 +1099,80 @@ export type GpuModule = {
 	newBuffer: (values: { number } | number, kind: ("float" | "int" | "uint")?) -> GpuBuffer,
 }
 
+-- A plugin in the project's `plugins` folder.
+export type PluginInfo = {
+	name: string,
+	title: string,
+	version: string,
+	description: string,
+	author: string,
+	-- Its folder, such as `plugins/screen-shake`.
+	path: string,
+}
+
+-- The plugins of this project. Their `main` scripts run before the game does.
+export type PluginsModule = {
+	-- Every plugin that is switched on.
+	list: () -> { PluginInfo },
+	has: (name: string) -> boolean,
+	-- What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+	require: (name: string) -> any,
+}
+
+-- A component of an entity in the scene that is open in the editor.
+export type EditorComponent = {
+	-- Such as `Rect2D`, or the path of a script.
+	name: string,
+	properties: { [string]: any },
+}
+
+-- An entity of the scene that is open in the editor.
+export type EditorEntity = {
+	id: number,
+	name: string,
+	parent: number?,
+	x: number,
+	y: number,
+	position_z: number,
+	size_x: number,
+	size_y: number,
+	rotation: number,
+	enabled: boolean,
+	components: { EditorComponent },
+}
+
+-- Changes the scene that is open in the editor. Only commands of plugins have it.
+-- All changes of one command are undone together.
+export type EditorModule = {
+	-- What the person chose for one of the command's options.
+	option: (name: string) -> any,
+	-- `2d` or `3d`.
+	sceneKind: () -> string,
+	-- The entities that were selected, by their ids.
+	selection: () -> { number },
+	-- Selects entities once the command is done.
+	select: (entities: { number }) -> (),
+	entities: () -> { EditorEntity },
+	entity: (entity: number) -> EditorEntity?,
+	-- The first entity with that name.
+	find: (name: string) -> number?,
+	-- Creates an entity and returns its id. `fields` are like those of `editor.change`.
+	create: (name: string, fields: { [string]: any }?, parent: number?) -> number,
+	-- Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+	change: (entity: number, fields: { [string]: any }) -> (),
+	-- Puts the entity in another one, or in none.
+	setParent: (entity: number, parent: number?) -> (),
+	-- Removes the entity and everything in it.
+	remove: (entity: number) -> (),
+	-- Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+	addComponent: (entity: number, component: string, properties: { [string]: any }?) -> number,
+	-- Changes properties of the component at a place in the entity, counted from 1.
+	setComponent: (entity: number, index: number, properties: { [string]: any }) -> (),
+	removeComponent: (entity: number, index: number) -> (),
+	-- Shows a line in the editor's status bar when the command is done.
+	message: (text: string) -> (),
+}
+
 export type TransformModule = {
 	getWorldPosition: (entity: Entity) -> (number, number),
 	getWorldRotation: (entity: Entity) -> number,
@@ -3237,6 +3311,8 @@ declare servers: ServersModule
 declare discord: DiscordModule
 declare shaders: ShadersModule
 declare gpu: GpuModule
+declare plugins: PluginsModule
+declare editor: EditorModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
 declare prefab: PrefabsModule

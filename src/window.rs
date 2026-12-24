@@ -44,6 +44,13 @@ pub struct Runtime {
         not(target_os = "android")
     ))]
     script_runtime: Option<crate::script_runtime::ProjectRuntime>,
+    /// Runtimes of other languages, started when a plugin's script needs one.
+    #[cfg(all(
+        feature = "scripting",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
+    other_runtimes: Rc<RefCell<Vec<Rc<crate::script_runtime::ProjectRuntime>>>>,
     /// Seconds the game has run, which shaders read as `time`.
     shader_time: f64,
     /// The project's Rust/C/C++ library (`native/`), built on first use. Web
@@ -2985,7 +2992,7 @@ fn web_scene_cache_reuses_bytecode_and_honors_file_changes() {
 }
 
 impl Runtime {
-    #[cfg(test)]
+    #[cfg(not(neolove_packaged))]
     pub(crate) fn lua(&self) -> &Lua {
         &self.lua
     }
@@ -3006,6 +3013,12 @@ impl Runtime {
                 not(target_os = "android")
             ))]
             script_runtime: None,
+            #[cfg(all(
+                feature = "scripting",
+                not(target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
+            other_runtimes: Rc::default(),
             shader_time: 0.0,
             #[cfg(all(
                 any(feature = "scripting", target_arch = "wasm32"),
@@ -5145,6 +5158,21 @@ impl Runtime {
                 "Non-Luau projects currently require the desktop runtime",
             ));
         }
+        #[cfg(all(
+            feature = "scripting",
+            not(target_arch = "wasm32"),
+            not(target_os = "android")
+        ))]
+        crate::script_runtime::ProjectRuntime::install_loaders(
+            &self.lua,
+            &env_root,
+            language,
+            &self.other_runtimes,
+        )?;
+        let plugins = crate::plugins::Plugins::install(&self.lua, &env_root)?;
+        if editor_source.is_none() {
+            plugins.start(&self.lua)?;
+        }
         if let Some(source) = editor_source {
             let core: Table = self.lua.globals().get("core")?;
             let paused = self.lua.create_table()?;
@@ -6823,10 +6851,15 @@ impl Runtime {
             not(target_arch = "wasm32"),
             not(target_os = "android")
         ))]
-        if let Some(runtime) = &self.script_runtime {
-            runtime
-                .tick()
-                .map_err(|error| format!("script event loop failed: {error}"))?;
+        {
+            // A script can start another runtime meanwhile.
+            let others = self.other_runtimes.borrow().clone();
+            let others = others.iter().map(Rc::as_ref);
+            for runtime in self.script_runtime.iter().chain(others) {
+                runtime
+                    .tick()
+                    .map_err(|error| format!("script event loop failed: {error}"))?;
+            }
         }
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: begin dt={dt:.6}"));

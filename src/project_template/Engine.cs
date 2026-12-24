@@ -32,6 +32,8 @@ public static partial class Engine
     public static dynamic @discord => Global("discord");
     public static dynamic @shaders => Global("shaders");
     public static dynamic @gpu => Global("gpu");
+    public static dynamic @plugins => Global("plugins");
+    public static dynamic @editor => Global("editor");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
     public static dynamic @prefab => Global("prefab");
@@ -91,6 +93,8 @@ public static partial class Engine
     public static DiscordModule Discord => Engine.ReadGlobal<DiscordModule>("discord");
     public static ShadersModule Shaders => Engine.ReadGlobal<ShadersModule>("shaders");
     public static GpuModule Gpu => Engine.ReadGlobal<GpuModule>("gpu");
+    public static PluginsModule Plugins => Engine.ReadGlobal<PluginsModule>("plugins");
+    public static EditorModule Editor => Engine.ReadGlobal<EditorModule>("editor");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
@@ -141,6 +145,8 @@ public sealed partial class GameContext
     public dynamic @discord => Global("discord");
     public dynamic @shaders => Global("shaders");
     public dynamic @gpu => Global("gpu");
+    public dynamic @plugins => Global("plugins");
+    public dynamic @editor => Global("editor");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
     public dynamic @prefab => Global("prefab");
@@ -215,6 +221,10 @@ public sealed partial class GameContext
     public ShadersModule Shaders => _shaders ??= Engine.ReadGlobal<ShadersModule>("shaders");
     private GpuModule _gpu;
     public GpuModule Gpu => _gpu ??= Engine.ReadGlobal<GpuModule>("gpu");
+    private PluginsModule _plugins;
+    public PluginsModule Plugins => _plugins ??= Engine.ReadGlobal<PluginsModule>("plugins");
+    private EditorModule _editor;
+    public EditorModule Editor => _editor ??= Engine.ReadGlobal<EditorModule>("editor");
     private EcsModule _ecs;
     public EcsModule Ecs => _ecs ??= Engine.ReadGlobal<EcsModule>("ecs");
     private PrefabsModule _prefabs;
@@ -1569,6 +1579,93 @@ public partial class GpuModule : EngineObject
     /// "float" (the default), "int" or "uint".
     /// </summary>
     public GpuBuffer NewBuffer(double values, string kind = null) => Call<GpuBuffer>("newBuffer", values, kind);
+}
+
+/// <summary>A plugin in the project's `plugins` folder.</summary>
+public partial class PluginInfo : IEngineRecord
+{
+    public PluginInfo() { }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("title")] public string Title { get; set; }
+    [EngineField("version")] public string Version { get; set; }
+    [EngineField("description")] public string Description { get; set; }
+    [EngineField("author")] public string Author { get; set; }
+    /// <summary>Its folder, such as `plugins/screen-shake`.</summary>
+    [EngineField("path")] public string Path { get; set; }
+}
+
+/// <summary>The plugins of this project. Their `main` scripts run before the game does.</summary>
+public partial class PluginsModule : EngineObject
+{
+    public PluginsModule(EngineValue handle) : base(handle) { }
+    /// <summary>Every plugin that is switched on.</summary>
+    public PluginInfo[] List() => Call<PluginInfo[]>("list");
+    public bool Has(string name) => Call<bool>("has", name);
+    /// <summary>What the plugin's `main` script returned. Starts the plugin if it has not started yet.</summary>
+    public dynamic Require(string name) => Call<dynamic>("require", name);
+}
+
+/// <summary>A component of an entity in the scene that is open in the editor.</summary>
+public partial class EditorComponent : IEngineRecord
+{
+    public EditorComponent() { }
+    public EditorComponent(string name, EngineValue properties) { Name = name; Properties = properties; }
+    /// <summary>Such as `Rect2D`, or the path of a script.</summary>
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("properties")] public EngineValue Properties { get; set; }
+}
+
+/// <summary>An entity of the scene that is open in the editor.</summary>
+public partial class EditorEntity : IEngineRecord
+{
+    public EditorEntity() { }
+    [EngineField("id")] public double Id { get; set; }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("parent")] public double? Parent { get; set; }
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    [EngineField("position_z")] public double PositionZ { get; set; }
+    [EngineField("size_x")] public double SizeX { get; set; }
+    [EngineField("size_y")] public double SizeY { get; set; }
+    [EngineField("rotation")] public double Rotation { get; set; }
+    [EngineField("enabled")] public bool Enabled { get; set; }
+    [EngineField("components")] public EditorComponent[] Components { get; set; }
+}
+
+/// <summary>
+/// Changes the scene that is open in the editor. Only commands of plugins have it.
+/// All changes of one command are undone together.
+/// </summary>
+public partial class EditorModule : EngineObject
+{
+    public EditorModule(EngineValue handle) : base(handle) { }
+    /// <summary>What the person chose for one of the command's options.</summary>
+    public dynamic Option(string name) => Call<dynamic>("option", name);
+    /// <summary>`2d` or `3d`.</summary>
+    public string SceneKind() => Call<string>("sceneKind");
+    /// <summary>The entities that were selected, by their ids.</summary>
+    public double[] Selection() => Call<double[]>("selection");
+    /// <summary>Selects entities once the command is done.</summary>
+    public void Select(double[] entities) => CallVoid("select", entities);
+    public EditorEntity[] Entities() => Call<EditorEntity[]>("entities");
+    public EditorEntity Entity(double entity) => Call<EditorEntity>("entity", entity);
+    /// <summary>The first entity with that name.</summary>
+    public double? Find(string name) => Call<double?>("find", name);
+    /// <summary>Creates an entity and returns its id. `fields` are like those of `editor.change`.</summary>
+    public double Create(string name, object fields = null, double? parent = null) => Call<double>("create", name, fields, parent);
+    /// <summary>Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.</summary>
+    public void Change(double entity, object fields) => CallVoid("change", entity, fields);
+    /// <summary>Puts the entity in another one, or in none.</summary>
+    public void SetParent(double entity, double? parent = null) => CallVoid("setParent", entity, parent);
+    /// <summary>Removes the entity and everything in it.</summary>
+    public void Remove(double entity) => CallVoid("remove", entity);
+    /// <summary>Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.</summary>
+    public double AddComponent(double entity, string component, object properties = null) => Call<double>("addComponent", entity, component, properties);
+    /// <summary>Changes properties of the component at a place in the entity, counted from 1.</summary>
+    public void SetComponent(double entity, double index, object properties) => CallVoid("setComponent", entity, index, properties);
+    public void RemoveComponent(double entity, double index) => CallVoid("removeComponent", entity, index);
+    /// <summary>Shows a line in the editor's status bar when the command is done.</summary>
+    public void Message(string text) => CallVoid("message", text);
 }
 
 public partial class TransformModule : EngineObject

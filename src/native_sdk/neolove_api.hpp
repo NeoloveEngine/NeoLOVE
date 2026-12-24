@@ -483,6 +483,8 @@ class ShadersModule;
 class GpuBuffer;
 class GpuProgram;
 class GpuModule;
+class PluginsModule;
+class EditorModule;
 class TransformModule;
 class EcsModule;
 class PrefabTemplate;
@@ -602,6 +604,9 @@ struct DiscordUser;
 struct DiscordFriend;
 struct DiscordRequest;
 struct SteamFriend;
+struct PluginInfo;
+struct EditorComponent;
+struct EditorEntity;
 struct AnimationKeyframe;
 struct AnimationTrack;
 struct ScreenPoint3D;
@@ -1548,6 +1553,53 @@ public:
     /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
     /// "float" (the default), "int" or "uint".
     GpuBuffer new_buffer(const Value & values, std::optional<std::string_view> kind = {}) const;
+};
+
+/// The plugins of this project. Their `main` scripts run before the game does.
+class PluginsModule : public Value {
+public:
+    PluginsModule() = default;
+    explicit PluginsModule(const Value &value) : Value(value) {}
+    /// Every plugin that is switched on.
+    std::vector<PluginInfo> list() const;
+    bool has(std::string_view name) const;
+    /// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+    Value require(std::string_view name) const;
+};
+
+/// Changes the scene that is open in the editor. Only commands of plugins have it.
+/// All changes of one command are undone together.
+class EditorModule : public Value {
+public:
+    EditorModule() = default;
+    explicit EditorModule(const Value &value) : Value(value) {}
+    /// What the person chose for one of the command's options.
+    Value option(std::string_view name) const;
+    /// `2d` or `3d`.
+    std::string scene_kind() const;
+    /// The entities that were selected, by their ids.
+    std::vector<double> selection() const;
+    /// Selects entities once the command is done.
+    void select(const std::vector<double> & entities) const;
+    std::vector<EditorEntity> entities() const;
+    std::optional<EditorEntity> entity(double entity) const;
+    /// The first entity with that name.
+    std::optional<double> find(std::string_view name) const;
+    /// Creates an entity and returns its id. `fields` are like those of `editor.change`.
+    double create(std::string_view name, const Value & fields = {}, std::optional<double> parent = {}) const;
+    /// Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+    void change(double entity, const Value & fields) const;
+    /// Puts the entity in another one, or in none.
+    void set_parent(double entity, std::optional<double> parent = {}) const;
+    /// Removes the entity and everything in it.
+    void remove(double entity) const;
+    /// Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+    double add_component(double entity, std::string_view component, const Value & properties = {}) const;
+    /// Changes properties of the component at a place in the entity, counted from 1.
+    void set_component(double entity, double index, const Value & properties) const;
+    void remove_component(double entity, double index) const;
+    /// Shows a line in the editor's status bar when the command is done.
+    void message(std::string_view text) const;
 };
 
 struct RaycastOptions {
@@ -4880,6 +4932,39 @@ struct SteamFriend {
     bool playing{};
 };
 
+/// A plugin in the project's `plugins` folder.
+struct PluginInfo {
+    std::string name;
+    std::string title;
+    std::string version;
+    std::string description;
+    std::string author;
+    /// Its folder, such as `plugins/screen-shake`.
+    std::string path;
+};
+
+/// A component of an entity in the scene that is open in the editor.
+struct EditorComponent {
+    /// Such as `Rect2D`, or the path of a script.
+    std::string name;
+    Value properties;
+};
+
+/// An entity of the scene that is open in the editor.
+struct EditorEntity {
+    double id{};
+    std::string name;
+    std::optional<double> parent;
+    double x{};
+    double y{};
+    double position_z{};
+    double size_x{};
+    double size_y{};
+    double rotation{};
+    bool enabled{};
+    std::vector<EditorComponent> components;
+};
+
 struct AnimationKeyframe {
     double time{};
     double value{};
@@ -5346,6 +5431,18 @@ namespace detail { template <> struct Convert<DiscordRequest> {
 namespace detail { template <> struct Convert<SteamFriend> {
     static SteamFriend from(const Value &value) { SteamFriend out; if (value.is_nil()) return out; out.steam_id = Convert<std::string>::from(value.get("steamId")); out.name = Convert<std::string>::from(value.get("name")); out.status = Convert<std::string>::from(value.get("status")); out.playing = Convert<bool>::from(value.get("playing")); return out; }
     static Value to(const SteamFriend &value) { return record_of({{"steamId", Convert<std::string>::to(value.steam_id)}, {"name", Convert<std::string>::to(value.name)}, {"status", Convert<std::string>::to(value.status)}, {"playing", Convert<bool>::to(value.playing)}}); }
+}; }
+namespace detail { template <> struct Convert<PluginInfo> {
+    static PluginInfo from(const Value &value) { PluginInfo out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.title = Convert<std::string>::from(value.get("title")); out.version = Convert<std::string>::from(value.get("version")); out.description = Convert<std::string>::from(value.get("description")); out.author = Convert<std::string>::from(value.get("author")); out.path = Convert<std::string>::from(value.get("path")); return out; }
+    static Value to(const PluginInfo &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"title", Convert<std::string>::to(value.title)}, {"version", Convert<std::string>::to(value.version)}, {"description", Convert<std::string>::to(value.description)}, {"author", Convert<std::string>::to(value.author)}, {"path", Convert<std::string>::to(value.path)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorComponent> {
+    static EditorComponent from(const Value &value) { EditorComponent out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.properties = Convert<Value>::from(value.get("properties")); return out; }
+    static Value to(const EditorComponent &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"properties", Convert<Value>::to(value.properties)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorEntity> {
+    static EditorEntity from(const Value &value) { EditorEntity out; if (value.is_nil()) return out; out.id = Convert<double>::from(value.get("id")); out.name = Convert<std::string>::from(value.get("name")); out.parent = Convert<std::optional<double>>::from(value.get("parent")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.position_z = Convert<double>::from(value.get("position_z")); out.size_x = Convert<double>::from(value.get("size_x")); out.size_y = Convert<double>::from(value.get("size_y")); out.rotation = Convert<double>::from(value.get("rotation")); out.enabled = Convert<bool>::from(value.get("enabled")); out.components = Convert<std::vector<EditorComponent>>::from(value.get("components")); return out; }
+    static Value to(const EditorEntity &value) { return record_of({{"id", Convert<double>::to(value.id)}, {"name", Convert<std::string>::to(value.name)}, {"parent", Convert<std::optional<double>>::to(value.parent)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"position_z", Convert<double>::to(value.position_z)}, {"size_x", Convert<double>::to(value.size_x)}, {"size_y", Convert<double>::to(value.size_y)}, {"rotation", Convert<double>::to(value.rotation)}, {"enabled", Convert<bool>::to(value.enabled)}, {"components", Convert<std::vector<EditorComponent>>::to(value.components)}}); }
 }; }
 namespace detail { template <> struct Convert<AnimationKeyframe> {
     static AnimationKeyframe from(const Value &value) { AnimationKeyframe out; if (value.is_nil()) return out; out.time = Convert<double>::from(value.get("time")); out.value = Convert<double>::from(value.get("value")); out.out_x = Convert<std::optional<double>>::from(value.get("out_x")); out.out_y = Convert<std::optional<double>>::from(value.get("out_y")); out.in_x = Convert<std::optional<double>>::from(value.get("in_x")); out.in_y = Convert<std::optional<double>>::from(value.get("in_y")); return out; }
@@ -5948,6 +6045,24 @@ inline std::optional<std::string> GpuModule::device_name() const { return detail
 inline GpuProgram GpuModule::load(std::string_view path) const { return detail::Convert<GpuProgram>::from(detail::invoke(*this, "load", {Value(path)})); }
 inline GpuProgram GpuModule::from_source(std::string_view source) const { return detail::Convert<GpuProgram>::from(detail::invoke(*this, "fromSource", {Value(source)})); }
 inline GpuBuffer GpuModule::new_buffer(const Value & values, std::optional<std::string_view> kind) const { return detail::Convert<GpuBuffer>::from(detail::invoke(*this, "newBuffer", {values, (kind ? Value(*kind) : Value())})); }
+inline std::vector<PluginInfo> PluginsModule::list() const { return detail::Convert<std::vector<PluginInfo>>::from(detail::invoke(*this, "list", {})); }
+inline bool PluginsModule::has(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "has", {Value(name)})); }
+inline Value PluginsModule::require(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "require", {Value(name)})); }
+inline Value EditorModule::option(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "option", {Value(name)})); }
+inline std::string EditorModule::scene_kind() const { return detail::Convert<std::string>::from(detail::invoke(*this, "sceneKind", {})); }
+inline std::vector<double> EditorModule::selection() const { return detail::Convert<std::vector<double>>::from(detail::invoke(*this, "selection", {})); }
+inline void EditorModule::select(const std::vector<double> & entities) const { detail::invoke(*this, "select", {detail::Convert<std::vector<double>>::to(entities)}); }
+inline std::vector<EditorEntity> EditorModule::entities() const { return detail::Convert<std::vector<EditorEntity>>::from(detail::invoke(*this, "entities", {})); }
+inline std::optional<EditorEntity> EditorModule::entity(double entity) const { return detail::Convert<std::optional<EditorEntity>>::from(detail::invoke(*this, "entity", {Value(entity)})); }
+inline std::optional<double> EditorModule::find(std::string_view name) const { return detail::Convert<std::optional<double>>::from(detail::invoke(*this, "find", {Value(name)})); }
+inline double EditorModule::create(std::string_view name, const Value & fields, std::optional<double> parent) const { return detail::Convert<double>::from(detail::invoke(*this, "create", {Value(name), fields, detail::Convert<std::optional<double>>::to(parent)})); }
+inline void EditorModule::change(double entity, const Value & fields) const { detail::invoke(*this, "change", {Value(entity), fields}); }
+inline void EditorModule::set_parent(double entity, std::optional<double> parent) const { detail::invoke(*this, "setParent", {Value(entity), detail::Convert<std::optional<double>>::to(parent)}); }
+inline void EditorModule::remove(double entity) const { detail::invoke(*this, "remove", {Value(entity)}); }
+inline double EditorModule::add_component(double entity, std::string_view component, const Value & properties) const { return detail::Convert<double>::from(detail::invoke(*this, "addComponent", {Value(entity), Value(component), properties})); }
+inline void EditorModule::set_component(double entity, double index, const Value & properties) const { detail::invoke(*this, "setComponent", {Value(entity), Value(index), properties}); }
+inline void EditorModule::remove_component(double entity, double index) const { detail::invoke(*this, "removeComponent", {Value(entity), Value(index)}); }
+inline void EditorModule::message(std::string_view text) const { detail::invoke(*this, "message", {Value(text)}); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }
@@ -8233,6 +8348,8 @@ inline ServersModule servers() { return detail::Convert<ServersModule>::from(neo
 inline DiscordModule discord() { return detail::Convert<DiscordModule>::from(neo::global("discord")); }
 inline ShadersModule shaders() { return detail::Convert<ShadersModule>::from(neo::global("shaders")); }
 inline GpuModule gpu() { return detail::Convert<GpuModule>::from(neo::global("gpu")); }
+inline PluginsModule plugins() { return detail::Convert<PluginsModule>::from(neo::global("plugins")); }
+inline EditorModule editor() { return detail::Convert<EditorModule>::from(neo::global("editor")); }
 inline EcsModule ecs() { return detail::Convert<EcsModule>::from(neo::global("ecs")); }
 inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo::global("prefabs")); }
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }

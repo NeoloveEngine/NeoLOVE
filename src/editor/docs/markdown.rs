@@ -52,7 +52,7 @@ impl Group {
             | "project-layout"
             | "project-config"
             | "programming-languages" => Self::GettingStarted,
-            "editor" | "editor-files" | "inspector" => Self::Editor,
+            "editor" | "editor-files" | "inspector" | "plugins" => Self::Editor,
             "core" | "rendering-3d" | "layout-effects" | "text" | "ui-components"
             | "image-components" | "spritebox" | "physics" | "physics-runtime" => Self::Components,
             "shaders" | "gpu" | "lighting" | "rendering" | "performance" | "mesh-material-controls" => {

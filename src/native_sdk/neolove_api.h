@@ -536,6 +536,36 @@ typedef struct NeoApiShadersModule { NeoValue raw; } NeoApiShadersModule;
 typedef struct NeoApiGpuBuffer { NeoValue raw; } NeoApiGpuBuffer;
 typedef struct NeoApiGpuProgram { NeoValue raw; } NeoApiGpuProgram;
 typedef struct NeoApiGpuModule { NeoValue raw; } NeoApiGpuModule;
+typedef struct NeoApiPluginInfo {
+    const char * name;
+    const char * title;
+    const char * version;
+    const char * description;
+    const char * author;
+    // Its folder, such as `plugins/screen-shake`.
+    const char * path;
+} NeoApiPluginInfo;
+typedef struct NeoApiPluginsModule { NeoValue raw; } NeoApiPluginsModule;
+typedef struct NeoApiEditorComponent {
+    // Such as `Rect2D`, or the path of a script.
+    const char * name;
+    NeoValue properties;
+} NeoApiEditorComponent;
+typedef struct NeoApiEditorComponentList { NeoValue raw; } NeoApiEditorComponentList;
+typedef struct NeoApiEditorEntity {
+    double id;
+    const char * name;
+    NeoApiOptionalNumber parent;
+    double x;
+    double y;
+    double position_z;
+    double size_x;
+    double size_y;
+    double rotation;
+    bool enabled;
+    NeoApiEditorComponentList components;
+} NeoApiEditorEntity;
+typedef struct NeoApiEditorModule { NeoValue raw; } NeoApiEditorModule;
 typedef struct NeoApiTransformModule { NeoValue raw; } NeoApiTransformModule;
 typedef struct NeoApiEcsModule { NeoValue raw; } NeoApiEcsModule;
 typedef struct NeoApiPrefabTemplate { NeoValue raw; } NeoApiPrefabTemplate;
@@ -1270,6 +1300,9 @@ typedef struct NeoApiResultStringString {
     const char * item_1;
     const char * item_2;
 } NeoApiResultStringString;
+typedef struct NeoApiPluginInfoList { NeoValue raw; } NeoApiPluginInfoList;
+typedef struct NeoApiEditorEntityList { NeoValue raw; } NeoApiEditorEntityList;
+typedef struct NeoApiOptionalEditorEntity { bool has_value; NeoApiEditorEntity value; } NeoApiOptionalEditorEntity;
 typedef struct NeoApiOptionalRaycastHit { bool has_value; NeoApiRaycastHit value; } NeoApiOptionalRaycastHit;
 typedef struct NeoApiOptionalRaycastOptions { bool has_value; NeoApiRaycastOptions value; } NeoApiOptionalRaycastOptions;
 typedef struct NeoApiPrefabTemplateList { NeoValue raw; } NeoApiPrefabTemplateList;
@@ -4152,6 +4185,200 @@ static inline NeoApiGpuModule neo_api_gpu_module_none(void) { return neo_api_gpu
 static inline bool neo_api_gpu_module_is_nil(NeoApiGpuModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiGpuModule neo_api_gpu_module_keep(NeoApiGpuModule value) { return neo_api_gpu_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_gpu_module_release(NeoApiGpuModule value) { neo_release(value.raw); }
+
+static inline NeoApiPluginInfo neo_api_plugin_info_from_value(NeoValue value) {
+    NeoApiPluginInfo result = {0};
+    if (neo_is_nil(value)) return result;
+    result.name = neo_api_string_from_value(neo_get(value, "name"));
+    result.title = neo_api_string_from_value(neo_get(value, "title"));
+    result.version = neo_api_string_from_value(neo_get(value, "version"));
+    result.description = neo_api_string_from_value(neo_get(value, "description"));
+    result.author = neo_api_string_from_value(neo_get(value, "author"));
+    result.path = neo_api_string_from_value(neo_get(value, "path"));
+    return result;
+}
+static inline NeoValue neo_api_plugin_info_to_value(NeoApiPluginInfo value) {
+    NeoValue pairs[12];
+    size_t count = 0;
+    NeoValue name_value = neo_api_string_to_value(value.name);
+    if (!neo_is_nil(name_value)) {
+        pairs[count++] = neo_string("name");
+        pairs[count++] = name_value;
+    }
+    NeoValue title_value = neo_api_string_to_value(value.title);
+    if (!neo_is_nil(title_value)) {
+        pairs[count++] = neo_string("title");
+        pairs[count++] = title_value;
+    }
+    NeoValue version_value = neo_api_string_to_value(value.version);
+    if (!neo_is_nil(version_value)) {
+        pairs[count++] = neo_string("version");
+        pairs[count++] = version_value;
+    }
+    NeoValue description_value = neo_api_string_to_value(value.description);
+    if (!neo_is_nil(description_value)) {
+        pairs[count++] = neo_string("description");
+        pairs[count++] = description_value;
+    }
+    NeoValue author_value = neo_api_string_to_value(value.author);
+    if (!neo_is_nil(author_value)) {
+        pairs[count++] = neo_string("author");
+        pairs[count++] = author_value;
+    }
+    NeoValue path_value = neo_api_string_to_value(value.path);
+    if (!neo_is_nil(path_value)) {
+        pairs[count++] = neo_string("path");
+        pairs[count++] = path_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiPluginsModule neo_api_plugins_module_from_value(NeoValue value) {
+    return (NeoApiPluginsModule){value};
+}
+static inline NeoValue neo_api_plugins_module_to_value(NeoApiPluginsModule value) { return value.raw; }
+static inline NeoApiPluginsModule neo_api_plugins_module_none(void) { return neo_api_plugins_module_from_value(neo_nil()); }
+static inline bool neo_api_plugins_module_is_nil(NeoApiPluginsModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPluginsModule neo_api_plugins_module_keep(NeoApiPluginsModule value) { return neo_api_plugins_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_plugins_module_release(NeoApiPluginsModule value) { neo_release(value.raw); }
+
+static inline NeoApiEditorComponent neo_api_editor_component_from_value(NeoValue value) {
+    NeoApiEditorComponent result = {0};
+    if (neo_is_nil(value)) return result;
+    result.name = neo_api_string_from_value(neo_get(value, "name"));
+    result.properties = neo_get(value, "properties");
+    return result;
+}
+static inline NeoValue neo_api_editor_component_to_value(NeoApiEditorComponent value) {
+    NeoValue pairs[4];
+    size_t count = 0;
+    NeoValue name_value = neo_api_string_to_value(value.name);
+    if (!neo_is_nil(name_value)) {
+        pairs[count++] = neo_string("name");
+        pairs[count++] = name_value;
+    }
+    NeoValue properties_value = value.properties;
+    if (!neo_is_nil(properties_value)) {
+        pairs[count++] = neo_string("properties");
+        pairs[count++] = properties_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiEditorComponentList neo_api_editor_component_list_from_value(NeoValue value) {
+    return (NeoApiEditorComponentList){value};
+}
+static inline NeoValue neo_api_editor_component_list_to_value(NeoApiEditorComponentList value) { return value.raw; }
+static inline NeoApiEditorComponentList neo_api_editor_component_list_none(void) { return neo_api_editor_component_list_from_value(neo_nil()); }
+static inline bool neo_api_editor_component_list_is_nil(NeoApiEditorComponentList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiEditorComponentList neo_api_editor_component_list_keep(NeoApiEditorComponentList value) { return neo_api_editor_component_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_editor_component_list_release(NeoApiEditorComponentList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_editor_component_list_length(NeoApiEditorComponentList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiEditorComponent neo_api_editor_component_list_at(NeoApiEditorComponentList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_editor_component_from_value(value);
+}
+static inline NeoApiEditorComponentList neo_api_editor_component_list_from_items(const NeoApiEditorComponent *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_editor_component_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_editor_component_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_editor_component_to_value(items[i]);
+    NeoApiEditorComponentList list = neo_api_editor_component_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+static inline NeoApiEditorEntity neo_api_editor_entity_from_value(NeoValue value) {
+    NeoApiEditorEntity result = {0};
+    if (neo_is_nil(value)) return result;
+    result.id = neo_api_number_from_value(neo_get(value, "id"));
+    result.name = neo_api_string_from_value(neo_get(value, "name"));
+    result.parent = neo_api_optional_number_from_value(neo_get(value, "parent"));
+    result.x = neo_api_number_from_value(neo_get(value, "x"));
+    result.y = neo_api_number_from_value(neo_get(value, "y"));
+    result.position_z = neo_api_number_from_value(neo_get(value, "position_z"));
+    result.size_x = neo_api_number_from_value(neo_get(value, "size_x"));
+    result.size_y = neo_api_number_from_value(neo_get(value, "size_y"));
+    result.rotation = neo_api_number_from_value(neo_get(value, "rotation"));
+    result.enabled = neo_api_boolean_from_value(neo_get(value, "enabled"));
+    result.components = neo_api_editor_component_list_from_value(neo_get(value, "components"));
+    return result;
+}
+static inline NeoValue neo_api_editor_entity_to_value(NeoApiEditorEntity value) {
+    NeoValue pairs[22];
+    size_t count = 0;
+    NeoValue id_value = neo_api_number_to_value(value.id);
+    if (!neo_is_nil(id_value)) {
+        pairs[count++] = neo_string("id");
+        pairs[count++] = id_value;
+    }
+    NeoValue name_value = neo_api_string_to_value(value.name);
+    if (!neo_is_nil(name_value)) {
+        pairs[count++] = neo_string("name");
+        pairs[count++] = name_value;
+    }
+    NeoValue parent_value = neo_api_optional_number_to_value(value.parent);
+    if (!neo_is_nil(parent_value)) {
+        pairs[count++] = neo_string("parent");
+        pairs[count++] = parent_value;
+    }
+    NeoValue x_value = neo_api_number_to_value(value.x);
+    if (!neo_is_nil(x_value)) {
+        pairs[count++] = neo_string("x");
+        pairs[count++] = x_value;
+    }
+    NeoValue y_value = neo_api_number_to_value(value.y);
+    if (!neo_is_nil(y_value)) {
+        pairs[count++] = neo_string("y");
+        pairs[count++] = y_value;
+    }
+    NeoValue position_z_value = neo_api_number_to_value(value.position_z);
+    if (!neo_is_nil(position_z_value)) {
+        pairs[count++] = neo_string("position_z");
+        pairs[count++] = position_z_value;
+    }
+    NeoValue size_x_value = neo_api_number_to_value(value.size_x);
+    if (!neo_is_nil(size_x_value)) {
+        pairs[count++] = neo_string("size_x");
+        pairs[count++] = size_x_value;
+    }
+    NeoValue size_y_value = neo_api_number_to_value(value.size_y);
+    if (!neo_is_nil(size_y_value)) {
+        pairs[count++] = neo_string("size_y");
+        pairs[count++] = size_y_value;
+    }
+    NeoValue rotation_value = neo_api_number_to_value(value.rotation);
+    if (!neo_is_nil(rotation_value)) {
+        pairs[count++] = neo_string("rotation");
+        pairs[count++] = rotation_value;
+    }
+    NeoValue enabled_value = neo_api_boolean_to_value(value.enabled);
+    if (!neo_is_nil(enabled_value)) {
+        pairs[count++] = neo_string("enabled");
+        pairs[count++] = enabled_value;
+    }
+    NeoValue components_value = neo_api_editor_component_list_to_value(value.components);
+    if (!neo_is_nil(components_value)) {
+        pairs[count++] = neo_string("components");
+        pairs[count++] = components_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiEditorModule neo_api_editor_module_from_value(NeoValue value) {
+    return (NeoApiEditorModule){value};
+}
+static inline NeoValue neo_api_editor_module_to_value(NeoApiEditorModule value) { return value.raw; }
+static inline NeoApiEditorModule neo_api_editor_module_none(void) { return neo_api_editor_module_from_value(neo_nil()); }
+static inline bool neo_api_editor_module_is_nil(NeoApiEditorModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiEditorModule neo_api_editor_module_keep(NeoApiEditorModule value) { return neo_api_editor_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_editor_module_release(NeoApiEditorModule value) { neo_release(value.raw); }
 
 static inline NeoApiTransformModule neo_api_transform_module_from_value(NeoValue value) {
     return (NeoApiTransformModule){value};
@@ -10652,6 +10879,190 @@ static inline NeoApiGpuBuffer neo_api_gpu_module_new_buffer(NeoApiGpuModule obje
     while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
     NeoValue result = neo_call(neo_get(object.raw, "newBuffer"), fixed, count);
     return neo_api_gpu_buffer_from_value(result);
+}
+
+static inline NeoApiPluginInfoList neo_api_plugin_info_list_from_value(NeoValue value) {
+    return (NeoApiPluginInfoList){value};
+}
+static inline NeoValue neo_api_plugin_info_list_to_value(NeoApiPluginInfoList value) { return value.raw; }
+static inline NeoApiPluginInfoList neo_api_plugin_info_list_none(void) { return neo_api_plugin_info_list_from_value(neo_nil()); }
+static inline bool neo_api_plugin_info_list_is_nil(NeoApiPluginInfoList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPluginInfoList neo_api_plugin_info_list_keep(NeoApiPluginInfoList value) { return neo_api_plugin_info_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_plugin_info_list_release(NeoApiPluginInfoList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_plugin_info_list_length(NeoApiPluginInfoList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiPluginInfo neo_api_plugin_info_list_at(NeoApiPluginInfoList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_plugin_info_from_value(value);
+}
+static inline NeoApiPluginInfoList neo_api_plugin_info_list_from_items(const NeoApiPluginInfo *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_plugin_info_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_plugin_info_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_plugin_info_to_value(items[i]);
+    NeoApiPluginInfoList list = neo_api_plugin_info_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+// Every plugin that is switched on.
+static inline NeoApiPluginInfoList neo_api_plugins_module_list(NeoApiPluginsModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "list"), NULL, 0);
+    return neo_api_plugin_info_list_from_value(result);
+}
+
+static inline bool neo_api_plugins_module_has(NeoApiPluginsModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "has"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+static inline NeoValue neo_api_plugins_module_require(NeoApiPluginsModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "require"), fixed, 1);
+    return result;
+}
+
+// What the person chose for one of the command's options.
+static inline NeoValue neo_api_editor_module_option(NeoApiEditorModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "option"), fixed, 1);
+    return result;
+}
+
+// `2d` or `3d`.
+static inline const char * neo_api_editor_module_scene_kind(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "sceneKind"), NULL, 0);
+    return neo_api_string_from_value(result);
+}
+
+// The entities that were selected, by their ids.
+static inline NeoApiNumberList neo_api_editor_module_selection(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "selection"), NULL, 0);
+    return neo_api_number_list_from_value(result);
+}
+
+// Selects entities once the command is done.
+static inline void neo_api_editor_module_select(NeoApiEditorModule object, NeoApiNumberList arg_0_entities) {
+    NeoValue fixed[] = { neo_api_number_list_to_value(arg_0_entities) };
+    (void)neo_call(neo_get(object.raw, "select"), fixed, 1);
+}
+
+static inline NeoApiEditorEntityList neo_api_editor_entity_list_from_value(NeoValue value) {
+    return (NeoApiEditorEntityList){value};
+}
+static inline NeoValue neo_api_editor_entity_list_to_value(NeoApiEditorEntityList value) { return value.raw; }
+static inline NeoApiEditorEntityList neo_api_editor_entity_list_none(void) { return neo_api_editor_entity_list_from_value(neo_nil()); }
+static inline bool neo_api_editor_entity_list_is_nil(NeoApiEditorEntityList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiEditorEntityList neo_api_editor_entity_list_keep(NeoApiEditorEntityList value) { return neo_api_editor_entity_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_editor_entity_list_release(NeoApiEditorEntityList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_editor_entity_list_length(NeoApiEditorEntityList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiEditorEntity neo_api_editor_entity_list_at(NeoApiEditorEntityList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_editor_entity_from_value(value);
+}
+static inline NeoApiEditorEntityList neo_api_editor_entity_list_from_items(const NeoApiEditorEntity *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_editor_entity_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_editor_entity_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_editor_entity_to_value(items[i]);
+    NeoApiEditorEntityList list = neo_api_editor_entity_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+static inline NeoApiEditorEntityList neo_api_editor_module_entities(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "entities"), NULL, 0);
+    return neo_api_editor_entity_list_from_value(result);
+}
+
+static inline NeoApiOptionalEditorEntity neo_api_optional_editor_entity_some(NeoApiEditorEntity value) { return (NeoApiOptionalEditorEntity){true, value}; }
+static inline NeoApiOptionalEditorEntity neo_api_optional_editor_entity_none(void) { return (NeoApiOptionalEditorEntity){0}; }
+static inline NeoValue neo_api_optional_editor_entity_to_value(NeoApiOptionalEditorEntity value) {
+    return value.has_value ? neo_api_editor_entity_to_value(value.value) : neo_nil();
+}
+static inline NeoApiOptionalEditorEntity neo_api_optional_editor_entity_from_value(NeoValue value) {
+    return neo_is_nil(value) ? neo_api_optional_editor_entity_none() : neo_api_optional_editor_entity_some(neo_api_editor_entity_from_value(value));
+}
+
+static inline NeoApiOptionalEditorEntity neo_api_editor_module_entity(NeoApiEditorModule object, double arg_0_entity) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity) };
+    NeoValue result = neo_call(neo_get(object.raw, "entity"), fixed, 1);
+    return neo_api_optional_editor_entity_from_value(result);
+}
+
+// The first entity with that name.
+static inline NeoApiOptionalNumber neo_api_editor_module_find(NeoApiEditorModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "find"), fixed, 1);
+    return neo_api_optional_number_from_value(result);
+}
+
+// Creates an entity and returns its id. `fields` are like those of `editor.change`.
+static inline double neo_api_editor_module_create(NeoApiEditorModule object, const char * arg_0_name, NeoValue arg_1_fields, NeoApiOptionalNumber arg_2_parent) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_fields, neo_api_optional_number_to_value(arg_2_parent) };
+    size_t count = 3;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "create"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+// Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+static inline void neo_api_editor_module_change(NeoApiEditorModule object, double arg_0_entity, NeoValue arg_1_fields) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity), arg_1_fields };
+    (void)neo_call(neo_get(object.raw, "change"), fixed, 2);
+}
+
+// Puts the entity in another one, or in none.
+static inline void neo_api_editor_module_set_parent(NeoApiEditorModule object, double arg_0_entity, NeoApiOptionalNumber arg_1_parent) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity), neo_api_optional_number_to_value(arg_1_parent) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "setParent"), fixed, count);
+}
+
+// Removes the entity and everything in it.
+static inline void neo_api_editor_module_remove(NeoApiEditorModule object, double arg_0_entity) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity) };
+    (void)neo_call(neo_get(object.raw, "remove"), fixed, 1);
+}
+
+// Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+static inline double neo_api_editor_module_add_component(NeoApiEditorModule object, double arg_0_entity, const char * arg_1_component, NeoValue arg_2_properties) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity), neo_api_string_to_value(arg_1_component), arg_2_properties };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "addComponent"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+// Changes properties of the component at a place in the entity, counted from 1.
+static inline void neo_api_editor_module_set_component(NeoApiEditorModule object, double arg_0_entity, double arg_1_index, NeoValue arg_2_properties) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity), neo_api_number_to_value(arg_1_index), arg_2_properties };
+    (void)neo_call(neo_get(object.raw, "setComponent"), fixed, 3);
+}
+
+static inline void neo_api_editor_module_remove_component(NeoApiEditorModule object, double arg_0_entity, double arg_1_index) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_entity), neo_api_number_to_value(arg_1_index) };
+    (void)neo_call(neo_get(object.raw, "removeComponent"), fixed, 2);
+}
+
+// Shows a line in the editor's status bar when the command is done.
+static inline void neo_api_editor_module_message(NeoApiEditorModule object, const char * arg_0_text) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_text) };
+    (void)neo_call(neo_get(object.raw, "message"), fixed, 1);
 }
 
 static inline NeoApiResultNumberNumber neo_api_transform_module_get_world_position(NeoApiTransformModule object, NeoApiEntity arg_0_entity) {
@@ -17615,6 +18026,8 @@ static inline NeoApiServersModule neo_api_servers(void) { return neo_api_servers
 static inline NeoApiDiscordModule neo_api_discord(void) { return neo_api_discord_module_from_value(neo_global("discord")); }
 static inline NeoApiShadersModule neo_api_shaders(void) { return neo_api_shaders_module_from_value(neo_global("shaders")); }
 static inline NeoApiGpuModule neo_api_gpu(void) { return neo_api_gpu_module_from_value(neo_global("gpu")); }
+static inline NeoApiPluginsModule neo_api_plugins(void) { return neo_api_plugins_module_from_value(neo_global("plugins")); }
+static inline NeoApiEditorModule neo_api_editor(void) { return neo_api_editor_module_from_value(neo_global("editor")); }
 static inline NeoApiEcsModule neo_api_ecs(void) { return neo_api_ecs_module_from_value(neo_global("ecs")); }
 static inline NeoApiPrefabsModule neo_api_prefabs(void) { return neo_api_prefabs_module_from_value(neo_global("prefabs")); }
 static inline NeoApiPrefabsModule neo_api_prefab(void) { return neo_api_prefabs_module_from_value(neo_global("prefab")); }

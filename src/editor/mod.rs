@@ -22,7 +22,7 @@ mod surface;
 use surface::EditorSurface;
 use std::sync::Arc;
 mod hub;
-mod inspector;
+pub(crate) mod inspector;
 mod language_icon;
 mod logger;
 mod native_designer;

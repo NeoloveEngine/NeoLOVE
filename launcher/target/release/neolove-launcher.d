@@ -1,0 +1,1 @@
+/home/user/NeoLOVE/launcher/target/release/neolove-launcher: /home/user/NeoLOVE/launcher/build.rs /home/user/NeoLOVE/launcher/src/main.rs /home/user/NeoLOVE/launcher/src/unix.rs /home/user/NeoLOVE/launcher/windows_icon.rs

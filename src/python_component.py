@@ -21,6 +21,11 @@ def component_of(namespace, path):
         return next(iter(own.values()))
     if own:
         raise TypeError(f"{path}: name one of the @component classes Behaviour, or move the others to their own files")
+    # Scripts of plugins are not components.
+    if isinstance(namespace.get("exports"), dict):
+        return namespace["exports"]
+    if callable(namespace.get("run")):
+        return {"run": namespace["run"]}
     raise TypeError(f"{path}: a component script needs a @component class or a Behaviour dictionary")
 
 

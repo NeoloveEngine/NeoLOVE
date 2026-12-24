@@ -55,6 +55,7 @@ mod entity_placement;
 mod physics2d_fields;
 mod generation_cache;
 mod gpu_compute;
+mod plugins;
 pub mod hierarchy;
 mod http;
 mod language_tools;
@@ -1117,6 +1118,10 @@ fn should_skip_in_build(path: &Path) -> bool {
 
     // Native sources stay out of exports; the compiled library is in native/lib.
     let mut components = path.components();
+    if path.starts_with(plugins::FOLDER) {
+        // plugins/<name>/native
+        components.nth(1);
+    }
     if components.next().is_some_and(|first| first.as_os_str() == OsStr::new("native"))
         && components
             .next()
@@ -1156,7 +1161,7 @@ fn collect_project_files(
             .map_err(|e| format!("failed to strip prefix: {e}"))?;
         let ide_output = root.join("NeoLOVE.csproj").is_file()
             && (rel.starts_with("bin") || rel.starts_with("obj"));
-        if ide_output || should_skip_in_build(rel) {
+        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel) {
             continue;
         }
 
@@ -1833,6 +1838,29 @@ fn build_packaged_runtime(
 /// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
 /// `native/` an exported game embeds.
 fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> Result<(), String> {
+    let (plugins, errors) = plugins::find(project_root);
+    if let Some(error) = errors.first() {
+        return Err(error.clone());
+    }
+    for plugin in plugins.iter().filter(|plugin| plugin.enabled()) {
+        // An installed plugin brings its libraries with it.
+        let library = match target.target_triple() {
+            Some("x86_64-pc-windows-gnu") => plugin.folder.join("native/lib/windows-x86_64.dll"),
+            Some(_) => plugin.folder.join("native/lib/linux-x86_64.so"),
+            None => native_module::packaged_library(&plugin.folder),
+        };
+        if plugin.record.is_none() || !library.is_file() {
+            prepare_own_native_library(&plugin.folder, target)
+                .map_err(|error| format!("plugin {}: {error}", plugin.manifest.name))?;
+        }
+    }
+    prepare_own_native_library(project_root, target)
+}
+
+fn prepare_own_native_library(
+    project_root: &Path,
+    target: DesktopPackageTarget,
+) -> Result<(), String> {
     // A prebuilt-only native/lib ships as it is.
     if !native_module::has_sources(project_root) {
         return Ok(());
@@ -2975,6 +3003,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     if native_module::has_sources(project_root) {
         report_build_progress(0.3, "Compiling native code for WebAssembly");
     }
+    require_no_native_plugins(project_root, "web")?;
     let native_args = build_web_native(project_root, &emsdk, &cargo_target_dir)?;
     cargo
         .arg("rustc")
@@ -5937,6 +5966,7 @@ fn print_usage() {
     println!("  neolove build [project-dir] [--windows|--linux|--webasm|--android|--apk|--ios]");
     println!("  neolove api [project-dir]");
     println!("  neolove language [install|remove <language>]");
+    println!("  neolove plugin [search|add|update|remove|new|run|pack|publish]");
     println!("  neolove update");
     println!("  neolove setup-path");
     println!("  neolove setup-start-menu");
@@ -6588,6 +6618,12 @@ fn run_cli() -> Result<(), String> {
         match args[1].as_str() {
             "mcp" => mcp::command(&args[2..])?,
             "language" => language_tools::command(&args[2..])?,
+            "plugin" => plugins::packages::command(&args[2..])?,
+            // Started by the editor, and by `plugin run`.
+            "plugin-command" if args.len() == 3 => {
+                audio_system::mute_process();
+                plugins::commands::main(Path::new(&args[2]))?;
+            }
             "mcp-render" => {
                 if args.len() != 3 { return Err("mcp-render requires one capture job path".into()); }
                 mcp::render_capture(Path::new(&args[2]))?;
@@ -6845,7 +6881,7 @@ fn run_cli() -> Result<(), String> {
 fn main() -> ExitCode {
     install_desktop_panic_hook();
     let report_to_stderr = env::args().nth(1).is_some_and(|command| {
-        matches!(command.as_str(), "mcp" | "mcp-render" | "language")
+        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "plugin-command")
             || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
@@ -7431,8 +7467,19 @@ fn require_luau_export(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn require_no_native_plugins(root: &Path, target: &str) -> Result<(), String> {
+    match plugins::enabled_folders(root).iter().find(|folder| native_module::available(folder)) {
+        Some(folder) => Err(format!(
+            "the plugin {} has native code, which {target} exports cannot include; switch the plugin off or export for desktop",
+            folder.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        None => Ok(()),
+    }
+}
+
 /// iOS exports wrap the web build, which has the project's native code in it.
 fn require_no_native_code(root: &Path) -> Result<(), String> {
+    require_no_native_plugins(root, "Android")?;
     if native_module::has_sources(root) {
         return Err("this project has native code (native/), which Android exports cannot include yet; remove native/ and the scripts that use it, or export for desktop or the web".into());
     }

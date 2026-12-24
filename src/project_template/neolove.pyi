@@ -1862,6 +1862,119 @@ class GpuModule:
         """
         ...
 
+class PluginInfo:
+    """A plugin in the project's `plugins` folder."""
+    name: str
+    title: str
+    version: str
+    description: str
+    author: str
+    path: str
+    """Its folder, such as `plugins/screen-shake`."""
+PluginInfoDict = TypedDict('PluginInfoDict', {
+    'name': str,
+    'title': str,
+    'version': str,
+    'description': str,
+    'author': str,
+    'path': str,
+}, total=False)
+
+class PluginsModule:
+    """The plugins of this project. Their `main` scripts run before the game does."""
+    def list(self) -> EngineSequence[PluginInfo]:
+        """Every plugin that is switched on."""
+        ...
+    def has(self, name: str, /) -> bool:
+        ...
+    def require(self, name: str, /) -> Any:
+        """What the plugin's `main` script returned. Starts the plugin if it has not started yet."""
+        ...
+
+class EditorComponent:
+    """A component of an entity in the scene that is open in the editor."""
+    name: str
+    """Such as `Rect2D`, or the path of a script."""
+    properties: EngineTable[str, Any]
+EditorComponentDict = TypedDict('EditorComponentDict', {
+    'name': str,
+    'properties': Mapping[str, Any],
+}, total=False)
+
+class EditorEntity:
+    """An entity of the scene that is open in the editor."""
+    id: float
+    name: str
+    parent: float | None
+    x: float
+    y: float
+    position_z: float
+    size_x: float
+    size_y: float
+    rotation: float
+    enabled: bool
+    components: EngineSequence[EditorComponent]
+EditorEntityDict = TypedDict('EditorEntityDict', {
+    'id': float,
+    'name': str,
+    'parent': float,
+    'x': float,
+    'y': float,
+    'position_z': float,
+    'size_x': float,
+    'size_y': float,
+    'rotation': float,
+    'enabled': bool,
+    'components': Iterable[EditorComponent | EditorComponentDict],
+}, total=False)
+
+class EditorModule:
+    """Changes the scene that is open in the editor. Only commands of plugins have it.
+    All changes of one command are undone together.
+    """
+    def option(self, name: str, /) -> Any:
+        """What the person chose for one of the command's options."""
+        ...
+    def sceneKind(self) -> str:
+        """`2d` or `3d`."""
+        ...
+    def selection(self) -> EngineSequence[float]:
+        """The entities that were selected, by their ids."""
+        ...
+    def select(self, entities: Iterable[float], /) -> None:
+        """Selects entities once the command is done."""
+        ...
+    def entities(self) -> EngineSequence[EditorEntity]:
+        ...
+    def entity(self, entity: float, /) -> EditorEntity | None:
+        ...
+    def find(self, name: str, /) -> float | None:
+        """The first entity with that name."""
+        ...
+    def create(self, name: str, fields: Mapping[str, Any] | None = ..., parent: float | None = ..., /) -> float:
+        """Creates an entity and returns its id. `fields` are like those of `editor.change`."""
+        ...
+    def change(self, entity: float, fields: Mapping[str, Any], /) -> None:
+        """Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`."""
+        ...
+    def setParent(self, entity: float, parent: float | None = ..., /) -> None:
+        """Puts the entity in another one, or in none."""
+        ...
+    def remove(self, entity: float, /) -> None:
+        """Removes the entity and everything in it."""
+        ...
+    def addComponent(self, entity: float, component: str, properties: Mapping[str, Any] | None = ..., /) -> float:
+        """Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1."""
+        ...
+    def setComponent(self, entity: float, index: float, properties: Mapping[str, Any], /) -> None:
+        """Changes properties of the component at a place in the entity, counted from 1."""
+        ...
+    def removeComponent(self, entity: float, index: float, /) -> None:
+        ...
+    def message(self, text: str, /) -> None:
+        """Shows a line in the editor's status bar when the command is done."""
+        ...
+
 class TransformModule:
     def getWorldPosition(self, entity: Entity | Mapping[str, Any], /) -> tuple[float, float]:
         ...
@@ -4699,6 +4812,8 @@ servers: ServersModule
 discord: DiscordModule
 shaders: ShadersModule
 gpu: GpuModule
+plugins: PluginsModule
+editor: EditorModule
 ecs: EcsModule
 prefabs: PrefabsModule
 prefab: PrefabsModule

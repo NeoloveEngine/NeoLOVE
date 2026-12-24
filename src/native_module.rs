@@ -159,8 +159,16 @@ fn rust_components(root: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// The files whose components the project's native library can hold.
+/// The files whose components the native libraries of the project and its
+/// plugins can hold.
 pub(crate) fn component_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = own_component_sources(root);
+    for plugin in crate::plugins::enabled_folders(root) {
+        files.extend(own_component_sources(&plugin));
+    }
+    files
+}
+fn own_component_sources(root: &Path) -> Vec<PathBuf> {
     if is_rust(root) {
         rust_components(root).into_iter().map(|(_, path)| path).collect()
     } else {
@@ -242,12 +250,11 @@ fn library_extension() -> &'static str {
 }
 /// The prebuilt library an exported game ships, per platform.
 pub(crate) fn packaged_library(root: &Path) -> PathBuf {
-    root.join("native").join("lib").join(format!(
-        "{}-{}.{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        library_extension()
-    ))
+    root.join("native").join("lib").join(library_name())
+}
+/// Such as `linux-x86_64.so`.
+pub(crate) fn library_name() -> String {
+    format!("{}-{}.{}", std::env::consts::OS, std::env::consts::ARCH, library_extension())
 }
 
 fn run(mut command: Command, what: &str) -> Result<(), String> {
@@ -646,18 +653,16 @@ pub(crate) struct NativeModules {
     runtime: RefCell<Option<Rc<NativeRuntime>>>,
     exports: [RefCell<std::collections::HashMap<String, mlua::Table>>; 2],
     clone_table: mlua::Function,
+    /// The libraries of plugins, each compiled and loaded on its own.
+    plugins: RefCell<std::collections::HashMap<String, Rc<NativeModules>>>,
+    /// Use the library that came with the plugin rather than compiling it.
+    prebuilt: bool,
 }
 impl NativeModules {
     /// Install `native` and `requireNative`. The returned value owns the
     /// library session; the globals hold only weak references.
     pub(crate) fn install(lua: &Lua, root: &Path) -> mlua::Result<Rc<Self>> {
-        let modules = Rc::new(Self {
-            root: root.to_path_buf(),
-            lua: lua.weak(),
-            runtime: RefCell::new(None),
-            exports: Default::default(),
-            clone_table: lua.globals().get::<mlua::Table>("table")?.get("clone")?,
-        });
+        let modules = Rc::new(Self::new(lua, root, false)?);
         let weak = Rc::downgrade(&modules);
         let require = lua.create_function(
             move |_, (path, options): (Option<String>, Option<mlua::Table>)| {
@@ -690,6 +695,34 @@ impl NativeModules {
         lua.globals().set("native", native)?;
         Ok(modules)
     }
+    fn new(lua: &Lua, root: &Path, prebuilt: bool) -> mlua::Result<Self> {
+        Ok(Self {
+            root: root.to_path_buf(),
+            lua: lua.weak(),
+            runtime: RefCell::new(None),
+            exports: Default::default(),
+            clone_table: lua.globals().get::<mlua::Table>("table")?.get("clone")?,
+            plugins: RefCell::default(),
+            prebuilt,
+        })
+    }
+    /// The library of the plugin `name`. Its `on_start` functions run first.
+    fn plugin(&self, name: &str) -> mlua::Result<Rc<Self>> {
+        if let Some(plugin) = self.plugins.borrow().get(name) {
+            return Ok(plugin.clone());
+        }
+        let lua =
+            self.lua.try_upgrade().ok_or_else(|| mlua::Error::external("Lua state closed"))?;
+        let root = self.root.join(crate::plugins::FOLDER).join(name);
+        let installed = crate::plugins::records(&self.root)
+            .is_ok_and(|records| records.contains_key(name));
+        let plugin = Rc::new(Self::new(&lua, &root, installed)?);
+        let failed = |error| mlua::Error::external(format!("plugin {name}: {error}"));
+        let runtime = plugin.runtime().map_err(failed)?;
+        self.plugins.borrow_mut().insert(name.to_owned(), plugin.clone());
+        runtime.run(&root).map_err(failed)?;
+        Ok(plugin)
+    }
     pub(crate) fn runtime(&self) -> mlua::Result<Rc<NativeRuntime>> {
         if let Some(runtime) = self.runtime.borrow().as_ref() {
             return Ok(runtime.clone());
@@ -710,16 +743,25 @@ impl NativeModules {
                 "this project has no native code: add native/Cargo.toml (Rust) or .c/.cpp files under native/ (see the Native code docs)".into(),
             );
         }
-        build(&self.root).and_then(|path| load(&self.root, &path))
+        let prebuilt = packaged_library(&self.root);
+        let library = if self.prebuilt && prebuilt.is_file() { prebuilt } else { build(&self.root)? };
+        load(&self.root, &library)
     }
     #[cfg(target_os = "emscripten")]
     fn library(&self) -> Result<Library, String> {
         #[cfg(neolove_web_native)]
-        return linked::library();
+        if !self.root.parent().is_some_and(|folder| folder.ends_with(crate::plugins::FOLDER)) {
+            return linked::library();
+        }
+        #[cfg(neolove_web_native)]
+        return Err("native code of plugins does not run in web builds".into());
         #[cfg(not(neolove_web_native))]
         Err("this web build has no native code: the project had no native/ sources when it was exported".into())
     }
     pub(crate) fn require(&self, path: &str, data_only: bool) -> mlua::Result<Value> {
+        if let Some((plugin, path)) = crate::plugins::split_path(path) {
+            return self.plugin(plugin)?.require(path, data_only);
+        }
         // A session has a fixed library. Share immutable entries and callback
         // leases, never mutable defaults or callbacks across access modes.
         let cache = &self.exports[data_only as usize];

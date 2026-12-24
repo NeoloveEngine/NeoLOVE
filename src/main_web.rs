@@ -13,6 +13,7 @@ mod entity_placement;
 mod physics2d_fields;
 mod generation_cache;
 mod gpu_compute;
+mod plugins;
 pub mod hierarchy;
 mod http;
 mod websocket;

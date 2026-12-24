@@ -179,7 +179,7 @@ pub(crate) fn needed_name(language: ProjectLanguage) -> &'static str {
 }
 
 #[cfg(not(neolove_packaged))]
-pub(crate) use downloads::{LanguageTools, State, command};
+pub(crate) use downloads::{LanguageTools, State, command, hide_console};
 
 #[cfg(not(neolove_packaged))]
 mod downloads {
@@ -294,7 +294,7 @@ mod downloads {
         }
     }
 
-    fn hide_console(command: &mut Command) {
+    pub(crate) fn hide_console(command: &mut Command) {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

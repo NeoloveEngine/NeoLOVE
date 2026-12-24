@@ -135,6 +135,8 @@ pub fn servers() -> Result<ServersModule> { FromValue::from_value(crate::global(
 pub fn discord() -> Result<DiscordModule> { FromValue::from_value(crate::global("discord")?) }
 pub fn shaders() -> Result<ShadersModule> { FromValue::from_value(crate::global("shaders")?) }
 pub fn gpu() -> Result<GpuModule> { FromValue::from_value(crate::global("gpu")?) }
+pub fn plugins() -> Result<PluginsModule> { FromValue::from_value(crate::global("plugins")?) }
+pub fn editor() -> Result<EditorModule> { FromValue::from_value(crate::global("editor")?) }
 pub fn ecs() -> Result<EcsModule> { FromValue::from_value(crate::global("ecs")?) }
 pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefabs")?) }
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
@@ -1921,6 +1923,115 @@ impl GpuModule {
     /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
     /// "float" (the default), "int" or "uint".
     pub fn new_buffer(&self, values: impl Into<Value>, kind: Option<&str>) -> Result<GpuBuffer> { FromValue::from_value(self.0.invoke("newBuffer", trim(vec![values.into(), kind.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
+/// A plugin in the project's `plugins` folder.
+#[derive(Clone, Debug, Default)]
+pub struct PluginInfo {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    /// Its folder, such as `plugins/screen-shake`.
+    pub path: String,
+}
+impl FromValue for PluginInfo {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected PluginInfo, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, title: FromValue::from_value(value.get("title")?)?, version: FromValue::from_value(value.get("version")?)?, description: FromValue::from_value(value.get("description")?)?, author: FromValue::from_value(value.get("author")?)?, path: FromValue::from_value(value.get("path")?)?, })
+    }
+}
+impl From<&PluginInfo> for Value {
+    fn from(value: &PluginInfo) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "title", value.title.to_value()); push(&mut fields, "version", value.version.to_value()); push(&mut fields, "description", value.description.to_value()); push(&mut fields, "author", value.author.to_value()); push(&mut fields, "path", value.path.to_value()); Value::Record(fields) }
+}
+impl From<PluginInfo> for Value { fn from(value: PluginInfo) -> Value { Value::from(&value) } }
+impl ToValue for PluginInfo { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "The plugins of this project. Their `main` scripts run before the game does."] PluginsModule);
+impl PluginsModule {
+    /// Every plugin that is switched on.
+    pub fn list(&self) -> Result<Vec<PluginInfo>> { FromValue::from_value(self.0.invoke("list", trim(vec![]))?) }
+    pub fn has(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("has", trim(vec![Value::from(name)]))?) }
+    /// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+    pub fn require(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("require", trim(vec![Value::from(name)]))?) }
+}
+
+/// A component of an entity in the scene that is open in the editor.
+#[derive(Clone, Debug, Default)]
+pub struct EditorComponent {
+    /// Such as `Rect2D`, or the path of a script.
+    pub name: String,
+    pub properties: Value,
+}
+impl FromValue for EditorComponent {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorComponent, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, properties: FromValue::from_value(value.get("properties")?)?, })
+    }
+}
+impl From<&EditorComponent> for Value {
+    fn from(value: &EditorComponent) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "properties", value.properties.to_value()); Value::Record(fields) }
+}
+impl From<EditorComponent> for Value { fn from(value: EditorComponent) -> Value { Value::from(&value) } }
+impl ToValue for EditorComponent { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// An entity of the scene that is open in the editor.
+#[derive(Clone, Debug, Default)]
+pub struct EditorEntity {
+    pub id: f64,
+    pub name: String,
+    pub parent: Option<f64>,
+    pub x: f64,
+    pub y: f64,
+    pub position_z: f64,
+    pub size_x: f64,
+    pub size_y: f64,
+    pub rotation: f64,
+    pub enabled: bool,
+    pub components: Vec<EditorComponent>,
+}
+impl FromValue for EditorEntity {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorEntity, got nil".into())); }
+        Ok(Self { id: FromValue::from_value(value.get("id")?)?, name: FromValue::from_value(value.get("name")?)?, parent: FromValue::from_value(value.get("parent")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, position_z: FromValue::from_value(value.get("position_z")?)?, size_x: FromValue::from_value(value.get("size_x")?)?, size_y: FromValue::from_value(value.get("size_y")?)?, rotation: FromValue::from_value(value.get("rotation")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, components: FromValue::from_value(value.get("components")?)?, })
+    }
+}
+impl From<&EditorEntity> for Value {
+    fn from(value: &EditorEntity) -> Value { let mut fields = Vec::new(); push(&mut fields, "id", value.id.to_value()); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "parent", value.parent.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "position_z", value.position_z.to_value()); push(&mut fields, "size_x", value.size_x.to_value()); push(&mut fields, "size_y", value.size_y.to_value()); push(&mut fields, "rotation", value.rotation.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "components", value.components.to_value()); Value::Record(fields) }
+}
+impl From<EditorEntity> for Value { fn from(value: EditorEntity) -> Value { Value::from(&value) } }
+impl ToValue for EditorEntity { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "Changes the scene that is open in the editor. Only commands of plugins have it."] #[doc = "All changes of one command are undone together."] EditorModule);
+impl EditorModule {
+    /// What the person chose for one of the command's options.
+    pub fn option(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("option", trim(vec![Value::from(name)]))?) }
+    /// `2d` or `3d`.
+    pub fn scene_kind(&self) -> Result<String> { FromValue::from_value(self.0.invoke("sceneKind", trim(vec![]))?) }
+    /// The entities that were selected, by their ids.
+    pub fn selection(&self) -> Result<Vec<f64>> { FromValue::from_value(self.0.invoke("selection", trim(vec![]))?) }
+    /// Selects entities once the command is done.
+    pub fn select(&self, entities: &[f64]) -> Result<()> { FromValue::from_value(self.0.invoke("select", trim(vec![Value::Array(entities.iter().map(|item| Value::from(*item)).collect())]))?) }
+    pub fn entities(&self) -> Result<Vec<EditorEntity>> { FromValue::from_value(self.0.invoke("entities", trim(vec![]))?) }
+    pub fn entity(&self, entity: f64) -> Result<Option<EditorEntity>> { FromValue::from_value(self.0.invoke("entity", trim(vec![Value::from(entity)]))?) }
+    /// The first entity with that name.
+    pub fn find(&self, name: &str) -> Result<Option<f64>> { FromValue::from_value(self.0.invoke("find", trim(vec![Value::from(name)]))?) }
+    /// Creates an entity and returns its id. `fields` are like those of `editor.change`.
+    pub fn create(&self, name: &str, fields: Option<Value>, parent: Option<f64>) -> Result<f64> { FromValue::from_value(self.0.invoke("create", trim(vec![Value::from(name), fields.unwrap_or_default(), parent.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+    pub fn change(&self, entity: f64, fields: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("change", trim(vec![Value::from(entity), fields.into()]))?) }
+    /// Puts the entity in another one, or in none.
+    pub fn set_parent(&self, entity: f64, parent: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("setParent", trim(vec![Value::from(entity), parent.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Removes the entity and everything in it.
+    pub fn remove(&self, entity: f64) -> Result<()> { FromValue::from_value(self.0.invoke("remove", trim(vec![Value::from(entity)]))?) }
+    /// Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+    pub fn add_component(&self, entity: f64, component: &str, properties: Option<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("addComponent", trim(vec![Value::from(entity), Value::from(component), properties.unwrap_or_default()]))?) }
+    /// Changes properties of the component at a place in the entity, counted from 1.
+    pub fn set_component(&self, entity: f64, index: f64, properties: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("setComponent", trim(vec![Value::from(entity), Value::from(index), properties.into()]))?) }
+    pub fn remove_component(&self, entity: f64, index: f64) -> Result<()> { FromValue::from_value(self.0.invoke("removeComponent", trim(vec![Value::from(entity), Value::from(index)]))?) }
+    /// Shows a line in the editor's status bar when the command is done.
+    pub fn message(&self, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("message", trim(vec![Value::from(text)]))?) }
 }
 
 handle!(TransformModule);

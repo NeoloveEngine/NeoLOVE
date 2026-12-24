@@ -880,9 +880,12 @@ the normal import cache for importable paths. Existing calls remain supported.
 filename must match one public component class (ignoring case), with a public
 `GameContext` constructor or a parameterless constructor. Scene loading creates a
 fresh class instance for every attachment, so private fields are independent.
-Legacy static `Behaviour` prototypes remain supported. Each project
-starts only its selected language backend; arbitrary mixed Python/C# projects
-are not supported. Luau scene components can still run alongside that backend.
+Legacy static `Behaviour` prototypes remain supported.
+Each project starts the runtime of its own language. Another one starts when it is
+first needed: a game in any language can call `requirePython`, `requireCSharp`,
+`requireJavaScript` and `requireNative`, and use [plugins](manual/plugins.md) in other languages.
+Values cross from one language to the other through the engine, so keep calls between
+languages few and large.
 
 ## Instance-based C# design
 

@@ -152,6 +152,40 @@ impl ProjectRuntime {
         }
         .map(Self::Worker)
     }
+    /// Defines `requirePython` and its siblings for the languages the project
+    /// itself is not written in. A runtime starts when its first script loads,
+    /// which also replaces these functions with its own.
+    pub(crate) fn install_loaders(
+        lua: &Lua,
+        root: &Path,
+        project: crate::ProjectLanguage,
+        started: &Rc<RefCell<Vec<Rc<Self>>>>,
+    ) -> mlua::Result<()> {
+        use crate::ProjectLanguage;
+        for (language, loader) in [
+            (ProjectLanguage::Python, "requirePython"),
+            (ProjectLanguage::CSharp, "requireCSharp"),
+            (ProjectLanguage::JavaScript, "requireJavaScript"),
+        ] {
+            let own = language == project
+                || (language, project) == (ProjectLanguage::JavaScript, ProjectLanguage::TypeScript);
+            if own {
+                continue;
+            }
+            let root = root.to_path_buf();
+            let started = Rc::downgrade(started);
+            let start = lua.create_function(move |lua, path: String| {
+                let started = started
+                    .upgrade()
+                    .ok_or_else(|| mlua::Error::external("Script runtime has stopped"))?;
+                let runtime = Self::start(lua, &root, language)?;
+                started.borrow_mut().push(Rc::new(runtime));
+                lua.globals().get::<mlua::Function>(loader)?.call::<Value>(path)
+            })?;
+            lua.globals().set(loader, start)?;
+        }
+        Ok(())
+    }
     pub(crate) fn run(&self, lua: &Lua, path: &Path) -> mlua::Result<()> {
         match self {
             Self::Worker(runtime) => runtime.run(lua, path),

@@ -50,6 +50,8 @@ use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, compa
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "plugin_window.rs"]
+mod plugin_window;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
@@ -1258,6 +1260,9 @@ enum Action {
     OpenArrangeTools(f32, f32),
     OpenViewTools(f32, f32),
     OpenEditorSettings,
+    OpenPlugins,
+    /// A plugin's command, by its place in the plugin's list.
+    RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
     OpenMobileEmulator,
     BuildProject,
@@ -1807,6 +1812,7 @@ enum Pending {
     CloseDocument(usize),
     UpdateEngine,
     DownloadLanguage,
+    CreatePlugin,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2103,6 +2109,24 @@ enum Popup {
         query: String,
         scroll: f32,
     },
+    /// Installed plugins, or those that others published.
+    Plugins {
+        browse: bool,
+        query: String,
+        scroll: f32,
+    },
+    /// What a plugin's command asks for before it runs.
+    PluginOptions {
+        plugin: String,
+        command: usize,
+        title: String,
+        description: String,
+        fields: Vec<plugin_window::OptionField>,
+        problem: String,
+    },
+    PluginRunning {
+        title: String,
+    },
     /// Colour palette for the selected parts.
     PartColor { x: f32, y: f32, hue: f32 },
     Menu {
@@ -2214,6 +2238,7 @@ enum Popup {
 pub struct EditorApp {
     /// Studio-style 3D workflow state: ribbon pickers, ambientCG jobs, drags.
     studio: studio::StudioState,
+    plugins: plugin_window::PluginState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2514,6 +2539,7 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
+            plugins: plugin_window::PluginState::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -5137,6 +5163,7 @@ impl EditorApp {
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
         self.poll_studio_events(ui);
+        self.poll_plugins(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -16578,6 +16605,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenPlugins,
+                glyph: icon::EXTENSION,
+                label: "Plugins…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectWindowSettings,
                 glyph: icon::TUNE,
                 label: "Project Settings…".into(),
@@ -16633,7 +16666,7 @@ impl EditorApp {
     }
 
     fn open_tools_menu(&mut self, x: f32, y: f32) {
-        let items = vec![
+        let mut items = vec![
             MenuItem {
                 action: Action::OpenSelectionTools(x, y),
                 glyph: icon::SELECT_ALL,
@@ -16659,6 +16692,7 @@ impl EditorApp {
                 danger: false,
             },
         ];
+        items.extend(self.plugin_menu_items());
         self.popup = Some(Popup::Menu { x, y, items });
     }
 
@@ -17570,7 +17604,12 @@ impl EditorApp {
         .then(|| popup.clone());
         if interactive
             && ui.input.escape
-            && !matches!(&popup, Popup::EditorSettings { .. } | Popup::BuildProgress { .. })
+            && !matches!(
+                &popup,
+                Popup::EditorSettings { .. }
+                    | Popup::BuildProgress { .. }
+                    | Popup::PluginRunning { .. }
+            )
         {
             ui.clear_focus();
             self.popup_unroll = None;
@@ -17694,6 +17733,14 @@ impl EditorApp {
                 query,
                 scroll,
             } => self.draw_material_browser(ui, online, query, scroll, w, h, interactive),
+            Popup::Plugins { browse, query, scroll } => {
+                self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
+            }
+            Popup::PluginOptions { plugin, command, title, description, fields, problem } => self
+                .draw_plugin_options(
+                    ui, plugin, command, title, description, fields, problem, w, h, interactive,
+                ),
+            Popup::PluginRunning { title } => self.draw_plugin_running(ui, title, w, h, interactive),
             Popup::PartColor { x, y, hue } => self.draw_part_color(ui, x, y, hue, w, h, interactive),
             Popup::Menu { x, y, items } => self.draw_menu(ui, x, y, items, w, h, interactive),
             Popup::ComponentPicker {
@@ -21260,6 +21307,10 @@ impl EditorApp {
             Action::OpenArrangeTools(x, y) => self.open_arrange_tools(x, y),
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
+            Action::OpenPlugins => self.open_plugins(),
+            Action::RunPluginCommand(plugin, command) => {
+                self.start_plugin_command(&plugin, command)
+            }
             Action::OpenMobileEmulator => self.open_mobile_emulator(),
             Action::OpenProjectWindowSettings => {
                 let start_scene = self.project_window.start_scene.clone();
@@ -21627,6 +21678,7 @@ impl EditorApp {
             Pending::CreateShader => self.create_shader(&value),
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
+            Pending::CreatePlugin => self.create_plugin(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {
@@ -36461,6 +36513,58 @@ mod tests {
     }
 
     #[cfg(feature = "shader-compiler")]
+    #[test]
+    fn plugin_commands_are_undone_in_one_step_and_keep_later_changes() {
+        use crate::plugins::commands::Outcome;
+
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        let folder = harness.app.project_root.join("plugins/maker");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let manifest = r#"{"name": "maker", "version": "1.0.0", "commands": [
+            {"title": "Make many", "script": "make.luau", "options": {"count": 3, "loud": true}}]}"#;
+        std::fs::write(folder.join("plugin.json"), manifest).expect("a manifest");
+        assert!(harness.app.plugin_menu_items().iter().any(|item| item.label == "Make many"));
+
+        // Options are asked for first, and Cancel changes nothing.
+        harness.app.perform(Action::RunPluginCommand("maker".into(), 0));
+        assert!(matches!(&harness.app.popup, Some(Popup::PluginOptions { fields, .. }) if fields.len() == 2));
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput { escape: true, ..Default::default() });
+        assert!(harness.app.popup.is_none());
+
+        harness.frame(FrameInput::default());
+        let before = harness.app.scene.to_bytes().expect("a scene");
+        let mut changed = harness.app.scene.clone();
+        let made = changed.add_entity("Made", 1.0, 2.0).id;
+        changed.add_entity("Made too", 1.0, 2.0);
+        let outcome = |selection| Outcome { selection, message: Some("Made 2".into()), ..Default::default() };
+        harness.app.plugins_began(before.clone());
+        harness.app.plugin_command_ended("Make many", Ok((outcome(Some(vec![made, 999_999])), Some(changed.clone()))));
+        assert_eq!((harness.app.status.as_str(), harness.app.selected), ("Made 2", Some(made)));
+        for _ in 0..40 {
+            harness.frame(FrameInput::default());
+        }
+        harness.app.undo();
+        assert_eq!(harness.app.scene.to_bytes().expect("a scene"), before);
+
+        // A scene that changed meanwhile is not overwritten.
+        harness.app.plugins_began(before);
+        harness.app.scene.add_entity("By hand", 0.0, 0.0);
+        let now = harness.app.scene.to_bytes().expect("a scene");
+        harness.app.plugin_command_ended("Make many", Ok((outcome(None), Some(changed))));
+        assert_eq!(harness.app.scene.to_bytes().expect("a scene"), now);
+        assert!(harness.app.status.contains("changed nothing"));
+
+        harness.app.plugins_began(now);
+        harness.app.plugin_command_ended("Make many", Err("no such thing".into()));
+        assert!(matches!(&harness.app.popup, Some(Popup::Error { message, .. }) if message.contains("no such thing")));
+
+        harness.app.popup = None;
+        harness.app.open_plugins();
+        harness.frame(FrameInput::default());
+        assert!(matches!(harness.app.popup, Some(Popup::Plugins { browse: false, .. })));
+    }
+
     #[test]
     fn mesh_shaders_are_picked_created_and_tuned_in_the_inspector() {
         let mut scene = Scene::new_for_kind(SceneKind::ThreeD);

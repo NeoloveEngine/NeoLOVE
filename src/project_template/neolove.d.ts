@@ -1046,6 +1046,68 @@ type GpuModule = {
     newBuffer: (values: EngineSequence<number> | number, kind?: (("float" | "int" | "uint") | null | undefined)) => GpuBuffer;
 };
 
+type PluginInfo = {
+    name: string;
+    title: string;
+    version: string;
+    description: string;
+    author: string;
+    path: string;
+};
+
+type PluginsModule = {
+    list: () => EngineSequence<PluginInfo>;
+    has: (name: string) => boolean;
+    require: (name: string) => any;
+};
+
+type EditorComponent = {
+    name: string;
+    properties: {
+    [key: string]: any;
+};
+};
+
+type EditorEntity = {
+    id: number;
+    name: string;
+    parent?: (number | null | undefined);
+    x: number;
+    y: number;
+    position_z: number;
+    size_x: number;
+    size_y: number;
+    rotation: number;
+    enabled: boolean;
+    components: EngineSequence<EditorComponent>;
+};
+
+type EditorModule = {
+    option: (name: string) => any;
+    sceneKind: () => string;
+    selection: () => EngineSequence<number>;
+    select: (entities: EngineSequence<number>) => void;
+    entities: () => EngineSequence<EditorEntity>;
+    entity: (entity: number) => (EditorEntity | null | undefined);
+    find: (name: string) => (number | null | undefined);
+    create: (name: string, fields?: ({
+    [key: string]: any;
+} | null | undefined), parent?: (number | null | undefined)) => number;
+    change: (entity: number, fields: {
+    [key: string]: any;
+}) => void;
+    setParent: (entity: number, parent?: (number | null | undefined)) => void;
+    remove: (entity: number) => void;
+    addComponent: (entity: number, component: string, properties?: ({
+    [key: string]: any;
+} | null | undefined)) => number;
+    setComponent: (entity: number, index: number, properties: {
+    [key: string]: any;
+}) => void;
+    removeComponent: (entity: number, index: number) => void;
+    message: (text: string) => void;
+};
+
 type TransformModule = {
     getWorldPosition: (entity: Entity) => [number, number];
     getWorldRotation: (entity: Entity) => number;
@@ -2932,6 +2994,10 @@ declare const shaders: ShadersModule;
 
 declare const gpu: GpuModule;
 
+declare const plugins: PluginsModule;
+
+declare const editor: EditorModule;
+
 declare const ecs: EcsModule;
 
 declare const prefabs: PrefabsModule;
@@ -3171,6 +3237,8 @@ declare const neolove: {
     readonly discord: typeof discord;
     readonly shaders: typeof shaders;
     readonly gpu: typeof gpu;
+    readonly plugins: typeof plugins;
+    readonly editor: typeof editor;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
     readonly prefab: typeof prefab;
