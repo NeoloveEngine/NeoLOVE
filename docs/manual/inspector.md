@@ -88,16 +88,24 @@ export default Behaviour;
 == Rust
 ```rust
 // native/src/behaviour.rs
-use neolove::{print, Component, Value};
+use neolove::{print, Component};
 
 pub fn component(script: &mut Component) {
     script.field("speed", 100);
-    script.field("lives", 1);
-    script.method("awake", |args| {
-        print(args[1].get("speed")?.as_f64());
-        Ok(Value::Nil)
+    script.slider_field("lives", 1, 10);
+    script.slider_field("opacity", 0.0, 1.0);
+    script.color_field("tint", 255, 120, 80, 255);
+    script.entity_field("target");
+    script.component_field("renderer");
+    script.image_field("sprite");
+    script.audio_field("sound");
+    script.shader_field("material");
+    script.animation_field("clip");
+    script.on_awake(|_entity, state| {
+        print(state.get("speed")?.as_f64());
+        Ok(())
     });
-    script.method("update", |_args| Ok(Value::Nil)); // (entity, self, dt)
+    script.on_update(|_entity, _state, _dt| Ok(()));
 }
 ```
 
@@ -114,7 +122,15 @@ NEO_TYPED_LIFECYCLE(awake) {
 
 NEO_COMPONENT(behaviour) {
     neo_api_define_number_field("speed", 100);
-    neo_api_define_number_field("lives", 1);
+    neo_slider_field("lives", 1, 10);
+    neo_slider_field("opacity", 0.0, 1.0);
+    neo_color_field("tint", 255, 120, 80, 255);
+    neo_entity_field("target");
+    neo_component_field("renderer");
+    neo_image_field("sprite");
+    neo_audio_field("sound");
+    neo_shader_field("material");
+    neo_animation_field("clip");
     neo_module_function("awake", awake, NULL);
 }
 ```
@@ -126,16 +142,81 @@ NEO_COMPONENT(behaviour) {
 
 NEO_COMPONENT(behaviour) {
     neo::field("speed", 100);
-    neo::field("lives", 1);
+    neo::slider_field("lives", 1, 10);
+    neo::slider_field("opacity", 0.0, 1.0);
+    neo::color_field("tint", 255, 120, 80);
+    neo::entity_field("target");
+    neo::component_field("renderer");
+    neo::image_field("sprite");
+    neo::audio_field("sound");
+    neo::shader_field("material");
+    neo::animation_field("clip");
     neo::method("awake", [](neo::Args args) { neo::global("print")(args[1]["speed"]); });
     neo::method("update", [](neo::Args) {}); // (entity, self, dt)
 }
 ```
 :::
 
-Native components show literal number, boolean, and string fields in the
-Inspector. Reference pickers such as `Inspector(IEntity)` are not available to
-native fields yet; pass entities in from a script instead.
+## Native fields
+
+Native code has no `Inspector` function. Each kind of field has its own SDK call,
+which starts with `script.` in Rust, `neo::` in C++, and `neo_` in C:
+
+| Inspector field | Call in Rust | Value at runtime |
+| --- | --- | --- |
+| number, boolean, or string | `script.field("speed", 100.0)` | that value |
+| slider | `script.slider_field("lives", 1, 10)` | number; the first end is the default |
+| color | `script.color_field("tint", 255, 120, 80, 255)` | table with `r`, `g`, `b`, `a` |
+| scene entity | `script.entity_field("target")` | entity or nil |
+| scene component | `script.component_field("renderer")` | component or nil |
+| image, sound, shader, animation | `image_field`, `audio_field`, `shader_field`, `animation_field` | loaded asset or nil |
+
+In C, plain values use `neo_api_define_number_field`, `neo_api_define_boolean_field`,
+and `neo_api_define_string_field`.
+
+- A slider moves in whole steps. Write an end with a decimal point (`0.0, 1.0`) to
+  allow fractions.
+- The editor reads these calls without compiling or running the code, so a name
+  or value must be written as a literal. A field with a computed value works in the
+  game but is not shown.
+- Lists and dictionaries are not available to native fields.
+
+The scene assigns the values before `awake` runs. A component that code attaches
+gets the defaults, so check a reference before using it:
+
+::: tabs
+== Rust
+```rust
+use neolove::api::*;
+use neolove::FromValue;
+
+script.on_update(|entity, state, _dt| {
+    if let Some(target) = Option::<Entity>::from_value(state.get("target")?)? {
+        entity.set_x(target.x()?)?;
+    }
+    Ok(())
+});
+```
+
+== C
+```c
+NEO_TYPED_UPDATE(update) {
+    (void)dt;
+    NeoValue target = neo_get(state.raw, "target");
+    if (!neo_is_nil(target)) {
+        neo_api_entity_set_x(entity, neo_api_entity_get_x(neo_api_entity_from_value(target)));
+    }
+}
+```
+
+== C++
+```cpp
+on_update([](Entity entity, ComponentInstance state, double) {
+    neo::Value target = state["target"];
+    if (!target.is_nil()) entity.set_x(Entity(target).x());
+});
+```
+:::
 
 ## `Inspector<T>(defaultValue, max?, fractional?) -> T`
 
@@ -213,10 +294,32 @@ if (neolove.truth(IComponentPicker)) {
     IComponentPicker(Behaviour);
 }
 ```
+
+== Rust
+```rust
+pub fn component(script: &mut Component) {
+    script.component_picker();
+}
+```
+
+== C
+```c
+NEO_COMPONENT(behaviour) {
+    neo_component_picker();
+}
+```
+
+== C++
+```cpp
+NEO_COMPONENT(behaviour) {
+    neo::component_picker();
+}
+```
 :::
 
 Calling `IComponentPicker` while the editor parses the module registers the
-behaviour in **Add Component** search results. The current game runtime does not
+behaviour in **Add Component** search results. The native calls do the same and
+nothing at runtime, so they need no guard. For scripts, the current game runtime does not
 install this function, despite its generated declaration, so guard the call as
 shown. The reference sentinels are likewise editor parser values; unassigned
 runtime references should be expected to become `nil` through `Inspector`.

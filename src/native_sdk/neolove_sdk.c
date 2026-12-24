@@ -699,6 +699,29 @@ void neo_module_field(const char *key, NeoValue value) {
 void neo_module_function(const char *key, NeoFn fn, void *user) {
     module_put(g_building ? g_building : module_get(""), key, persistent_function(fn, user));
 }
+void neo_slider_field(const char *name, double first, double last) {
+    (void)last;
+    neo_module_field(name, neo_number(first));
+}
+void neo_color_field(const char *name, double r, double g, double b, double a) {
+    NeoValue pairs[8];
+    pairs[0] = neo_string("r");
+    pairs[1] = neo_number(r);
+    pairs[2] = neo_string("g");
+    pairs[3] = neo_number(g);
+    pairs[4] = neo_string("b");
+    pairs[5] = neo_number(b);
+    pairs[6] = neo_string("a");
+    pairs[7] = neo_number(a);
+    neo_module_field(name, neo_record(pairs, 4));
+}
+void neo_entity_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_component_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_image_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_audio_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_shader_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_animation_field(const char *name) { neo_module_field(name, neo_nil()); }
+void neo_component_picker(void) {}
 void neo_module_end(void) { g_building = NULL; }
 void neo_component_define(NeoComponentDef *def) {
     def->next = g_components;

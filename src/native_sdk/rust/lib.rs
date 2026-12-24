@@ -827,6 +827,45 @@ impl Component {
         self.fields.push((name.to_owned(), value.into()));
         self
     }
+    /// A slider in the Inspector, from `first` (also the default) to `last`. It moves in
+    /// whole steps unless an end is written with a decimal point:
+    /// `script.slider_field("opacity", 0.0, 1.0)`.
+    pub fn slider_field(&mut self, name: &str, first: impl Into<Value>, _last: impl Into<Value>) -> &mut Self {
+        self.field(name, first)
+    }
+    /// A color in the Inspector, read as a table with `r`, `g`, `b` and `a`.
+    pub fn color_field(&mut self, name: &str, r: u8, g: u8, b: u8, a: u8) -> &mut Self {
+        let color = [("r", r), ("g", g), ("b", b), ("a", a)];
+        self.field(name, record(color.map(|(key, channel)| (key, Value::from(f64::from(channel))))))
+    }
+    /// A scene entity to pick in the Inspector; `Nil` until one is assigned.
+    pub fn entity_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// A scene component to pick in the Inspector; `Nil` until one is assigned.
+    pub fn component_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// An image to pick in the Inspector; `Nil` until one is assigned.
+    pub fn image_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// A sound to pick in the Inspector; `Nil` until one is assigned.
+    pub fn audio_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// A fragment shader to pick in the Inspector; `Nil` until one is assigned.
+    pub fn shader_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// An animation clip to pick in the Inspector; `Nil` until one is assigned.
+    pub fn animation_field(&mut self, name: &str) -> &mut Self {
+        self.field(name, Value::Nil)
+    }
+    /// List this component under **Add Component** in the editor.
+    pub fn component_picker(&mut self) -> &mut Self {
+        self
+    }
     /// Run once per frame with the owning entity, live component state and seconds elapsed.
     pub fn update(
         &mut self,
