@@ -32,33 +32,64 @@ Set `NEOLOVE_BENCH_CAPTURES` to a directory to save an image of every scene.
 
 ## 2D frames
 
-Measured like the 3D scenes, on the same day.
+Measured on 2026-12-24 with Vulkan at 1280×720 on the same CPU and an RTX 4060 Ti, on Linux. A frame is the script and engine update, recording the draw commands, and waiting for the GPU. Values are milliseconds, medians of five runs that alternated between the builds, both without LTO. "Before" is commit `dc86065`: the engine of the day before, with the newer benchmark scenes.
 
-| Scene | Before | After | Speedup | Shipping build |
-| --- | ---: | ---: | ---: | ---: |
-| 5,000 rectangles | 21.8 | 5.4 | 4.0× | 4.1 |
-| 5,000 moving rectangles | 21.7 | 5.9 | 3.7× | 4.5 |
-| 5,000 sprites | 28.1 | 5.9 | 4.8× | 4.7 |
-| 5,000 moving sprites | 28.7 | 6.4 | 4.5× | 5.3 |
-| 1,000 text components | 155.2 | 3.4 | 45× | 2.9 |
-| 1,000 physics bodies | 20.7 | 5.6 | 3.7× | 4.0 |
+| Scene | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| 5,000 rectangles | 4.48 | 1.67 | 2.7× |
+| 5,000 moving rectangles | 4.60 | 1.97 | 2.3× |
+| 5,000 sprites | 5.31 | 1.87 | 2.8× |
+| 5,000 moving sprites | 5.83 | 2.23 | 2.6× |
+| 1,000 text components | 3.15 | 2.23 | 1.4× |
+| 5,000 scripted entities | 2.73 | 1.91 | 1.4× |
+| 1,000 physics bodies | 4.21 | 2.16 | 1.9× |
+| Platforms | 9.27 | 3.16 | 2.9× |
+| Pile of bodies | 8.19 | 5.54 | 1.5× |
+| 20,000 sprites, most off screen | 29.08 | 12.03 | 2.4× |
+| Sprite sheets | 7.43 | 0.83 | 9.0× |
+| Shapes | 6.66 | 0.75 | 8.9× |
+| Tilemap | 1.44 | 0.40 | 3.6× |
+| Deep entity hierarchy | 1.63 | 0.81 | 2.0× |
+| Buttons with labels | 2.60 | 2.18 | 1.2× |
+| 2D lights with shadows | 3.26 | 2.82 | 1.2× |
+| 2D particles | 2.55 | 2.57 | none |
 
-- `Rect2D`, `Sprite2D` and `Image2D` reuse last frame's draw command while their fields are unchanged, compared 32 at a time like 3D parts.
-- Physics reads and writes the fields of a body in one call each, and skips contact events for colliders that touch nothing.
-- `Rigidbody2D` and `Collider2D` components have no per-frame update of their own any more.
-- Text boxes, labels and buttons that look the same as last frame draw what they drew then.
-- Lists of vertices are kept from frame to frame instead of allocated anew.
-- Small texts share one texture, so 1,000 labels no longer need 1,000 draws. New texts are copied into it without waiting for the GPU.
+- The fields of entities, 2D drawables, bodies and colliders are read straight from Luau's tables (`src/raw_table.rs`), every frame, so nothing can be out of date. This depends on the memory layout of the Luau version in `Cargo.lock`. The layout is checked at startup, and an update of Luau that changes it needs a change there.
+- A `Tilemap2D` parses its text only when that changes.
+- An image that changes is copied to the GPU by the frame that shows it, without waiting. Smaller versions are only made for images drawn with the `smooth` filter.
+- Text boxes, labels and buttons that look the same as last frame draw what they drew then. Small texts share one texture.
 
-The images of the rectangle, sprite, text and body scenes are identical to the ones before.
+The images and entity positions of these scenes are identical to the ones before.
+
+### Effects in 2D
+
+Scenes with post-processing were drawn and processed on the CPU, and are now drawn and processed by the GPU. A 2D scene with custom shaders or a Canvas still takes the older path. Measured the same way against commit `2f4b6ca`.
+
+| Scene | Before | After |
+| --- | ---: | ---: |
+| Vignette | 17.67 | 0.48 |
+| Bloom | 12.79 | 0.56 |
+| Soft bloom | 17.15 | 0.71 |
+| Tone mapping | 9.18 | 0.48 |
+| Pixelation and CRT | 16.69 | 0.51 |
+| Motion blur | 9.84 | 0.52 |
+| Lights and bloom | 16.90 | 0.66 |
+| Lights and a HUD | 1.41 | 0.68 |
+| 200 texts that change every frame | 32.79 | 9.79 |
+| A 512×512 image that changes every frame | 1.87 | 0.56 |
+
+These pictures differ slightly from before: the edges of shapes are smoothed like in scenes without effects.
 
 ```sh
-cargo test --release --bin neolove benchmark_2d_frames -- --ignored --nocapture
+cargo test --release --features vulkan --bin neolove benchmark_2d_frames -- --ignored --nocapture
+cargo test --release --features vulkan --bin neolove benchmark_drawing_2d -- --ignored --nocapture
 ```
+
+`NEOLOVE_BENCH_SCENES=rects,tilemap` picks scenes, and `NEOLOVE_BENCH_INTERPRET=1` runs Luau without its compiler, as on the web and Android. For web exports see [2d-wasm-performance.md](2d-wasm-performance.md).
 
 ## System frames
 
-Measured like the 3D scenes. Another program was using the GPU while "Before" was measured, so those times, and the speedups, are somewhat too high.
+Measured like the 3D scenes, on 2026-12-22. [2D frames](#2d-frames) has newer figures for the 2D scenes among them. Another program was using the GPU while "Before" was measured, so those times, and the speedups, are somewhat too high.
 
 | Scene | Before | After | Speedup | Shipping build |
 | --- | ---: | ---: | ---: | ---: |
