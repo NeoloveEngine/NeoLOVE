@@ -12,6 +12,7 @@ mod fs_module;
 mod entity_placement;
 mod physics2d_fields;
 mod generation_cache;
+mod gpu_compute;
 pub mod hierarchy;
 mod http;
 mod websocket;
@@ -920,9 +921,12 @@ fn draw_web_mesh_shader_command(
                 );
             }
             triangles.sort_by(|left, right| right.depth.total_cmp(&left.depth));
-            let mut vertices = Vec::with_capacity(triangles.len() * 3 * 9);
+            let uses_surface = shader.snapshot_for_web()?.surface;
+            let stride = if uses_surface { WEB_SURFACE_STRIDE } else { 9 };
+            let mut vertices = Vec::with_capacity(triangles.len() * 3 * stride);
             for triangle in triangles {
-                for vertex in triangle.vertices {
+                let surface = triangle.surface(command.camera_position);
+                for (vertex, surface) in triangle.vertices.into_iter().zip(surface) {
                     vertices.extend_from_slice(&[
                         (vertex.ndc[0] * 0.5 + 0.5) * viewport.0 as f32,
                         (0.5 - vertex.ndc[1] * 0.5) * viewport.1 as f32,
@@ -934,6 +938,9 @@ fn draw_web_mesh_shader_command(
                         vertex.color[2],
                         vertex.color[3],
                     ]);
+                    if uses_surface {
+                        push_web_surface(&mut vertices, vertex.clip_position[3], surface);
+                    }
                 }
             }
         let texture = command.texture.as_ref()
@@ -945,6 +952,18 @@ fn draw_web_mesh_shader_command(
         return Err("3D fragment shaders require a working browser WebGL program".into());
     }
     Err("internal web renderer error: expected a shader command".into())
+}
+
+/// The numbers of a vertex for shaders that read the surface they are on: those of
+/// other vertices, the clip-space W, and the surface.
+const WEB_SURFACE_STRIDE: usize = 9 + 1 + 3 + 3 + 3 + 4;
+
+fn push_web_surface(vertices: &mut Vec<f32>, clip_w: f32, surface: crate::shader::Surface) {
+    vertices.push(clip_w);
+    vertices.extend_from_slice(&surface.position);
+    vertices.extend_from_slice(&surface.normal);
+    vertices.extend_from_slice(&surface.view);
+    vertices.extend_from_slice(&surface.base_color);
 }
 
 #[repr(C)]
@@ -965,6 +984,19 @@ fn present_web_shader(
     depth_test: bool,
 ) -> Result<bool, String> {
     let snapshot = shader.snapshot_for_web()?;
+    // 2D shapes come without a surface.
+    let mut flat = Vec::new();
+    let vertices = if snapshot.surface && !depth_test {
+        for vertex in vertices.chunks_exact(9) {
+            flat.extend_from_slice(vertex);
+            let color = std::array::from_fn(|channel| vertex[5 + channel]);
+            push_web_surface(&mut flat, 1.0, crate::shader::Surface::flat(color));
+        }
+        &flat
+    } else {
+        vertices
+    };
+    let stride = if snapshot.surface { WEB_SURFACE_STRIDE } else { 9 };
     let sources = std::iter::once(base)
         .chain(snapshot.textures.iter().map(|image| {
             image.as_ref().map(|image| (image, crate::renderer::TextureFilter::Linear))
@@ -995,7 +1027,7 @@ fn present_web_shader(
             snapshot.program.bindings.as_ptr(),
             snapshot.uniform_slots.as_flattened().as_ptr(),
             vertices.as_ptr(),
-            (vertices.len() / 9) as i32,
+            (vertices.len() / stride) as i32,
             descriptors.as_ptr(),
             web_antialiasing_code(antialiasing),
             i32::from(depth_test),

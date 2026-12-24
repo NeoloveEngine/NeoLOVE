@@ -2,9 +2,10 @@
 
 ## Built-in 3D surface shaders
 
-Select an entity with **MeshRenderer3D** and choose **Surface Shader** in the
-inspector. The setting applies to every material slot on that renderer. Leave
-the separate **Shader** asset empty when using a built-in mode.
+Select an entity with **MeshRenderer3D** and click **Shader** in the Inspector.
+The list has every shader file in the project, **New shader** entries that create a
+file for you to change, and the four built-in looks below. The built-in looks are
+only a starting point: [Write your own shader](manual/recipe-shaders.md) shows how to make any other.
 
 | Mode | Appearance |
 | --- | --- |
@@ -13,10 +14,10 @@ the separate **Shader** asset empty when using a built-in mode.
 | `rim` | A view-dependent highlight along grazing edges |
 | `unlit` | Base color and texture without light, shadows or ambient occlusion |
 
-All four modes retain renderer tint, material alpha, emission and scene fog.
-They work in the software Scene View without a custom shader file.
-To switch a renderer from Luau, assign `renderer.surface_shader = "toon"`.
-An unknown mode falls back to `pbr`.
+All four looks keep the tint, material alpha, emission and scene fog, and apply
+to every material slot of the renderer. In code, a look is the `surface_shader` field
+and a shader file is the `shader` field. `shader` wins when both are set. An
+unknown look falls back to `pbr`.
 
 Scene View and games use the same precedence:
 

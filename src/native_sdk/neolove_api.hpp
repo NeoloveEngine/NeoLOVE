@@ -480,6 +480,9 @@ class ServerTemplate;
 class ServersModule;
 class ShaderLoadOptions;
 class ShadersModule;
+class GpuBuffer;
+class GpuProgram;
+class GpuModule;
 class TransformModule;
 class EcsModule;
 class PrefabTemplate;
@@ -1498,6 +1501,53 @@ public:
     ShaderHandle from_3d_fragment_source(std::string_view fragment_source, const std::optional<ShaderLoadOptions> & options = {}) const;
     bool supports_3d() const;
     bool supports_3d_shaders() const;
+};
+
+/// Numbers in the memory of the graphics card. Positions start at 1.
+class GpuBuffer : public Value {
+public:
+    GpuBuffer() = default;
+    explicit GpuBuffer(const Value &value) : Value(value) {}
+    /// How many numbers it holds.
+    double count() const;
+    /// Replaces numbers, from position `first` (1) on.
+    void write(const std::vector<double> & values, std::optional<double> first = {}) const;
+    /// Waits for the runs that use this buffer, then copies numbers back: all of
+    /// them, or `count` from position `first` on.
+    std::vector<double> read(std::optional<double> first = {}, std::optional<double> count = {}) const;
+    /// Whether `read` would return without waiting.
+    bool is_ready() const;
+    /// Fills an image from a "uint" buffer with one number per pixel, row by row:
+    /// red | green << 8 | blue << 16 | alpha << 24.
+    void copy_to_image(const ImageHandle & image) const;
+    /// Frees its memory now rather than when the garbage collector finds it.
+    void unload() const;
+};
+
+class GpuProgram : public Value {
+public:
+    GpuProgram() = default;
+    explicit GpuProgram(const Value &value) : Value(value) {}
+    /// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+    /// or every triple. `inputs` has the program's buffers and uniforms by name.
+    /// Returns at once; runs happen in order.
+    void run(const Value & inputs, double x, std::optional<double> y = {}, std::optional<double> z = {}) const;
+};
+
+/// Runs large calculations on the graphics card.
+class GpuModule : public Value {
+public:
+    GpuModule() = default;
+    explicit GpuModule(const Value &value) : Value(value) {}
+    /// False without a Vulkan graphics driver, on the web and on phones.
+    bool is_available() const;
+    std::optional<std::string> device_name() const;
+    /// Compiles a GLSL compute shader from a file of the project.
+    GpuProgram load(std::string_view path) const;
+    GpuProgram from_source(std::string_view source) const;
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    GpuBuffer new_buffer(const Value & values, std::optional<std::string_view> kind = {}) const;
 };
 
 struct RaycastOptions {
@@ -5886,6 +5936,18 @@ inline ShaderHandle ShadersModule::from_fragment_source(std::string_view fragmen
 inline ShaderHandle ShadersModule::from_3d_fragment_source(std::string_view fragment_source, const std::optional<ShaderLoadOptions> & options) const { return detail::Convert<ShaderHandle>::from(detail::invoke(*this, "from3DFragmentSource", {Value(fragment_source), detail::Convert<std::optional<ShaderLoadOptions>>::to(options)})); }
 inline bool ShadersModule::supports_3d() const { return detail::Convert<bool>::from(detail::invoke(*this, "supports3D", {})); }
 inline bool ShadersModule::supports_3d_shaders() const { return detail::Convert<bool>::from(detail::invoke(*this, "supports3DShaders", {})); }
+inline double GpuBuffer::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
+inline void GpuBuffer::write(const std::vector<double> & values, std::optional<double> first) const { detail::invoke(*this, "write", {detail::Convert<std::vector<double>>::to(values), detail::Convert<std::optional<double>>::to(first)}); }
+inline std::vector<double> GpuBuffer::read(std::optional<double> first, std::optional<double> count) const { return detail::Convert<std::vector<double>>::from(detail::invoke(*this, "read", {detail::Convert<std::optional<double>>::to(first), detail::Convert<std::optional<double>>::to(count)})); }
+inline bool GpuBuffer::is_ready() const { return detail::Convert<bool>::from(detail::invoke(*this, "isReady", {})); }
+inline void GpuBuffer::copy_to_image(const ImageHandle & image) const { detail::invoke(*this, "copyToImage", {detail::Convert<ImageHandle>::to(image)}); }
+inline void GpuBuffer::unload() const { detail::invoke(*this, "unload", {}); }
+inline void GpuProgram::run(const Value & inputs, double x, std::optional<double> y, std::optional<double> z) const { detail::invoke(*this, "run", {inputs, Value(x), detail::Convert<std::optional<double>>::to(y), detail::Convert<std::optional<double>>::to(z)}); }
+inline bool GpuModule::is_available() const { return detail::Convert<bool>::from(detail::invoke(*this, "isAvailable", {})); }
+inline std::optional<std::string> GpuModule::device_name() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "deviceName", {})); }
+inline GpuProgram GpuModule::load(std::string_view path) const { return detail::Convert<GpuProgram>::from(detail::invoke(*this, "load", {Value(path)})); }
+inline GpuProgram GpuModule::from_source(std::string_view source) const { return detail::Convert<GpuProgram>::from(detail::invoke(*this, "fromSource", {Value(source)})); }
+inline GpuBuffer GpuModule::new_buffer(const Value & values, std::optional<std::string_view> kind) const { return detail::Convert<GpuBuffer>::from(detail::invoke(*this, "newBuffer", {values, (kind ? Value(*kind) : Value())})); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }
@@ -8170,6 +8232,7 @@ inline CommandsModule command() { return detail::Convert<CommandsModule>::from(n
 inline ServersModule servers() { return detail::Convert<ServersModule>::from(neo::global("servers")); }
 inline DiscordModule discord() { return detail::Convert<DiscordModule>::from(neo::global("discord")); }
 inline ShadersModule shaders() { return detail::Convert<ShadersModule>::from(neo::global("shaders")); }
+inline GpuModule gpu() { return detail::Convert<GpuModule>::from(neo::global("gpu")); }
 inline EcsModule ecs() { return detail::Convert<EcsModule>::from(neo::global("ecs")); }
 inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo::global("prefabs")); }
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }

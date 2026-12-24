@@ -110,7 +110,7 @@ fn inspect(path: &Path, bytes: &[u8], features: &mut BTreeSet<&'static str>) {
         "tif" | "tiff" => Some("tiff"),
         "pbm" | "pgm" | "ppm" | "pnm" | "pam" => Some("pnm"),
         "ogg" | "oga" => Some("vorbis"),
-        "glsl" | "frag" | "vert" | "fs" | "vs" => Some("shader-compiler"),
+        "glsl" | "frag" | "vert" | "fs" | "vs" | "comp" => Some("shader-compiler"),
         // Compiled code can call anything.
         "so" | "dll" | "dylib" | "wasm" | "pyd" | "node" => Some(EVERYTHING),
         "py" | "cs" | "js" | "mjs" | "cjs" | "ts" => Some("scripting"),
@@ -235,6 +235,10 @@ fn inspect_code(bytes: &[u8], text: Text, features: &mut BTreeSet<&'static str>)
             {
                 features.insert(EVERYTHING);
             }
+            // The compiler for gpu programs is the same.
+            "gpu" => {
+                features.insert("shader-compiler");
+            }
             _ if plain.contains("shader") => {
                 features.insert("shader-compiler");
             }
@@ -274,6 +278,7 @@ mod tests {
             ("microphone.start()", "capture"),
             ("fs.pickFile()", "dialogs"),
             ("shaders.loadFragment('x')", "shader-compiler"),
+            ("gpu.load('x.comp')", "shader-compiler"),
             ("requireNative('x')", "scripting"),
             ("_G['ht' .. 'tp'].get()", EVERYTHING),
             ("for name in _G do end", EVERYTHING),

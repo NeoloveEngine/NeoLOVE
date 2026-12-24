@@ -365,9 +365,10 @@ and capsule height must be at least twice its radius.
 
 ## Built-in 3D surface shaders
 
-Select an entity with **MeshRenderer3D** and choose **Surface Shader** in the
-inspector. The setting applies to every material slot on that renderer. Leave
-the separate **Shader** asset empty when using a built-in mode.
+Select an entity with **MeshRenderer3D** and click **Shader** in the Inspector.
+The list has every shader file in the project, **New shader** entries that create a
+file for you to change, and the four built-in looks below. The built-in looks are
+only a starting point: [Write your own shader](recipe-shaders.md) shows how to make any other.
 
 | Mode | Appearance |
 | --- | --- |
@@ -376,14 +377,17 @@ the separate **Shader** asset empty when using a built-in mode.
 | `rim` | A view-dependent highlight along grazing edges |
 | `unlit` | Base color and texture without light, shadows or ambient occlusion |
 
-All four modes retain renderer tint, material alpha, emission and scene fog.
-They work in the software Scene View without a custom shader file.
-To switch a renderer from Luau, assign `renderer.surface_shader = "toon"`.
-An unknown mode falls back to `pbr`.
+All four looks keep the tint, material alpha, emission and scene fog, and apply
+to every material slot of the renderer. In code, a look is the `surface_shader` field
+and a shader file is the `shader` field. `shader` wins when both are set. An
+unknown look falls back to `pbr`.
 
 ## Custom 3D material shaders
 
-Assign any fragment `ShaderHandle` to `MeshRenderer3D.shader`. The explicit
+Choose a shader file in the Inspector, or assign any fragment `ShaderHandle` to
+`MeshRenderer3D.shader`. The [tutorial](recipe-shaders.md) explains how to write one,
+and [Portable fragment contract](shaders.md#portable-fragment-contract) lists what
+it can read: position, normal, view direction, light, time and more. The explicit
 `load3DFragment` and `from3DFragmentSource` names are aliases of the shared
 fragment constructors, so materials and 2D drawables use one uniform API and
 pipeline cache:
@@ -507,6 +511,8 @@ The current programmable stage is fragment-only. Mesh projection and lighting
 are prepared before submission, and stored custom vertex sources do not replace
 that stage. Use entity transforms, mesh editing, skinning, or particles to
 change geometry; use the shader for material/color/texture/depth effects.
+Light in `color` is computed per vertex. Custom-shader meshes cast shadows but do not
+receive them, and get no fog or reflections.
 
 ## 3D antialiasing
 

@@ -1026,6 +1026,7 @@ fn load_editor_component(
                 .get("props")
                 .and_then(JsonValue::as_array)
                 .ok_or_else(|| prefab_json_error(path, "core component is missing 'props'"))?;
+            let shader_values = lua.create_table()?;
             for prop in props {
                 let name = json_string(prop, "name", path)?;
                 let optional = prop
@@ -1038,9 +1039,28 @@ fn load_editor_component(
                 if optional && matches!(value.get("v").and_then(JsonValue::as_str), Some("")) {
                     continue;
                 }
-                if let Some(value) = editor_value_to_lua(lua, value, path)? {
-                    component.raw_set(name, value)?;
+                let Some(value) = editor_value_to_lua(lua, value, path)? else {
+                    continue;
+                };
+                // The editor stores the numbers of a vector separately.
+                match name
+                    .strip_prefix("shader:")
+                    .map(|name| (name, name.rsplit_once('.')))
+                {
+                    Some((_, Some((name, axis)))) => {
+                        let vector: Table = match shader_values.get(name)? {
+                            Some(vector) => vector,
+                            None => lua.create_table()?,
+                        };
+                        vector.set("xyzw".find(axis).unwrap_or(0) + 1, value)?;
+                        shader_values.set(name, vector)?;
+                    }
+                    Some((name, None)) => shader_values.set(name, value)?,
+                    None => component.raw_set(name, value)?,
                 }
+            }
+            if let Value::UserData(shader) = component.raw_get("shader")? {
+                crate::shader::set_values(&shader, &shader_values)?;
             }
             Ok(component)
         }

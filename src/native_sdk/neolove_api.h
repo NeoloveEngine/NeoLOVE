@@ -533,6 +533,9 @@ typedef struct NeoApiSteamFriend {
 typedef struct NeoApiServersModule { NeoValue raw; } NeoApiServersModule;
 typedef struct NeoApiShaderLoadOptions { NeoValue raw; } NeoApiShaderLoadOptions;
 typedef struct NeoApiShadersModule { NeoValue raw; } NeoApiShadersModule;
+typedef struct NeoApiGpuBuffer { NeoValue raw; } NeoApiGpuBuffer;
+typedef struct NeoApiGpuProgram { NeoValue raw; } NeoApiGpuProgram;
+typedef struct NeoApiGpuModule { NeoValue raw; } NeoApiGpuModule;
 typedef struct NeoApiTransformModule { NeoValue raw; } NeoApiTransformModule;
 typedef struct NeoApiEcsModule { NeoValue raw; } NeoApiEcsModule;
 typedef struct NeoApiPrefabTemplate { NeoValue raw; } NeoApiPrefabTemplate;
@@ -4122,6 +4125,33 @@ static inline NeoApiShadersModule neo_api_shaders_module_none(void) { return neo
 static inline bool neo_api_shaders_module_is_nil(NeoApiShadersModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiShadersModule neo_api_shaders_module_keep(NeoApiShadersModule value) { return neo_api_shaders_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_shaders_module_release(NeoApiShadersModule value) { neo_release(value.raw); }
+
+static inline NeoApiGpuBuffer neo_api_gpu_buffer_from_value(NeoValue value) {
+    return (NeoApiGpuBuffer){value};
+}
+static inline NeoValue neo_api_gpu_buffer_to_value(NeoApiGpuBuffer value) { return value.raw; }
+static inline NeoApiGpuBuffer neo_api_gpu_buffer_none(void) { return neo_api_gpu_buffer_from_value(neo_nil()); }
+static inline bool neo_api_gpu_buffer_is_nil(NeoApiGpuBuffer value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiGpuBuffer neo_api_gpu_buffer_keep(NeoApiGpuBuffer value) { return neo_api_gpu_buffer_from_value(neo_keep(value.raw)); }
+static inline void neo_api_gpu_buffer_release(NeoApiGpuBuffer value) { neo_release(value.raw); }
+
+static inline NeoApiGpuProgram neo_api_gpu_program_from_value(NeoValue value) {
+    return (NeoApiGpuProgram){value};
+}
+static inline NeoValue neo_api_gpu_program_to_value(NeoApiGpuProgram value) { return value.raw; }
+static inline NeoApiGpuProgram neo_api_gpu_program_none(void) { return neo_api_gpu_program_from_value(neo_nil()); }
+static inline bool neo_api_gpu_program_is_nil(NeoApiGpuProgram value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiGpuProgram neo_api_gpu_program_keep(NeoApiGpuProgram value) { return neo_api_gpu_program_from_value(neo_keep(value.raw)); }
+static inline void neo_api_gpu_program_release(NeoApiGpuProgram value) { neo_release(value.raw); }
+
+static inline NeoApiGpuModule neo_api_gpu_module_from_value(NeoValue value) {
+    return (NeoApiGpuModule){value};
+}
+static inline NeoValue neo_api_gpu_module_to_value(NeoApiGpuModule value) { return value.raw; }
+static inline NeoApiGpuModule neo_api_gpu_module_none(void) { return neo_api_gpu_module_from_value(neo_nil()); }
+static inline bool neo_api_gpu_module_is_nil(NeoApiGpuModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiGpuModule neo_api_gpu_module_keep(NeoApiGpuModule value) { return neo_api_gpu_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_gpu_module_release(NeoApiGpuModule value) { neo_release(value.raw); }
 
 static inline NeoApiTransformModule neo_api_transform_module_from_value(NeoValue value) {
     return (NeoApiTransformModule){value};
@@ -10536,6 +10566,92 @@ static inline bool neo_api_shaders_module_supports_3d(NeoApiShadersModule object
 static inline bool neo_api_shaders_module_supports_3d_shaders(NeoApiShadersModule object) {
     NeoValue result = neo_call(neo_get(object.raw, "supports3DShaders"), NULL, 0);
     return neo_api_boolean_from_value(result);
+}
+
+// How many numbers it holds.
+static inline double neo_api_gpu_buffer_count(NeoApiGpuBuffer object) {
+    NeoValue result = neo_invoke(object.raw, "count", NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+// Replaces numbers, from position `first` (1) on.
+static inline void neo_api_gpu_buffer_write(NeoApiGpuBuffer object, NeoApiNumberList arg_0_values, NeoApiOptionalNumber arg_1_first) {
+    NeoValue fixed[] = { neo_api_number_list_to_value(arg_0_values), neo_api_optional_number_to_value(arg_1_first) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_invoke(object.raw, "write", fixed, count);
+}
+
+// Waits for the runs that use this buffer, then copies numbers back: all of
+// them, or `count` from position `first` on.
+static inline NeoApiNumberList neo_api_gpu_buffer_read(NeoApiGpuBuffer object, NeoApiOptionalNumber arg_0_first, NeoApiOptionalNumber arg_1_count) {
+    NeoValue fixed[] = { neo_api_optional_number_to_value(arg_0_first), neo_api_optional_number_to_value(arg_1_count) };
+    size_t count = 2;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_invoke(object.raw, "read", fixed, count);
+    return neo_api_number_list_from_value(result);
+}
+
+// Whether `read` would return without waiting.
+static inline bool neo_api_gpu_buffer_is_ready(NeoApiGpuBuffer object) {
+    NeoValue result = neo_invoke(object.raw, "isReady", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+// Fills an image from a "uint" buffer with one number per pixel, row by row:
+// red | green << 8 | blue << 16 | alpha << 24.
+static inline void neo_api_gpu_buffer_copy_to_image(NeoApiGpuBuffer object, NeoApiImageHandle arg_0_image) {
+    NeoValue fixed[] = { neo_api_image_handle_to_value(arg_0_image) };
+    (void)neo_invoke(object.raw, "copyToImage", fixed, 1);
+}
+
+// Frees its memory now rather than when the garbage collector finds it.
+static inline void neo_api_gpu_buffer_unload(NeoApiGpuBuffer object) {
+    (void)neo_invoke(object.raw, "unload", NULL, 0);
+}
+
+// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+// or every triple. `inputs` has the program's buffers and uniforms by name.
+// Returns at once; runs happen in order.
+static inline void neo_api_gpu_program_run(NeoApiGpuProgram object, NeoValue arg_0_inputs, double arg_1_x, NeoApiOptionalNumber arg_2_y, NeoApiOptionalNumber arg_3_z) {
+    NeoValue fixed[] = { arg_0_inputs, neo_api_number_to_value(arg_1_x), neo_api_optional_number_to_value(arg_2_y), neo_api_optional_number_to_value(arg_3_z) };
+    size_t count = 4;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_invoke(object.raw, "run", fixed, count);
+}
+
+// False without a Vulkan graphics driver, on the web and on phones.
+static inline bool neo_api_gpu_module_is_available(NeoApiGpuModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "isAvailable"), NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline const char * neo_api_gpu_module_device_name(NeoApiGpuModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "deviceName"), NULL, 0);
+    return neo_api_string_from_value(result);
+}
+
+// Compiles a GLSL compute shader from a file of the project.
+static inline NeoApiGpuProgram neo_api_gpu_module_load(NeoApiGpuModule object, const char * arg_0_path) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path) };
+    NeoValue result = neo_call(neo_get(object.raw, "load"), fixed, 1);
+    return neo_api_gpu_program_from_value(result);
+}
+
+static inline NeoApiGpuProgram neo_api_gpu_module_from_source(NeoApiGpuModule object, const char * arg_0_source) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_source) };
+    NeoValue result = neo_call(neo_get(object.raw, "fromSource"), fixed, 1);
+    return neo_api_gpu_program_from_value(result);
+}
+
+// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+// "float" (the default), "int" or "uint".
+static inline NeoApiGpuBuffer neo_api_gpu_module_new_buffer(NeoApiGpuModule object, NeoValue arg_0_values, const char * arg_1_kind) {
+    NeoValue fixed[] = { arg_0_values, neo_api_string_to_value(arg_1_kind) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "newBuffer"), fixed, count);
+    return neo_api_gpu_buffer_from_value(result);
 }
 
 static inline NeoApiResultNumberNumber neo_api_transform_module_get_world_position(NeoApiTransformModule object, NeoApiEntity arg_0_entity) {
@@ -17498,6 +17614,7 @@ static inline NeoApiCommandsModule neo_api_command(void) { return neo_api_comman
 static inline NeoApiServersModule neo_api_servers(void) { return neo_api_servers_module_from_value(neo_global("servers")); }
 static inline NeoApiDiscordModule neo_api_discord(void) { return neo_api_discord_module_from_value(neo_global("discord")); }
 static inline NeoApiShadersModule neo_api_shaders(void) { return neo_api_shaders_module_from_value(neo_global("shaders")); }
+static inline NeoApiGpuModule neo_api_gpu(void) { return neo_api_gpu_module_from_value(neo_global("gpu")); }
 static inline NeoApiEcsModule neo_api_ecs(void) { return neo_api_ecs_module_from_value(neo_global("ecs")); }
 static inline NeoApiPrefabsModule neo_api_prefabs(void) { return neo_api_prefabs_module_from_value(neo_global("prefabs")); }
 static inline NeoApiPrefabsModule neo_api_prefab(void) { return neo_api_prefabs_module_from_value(neo_global("prefab")); }

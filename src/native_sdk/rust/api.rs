@@ -134,6 +134,7 @@ pub fn command() -> Result<CommandsModule> { FromValue::from_value(crate::global
 pub fn servers() -> Result<ServersModule> { FromValue::from_value(crate::global("servers")?) }
 pub fn discord() -> Result<DiscordModule> { FromValue::from_value(crate::global("discord")?) }
 pub fn shaders() -> Result<ShadersModule> { FromValue::from_value(crate::global("shaders")?) }
+pub fn gpu() -> Result<GpuModule> { FromValue::from_value(crate::global("gpu")?) }
 pub fn ecs() -> Result<EcsModule> { FromValue::from_value(crate::global("ecs")?) }
 pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefabs")?) }
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
@@ -1881,6 +1882,45 @@ impl ShadersModule {
     pub fn from_3d_fragment_source(&self, fragment_source: &str, options: Option<&ShaderLoadOptions>) -> Result<ShaderHandle> { FromValue::from_value(self.0.invoke("from3DFragmentSource", trim(vec![Value::from(fragment_source), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn supports_3d(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("supports3D", trim(vec![]))?) }
     pub fn supports_3d_shaders(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("supports3DShaders", trim(vec![]))?) }
+}
+
+handle!(#[doc = "Numbers in the memory of the graphics card. Positions start at 1."] GpuBuffer);
+impl GpuBuffer {
+    /// How many numbers it holds.
+    pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
+    /// Replaces numbers, from position `first` (1) on.
+    pub fn write(&self, values: &[f64], first: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("write", trim(vec![Value::Array(values.iter().map(|item| Value::from(*item)).collect()), first.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Waits for the runs that use this buffer, then copies numbers back: all of
+    /// them, or `count` from position `first` on.
+    pub fn read(&self, first: Option<f64>, count: Option<f64>) -> Result<Vec<f64>> { FromValue::from_value(self.0.invoke("read", trim(vec![first.map(|v| Value::from(v)).unwrap_or_default(), count.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Whether `read` would return without waiting.
+    pub fn is_ready(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isReady", trim(vec![]))?) }
+    /// Fills an image from a "uint" buffer with one number per pixel, row by row:
+    /// red | green << 8 | blue << 16 | alpha << 24.
+    pub fn copy_to_image(&self, image: &ImageHandle) -> Result<()> { FromValue::from_value(self.0.invoke("copyToImage", trim(vec![Value::from(image)]))?) }
+    /// Frees its memory now rather than when the garbage collector finds it.
+    pub fn unload(&self) -> Result<()> { FromValue::from_value(self.0.invoke("unload", trim(vec![]))?) }
+}
+
+handle!(GpuProgram);
+impl GpuProgram {
+    /// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+    /// or every triple. `inputs` has the program's buffers and uniforms by name.
+    /// Returns at once; runs happen in order.
+    pub fn run(&self, inputs: impl Into<Value>, x: f64, y: Option<f64>, z: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("run", trim(vec![inputs.into(), Value::from(x), y.map(|v| Value::from(v)).unwrap_or_default(), z.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
+handle!(#[doc = "Runs large calculations on the graphics card."] GpuModule);
+impl GpuModule {
+    /// False without a Vulkan graphics driver, on the web and on phones.
+    pub fn is_available(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isAvailable", trim(vec![]))?) }
+    pub fn device_name(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("deviceName", trim(vec![]))?) }
+    /// Compiles a GLSL compute shader from a file of the project.
+    pub fn load(&self, path: &str) -> Result<GpuProgram> { FromValue::from_value(self.0.invoke("load", trim(vec![Value::from(path)]))?) }
+    pub fn from_source(&self, source: &str) -> Result<GpuProgram> { FromValue::from_value(self.0.invoke("fromSource", trim(vec![Value::from(source)]))?) }
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    pub fn new_buffer(&self, values: impl Into<Value>, kind: Option<&str>) -> Result<GpuBuffer> { FromValue::from_value(self.0.invoke("newBuffer", trim(vec![values.into(), kind.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
 handle!(TransformModule);

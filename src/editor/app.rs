@@ -43,6 +43,7 @@ use self::drag_card::DragCard;
 use self::selection_motion::{BoxMotion, OutlineEdge, OutlineMotion};
 use super::frame_pacer::FrameLimit;
 use super::inspector::{parse_inspector_variables, script_registers_component_picker};
+use super::shader_library;
 use super::parity3d::{ParityMismatch, ParityReport};
 use super::ui::{self, INSET_RADIUS, PANEL_RADIUS, Painter, Rect, Rgba, Theme, Ui, icon};
 use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, comparison_tolerance};
@@ -2003,6 +2004,9 @@ struct ColorPickerPanelResponse {
     open: bool,
 }
 
+type ShaderParameterCacheEntry =
+    (Option<std::time::SystemTime>, Result<Rc<Vec<crate::shader::Parameter>>, String>);
+
 #[derive(Clone, Debug)]
 enum AssetTarget {
     /// An entity's Scene View icon image.
@@ -2394,6 +2398,12 @@ pub struct EditorApp {
     /// Lazily-loaded image assets for accurate viewport previews. `None` marks
     /// a path that failed to load so we don't retry it every frame.
     image_cache: RefCell<HashMap<String, EditorImageCacheEntry>>,
+    /// The uniforms of shader files, or their mistakes, by path.
+    shader_parameter_cache: RefCell<HashMap<String, ShaderParameterCacheEntry>>,
+    /// What each shader file said when its values were last synced.
+    shader_value_defaults: HashMap<String, Rc<Vec<crate::shader::Parameter>>>,
+    /// Sliders of the component being drawn, by uniform.
+    shader_value_ranges: HashMap<String, [f32; 2]>,
     /// Imported editor-preview meshes. Failures are cached too; a changed file
     /// stamp retries automatically and least-recently-used entries are evicted.
     mesh_cache: RefCell<HashMap<String, EditorMeshCacheEntry>>,
@@ -2615,6 +2625,9 @@ impl EditorApp {
             displacement_brush: DisplacementBrush::default(),
             popup: None,
             image_cache: RefCell::new(HashMap::new()),
+            shader_parameter_cache: RefCell::default(),
+            shader_value_defaults: HashMap::new(),
+            shader_value_ranges: HashMap::new(),
             mesh_cache: RefCell::new(HashMap::new()),
             mesh_cache_clock: Cell::new(0),
             waveform_cache: RefCell::new(HashMap::new()),
@@ -13505,6 +13518,7 @@ impl EditorApp {
         let mut dirty = false;
         match component {
             Component::Core { name, props } => {
+                dirty |= self.sync_shader_values(props);
                 // Basic props.
                 let mut advanced_present = false;
                 for pi in 0..props.len() {
@@ -13513,6 +13527,10 @@ impl EditorApp {
                     }
                     if props[pi].advanced {
                         advanced_present = true;
+                        continue;
+                    }
+                    if name == "MeshRenderer3D" && props[pi].name == "shader" {
+                        self.mesh_shader_row(ui, entity, comp, pi, props, x, width, y);
                         continue;
                     }
                     dirty |= self.prop_row(ui, entity, comp, pi, &mut props[pi], x, width, y);
@@ -13734,6 +13752,17 @@ impl EditorApp {
         }
         match &mut prop.value {
             PropValue::Number(n) => {
+                let mut fx = fx;
+                let mut fw = fw;
+                if let Some([low, high]) = self.shader_value_range(&prop.name) {
+                    let slider = Rect::new(fx, *y, (fw - 52.0).max(20.0), FIELD_H);
+                    if let Some(value) = ui.slider(slider, *n, low, high) {
+                        *n = (value * 100.0).round() / 100.0;
+                        dirty = true;
+                    }
+                    fx = slider.right() + 8.0;
+                    fw = 44.0;
+                }
                 let r = ui.text_field(&id, Rect::new(fx, *y, fw, FIELD_H), &format_num(*n));
                 if r.changed {
                     if let Ok(v) = r.text.trim().parse::<f32>() {
@@ -14154,6 +14183,142 @@ impl EditorApp {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// The shader of a mesh: one of the engine's looks, or a file.
+    fn mesh_shader_row(
+        &mut self,
+        ui: &mut Ui,
+        entity: u64,
+        component: usize,
+        prop: usize,
+        props: &[Prop],
+        x: f32,
+        width: f32,
+        y: &mut f32,
+    ) {
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, "Shader", label_width - 6.0);
+        let path = prop_string_like(props, &["shader"]).unwrap_or_default();
+        let look = prop_string_like(props, &["surface_shader"]).unwrap_or_default();
+        let current = if path.is_empty() {
+            shader_library::look_label(&look).to_string()
+        } else {
+            path.clone()
+        };
+        let edit = Rect::new(x + width - 24.0, *y, 24.0, FIELD_H);
+        let field = Rect::new(x + label_width, *y, (width - label_width - 28.0).max(30.0), FIELD_H);
+        let target = AssetTarget::Prop { entity, component, prop };
+        if ui.dropdown_button(field, &current) {
+            let mut files = self.asset_paths(AssetKind::Shader);
+            files.extend(shader_library::starters());
+            files.extend(shader_library::looks());
+            self.open_asset_picker(target.clone(), AssetKind::Shader, files);
+        }
+        if ui.icon_toggle(edit, icon::EDIT, false, self.config.theme.text_dim) {
+            if path.is_empty() {
+                // Editing a built-in look makes the project's own copy of it.
+                let starter = shader_library::starter_of_look(&look);
+                self.assign_asset(target, AssetKind::Shader, starter.to_string());
+            } else {
+                let path = self.project_root.join(&path);
+                self.open_path(&path);
+            }
+        }
+        ui.tooltip(
+            edit,
+            if path.is_empty() { "Make your own version of this look" } else { "Edit the shader" },
+        );
+        *y += FIELD_H + 6.0;
+        let error = (!path.is_empty()).then(|| self.shader_parameters(&path)).and_then(Result::err);
+        if let Some(error) = error {
+            let height = 34.0;
+            ui.painter.text_wrapped(
+                Rect::new(x + label_width, *y, (width - label_width).max(1.0), height),
+                &error,
+                12.0,
+                15.0,
+                self.config.theme.danger,
+            );
+            *y += height + 4.0;
+        }
+    }
+
+    /// What the file of a shader says about its uniforms.
+    fn shader_parameters(&self, path: &str) -> Result<Rc<Vec<crate::shader::Parameter>>, String> {
+        let full = self.project_root.join(path);
+        let modified = std::fs::metadata(&full).ok().and_then(|metadata| metadata.modified().ok());
+        if let Some((known, parameters)) = self.shader_parameter_cache.borrow().get(path)
+            && *known == modified
+        {
+            return parameters.clone();
+        }
+        let parameters = std::fs::read_to_string(&full)
+            .map_err(|error| format!("{path}: {error}"))
+            .and_then(|source| crate::shader::parameters(&source))
+            .map(Rc::new);
+        self.shader_parameter_cache
+            .borrow_mut()
+            .insert(path.to_string(), (modified, parameters.clone()));
+        parameters
+    }
+
+    /// The slider for a property of a shader, from the last sync.
+    fn shader_value_range(&self, name: &str) -> Option<[f32; 2]> {
+        let name = name.strip_prefix(crate::scene::SHADER_VALUE)?;
+        self.shader_value_ranges.get(name).copied()
+    }
+
+    /// Gives `props` one property for each uniform of the component's shader. New
+    /// ones start with the value in the file, and so do those nobody changed.
+    fn sync_shader_values(&mut self, props: &mut Vec<Prop>) -> bool {
+        use crate::scene::SHADER_VALUE;
+        self.shader_value_ranges.clear();
+        let Some(at) = props.iter().position(|prop| prop.name == "shader") else { return false };
+        let path = prop_string_like(props, &["shader"]).unwrap_or_default();
+        let parameters = if path.is_empty() {
+            Rc::default()
+        } else {
+            // While a file is missing or has a mistake, its values are kept.
+            let Ok(parameters) = self.shader_parameters(&path) else { return false };
+            parameters
+        };
+        let previous = self.shader_value_defaults.insert(path, parameters.clone());
+        for parameter in parameters.iter() {
+            self.shader_value_ranges
+                .extend(parameter.range.map(|range| (parameter.name.clone(), range)));
+        }
+        let old_defaults = previous.map(|previous| shader_library::props(&previous)).unwrap_or_default();
+        let mut wanted = shader_library::props(&parameters);
+        for prop in &mut wanted {
+            let stored = props.iter().find(|stored| {
+                stored.name == prop.name
+                    && std::mem::discriminant(&stored.value) == std::mem::discriminant(&prop.value)
+            });
+            if let Some(stored) = stored
+                && !old_defaults.iter().any(|old| old.name == stored.name && old.value == stored.value)
+            {
+                prop.value = stored.value.clone();
+            }
+        }
+        let start = at + 1;
+        let same = props.iter().filter(|prop| prop.name.starts_with(SHADER_VALUE)).eq(wanted.iter())
+            && props[start..].iter().zip(&wanted).all(|(prop, wanted)| prop == wanted);
+        if same {
+            return false;
+        }
+        props.retain(|prop| !prop.name.starts_with(SHADER_VALUE));
+        let start = props.iter().position(|prop| prop.name == "shader").map_or(props.len(), |at| at + 1);
+        props.splice(start..start, wanted);
+        true
+    }
+
+    fn open_asset_picker(&mut self, target: AssetTarget, kind: AssetKind, files: Vec<String>) {
+        self.focus = Some("asset_picker_search".to_string());
+        self.edit_buffer.clear();
+        self.edit_cursor = 0;
+        self.edit_selection_anchor = None;
+        self.popup = Some(Popup::Asset { target, kind, files, query: String::new(), scroll: 0.0 });
+    }
+
     fn asset_path_row(
         &mut self,
         ui: &mut Ui,
@@ -14171,17 +14336,7 @@ impl EditorApp {
         let button = Rect::new(x + field_width + 4.0, y, picker_width, FIELD_H);
         if ui.icon_toggle(button, kind.glyph(), false, self.config.theme.text_dim) {
             let files = self.asset_paths(kind);
-            self.focus = Some("asset_picker_search".to_string());
-            self.edit_buffer.clear();
-            self.edit_cursor = 0;
-            self.edit_selection_anchor = None;
-            self.popup = Some(Popup::Asset {
-                target,
-                kind,
-                files,
-                query: String::new(),
-                scroll: 0.0,
-            });
+            self.open_asset_picker(target, kind, files);
         }
         if result.changed {
             *value = result.text;
@@ -18432,6 +18587,36 @@ impl EditorApp {
     }
 
     fn assign_asset(&mut self, target: AssetTarget, kind: AssetKind, path: String) {
+        let mut path = path;
+        if let AssetTarget::Prop { entity, component, .. } = target
+            && matches!(kind, AssetKind::Shader)
+        {
+            let look = shader_library::look(&path);
+            if let Some((name, source)) = shader_library::starter(&path) {
+                match self.add_shader_file(name, source) {
+                    Ok(created) => path = created,
+                    Err(error) => {
+                        self.status = format!("Create shader failed: {error}");
+                        return;
+                    }
+                }
+            } else if look.is_some() {
+                path.clear();
+            }
+            // Clearing the shader leaves a mesh with the engine's default look.
+            if path.is_empty()
+                && let Some(Component::Core { props, .. }) = self
+                    .scene
+                    .entity_mut(entity)
+                    .and_then(|entity| entity.components.get_mut(component))
+                && let Some(PropValue::Enum { value, .. }) = props
+                    .iter_mut()
+                    .find(|prop| prop.name == "surface_shader")
+                    .map(|prop| &mut prop.value)
+            {
+                *value = look.unwrap_or("pbr").to_string();
+            }
+        }
         let label = match target {
             AssetTarget::EntityIcon { entity } => {
                 if !matches!(kind, AssetKind::Image) {
@@ -22400,6 +22585,21 @@ impl EditorApp {
         }
     }
 
+    /// Creates `shaders/<name>.frag`, or one with a number if there is one already.
+    fn add_shader_file(&mut self, name: &str, source: &str) -> Result<String, String> {
+        let folder = self.project_root.join("shaders");
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let file = (1..)
+            .map(|number| match number {
+                1 => format!("{name}.frag"),
+                number => format!("{name}_{number}.frag"),
+            })
+            .find(|file| !folder.join(file).exists())
+            .unwrap_or_default();
+        std::fs::write(folder.join(&file), source).map_err(|error| error.to_string())?;
+        Ok(format!("shaders/{file}"))
+    }
+
     fn create_shader(&mut self, name: &str) {
         let mut name = name.trim().to_string();
         if name.is_empty() {
@@ -22409,8 +22609,7 @@ impl EditorApp {
             name.push_str(".frag");
         }
         let path = self.bin_dir.join(&name);
-        let template = "#version 450\n\nuniform sampler2D Texture;\n\nvoid main() {\n    gl_FragColor = texture2D(Texture, uv) * color;\n}\n";
-        match std::fs::write(&path, template) {
+        match std::fs::write(&path, shader_library::BLANK) {
             Ok(()) => {
                 self.status = format!("Created shader {name}");
                 self.open_path(&path);
@@ -27161,6 +27360,7 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
             let imported = !value("mesh_path", "").trim().is_empty();
             let assigned_material = !value("material", "").trim().is_empty();
             match field {
+                "surface_shader" => false,
                 "primitive_size_x" | "primitive_size_z" => !imported && matches!(primitive, "cube" | "plane" | "quad"),
                 "primitive_size_y" => !imported && primitive == "cube",
                 "primitive_radius" => !imported && matches!(primitive, "sphere" | "capsule" | "cylinder" | "cone"),
@@ -36258,6 +36458,85 @@ mod tests {
         let pixels = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels();
         assert!(pixels.chunks_exact(4).any(|p| p[0] > 50 && p[0] < 200 && p[1] == 0 && p[2] == 255),
             "custom fragment should receive mesh UVs: {}", harness.app.status);
+    }
+
+    #[cfg(feature = "shader-compiler")]
+    #[test]
+    fn mesh_shaders_are_picked_created_and_tuned_in_the_inspector() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Mesh", 0.0, 0.0).id;
+        scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+        let mut harness = Harness::new(scene);
+        harness.app.select_only(id);
+        let prop = |harness: &Harness, name: &str| -> Option<Prop> {
+            let Component::Core { props, .. } = &harness.app.scene.entity(id).unwrap().components[0]
+            else { unreachable!() };
+            props.iter().find(|prop| prop.name == name).cloned()
+        };
+        let Component::Core { props, .. } = &harness.app.scene.entity(id).unwrap().components[0]
+        else { unreachable!() };
+        let target = AssetTarget::Prop {
+            entity: id, component: 0, prop: props.iter().position(|prop| prop.name == "shader").unwrap(),
+        };
+        let pixels = |harness: &mut Harness| {
+            harness.app.mark_dirty();
+            harness.frame(FrameInput::default());
+            harness.frame(FrameInput::default());
+            assert!(!harness.app.status.contains("rror"), "{}", harness.app.status);
+            harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().to_vec()
+        };
+        let plain = pixels(&mut harness);
+        for label in shader_library::looks() {
+            harness.app.assign_asset(target.clone(), AssetKind::Shader, label.clone());
+            let look = prop(&harness, "surface_shader").unwrap().value;
+            assert!(matches!(&look, PropValue::Enum { value, .. } if shader_library::look_label(value) == label));
+            assert_eq!(prop(&harness, "shader").unwrap().value, PropValue::Shader(String::new()));
+        }
+        for label in shader_library::starters() {
+            harness.app.assign_asset(target.clone(), AssetKind::Shader, label.clone());
+            let PropValue::Shader(path) = prop(&harness, "shader").unwrap().value else { unreachable!() };
+            assert!(harness.app.project_root.join(&path).is_file(), "{path}");
+            harness.app.shader_parameters(&path).unwrap();
+            assert_ne!(pixels(&mut harness), plain, "{label} must draw something of its own");
+        }
+
+        harness.app.assign_asset(target.clone(), AssetKind::Shader, "New shader: Rim Light".into());
+        let first = pixels(&mut harness);
+        assert_eq!(prop(&harness, "shader").unwrap().value, PropValue::Shader("shaders/rim_2.frag".into()));
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().value, PropValue::Color([128, 204, 255, 255]));
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().label, "Rim Color");
+        assert_eq!(prop(&harness, "shader:Width").unwrap().value, PropValue::Number(3.0));
+        let set = |harness: &mut Harness, name: &str, value| {
+            let Component::Core { props, .. } =
+                &mut harness.app.scene.entity_mut(id).unwrap().components[0]
+            else { unreachable!() };
+            props.iter_mut().find(|prop| prop.name == name).unwrap().value = value;
+        };
+        set(&mut harness, "shader:RimColor", PropValue::Color([255, 0, 0, 255]));
+        assert_ne!(pixels(&mut harness), first, "a changed value must show in the Scene View");
+        let luau = harness.app.scene.to_luau_runtime();
+        assert!(luau.contains("[\"RimColor\"] = Color4(255, 0, 0)"), "{luau}");
+        assert!(luau.contains("[\"Width\"] = 3"), "{luau}");
+        assert!(!luau.contains("shader:Width"), "{luau}");
+
+        // Values nobody touched follow the file. The others stay, and those of
+        // removed uniforms go.
+        let path = harness.app.project_root.join("shaders/rim_2.frag");
+        std::fs::write(&path, "uniform vec3 RimColor; uniform float Width = 6.0; uniform vec2 Offset = vec2(1.0, 2.0);\n\
+            uniform sampler2D Noise;\n\
+            void main() { gl_FragColor = vec4(RimColor + vec3(Offset, Width) * 0.0 + texture2D(Noise, uv).rgb * 0.0, 1.0); }").unwrap();
+        harness.app.shader_parameter_cache.borrow_mut().clear();
+        pixels(&mut harness);
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().value, PropValue::Color([255, 0, 0, 255]));
+        assert_eq!(prop(&harness, "shader:Width").unwrap().value, PropValue::Number(6.0));
+        assert!(prop(&harness, "shader:Strength").is_none());
+        assert_eq!(prop(&harness, "shader:Offset.y").unwrap().value, PropValue::Number(2.0));
+        assert_eq!(prop(&harness, "shader:Noise").unwrap().value, PropValue::Image(String::new()));
+        assert!(harness.app.scene.to_luau_runtime().contains("[\"Offset\"] = { 1, 2 }"));
+
+        harness.app.assign_asset(target, AssetKind::Shader, String::new());
+        assert_eq!(pixels(&mut harness), plain);
+        assert!(prop(&harness, "shader:Width").is_none());
     }
 
     #[test]

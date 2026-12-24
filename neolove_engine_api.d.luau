@@ -1061,6 +1061,44 @@ export type ShadersModule = {
 	supports3DShaders: () -> boolean,
 }
 
+-- Numbers in the memory of the graphics card. Positions start at 1.
+export type GpuBuffer = {
+	-- How many numbers it holds.
+	count: (self: GpuBuffer) -> number,
+	-- Replaces numbers, from position `first` (1) on.
+	write: (self: GpuBuffer, values: { number }, first: number?) -> (),
+	-- Waits for the runs that use this buffer, then copies numbers back: all of
+	-- them, or `count` from position `first` on.
+	read: (self: GpuBuffer, first: number?, count: number?) -> { number },
+	-- Whether `read` would return without waiting.
+	isReady: (self: GpuBuffer) -> boolean,
+	-- Fills an image from a "uint" buffer with one number per pixel, row by row:
+	-- red | green << 8 | blue << 16 | alpha << 24.
+	copyToImage: (self: GpuBuffer, image: ImageHandle) -> (),
+	-- Frees its memory now rather than when the garbage collector finds it.
+	unload: (self: GpuBuffer) -> (),
+}
+
+export type GpuProgram = {
+	-- Runs main() once for every number below `x`, or every pair below `x` and `y`,
+	-- or every triple. `inputs` has the program's buffers and uniforms by name.
+	-- Returns at once; runs happen in order.
+	run: (self: GpuProgram, inputs: { [string]: any }, x: number, y: number?, z: number?) -> (),
+}
+
+-- Runs large calculations on the graphics card.
+export type GpuModule = {
+	-- False without a Vulkan graphics driver, on the web and on phones.
+	isAvailable: () -> boolean,
+	deviceName: () -> string?,
+	-- Compiles a GLSL compute shader from a file of the project.
+	load: (path: string) -> GpuProgram,
+	fromSource: (source: string) -> GpuProgram,
+	-- Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+	-- "float" (the default), "int" or "uint".
+	newBuffer: (values: { number } | number, kind: ("float" | "int" | "uint")?) -> GpuBuffer,
+}
+
 export type TransformModule = {
 	getWorldPosition: (entity: Entity) -> (number, number),
 	getWorldRotation: (entity: Entity) -> number,
@@ -3198,6 +3236,7 @@ declare command: CommandsModule
 declare servers: ServersModule
 declare discord: DiscordModule
 declare shaders: ShadersModule
+declare gpu: GpuModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
 declare prefab: PrefabsModule

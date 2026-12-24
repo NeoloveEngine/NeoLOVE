@@ -109,6 +109,7 @@ pub(crate) struct WebShaderProgram {
 #[cfg(target_os = "emscripten")]
 pub(crate) struct WebShaderSnapshot<'a> {
     pub(crate) program: &'a WebShaderProgram,
+    pub(crate) surface: bool,
     pub(crate) uniform_slots: [[f32; 4]; MAX_SHADER_FLOAT_UNIFORMS],
     pub(crate) textures: [Option<crate::assets::ImageHandle>; MAX_SHADER_TEXTURE_UNIFORMS],
 }
@@ -119,6 +120,8 @@ pub(crate) struct ShaderRuntimeSnapshot {
     pub(crate) pipeline_key: u64,
     pub(crate) fragment_source: Arc<str>,
     pub(crate) uses_uniform_buffer: bool,
+    /// The shader reads the surface it is on, which its vertices have to carry.
+    pub(crate) uses_surface: bool,
     pub(crate) uniform_slots: [[f32; 4]; MAX_SHADER_FLOAT_UNIFORMS],
     pub(crate) texture_bindings: Vec<(u32, Option<crate::assets::ImageHandle>)>,
 }
@@ -137,7 +140,7 @@ void main() {
     out_uv = uv;
 }"#;
 
-fn resolve_path(root: &Path, input: &str) -> PathBuf {
+pub(crate) fn resolve_path(root: &Path, input: &str) -> PathBuf {
     let path = PathBuf::from(input);
     if path.is_absolute() {
         path
@@ -217,6 +220,11 @@ uniform vec2 neolove_InvFragScale;\n\
 #define neolove_FragCoord (vec4(gl_FragCoord.xy * neolove_InvFragScale, gl_FragCoord.zw))\n\
 #define texture texture2D\n",
     );
+    if layout.surface {
+        for (ty, name) in SURFACE_VARYINGS {
+            out.push_str(&format!("varying {ty} {name};\n"));
+        }
+    }
     for (name, arity) in &layout.floats {
         let ty = ["", "float", "vec2", "vec3", "vec4"][*arity];
         out.push_str(&format!("uniform {ty} {name};\n"));
@@ -227,7 +235,10 @@ uniform vec2 neolove_InvFragScale;\n\
     // High antialiasing may double the WebGL drawing surface. Keep screen
     // coordinates in logical framebuffer pixels in every AA mode.
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let body = &layout.body;
+    let wrapped = layout.surface.then(|| {
+        format!("{SURFACE_GLOBALS}#define main neolove_surface_main\n{}\n#undef main\nvoid main() {{\n{SURFACE_SETUP}neolove_surface_main();\n}}\n", layout.body)
+    });
+    let body = wrapped.as_ref().unwrap_or(&layout.body);
     let mut written = 0;
     for (at, identifier) in body.match_indices("gl_FragCoord") {
         let end = at + identifier.len();
@@ -242,7 +253,7 @@ uniform vec2 neolove_InvFragScale;\n\
     out
 }
 
-fn without_comments(source: &str) -> Vec<u8> {
+pub(crate) fn without_comments(source: &str) -> Vec<u8> {
     let mut text = source.as_bytes().to_vec();
     let mut i = 0;
     while i + 1 < text.len() {
@@ -269,7 +280,7 @@ fn without_comments(source: &str) -> Vec<u8> {
     text
 }
 
-fn blank(bytes: &mut [u8]) {
+pub(crate) fn blank(bytes: &mut [u8]) {
     for byte in bytes
         .iter_mut()
         .filter(|byte| **byte != b'\n' && **byte != b'\r')
@@ -297,10 +308,298 @@ fn uniform_swizzle(arity: usize) -> &'static str {
     }
 }
 
+/// What a shader can read about the surface it is on. In 2D it faces the viewer,
+/// and `base_color` is `color`.
+const SURFACE_INPUTS: [&str; 4] = [
+    "world_position",
+    "world_normal",
+    "view_direction",
+    "base_color",
+];
+const SURFACE_VARYINGS: [(&str, &str); 4] = [
+    ("vec3", "neolove_position"),
+    ("vec3", "neolove_normal"),
+    ("vec3", "neolove_view"),
+    ("vec4", "neolove_base"),
+];
+const SURFACE_GLOBALS: &str =
+    "vec3 world_position;\nvec3 world_normal;\nvec3 view_direction;\nvec4 base_color;\n";
+// Interpolating between vertices shortens directions, and the back of a
+// double-sided mesh has the normal of its front.
+const SURFACE_SETUP: &str = "world_position = neolove_position;\n\
+world_normal = neolove_normal / max(length(neolove_normal), 1e-6);\n\
+view_direction = neolove_view / max(length(neolove_view), 1e-6);\n\
+if (dot(world_normal, view_direction) < 0.0) { world_normal = -world_normal; }\n\
+base_color = neolove_base;\n";
+
+/// The surface under a fragment or vertex, in the order of `SURFACE_VARYINGS`.
+/// The line before the author's part of a generated shader.
+pub(crate) const BODY_MARK: &str = "// NeoLOVE: the shader file starts here\n";
+
+/// The place of a mistake in the author's file, and the line itself.
+#[cfg(feature = "shader-compiler")]
+pub(crate) fn locate_mistake(source: &str, at: Option<usize>, message: &str) -> String {
+    let body = source.find(BODY_MARK).map(|mark| mark + BODY_MARK.len());
+    let Some((body, at)) = body
+        .zip(at)
+        .filter(|(body, at)| at >= body && *at <= source.len())
+    else {
+        return message.to_owned();
+    };
+    let start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line = source[start..].lines().next().unwrap_or("").trim();
+    let number = source.as_bytes()[body..start]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+        + 1;
+    format!("line {number}: {message}\n    {line}")
+}
+
+/// What is wrong with a shader that Naga can't read.
+#[cfg(feature = "shader-compiler")]
+pub(crate) fn describe_parse_errors(
+    source: &str,
+    errors: &naga::front::glsl::ParseErrors,
+) -> String {
+    errors
+        .errors
+        .iter()
+        .take(5)
+        .map(|error| {
+            let at = error.meta.to_range().map(|range| range.start);
+            locate_mistake(source, at, &error.kind.to_string())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What is wrong with a shader that Naga can read but not run.
+#[cfg(feature = "shader-compiler")]
+pub(crate) fn describe_validation_error(
+    source: &str,
+    error: &naga::WithSpan<naga::valid::ValidationError>,
+) -> String {
+    let mut message = error.as_inner().to_string();
+    let mut cause = std::error::Error::source(error.as_inner());
+    while let Some(inner) = cause {
+        message.push_str(": ");
+        message.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    let at = error.spans().filter_map(|(span, _)| span.to_range()).last();
+    locate_mistake(source, at.map(|range| range.start), &message)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Surface {
+    pub(crate) position: [f32; 3],
+    pub(crate) normal: [f32; 3],
+    /// Towards the camera, of any length.
+    pub(crate) view: [f32; 3],
+    pub(crate) base_color: [f32; 4],
+}
+
+impl Surface {
+    pub(crate) fn flat(color: [f32; 4]) -> Self {
+        Self {
+            position: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            view: [0.0, 0.0, 1.0],
+            base_color: color,
+        }
+    }
+}
+
+static TIME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Seconds the game has run, for shaders that read `time`.
+fn time() -> f32 {
+    f32::from_bits(TIME.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(crate) fn set_time(seconds: f64) {
+    // A phone's 32-bit numbers would step visibly after some hours.
+    let seconds = (seconds % 3600.0) as f32;
+    TIME.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The value of `0.5` or `vec3(1.0, 0.5, 0.0)`, which has no spaces.
+fn constant(text: &str, arity: usize) -> Option<[f32; 4]> {
+    let number = |text: &str| text.trim_end_matches(['f', 'F']).parse::<f32>().ok();
+    let values = match text.strip_prefix(&format!("vec{arity}(")) {
+        Some(arguments) => arguments
+            .strip_suffix(')')?
+            .split(',')
+            .map(number)
+            .collect::<Option<Vec<_>>>()?,
+        None if arity == 1 => vec![number(text)?],
+        None => return None,
+    };
+    let mut result = [0.0; 4];
+    match values[..] {
+        [value] => result[..arity].fill(value),
+        _ if values.len() == arity => result[..arity].copy_from_slice(&values),
+        _ => return None,
+    }
+    Some(result)
+}
+
+/// A uniform as its shader's file describes it, for the Inspector.
+#[cfg(not(neolove_packaged))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Parameter {
+    pub(crate) name: String,
+    pub(crate) kind: ParameterKind,
+    /// `// 0 to 5` after the uniform.
+    pub(crate) range: Option<[f32; 2]>,
+}
+
+#[cfg(not(neolove_packaged))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ParameterKind {
+    /// How many numbers, and their values in the file.
+    Numbers(usize, [f32; 4]),
+    /// A `vec3` or `vec4` with color or tint in its name.
+    Color([f32; 4]),
+    Texture,
+}
+
+#[cfg(not(neolove_packaged))]
+pub(crate) fn parameters(source: &str) -> Result<Vec<Parameter>, String> {
+    let layout = PortableFragment::parse(source)?;
+    let range = |name: &str| {
+        let line = source.lines().find(|line| {
+            line.trim_start().starts_with("uniform")
+                && line
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .any(|word| word == name)
+        })?;
+        let words: Vec<_> = line.split_once("//")?.1.split_whitespace().collect();
+        let at = words.iter().position(|word| *word == "to")?;
+        let number = |at: usize| {
+            words
+                .get(at)?
+                .trim_end_matches(['.', ','])
+                .parse::<f32>()
+                .ok()
+        };
+        let [low, high] = [number(at.checked_sub(1)?)?, number(at + 1)?];
+        (low < high).then_some([low, high])
+    };
+    let mut parameters: Vec<_> = layout
+        .floats
+        .iter()
+        .zip(&layout.defaults)
+        .filter(|((name, _), _)| !(layout.engine_time && name == "time"))
+        .map(|((name, arity), value)| {
+            let lower = name.to_lowercase();
+            let color = *arity >= 3
+                && ["color", "colour", "tint"]
+                    .iter()
+                    .any(|word| lower.contains(word));
+            let kind = if color {
+                let mut value = *value;
+                if *arity == 3 {
+                    value[3] = 1.0;
+                }
+                ParameterKind::Color(value)
+            } else {
+                ParameterKind::Numbers(*arity, *value)
+            };
+            Parameter {
+                name: name.clone(),
+                kind,
+                range: range(name),
+            }
+        })
+        .collect();
+    parameters.extend(layout.textures.iter().map(|name| Parameter {
+        name: name.clone(),
+        kind: ParameterKind::Texture,
+        range: None,
+    }));
+    Ok(parameters)
+}
+
+/// Sets uniforms to what a scene or prefab stores for them, in a table by name.
+pub(crate) fn set_values(shader: &AnyUserData, values: &Table) -> mlua::Result<()> {
+    use mlua::Value;
+    let shader = shader.borrow::<ShaderHandle>()?;
+    let mut uniforms = shader
+        .uniforms
+        .lock()
+        .map_err(|_| mlua::Error::external("shader uniform lock poisoned"))?;
+    for pair in values.pairs::<String, Value>() {
+        let (name, value) = pair?;
+        let result = match value {
+            Value::Number(value) => uniforms.set_floats(name, [value as f32, 0.0, 0.0, 0.0]),
+            Value::Integer(value) => uniforms.set_floats(name, [value as f32, 0.0, 0.0, 0.0]),
+            Value::Table(value) if value.contains_key("r")? => {
+                let channel = |name| Ok::<_, mlua::Error>(value.get::<f32>(name)? / 255.0);
+                uniforms.set_floats(
+                    name,
+                    [channel("r")?, channel("g")?, channel("b")?, channel("a")?],
+                )
+            }
+            Value::Table(value) => {
+                let mut numbers = [0.0; 4];
+                for (index, number) in numbers.iter_mut().enumerate() {
+                    *number = value.get::<Option<f32>>(index + 1)?.unwrap_or(0.0);
+                }
+                uniforms.set_floats(name, numbers)
+            }
+            Value::UserData(image) => {
+                uniforms.set_texture(name, image.borrow::<crate::assets::ImageHandle>()?.clone())
+            }
+            _ => Ok(()),
+        };
+        result.map_err(mlua::Error::external)?;
+    }
+    Ok(())
+}
+
+/// Whether GLSL without comments uses `name`, and has no global or macro with it.
+fn uses_without_declaring(source: &str, name: &str) -> bool {
+    let is_word = |byte: Option<&u8>| byte.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let bytes = source.as_bytes();
+    let mut used = false;
+    for (at, _) in source.match_indices(name) {
+        let before = at.checked_sub(1).and_then(|at| bytes.get(at));
+        if is_word(before) || before == Some(&b'.') || is_word(bytes.get(at + name.len())) {
+            continue;
+        }
+        let head = &source[..at];
+        if head[head.rfind('\n').map_or(0, |at| at + 1)..]
+            .trim_start()
+            .starts_with("#define ")
+            && head.trim_end().ends_with("define")
+        {
+            return false;
+        }
+        let depth = |open, close| {
+            head.matches(open)
+                .count()
+                .saturating_sub(head.matches(close).count())
+        };
+        if depth('{', '}') == 0 && depth('(', ')') == 0 {
+            return false;
+        }
+        used = true;
+    }
+    used
+}
+
 #[derive(Debug)]
 struct PortableFragment {
     body: String,
+    /// The names and sizes of the uniforms, `time` included if the engine sets it.
     floats: Vec<(String, usize)>,
+    /// What the shader's file says the uniforms are until a game sets them.
+    defaults: Vec<[f32; 4]>,
+    engine_time: bool,
+    /// Whether it uses any of `SURFACE_INPUTS`.
+    surface: bool,
     textures: Vec<String>,
 }
 
@@ -310,6 +609,7 @@ impl PortableFragment {
         let scanned = without_comments(source);
         let scanned = std::str::from_utf8(&scanned).expect("masked GLSL is UTF-8");
         let mut floats = Vec::new();
+        let mut defaults = Vec::new();
         let mut textures = Vec::new();
         let mut depth = 0usize;
         let mut start = None;
@@ -355,8 +655,20 @@ impl PortableFragment {
                         if matches!(ty, "lowp" | "mediump" | "highp") {
                             ty = words.next().unwrap_or("");
                         }
-                        if let Some(name) = words.next()
-                            && words.next().is_none()
+                        let mut value = None;
+                        let mut name = words.next();
+                        let rest = words.collect::<String>();
+                        if keyword == Some("uniform") {
+                            if let Some((left, right)) = name.and_then(|name| name.split_once('='))
+                            {
+                                value = Some(format!("{right}{rest}"));
+                                name = Some(left);
+                            } else if let Some(right) = rest.strip_prefix('=') {
+                                value = Some(right.to_owned());
+                            }
+                        }
+                        if let Some(name) = name
+                            && (rest.is_empty() || value.is_some())
                             && name.bytes().enumerate().all(|(i, b)| {
                                 b == b'_'
                                     || b.is_ascii_alphabetic()
@@ -371,6 +683,13 @@ impl PortableFragment {
                                     true
                                 }
                                 Some("uniform") if uniform_arity(ty).is_some() => {
+                                    let arity = uniform_arity(ty).unwrap_or(4);
+                                    defaults.push(match value {
+                                        Some(value) => constant(&value, arity).ok_or_else(|| {
+                                            format!("the value of the uniform {name} must be written in numbers, such as {}", if arity == 1 { "0.5" } else { "vec3(1.0, 0.5, 0.0)" })
+                                        })?,
+                                        None => [0.0; 4],
+                                    });
                                     floats.extend(
                                         uniform_arity(ty).map(|arity| (name.to_owned(), arity)),
                                     );
@@ -393,6 +712,17 @@ impl PortableFragment {
             i += 1;
         }
         let body = String::from_utf8(body).expect("normalized GLSL is UTF-8");
+        let engine = |name: &str| {
+            !floats.iter().any(|(float, _)| float == name)
+                && !textures.iter().any(|texture| texture == name)
+                && uses_without_declaring(scanned, name)
+        };
+        let surface = SURFACE_INPUTS.iter().any(|name| engine(name));
+        let engine_time = engine("time");
+        if engine_time {
+            floats.push(("time".to_owned(), 1));
+            defaults.push([0.0; 4]);
+        }
         if floats.len() > MAX_SHADER_FLOAT_UNIFORMS || textures.len() > MAX_SHADER_TEXTURE_UNIFORMS
         {
             return Err(format!(
@@ -402,6 +732,9 @@ impl PortableFragment {
         Ok(Self {
             body,
             floats,
+            defaults,
+            engine_time,
+            surface,
             textures,
         })
     }
@@ -421,6 +754,11 @@ layout(binding = 1) uniform sampler __neolove_Texture_sampler;\n\
                 "layout(binding = 2) uniform NeoLoveUniforms {{ vec4 __neolove_uniforms[{MAX_SHADER_FLOAT_UNIFORMS}]; }};\n"
             ));
             for (index, (name, arity)) in self.floats.iter().enumerate() {
+                if self.engine_time && name == "time" {
+                    // Not a macro, so that a shader can have a variable of this name.
+                    source.push_str("float time;\n");
+                    continue;
+                }
                 let swizzle = uniform_swizzle(*arity);
                 source.push_str(&format!(
                     "#define {name} (__neolove_uniforms[{index}]{swizzle})\n"
@@ -438,25 +776,52 @@ layout(binding = {}) uniform sampler __neolove_{name}_sampler;\n\
         }
 
         source.push_str("#define texture2D texture\n#define gl_FragColor f_color\n");
-        if linear_output {
-            // Vulkan blends in a linear HDR target. User shaders return display-space color.
+        if self.surface {
+            for (index, (ty, name)) in SURFACE_VARYINGS.iter().enumerate() {
+                source.push_str(&format!(
+                    "layout(location = {}) in {ty} {name};\n",
+                    index + 2
+                ));
+            }
+            source.push_str(SURFACE_GLOBALS);
+        }
+        let wrapped = linear_output || self.surface || self.engine_time;
+        if wrapped {
             source.push_str("#define main __neolove_display_main\n");
         }
+        source.push_str(BODY_MARK);
         source.push_str(&self.body);
-        if linear_output {
-            source.push_str(
-                "\n#undef main\nvoid main() {\n\
-    __neolove_display_main();\n\
-    f_color.rgb = pow(max(f_color.rgb, vec3(0.0)), vec3(2.2));\n\
-}\n",
-            );
+        if wrapped {
+            source.push_str("\n#undef main\nvoid main() {\n");
+            if self.engine_time {
+                source.push_str(&format!(
+                    "time = __neolove_uniforms[{}].x;\n",
+                    self.floats.len() - 1
+                ));
+            }
+            if self.surface {
+                source.push_str(SURFACE_SETUP);
+            }
+            source.push_str("__neolove_display_main();\n");
+            if linear_output {
+                // Vulkan blends in a linear HDR target. User shaders return display-space color.
+                source.push_str("f_color.rgb = pow(max(f_color.rgb, vec3(0.0)), vec3(2.2));\n");
+            }
+            source.push_str("}\n");
         }
         source
     }
 
     fn float_slots(&self, uniforms: &ShaderUniforms) -> [[f32; 4]; MAX_SHADER_FLOAT_UNIFORMS] {
         let mut slots = [[0.0; 4]; MAX_SHADER_FLOAT_UNIFORMS];
-        for (slot, (name, arity)) in slots.iter_mut().zip(&self.floats) {
+        for ((slot, (name, arity)), default) in
+            slots.iter_mut().zip(&self.floats).zip(&self.defaults)
+        {
+            *slot = *default;
+            if self.engine_time && name == "time" {
+                slot[0] = time();
+                continue;
+            }
             if let Some(values) = uniforms.floats.get(name) {
                 slot[..*arity].copy_from_slice(&values[..*arity]);
             }
@@ -514,6 +879,7 @@ impl ShaderHandle {
             pipeline_key: *pipeline_key,
             fragment_source: Arc::clone(fragment_source),
             uses_uniform_buffer: !layout.floats.is_empty(),
+            uses_surface: layout.surface,
             uniform_slots: layout.float_slots(&uniforms),
             texture_bindings,
         })
@@ -596,6 +962,7 @@ impl ShaderHandle {
         });
         Ok(WebShaderSnapshot {
             program,
+            surface: layout.surface,
             uniform_slots: layout.float_slots(&uniforms),
             textures,
         })
@@ -604,6 +971,11 @@ impl ShaderHandle {
 
 impl UserData for ShaderHandle {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // For the code that scenes become.
+        methods.add_function(
+            "__set_values",
+            |_, (shader, values): (AnyUserData, Table)| set_values(&shader, &values),
+        );
         methods.add_method("setUniform1f", |_lua, this, (name, x): (String, f32)| {
             let mut uniforms = this
                 .uniforms
@@ -962,6 +1334,194 @@ mod tests {
     }
 
     #[test]
+    fn mistakes_name_the_line_in_the_authors_file() {
+        let mistake = |source: &str| {
+            let shader = load_shader_from_sources(DEFAULT_VERTEX_SHADER, source);
+            let mut registers = Vec::new();
+            shader
+                .prepare_software(&mut registers, None)
+                .err()
+                .expect(source)
+        };
+        let missing = mistake(
+            "uniform float Gain = 1.0;\n\nvoid main() {\n    gl_FragColor = vec4(world_normal * Gian, time);\n}",
+        );
+        assert!(
+            missing.contains("line 4: ") && missing.contains("Gian, time);"),
+            "{missing}"
+        );
+        let types = mistake("void main() {\n    vec3 a = vec3(1.0);\n    gl_FragColor = a;\n}");
+        assert!(types.contains("line 3: "), "{types}");
+    }
+
+    /// Every complete shader of the tutorial, and every starting point.
+    #[test]
+    fn shaders_of_the_tutorial_and_the_editor_run() {
+        let manual = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/manual/recipe-shaders.md");
+        let manual = std::fs::read_to_string(manual).unwrap();
+        let mut sources: Vec<String> = manual
+            .split("```glsl\n")
+            .skip(1)
+            .map(|part| part.split("```").next().unwrap().to_owned())
+            .filter(|source| source.contains("void main"))
+            .collect();
+        assert!(sources.len() >= 7);
+        for file in
+            std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src/editor/shaders")).unwrap()
+        {
+            sources.push(std::fs::read_to_string(file.unwrap().path()).unwrap());
+        }
+        for source in sources {
+            parameters(&source).expect(&source);
+            let shader = load_shader_from_sources(DEFAULT_VERTEX_SHADER, &source);
+            let mut registers = Vec::new();
+            let mut bound = shader
+                .prepare_software(&mut registers, None)
+                .expect(&source);
+            bound.set_color([0.5; 4]);
+            bound
+                .run(FragmentInput {
+                    uv: [0.3; 2],
+                    coord: [5.0; 2],
+                    front_facing: true,
+                    surface: None,
+                })
+                .expect(&source);
+            #[cfg(feature = "vulkan")]
+            crate::gpu_renderer::check_fragment_shader(
+                &PortableFragment::parse(&source)
+                    .unwrap()
+                    .desktop_source(true),
+            )
+            .expect(&source);
+        }
+    }
+
+    #[test]
+    fn shaders_read_their_surface_and_uniforms_have_defaults() {
+        let run = |source: &str, surface: Option<Surface>| {
+            let shader = load_shader_from_sources(DEFAULT_VERTEX_SHADER, source);
+            let mut registers = Vec::new();
+            let mut bound = shader.prepare_software(&mut registers, None).expect(source);
+            bound.set_color([0.1, 0.2, 0.3, 0.4]);
+            bound
+                .run(FragmentInput {
+                    uv: [0.0; 2],
+                    coord: [0.0; 2],
+                    front_facing: true,
+                    surface,
+                })
+                .unwrap()
+                .unwrap()
+        };
+        let surface = Some(Surface {
+            position: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, -2.0],
+            view: [0.0, 0.0, 5.0],
+            base_color: [0.5, 0.6, 0.7, 0.8],
+        });
+        assert_eq!(
+            run(
+                "void main() { gl_FragColor = vec4(world_position, 1.0); }",
+                surface
+            ),
+            [1.0, 2.0, 3.0, 1.0]
+        );
+        // A unit long, and on the camera's side.
+        assert_eq!(
+            run(
+                "void main() { gl_FragColor = vec4(world_normal, view_direction.z); }",
+                surface
+            ),
+            [0.0, 0.0, 1.0, 1.0]
+        );
+        assert_eq!(
+            run("void main() { gl_FragColor = base_color; }", surface),
+            [0.5, 0.6, 0.7, 0.8]
+        );
+        assert_eq!(
+            run(
+                "void main() { gl_FragColor = base_color + vec4(world_normal, 0.0); }",
+                None
+            ),
+            [0.1, 0.2, 1.3, 0.4]
+        );
+        assert_eq!(
+            run(
+                "uniform vec3 Tint = vec3(1.0, 0.5, 0.25);\nuniform float Gain=2.0;\nvoid main() { gl_FragColor = vec4(Tint, Gain); }",
+                None
+            ),
+            [1.0, 0.5, 0.25, 2.0]
+        );
+        // Also the first time it runs, when no register holds anything yet.
+        assert_eq!(
+            run(
+                "void main() { vec3 local = vec3(0.5, 0.25, 0.125); gl_FragColor = vec4(local, 1.0); }",
+                None
+            ),
+            [0.5, 0.25, 0.125, 1.0]
+        );
+        // A shader's own names win over the engine's.
+        assert_eq!(
+            run(
+                "uniform float time; void main() { gl_FragColor = vec4(time); }",
+                None
+            ),
+            [0.0; 4]
+        );
+        assert_eq!(
+            run(
+                "void main() { float time = 3.0; gl_FragColor = vec4(time); }",
+                None
+            ),
+            [3.0; 4]
+        );
+        assert_eq!(
+            run(
+                "vec4 base_color() { return vec4(2.0); } void main() { gl_FragColor = base_color(); }",
+                surface
+            ),
+            [2.0; 4]
+        );
+        assert_eq!(
+            run(
+                "#define time 4.0\nvoid main() { gl_FragColor = vec4(time); }",
+                None
+            ),
+            [4.0; 4]
+        );
+
+        let layout =
+            PortableFragment::parse("void main() { gl_FragColor = vec4(world_normal, time); }")
+                .unwrap();
+        assert!(layout.surface && layout.engine_time);
+        assert!(build_web_fragment_source(&layout).contains("varying vec3 neolove_normal;"));
+        assert!(build_web_fragment_source(&layout).contains("uniform float time;"));
+        let plain =
+            PortableFragment::parse("// time\nvoid main() { gl_FragColor = color; }").unwrap();
+        assert!(!plain.surface && !plain.engine_time);
+        assert!(
+            PortableFragment::parse("uniform float Gain = other; void main() {}")
+                .unwrap_err()
+                .contains("Gain")
+        );
+        let uniforms = parameters("uniform vec4 Glow; // -1 to 1\nuniform float Speed = 2.0; // 0 to 5, in metres\nuniform vec3 RimTint;\nvoid main() { gl_FragColor = vec4(time); }").unwrap();
+        assert_eq!(uniforms.len(), 3);
+        assert_eq!(
+            (uniforms[0].kind, uniforms[0].range),
+            (ParameterKind::Numbers(4, [0.0; 4]), Some([-1.0, 1.0]))
+        );
+        assert_eq!(
+            (uniforms[1].kind, uniforms[1].range),
+            (
+                ParameterKind::Numbers(1, [2.0, 0.0, 0.0, 0.0]),
+                Some([0.0, 5.0])
+            )
+        );
+        assert_eq!(uniforms[2].kind, ParameterKind::Color([0.0, 0.0, 0.0, 1.0]));
+    }
+
+    #[test]
     fn software_shader_draws_sampled_textures_and_tracks_uniform_changes() {
         use crate::{assets::ImageHandle, renderer::TextureFilter};
         use image::{Rgba, RgbaImage};
@@ -1005,6 +1565,7 @@ mod tests {
             uv: [0.2, 0.75],
             coord: [10.5, 6.5],
             front_facing: true,
+            surface: None,
         };
         let mut registers = Vec::new();
         let mut bound = shader
@@ -1063,7 +1624,8 @@ mod tests {
                 .run(FragmentInput {
                     uv: [0.0; 2],
                     coord: [5.0, 3.0],
-                    front_facing: true
+                    front_facing: true,
+                    surface: None,
                 })
                 .unwrap(),
             Some([0.5, 0.3, 1.0, 0.5])
@@ -1087,7 +1649,8 @@ mod tests {
                 .run(FragmentInput {
                     uv: [0.0; 2],
                     coord: [0.0; 2],
-                    front_facing: true
+                    front_facing: true,
+                    surface: None,
                 })
                 .unwrap_err()
                 .contains("loop limit")

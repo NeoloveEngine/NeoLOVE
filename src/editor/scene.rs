@@ -223,6 +223,47 @@ pub struct Prop {
     pub optional: bool,
 }
 
+/// Properties of this name hold what a component's shader gets for a uniform. A
+/// vector has one for each number, named `shader:Offset.x`.
+pub const SHADER_VALUE: &str = "shader:";
+
+/// The values for the shader of a component, as a Luau table.
+fn shader_values_luau(props: &[Prop]) -> Option<String> {
+    let assigned = props.iter().any(|prop| {
+        prop.name == "shader" && matches!(&prop.value, PropValue::Shader(path) if !path.is_empty())
+    });
+    let mut values: Vec<(&str, Vec<String>)> = Vec::new();
+    for prop in props.iter().filter(|_| assigned) {
+        let Some(name) = prop.name.strip_prefix(SHADER_VALUE) else {
+            continue;
+        };
+        let value = match &prop.value {
+            PropValue::Image(path) if path.is_empty() => continue,
+            PropValue::Image(path) => format!("Images[\"{}\"]", escape_luau(path)),
+            value => value.to_luau(),
+        };
+        match name.split_once('.') {
+            Some((name, _)) if values.last().is_some_and(|(last, _)| *last == name) => {
+                if let Some((_, numbers)) = values.last_mut() {
+                    numbers.push(value);
+                }
+            }
+            Some((name, _)) => values.push((name, vec![value])),
+            None => values.push((name, vec![value])),
+        }
+    }
+    (!values.is_empty()).then(|| {
+        let entries: Vec<_> = values
+            .into_iter()
+            .map(|(name, values)| match &values[..] {
+                [value] => format!("[\"{}\"] = {value}", escape_luau(name)),
+                values => format!("[\"{}\"] = {{ {} }}", escape_luau(name), values.join(", ")),
+            })
+            .collect();
+        format!("{{ {} }}", entries.join(", "))
+    })
+}
+
 impl Prop {
     fn num(name: &str, label: &str, v: f32) -> Self {
         Self::new(name, label, PropValue::Number(v), false)
@@ -943,6 +984,9 @@ fn normalize_core_component(component: &mut Component) {
                 {
                     options.clone_from(current);
                 }
+                if name == "MeshRenderer3D" && prop.name == "shader" {
+                    prop.advanced = false;
+                }
                 normalized.push(prop);
             } else {
                 normalized.push(default);
@@ -1064,6 +1108,11 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             ),
             Prop::mesh("mesh_path", "Mesh", ""),
             Prop::material("material", "Material", ""),
+            // The Inspector shows the shader and the built-in looks as one field.
+            Prop {
+                advanced: false,
+                ..Prop::shader("shader", "Shader")
+            },
             Prop::enumv(
                 "surface_shader",
                 "Surface Shader",
@@ -1128,7 +1177,6 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::boolean("animation_playing", "Animation Playing", true),
             Prop::num("animation_speed", "Animation Speed", 1.0),
             Prop::num("animation_blend_time", "Animation Blend (s)", 0.0),
-            Prop::shader("shader", "Shader"),
         ],
         "Camera3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
@@ -3130,6 +3178,9 @@ impl Scene {
                             ));
                         }
                         for prop in props {
+                            if prop.name.starts_with(SHADER_VALUE) {
+                                continue;
+                            }
                             // Skip optional asset/text props left empty, and
                             // empty handle paths, so the runtime keeps defaults.
                             if prop.optional
@@ -3171,6 +3222,9 @@ impl Scene {
                                 sanitize_field(&prop.name),
                                 prop.value.to_luau()
                             ));
+                        }
+                        if let Some(values) = shader_values_luau(props) {
+                            out.push_str(&format!("{cvar}.shader:__set_values({values})\n"));
                         }
                     }
                     Component::Script {

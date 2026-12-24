@@ -166,6 +166,7 @@ pub(super) struct Program {
     coord: Option<usize>,
     color: usize,
     front_facing: Option<usize>,
+    surface: [Option<usize>; 4],
     output: usize,
     uniforms: Option<usize>,
 }
@@ -175,6 +176,8 @@ pub(crate) struct FragmentInput {
     pub(crate) uv: [f32; 2],
     pub(crate) coord: [f32; 2],
     pub(crate) front_facing: bool,
+    /// Without it the shader is on a flat shape with this colour.
+    pub(crate) surface: Option<super::Surface>,
 }
 
 struct Texture {
@@ -285,6 +288,11 @@ impl<'a> SoftwareShader<'a> {
         self.program.uv.is_some() || self.program.coord.is_some()
     }
 
+    /// Whether `FragmentInput::surface` makes a difference.
+    pub(crate) fn reads_surface(&self) -> bool {
+        self.program.surface.iter().any(Option::is_some)
+    }
+
     pub(crate) fn set_color(&mut self, color: [f32; 4]) {
         self.registers[self.program.color..][..4].copy_from_slice(&color.map(f32::to_bits));
     }
@@ -304,6 +312,26 @@ impl<'a> SoftwareShader<'a> {
         }
         if let Some(at) = program.front_facing {
             r[at] = u32::from(input.front_facing);
+        }
+        if self.program.surface.iter().any(Option::is_some) {
+            let surface = input.surface.unwrap_or_else(|| {
+                super::Surface::flat(std::array::from_fn(|i| {
+                    f32::from_bits(r[program.color + i])
+                }))
+            });
+            let values: [&[f32]; 4] = [
+                &surface.position,
+                &surface.normal,
+                &surface.view,
+                &surface.base_color,
+            ];
+            for (at, values) in program.surface.iter().zip(values) {
+                if let Some(at) = *at {
+                    for (register, value) in r[at..].iter_mut().zip(values) {
+                        *register = value.to_bits();
+                    }
+                }
+            }
         }
 
         match self.execute(program.main, &mut Budget::default(), 0) {

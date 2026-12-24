@@ -1811,6 +1811,57 @@ class ShadersModule:
     def supports3DShaders(self) -> bool:
         ...
 
+class GpuBuffer:
+    """Numbers in the memory of the graphics card. Positions start at 1."""
+    def count(self) -> float:
+        """How many numbers it holds."""
+        ...
+    def write(self, values: Iterable[float], first: float | None = ..., /) -> None:
+        """Replaces numbers, from position `first` (1) on."""
+        ...
+    def read(self, first: float | None = ..., count: float | None = ..., /) -> EngineSequence[float]:
+        """Waits for the runs that use this buffer, then copies numbers back: all of
+        them, or `count` from position `first` on.
+        """
+        ...
+    def isReady(self) -> bool:
+        """Whether `read` would return without waiting."""
+        ...
+    def copyToImage(self, image: ImageHandle, /) -> None:
+        """Fills an image from a 'uint' buffer with one number per pixel, row by row:
+        red | green << 8 | blue << 16 | alpha << 24.
+        """
+        ...
+    def unload(self) -> None:
+        """Frees its memory now rather than when the garbage collector finds it."""
+        ...
+
+class GpuProgram:
+    def run(self, inputs: Mapping[str, Any], x: float, y: float | None = ..., z: float | None = ..., /) -> None:
+        """Runs main() once for every number below `x`, or every pair below `x` and `y`,
+        or every triple. `inputs` has the program's buffers and uniforms by name.
+        Returns at once; runs happen in order.
+        """
+        ...
+
+class GpuModule:
+    """Runs large calculations on the graphics card."""
+    def isAvailable(self) -> bool:
+        """False without a Vulkan graphics driver, on the web and on phones."""
+        ...
+    def deviceName(self) -> str | None:
+        ...
+    def load(self, path: str, /) -> GpuProgram:
+        """Compiles a GLSL compute shader from a file of the project."""
+        ...
+    def fromSource(self, source: str, /) -> GpuProgram:
+        ...
+    def newBuffer(self, values: Iterable[float] | float, kind: Literal['float', 'int', 'uint'] | None = ..., /) -> GpuBuffer:
+        """Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+        'float' (the default), 'int' or 'uint'.
+        """
+        ...
+
 class TransformModule:
     def getWorldPosition(self, entity: Entity | Mapping[str, Any], /) -> tuple[float, float]:
         ...
@@ -4647,6 +4698,7 @@ command: CommandsModule
 servers: ServersModule
 discord: DiscordModule
 shaders: ShadersModule
+gpu: GpuModule
 ecs: EcsModule
 prefabs: PrefabsModule
 prefab: PrefabsModule

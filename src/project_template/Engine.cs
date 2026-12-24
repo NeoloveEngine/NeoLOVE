@@ -31,6 +31,7 @@ public static partial class Engine
     public static dynamic @servers => Global("servers");
     public static dynamic @discord => Global("discord");
     public static dynamic @shaders => Global("shaders");
+    public static dynamic @gpu => Global("gpu");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
     public static dynamic @prefab => Global("prefab");
@@ -89,6 +90,7 @@ public static partial class Engine
     public static ServersModule Servers => Engine.ReadGlobal<ServersModule>("servers");
     public static DiscordModule Discord => Engine.ReadGlobal<DiscordModule>("discord");
     public static ShadersModule Shaders => Engine.ReadGlobal<ShadersModule>("shaders");
+    public static GpuModule Gpu => Engine.ReadGlobal<GpuModule>("gpu");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
@@ -138,6 +140,7 @@ public sealed partial class GameContext
     public dynamic @servers => Global("servers");
     public dynamic @discord => Global("discord");
     public dynamic @shaders => Global("shaders");
+    public dynamic @gpu => Global("gpu");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
     public dynamic @prefab => Global("prefab");
@@ -210,6 +213,8 @@ public sealed partial class GameContext
     public DiscordModule Discord => _discord ??= Engine.ReadGlobal<DiscordModule>("discord");
     private ShadersModule _shaders;
     public ShadersModule Shaders => _shaders ??= Engine.ReadGlobal<ShadersModule>("shaders");
+    private GpuModule _gpu;
+    public GpuModule Gpu => _gpu ??= Engine.ReadGlobal<GpuModule>("gpu");
     private EcsModule _ecs;
     public EcsModule Ecs => _ecs ??= Engine.ReadGlobal<EcsModule>("ecs");
     private PrefabsModule _prefabs;
@@ -1507,6 +1512,63 @@ public partial class ShadersModule : EngineObject
     public ShaderHandle From3DFragmentSource(string fragmentSource, ShaderLoadOptions options = null) => Call<ShaderHandle>("from3DFragmentSource", fragmentSource, options);
     public bool Supports3D() => Call<bool>("supports3D");
     public bool Supports3DShaders() => Call<bool>("supports3DShaders");
+}
+
+/// <summary>Numbers in the memory of the graphics card. Positions start at 1.</summary>
+public partial class GpuBuffer : EngineObject
+{
+    public GpuBuffer(EngineValue handle) : base(handle) { }
+    /// <summary>How many numbers it holds.</summary>
+    public double Count() => Call<double>("count");
+    /// <summary>Replaces numbers, from position `first` (1) on.</summary>
+    public void Write(double[] values, double? first = null) => CallVoid("write", values, first);
+    /// <summary>
+    /// Waits for the runs that use this buffer, then copies numbers back: all of
+    /// them, or `count` from position `first` on.
+    /// </summary>
+    public double[] Read(double? first = null, double? count = null) => Call<double[]>("read", first, count);
+    /// <summary>Whether `read` would return without waiting.</summary>
+    public bool IsReady() => Call<bool>("isReady");
+    /// <summary>
+    /// Fills an image from a "uint" buffer with one number per pixel, row by row:
+    /// red | green &lt;&lt; 8 | blue &lt;&lt; 16 | alpha &lt;&lt; 24.
+    /// </summary>
+    public void CopyToImage(ImageHandle image) => CallVoid("copyToImage", image);
+    /// <summary>Frees its memory now rather than when the garbage collector finds it.</summary>
+    public void Unload() => CallVoid("unload");
+}
+
+public partial class GpuProgram : EngineObject
+{
+    public GpuProgram(EngineValue handle) : base(handle) { }
+    /// <summary>
+    /// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+    /// or every triple. `inputs` has the program's buffers and uniforms by name.
+    /// Returns at once; runs happen in order.
+    /// </summary>
+    public void Run(object inputs, double x, double? y = null, double? z = null) => CallVoid("run", inputs, x, y, z);
+}
+
+/// <summary>Runs large calculations on the graphics card.</summary>
+public partial class GpuModule : EngineObject
+{
+    public GpuModule(EngineValue handle) : base(handle) { }
+    /// <summary>False without a Vulkan graphics driver, on the web and on phones.</summary>
+    public bool IsAvailable() => Call<bool>("isAvailable");
+    public string DeviceName() => Call<string>("deviceName");
+    /// <summary>Compiles a GLSL compute shader from a file of the project.</summary>
+    public GpuProgram Load(string path) => Call<GpuProgram>("load", path);
+    public GpuProgram FromSource(string source) => Call<GpuProgram>("fromSource", source);
+    /// <summary>
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    /// </summary>
+    public GpuBuffer NewBuffer(double[] values, string kind = null) => Call<GpuBuffer>("newBuffer", values, kind);
+    /// <summary>
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    /// </summary>
+    public GpuBuffer NewBuffer(double values, string kind = null) => Call<GpuBuffer>("newBuffer", values, kind);
 }
 
 public partial class TransformModule : EngineObject

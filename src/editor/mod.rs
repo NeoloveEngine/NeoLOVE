@@ -27,6 +27,7 @@ mod language_icon;
 mod logger;
 mod native_designer;
 mod parity3d;
+mod shader_library;
 mod ui;
 pub(crate) mod visual_regression3d;
 

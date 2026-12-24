@@ -670,6 +670,7 @@ EM_JS(int, neolove_js_draw_shader, (
       gl: rendererGl,
       programs: new Map(),
       programSources: new Map(),
+      surfacePrograms: new Set(),
       textures: new Map(),
       attributeMask: 0,
       vertexBuffer: null,
@@ -686,7 +687,7 @@ EM_JS(int, neolove_js_draw_shader, (
       shaderRenderer.programs.clear();
       shaderRenderer.textures.clear();
       shaderRenderer.vertexBuffer = shaderRenderer.whiteTexture = null;
-      shaderRenderer.vertexShader = shaderRenderer.opaqueVertexShader = null;
+      shaderRenderer.vertexShader = shaderRenderer.opaqueVertexShader = shaderRenderer.surfaceVertexShader = null;
       shaderRenderer.attributeMask = 0;
     });
   }
@@ -702,7 +703,20 @@ EM_JS(int, neolove_js_draw_shader, (
   const scaleX = targetWidth / canvas.width;
   const scaleY = targetHeight / canvas.height;
 
+  let programKey = null;
+  if (!opaqueMeshes) {
+    programKey = shaderRenderer.programSources.get(program_id);
+    if (programKey === undefined) {
+      programKey = UTF8ToString(fragment_source_ptr);
+      const sources = shaderRenderer.programSources;
+      if (sources.size >= 256) sources.delete(sources.keys().next().value);
+      sources.set(program_id, programKey);
+      if (programKey.includes("varying vec3 neolove_position;")) shaderRenderer.surfacePrograms.add(program_id);
+    }
+  }
 
+  // The engine declares these varyings in shaders that read their surface.
+  const surface = !opaqueMeshes && shaderRenderer.surfacePrograms.has(program_id);
   const vertexSource = opaqueMeshes ? `
 attribute vec4 a_pos;
 attribute vec4 a_color;
@@ -710,6 +724,29 @@ varying mediump vec4 color;
 void main() {
   gl_Position = a_pos;
   color = a_color;
+}` : surface ? `
+attribute vec3 a_pos;
+attribute vec2 a_uv;
+attribute vec4 a_color;
+attribute float a_w;
+attribute vec3 a_world;
+attribute vec3 a_normal;
+attribute vec3 a_view;
+attribute vec4 a_base;
+varying mediump vec2 uv;
+varying mediump vec4 color;
+varying vec3 neolove_position;
+varying vec3 neolove_normal;
+varying vec3 neolove_view;
+varying vec4 neolove_base;
+void main() {
+  gl_Position = vec4(a_pos * a_w, a_w);
+  uv = a_uv;
+  color = a_color;
+  neolove_position = a_world;
+  neolove_normal = a_normal;
+  neolove_view = a_view;
+  neolove_base = a_base;
 }` : `
 attribute vec3 a_pos;
 attribute vec2 a_uv;
@@ -728,16 +765,6 @@ void main() {
     return shader;
   };
 
-  let programKey = null;
-  if (!opaqueMeshes) {
-    programKey = shaderRenderer.programSources.get(program_id);
-    if (programKey === undefined) {
-      programKey = UTF8ToString(fragment_source_ptr);
-      const sources = shaderRenderer.programSources;
-      if (sources.size >= 256) sources.delete(sources.keys().next().value);
-      sources.set(program_id, programKey);
-    }
-  }
   const fragmentSource = opaqueMeshes ? `
 precision mediump float;
 varying mediump vec4 color;
@@ -760,7 +787,7 @@ void main() {
       shaderRenderer.programs.delete(oldest);
     }
     try {
-      const shaderKey = opaqueMeshes ? "opaqueVertexShader" : "vertexShader";
+      const shaderKey = opaqueMeshes ? "opaqueVertexShader" : surface ? "surfaceVertexShader" : "vertexShader";
       const vs = shaderRenderer[shaderKey] || (shaderRenderer[shaderKey] = compileShader(gl.VERTEX_SHADER, vertexSource));
       const fs = compileShader(gl.FRAGMENT_SHADER, fragmentSource);
       const program = gl.createProgram();
@@ -770,6 +797,10 @@ void main() {
       gl.bindAttribLocation(program, 0, "a_pos");
       gl.bindAttribLocation(program, 1, "a_uv");
       gl.bindAttribLocation(program, 2, "a_color");
+      if (surface) {
+        ["a_w", "a_world", "a_normal", "a_view", "a_base"]
+          .forEach((name, index) => gl.bindAttribLocation(program, 3 + index, name));
+      }
       gl.linkProgram(program);
       // The attached fragment stays valid through linking and diagnostics.
       gl.deleteShader(fs);
@@ -796,6 +827,9 @@ void main() {
         aPos: gl.getAttribLocation(program, "a_pos"),
         aUv: gl.getAttribLocation(program, "a_uv"),
         aColor: gl.getAttribLocation(program, "a_color"),
+        // Location, size and place in the vertex of what only surfaces have.
+        surface: surface ? [["a_w", 1, 9], ["a_world", 3, 10], ["a_normal", 3, 13], ["a_view", 3, 16], ["a_base", 4, 19]]
+          .map(([name, size, at]) => [gl.getAttribLocation(program, name), size, at]) : [],
         invFragScale: gl.getUniformLocation(program, "neolove_InvFragScale"),
         samplersInitialized: false,
         textures: ["Texture", ...bindings.textures]
@@ -814,7 +848,7 @@ void main() {
   if (glCanvas.width !== targetWidth) glCanvas.width = targetWidth;
   if (glCanvas.height !== targetHeight) glCanvas.height = targetHeight;
 
-  const strideFloats = opaqueMeshes ? 8 : 9;
+  const strideFloats = opaqueMeshes ? 8 : surface ? 23 : 9;
   const count = vertex_count * strideFloats;
   const start = vertices_ptr >>> 2;
   let packed = HEAPF32.subarray(start, start + count);
@@ -875,11 +909,11 @@ void main() {
   // Optimized-out attributes must not keep fetching from the previous
   // program's vertex layout after STREAM_DRAW replaces the buffer.
   let attributeMask = 0;
-  for (const index of [programInfo.aPos, programInfo.aUv, programInfo.aColor]) {
+  for (const index of [programInfo.aPos, programInfo.aUv, programInfo.aColor, ...programInfo.surface.map(([index]) => index)]) {
     if (index >= 0) attributeMask |= 1 << index;
   }
   const changedAttributes = shaderRenderer.attributeMask ^ attributeMask;
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 8; index += 1) {
     const bit = 1 << index;
     if (!(changedAttributes & bit)) continue;
     if (attributeMask & bit) gl.enableVertexAttribArray(index);
@@ -896,6 +930,9 @@ void main() {
   }
   if (programInfo.aColor >= 0) {
     gl.vertexAttribPointer(programInfo.aColor, 4, gl.FLOAT, false, stride, (opaqueMeshes ? 4 : 5) * 4);
+  }
+  for (const [index, size, at] of programInfo.surface) {
+    if (index >= 0) gl.vertexAttribPointer(index, size, gl.FLOAT, false, stride, at * 4);
   }
 
   for (const { location, slot } of programInfo.textures) {

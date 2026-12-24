@@ -1023,6 +1023,29 @@ type ShadersModule = {
     supports3DShaders: () => boolean;
 };
 
+type GpuBuffer = {
+    count: () => number;
+    write: (values: EngineSequence<number>, first?: (number | null | undefined)) => void;
+    read: (first?: (number | null | undefined), count?: (number | null | undefined)) => EngineSequence<number>;
+    isReady: () => boolean;
+    copyToImage: (image: ImageHandle) => void;
+    unload: () => void;
+};
+
+type GpuProgram = {
+    run: (inputs: {
+    [key: string]: any;
+}, x: number, y?: (number | null | undefined), z?: (number | null | undefined)) => void;
+};
+
+type GpuModule = {
+    isAvailable: () => boolean;
+    deviceName: () => (string | null | undefined);
+    load: (path: string) => GpuProgram;
+    fromSource: (source: string) => GpuProgram;
+    newBuffer: (values: EngineSequence<number> | number, kind?: (("float" | "int" | "uint") | null | undefined)) => GpuBuffer;
+};
+
 type TransformModule = {
     getWorldPosition: (entity: Entity) => [number, number];
     getWorldRotation: (entity: Entity) => number;
@@ -2907,6 +2930,8 @@ declare const discord: DiscordModule;
 
 declare const shaders: ShadersModule;
 
+declare const gpu: GpuModule;
+
 declare const ecs: EcsModule;
 
 declare const prefabs: PrefabsModule;
@@ -3145,6 +3170,7 @@ declare const neolove: {
     readonly servers: typeof servers;
     readonly discord: typeof discord;
     readonly shaders: typeof shaders;
+    readonly gpu: typeof gpu;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
     readonly prefab: typeof prefab;

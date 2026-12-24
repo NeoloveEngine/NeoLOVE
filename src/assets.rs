@@ -820,7 +820,15 @@ impl ImageHandle {
         Ok(f(image.image.as_ref()))
     }
 
-    #[cfg(test)]
+    #[cfg(any(
+        test,
+        all(
+            feature = "vulkan",
+            feature = "shader-compiler",
+            not(target_arch = "wasm32"),
+            not(target_os = "android")
+        )
+    ))]
     fn with_image_mut<R>(&self, f: impl FnOnce(&mut RgbaImage) -> R) -> mlua::Result<R> {
         let mut image = self
             .0
@@ -859,6 +867,26 @@ impl ImageHandle {
 
     pub(crate) fn ensure_uploaded(&self) -> mlua::Result<()> {
         self.with_image(|_| ())
+    }
+
+    /// Replaces every pixel. `bytes` holds red, green, blue and alpha, row by row.
+    #[cfg(all(
+        feature = "vulkan",
+        feature = "shader-compiler",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
+    pub(crate) fn set_rgba(&self, bytes: &[u8]) -> mlua::Result<()> {
+        self.with_image_mut(|image| {
+            let pixels: &mut [u8] = image;
+            if pixels.len() != bytes.len() {
+                return Err(mlua::Error::external(
+                    "wrong number of pixels for this image",
+                ));
+            }
+            pixels.copy_from_slice(bytes);
+            Ok(())
+        })?
     }
 
     pub(crate) fn revision(&self) -> mlua::Result<u64> {

@@ -38,6 +38,7 @@ contract.
 - [Core Components](core.md)
 - [First-person controller](recipe-fps-controller.md)
 - [Follow a navigation path](recipe-pathfinding.md)
+- [Write your own shader](recipe-shaders.md)
 - [Save and load progress](recipe-save-load.md)
 - [Switch between scenes](recipe-scene-switching.md)
 
@@ -52,7 +53,7 @@ contract.
 | Files and processes | `fs`, `commands`, `command` |
 | Networking | `http`, `servers` |
 | Gameplay helpers | `async`, `prefabs`, `prefab`, `tweening`, `tween`, `animation`, `animations` |
-| Rendering | `shaders`, `lighting`, `postprocess`, `postProcess`, `environment3d`, `environment3D`, `skybox` |
+| Rendering | `shaders`, `gpu`, `lighting`, `postprocess`, `postProcess`, `environment3d`, `environment3D`, `skybox` |
 | 2D physics | `physics2d`, `physics2D` |
 | 3D physics | `physics3d`, `physics3D` |
 | Global helpers | `Color4`, `Inspector`, `die`, `softrequire`, `Rng` |

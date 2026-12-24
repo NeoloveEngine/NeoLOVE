@@ -44,6 +44,8 @@ pub struct Runtime {
         not(target_os = "android")
     ))]
     script_runtime: Option<crate::script_runtime::ProjectRuntime>,
+    /// Seconds the game has run, which shaders read as `time`.
+    shader_time: f64,
     /// The project's Rust/C/C++ library (`native/`), built on first use. Web
     /// exports link it into the engine instead.
     #[cfg(all(
@@ -3004,6 +3006,7 @@ impl Runtime {
                 not(target_os = "android")
             ))]
             script_runtime: None,
+            shader_time: 0.0,
             #[cfg(all(
                 any(feature = "scripting", target_arch = "wasm32"),
                 not(target_os = "android")
@@ -4341,6 +4344,7 @@ impl Runtime {
         crate::discord::add_discord_module(&self.lua, env_root.clone(), data_root)?;
         crate::commands::add_commands_module(&self.lua, env_root.clone())?;
         crate::shader::add_shader_module(&self.lua, env_root.clone())?;
+        crate::gpu_compute::add_gpu_module(&self.lua, env_root.clone())?;
         crate::tweening::add_tweening_module(&self.lua)?;
         crate::animation::add_animation_module(&self.lua, env_root.clone())?;
         self.install_async_module()?;
@@ -6812,6 +6816,8 @@ impl Runtime {
         panic_stage: &Cell<&'static str>,
     ) -> Result<(), String> {
         panic_stage.set("runtime.update startup");
+        self.shader_time += f64::from(dt);
+        crate::shader::set_time(self.shader_time);
         #[cfg(all(
             feature = "scripting",
             not(target_arch = "wasm32"),

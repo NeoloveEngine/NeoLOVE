@@ -3,6 +3,8 @@
 
 Global: `shaders`
 
+New to shaders? Start with the tutorial, [Write your own shader](recipe-shaders.md).
+
 **Shared API contract (Luau type notation):**
 
 ```luau
@@ -75,13 +77,46 @@ slot. `setUniformColor` converts `Color4` byte channels to normalized floats.
 
 ## Portable fragment contract
 
-NeoLOVE supplies `uv` (`vec2`) and `color` (`vec4`) to the fragment stage.
-For a 3D mesh, `color` already contains the mesh tint, vertex color, and current
-diffuse-light result and `uv` is perspective-correct. The base sampler
-`Texture` is provided automatically. Declare each float, `vec2`, `vec3`,
-`vec4`, or extra `sampler2D` in its own uniform statement.
-`gl_FragCoord.z` is available for screen/depth effects. Its numeric mapping
-is backend-specific.
+NeoLOVE supplies these to every fragment shader. Use them without declaring them:
+
+| Name | Type | Meaning on a mesh | Meaning in 2D |
+| --- | --- | --- | --- |
+| `uv` | `vec2` | Texture coordinates, perspective-correct | Texture coordinates |
+| `color` | `vec4` | Tint, material and vertex color, with light | The drawing's color |
+| `base_color` | `vec4` | Tint and material color, without light or texture | Same as `color` |
+| `world_position` | `vec3` | Position in the world, in world units | Position in pixels; `z` is 0 |
+| `world_normal` | `vec3` | Direction the surface faces, towards the camera's side; length 1 | `(0, 0, 1)` |
+| `view_direction` | `vec3` | Direction from the surface to the camera; length 1 | `(0, 0, 1)` |
+| `time` | `float` | Seconds of game time | The same |
+
+A shader that declares one of these names itself, as a uniform, a variable or a
+function, gets its own. The base sampler `Texture` is filled in automatically.
+`gl_FragCoord.z` is available for screen and depth effects. Its numeric mapping is
+backend-specific.
+
+## Uniforms and the Inspector
+
+Declare each `float`, `vec2`, `vec3`, `vec4` or extra `sampler2D` in a uniform
+statement of its own. A number or vector may have a starting value, written
+with plain numbers:
+
+```glsl
+uniform float Speed = 1.0; // 0 to 5
+uniform vec2 Offset = vec2(0.5, 0.0);
+uniform vec4 GlowColor = vec4(0.2, 0.9, 1.0, 1.0);
+uniform sampler2D Noise;
+```
+
+A uniform without a starting value is zero until a script sets it.
+For the shader of a [MeshRenderer3D](component-meshrenderer3d.md), the Inspector shows
+every uniform:
+
+- A comment such as `// 0 to 5` on the same line gives the field a slider with that range.
+- A `vec3` or `vec4` with "color", "colour" or "tint" in its name gets a colour picker.
+- An extra `sampler2D` gets an image field.
+
+Values are saved with the scene, separately for each mesh. A value nobody has changed follows
+the file when its starting value changes while the scene is open.
 
 Write to `gl_FragColor` from `void main()`, and sample 2D images with
 `texture2D` or `texture`. Keep portable shader code within the GLSL ES 1.00
