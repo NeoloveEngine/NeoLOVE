@@ -36,6 +36,7 @@ Aliases reference the same module or operation unless noted:
 | `animation` | `animations` |
 | `transform` | `transforms` |
 | `postprocess` | `postProcess` |
+| `physics2d` | `physics2D` |
 | `physics3d` | `physics3D` |
 | `environment3d` | `environment3D`, `skybox` |
 | `microphone` | `media.microphone` |

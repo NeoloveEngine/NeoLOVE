@@ -13179,6 +13179,7 @@ pub fn add_core_components(
                 component.set("collision_layer", 1u32)?;
                 component.set("collision_mask", u32::MAX)?;
                 component.set("non_physics", false)?;
+                component.set("one_way", false)?;
                 component.set("offset_x", 0.0)?;
                 component.set("offset_y", 0.0)?;
                 component.set("size_x", 0.0)?;
@@ -13453,8 +13454,8 @@ pub fn add_core_components(
                 component.set("entity_b", Value::Nil)?;
                 component.set("min_length", 0.0)?;
                 component.set("max_length", 160.0)?;
-                component.set("stiffness", 0.82)?;
-                component.set("damping", 0.08)?;
+                component.set("stiffness", 1.0)?;
+                component.set("damping", 0.0)?;
                 component.set("break_force", 0.0)?;
                 component.set("current_length", 0.0)?;
                 component.set("tension", 0.0)?;

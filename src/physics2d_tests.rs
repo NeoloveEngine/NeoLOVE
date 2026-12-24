@@ -98,7 +98,6 @@ fn physics2d_kinematic_pose_ignores_forces_and_can_switch_to_dynamic() -> mlua::
         bodyEntity.size_x, bodyEntity.size_y = 20, 20
         rb = bodyEntity:AddComponent(core.Rigidbody2D)
         rb.is_kinematic = true
-        rb.velocity_x, rb.velocity_y = 9999, 9999
         rb.force_x = 1e8
         bodyEntity:AddComponent(core.Collider2D)
     "#,
@@ -330,15 +329,20 @@ fn physics2d_resting_body_sleeps_and_impulse_wakes_it() -> mlua::Result<()> {
     }
     let box_entity: Table = runtime.lua.globals().get("box")?;
     let id: usize = box_entity.get("id")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let handle = world.body_by_entity_id[&id];
     assert!(
         world.bodies[handle].is_sleeping(),
         "resting body is kept awake"
     );
+    drop(guard);
     runtime.lua.load("rb:addImpulse(30, -150)").exec()?;
     runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     assert!(!world.bodies[handle].is_sleeping());
     assert!(
         box_entity.get::<f32>("y")? < 79.0,
@@ -479,7 +483,9 @@ fn physics2d_live_filter_and_material_edits_apply_without_rebuild() -> mlua::Res
     assert_eq!(runtime.physics_signature, signature);
     runtime.lua.load("assert(enters == 1)").exec()?;
     let collider: Table = runtime.lua.globals().get("collider")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let sync = world
         .collider_sync
         .iter()
@@ -524,7 +530,9 @@ fn physics2d_compound_collision_conserves_momentum_and_live_mass() -> mlua::Resu
     runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
     assert_eq!(runtime.physics_signature, signature);
     let entity: Table = runtime.lua.globals().get("a")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let body = &world.bodies[world.body_by_entity_id[&entity.get::<usize>("id")?]];
     assert!((body.mass() - 4.0).abs() < 1e-4);
     std::fs::remove_dir_all(root).map_err(mlua::Error::external)
@@ -571,7 +579,9 @@ fn physics2d_stacks_settle_without_sinking_at_multiple_frame_rates() -> mlua::Re
         "#,
             )
             .exec()?;
-        let world = runtime.physics_world.as_ref().unwrap();
+        let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
         assert!(
             world
                 .bodies
@@ -641,9 +651,11 @@ fn physics2d_capsule_and_live_child_pose_keep_body_mass() -> mlua::Result<()> {
         .exec()?;
     runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
     assert_eq!(runtime.physics_signature, signature);
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let attachment = &world.attached_colliders[0];
-    let collider = &world.colliders[attachment.handle];
+    let collider = &world.colliders[world.collider_sync[attachment.collider].handle];
     assert!(collider.shape().as_capsule().is_some());
     assert!((collider.position_wrt_parent().unwrap().rotation.angle() - 0.3).abs() < 1e-5);
     let owner: Table = runtime.lua.globals().get("parent")?;
@@ -721,18 +733,21 @@ fn physics2d_joint_keeps_sleep_state_and_removes_when_disabled() -> mlua::Result
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
     }
     let entity: Table = runtime.lua.globals().get("body")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     assert_eq!(world.impulse_joints.len(), 1);
     assert!(
         world.bodies[world.body_by_entity_id[&entity.get::<usize>("id")?]].is_sleeping(),
         "joint woke body every frame"
     );
+    drop(guard);
     runtime.lua.load("bolt.enabled = false").exec()?;
     for _ in 0..30 {
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
     }
     assert_eq!(
-        runtime.physics_world.as_ref().unwrap().impulse_joints.len(),
+        runtime.physics_world.borrow().as_ref().unwrap().impulse_joints.len(),
         0
     );
     assert!(
@@ -863,7 +878,9 @@ fn physics2d_reparented_older_child_uses_completed_parent_pose() -> mlua::Result
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
         let child: Table = runtime.lua.globals().get("child")?;
         let (x, y, _, _, _) = physics_body_pose_from_entity(&child, 32.0, 32.0)?;
-        let world = runtime.physics_world.as_ref().unwrap();
+        let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
         let body = &world.bodies[world.body_by_entity_id[&child.get::<usize>("id")?]];
         assert!(
             (x - body.translation().x).abs() < 0.001 && (y - body.translation().y).abs() < 0.001,
@@ -988,7 +1005,9 @@ fn physics2d_scaled_rotated_collider_matches_rendered_child_quad() -> mlua::Resu
         })
         .collect();
     let actor: Table = runtime.lua.globals().get("actor")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let sync = world
         .collider_sync
         .iter()
@@ -1079,7 +1098,9 @@ fn physics2d_bolt_offsets_follow_target_scale_and_rotation() -> mlua::Result<()>
     let (w, h) = get_global_size(&target)?;
     let scale = get_global_scale(&target)?;
     let (dx, dy) = rotate_point(w * 0.5 + 20.0 * scale, h * 0.5 - 10.0 * scale, r);
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     let body = &world.bodies[world.body_by_entity_id[&owner.get::<usize>("id")?]];
     assert!(
         (body.translation() - vector![x + dx, y + dy]).norm() < 0.1,
@@ -1129,7 +1150,7 @@ fn physics2d_bolt_can_join_nested_empty_sockets_on_rigidbody_ancestors() -> mlua
         "socket joint did not reach its target"
     );
     assert_eq!(
-        runtime.physics_world.as_ref().unwrap().impulse_joints.len(),
+        runtime.physics_world.borrow().as_ref().unwrap().impulse_joints.len(),
         1
     );
     std::fs::remove_dir_all(root).map_err(mlua::Error::external)
@@ -1198,7 +1219,9 @@ fn physics2d_fixed_socket_joint_aligns_socket_rotation_and_sleeps() -> mlua::Res
     let (ox, oy) = get_global_position(&owner)?;
     assert!((tx - ox).hypot(ty - oy) < 0.1);
     let entity: Table = runtime.lua.globals().get("ownerBody")?;
-    let world = runtime.physics_world.as_ref().unwrap();
+    let shared = Rc::clone(&runtime.physics_world);
+    let guard = shared.borrow();
+    let world = guard.as_ref().unwrap();
     assert!(
         world.bodies[world.body_by_entity_id[&entity.get::<usize>("id")?]].is_sleeping(),
         "unchanged socket joint kept waking body"
@@ -1232,4 +1255,345 @@ fn physics2d_socket_rope_constraint_limits_actual_anchor_distance() -> mlua::Res
     }
     runtime.lua.load("assert(math.abs(b.x - 50) <= 20.2, 'rope constrained body origins instead of sockets'); assert(rope.current_length <= 20.2)").exec()?;
     std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+}
+
+/// Plays a script with helpers for 2D bodies.
+fn play_2d(name: &str, script: &str) -> mlua::Result<()> {
+    let (runtime, root) = start_test_runtime(name)?;
+    let runtime = Rc::new(RefCell::new(runtime));
+    let lua = runtime.borrow().lua.clone();
+    let stepped = Rc::clone(&runtime);
+    // Scripts resume after each frame, because the runtime can't be stepped
+    // from inside of itself.
+    let thread: mlua::Thread = lua
+        .load(format!(
+            r#"
+            function box(x, y, w, h, fields, colliderFields)
+                local entity = ecs.newEntity("box", ecs.root, x, y)
+                entity.size_x, entity.size_y = w, h
+                local body
+                if fields then
+                    body = entity:AddComponent(core.Rigidbody2D)
+                    body.restitution = 0
+                    for name, value in fields do body[name] = value end
+                end
+                local collider = entity:AddComponent(core.Collider2D)
+                for name, value in colliderFields or {{}} do collider[name] = value end
+                return entity, body, collider
+            end
+            function run(seconds, each)
+                for number = 1, math.round((seconds or 1 / 60) * 60) do
+                    if each then each(number) end
+                    coroutine.yield()
+                end
+            end
+            function near(value, expected, tolerance, what)
+                if not (math.abs(value - expected) <= tolerance) then
+                    error(`{{what or "value"}} is {{value}}, not {{expected}}`, 2)
+                end
+            end
+            return coroutine.create(function() {script} end)
+            "#
+        ))
+        .eval()?;
+    while thread.status() == mlua::ThreadStatus::Resumable {
+        thread.resume::<()>(())?;
+        if thread.status() == mlua::ThreadStatus::Resumable {
+            stepped
+                .borrow_mut()
+                .update(1.0 / 60.0)
+                .map_err(mlua::Error::external)?;
+        }
+    }
+    std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+}
+
+#[test]
+fn physics2d_every_property_takes_effect_while_the_game_runs() -> mlua::Result<()> {
+    // Each starts with a box that rests on the floor.
+    let edits = [
+        ("floor.y += 300", "crate.y > rested + 50"),
+        ("floorCollider.enabled = false", "crate.y > rested + 50"),
+        ("floorCollider.is_trigger = true", "crate.y > rested + 50"),
+        ("floorCollider.non_physics = true", "crate.y > rested + 50"),
+        ("floorCollider.collision_mask = 2", "crate.y > rested + 50"),
+        ("floorCollider.offset_y = 80", "crate.y > rested + 50"),
+        ("floorCollider.size_x = 20", "crate.y > rested + 50"),
+        ("floor.size_x = 20", "crate.y > rested + 50"),
+        ("floor.scale = 0.1", "crate.y > rested + 50"),
+        ("floor:RemoveComponent(floorCollider)", "crate.y > rested + 50"),
+        ("ecs.deleteEntity(floor)", "crate.y > rested + 50"),
+        ("collider.enabled = false", "crate.y > rested + 50"),
+        ("collider.collision_layer = 2; floorCollider.collision_mask = 1", "crate.y > rested + 50"),
+        ("body.collision_enabled = false", "crate.y > rested + 50"),
+        ("body.gravity_y = -980", "crate.y < rested - 50"),
+        ("body.gravity_scale = -1", "crate.y < rested - 50"),
+        ("body.gravity_x = 2000", "crate.x > 220"),
+        ("body.acceleration_y = -2000", "crate.y < rested - 50"),
+        ("body.velocity_y = -400", "crate.y < rested - 50"),
+        ("body:addImpulse(0, -400)", "crate.y < rested - 50"),
+        ("body:addForce(0, -40000)", "crate.y < rested - 50"),
+        ("body.angular_velocity = 9; body.gravity_scale = 0", "math.abs(crate.rotation) > 0.5"),
+        ("crate.y -= 200; body.gravity_scale = 0", "math.abs(crate.y - rested + 200) < 1"),
+        ("body.is_static = true; crate.y -= 200", "math.abs(crate.y - rested + 200) < 1"),
+        ("body.is_kinematic = true; body.velocity_x = 200", "crate.x > 280"),
+        ("collider.size_y = 80", "math.abs(crate.y - rested + 40) < 1.5"),
+        ("crate.size_y = 80", "math.abs(crate.y - rested + 40) < 1.5"),
+        ("crate.scale = 2", "math.abs(crate.y - rested + 40) < 1.5"),
+        ("collider.offset_y = 20", "math.abs(crate.y - rested + 20) < 1.5"),
+    ];
+    for (edit, expected) in edits {
+        play_2d(
+            "live_edits",
+            &format!(
+                r#"
+                local floor, _, floorCollider = box(0, 400, 600, 40)
+                local crate, body, collider = box(200, 360, 40, 40, {{}})
+                run(1.5)
+                local rested = crate.y
+                near(rested, 360, 1, "rest")
+                {edit}
+                -- What grew into the floor is pushed out gently.
+                run(if string.find([[{expected}]], "< 1.5", 1, true) then 2 else 0.5)
+                assert({expected}, `{{crate.x}}, {{crate.y}}, {{crate.rotation}}`)
+                "#
+            ),
+        )
+        .map_err(|error| mlua::Error::external(format!("{edit}: {error}")))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn physics2d_other_edits_leave_bodies_alone() -> mlua::Result<()> {
+    play_2d(
+        "undisturbed",
+        r#"
+        box(0, 400, 600, 40)
+        local bodies = {}
+        for index = 1, 5 do _, bodies[index] = box(200, 400 - 40 * index, 40, 40, {}) end
+        local far, farBody, farCollider = box(3000, 0, 40, 40, { gravity_scale = 0 })
+        local contacts, exits = 0, 0
+        run(4)
+        for _, body in bodies do assert(body.is_sleeping, "the stack should rest") end
+        -- Bullets come and go, and something else changes in every way.
+        run(1, function(number)
+            local bullet = box(2000, number * 50, 5, 5, { velocity_x = 500 })
+            if number % 3 == 0 then ecs.deleteEntity(bullet) end
+            far.scale = 1 + number / 60
+            farBody.freeze_x = number % 2 == 0
+            farBody.is_static = number % 4 == 0
+            farCollider.enabled = number % 5 ~= 0
+            farCollider.shape = if number % 2 == 0 then "circle" else "box"
+            for _, body in bodies do assert(body.is_sleeping, "nothing touched the stack") end
+        end)
+        "#,
+    )
+}
+
+#[test]
+fn physics2d_turning_a_body_static_and_back_keeps_working() -> mlua::Result<()> {
+    play_2d(
+        "body_types",
+        r#"
+        local crate, body = box(0, 0, 40, 40, { gravity_scale = 0, velocity_x = 60 })
+        run(1)
+        near(crate.x, 60, 1.5)
+        body.is_static = true
+        run(0.5)
+        local x = crate.x
+        run(0.5)
+        assert(crate.x == x)
+        body.is_static = false
+        crate.x = 500
+        body.velocity_x = 60
+        run(1)
+        near(crate.x, 560, 1.5, "after moving while turning dynamic")
+        body.is_kinematic = true
+        run(0.5)
+        local stopped = crate.x
+        run(0.5)
+        near(crate.x, stopped, 0.01, "left over velocity")
+        body.velocity_x = 120
+        body.angular_velocity = 1
+        run(1)
+        near(crate.x, stopped + 120, 1, "kinematic velocity")
+        near(body.velocity_x, 120, 0.01, "velocity stays")
+        near(crate.rotation, 1, 0.01, "kinematic turn")
+        body.velocity_x, body.angular_velocity = 0, 0
+        run(0.1)
+        stopped = crate.x
+        run(1, function() crate.x += 1 end)
+        near(crate.x, stopped + 60, 0.01, "moved by a script")
+        near(body.velocity_x, 60, 1, "velocity of a scripted move")
+        "#,
+    )
+}
+
+#[test]
+fn physics2d_one_way_platforms_carry_from_above_only() -> mlua::Result<()> {
+    play_2d(
+        "one_way",
+        r#"
+        local platform, _, platformCollider = box(0, 300, 400, 20, nil, { one_way = true })
+        local jumper, body = box(100, 400, 30, 30, { velocity_y = -700, freeze_rotation = true })
+        local highest, touched = 400, false
+        run(2, function()
+            highest = math.min(highest, jumper.y)
+            if body.velocity_y < -10 and jumper.y > 280 then touched = touched or body.grounded end
+        end)
+        assert(highest < 200, "it should go through from below, not stop at " .. highest)
+        assert(not touched, "passing through isn't standing")
+        near(jumper.y, 270, 1, "it should land on top")
+        assert(body.grounded)
+        platformCollider.enabled = false
+        run(0.3)
+        platformCollider.enabled = true
+        run(0.5)
+        assert(jumper.y > 330, "it should drop through")
+        "#,
+    )
+}
+
+#[test]
+fn physics2d_ropes_use_every_property() -> mlua::Result<()> {
+    play_2d(
+        "rope_properties",
+        r#"
+        local anchor = box(0, 0, 10, 10, { is_static = true }, { non_physics = true })
+        local weight, body = box(0, 90, 10, 10, { linear_damping = 1 }, { non_physics = true })
+        local rope = anchor:AddComponent(core.Rope2D)
+        rope:link(anchor, weight)
+        rope.max_length = 100
+        run(3)
+        near(rope.current_length, 100, 2, "a stiff rope")
+        rope.stiffness, rope.damping = 0.2, 1
+        run(3)
+        assert(rope.current_length > 103, "an elastic rope stretches: " .. rope.current_length)
+        rope.stiffness = 1
+        run(2)
+        near(rope.current_length, 100, 2, "stiff again")
+        rope.max_length = 50
+        run(2)
+        near(rope.current_length, 50, 2, "shorter")
+        body.gravity_scale = 0
+        rope.max_length, rope.min_length = 200, 150
+        run(3)
+        assert(rope.current_length > 148 and rope.current_length < 201, "pushed apart")
+        "#,
+    )
+}
+
+#[test]
+fn physics2d_queries_find_shapes() -> mlua::Result<()> {
+    play_2d(
+        "queries",
+        r#"
+        assert(physics2d.raycast(0, 0, 1, 0) == nil, "nothing is there yet")
+        local wall = box(100, 0, 20, 100)
+        local ball = box(200, 20, 40, 40, { gravity_scale = 0 }, { shape = "circle", collision_layer = 2 })
+        local zone = box(50, 0, 10, 100, nil, { is_trigger = true })
+        run(0.1)
+        local hit = physics2d.raycast(0, 40, 5, 0)
+        assert(hit.entity_id == zone.id and hit.is_trigger)
+        hit = physics2d.raycast(0, 40, 5, 0, nil, { include_triggers = false })
+        assert(hit.entity == wall and not hit.is_trigger)
+        near(hit.distance, 100, 0.01, "distance")
+        near(hit.x, 100, 0.01, "x")
+        near(hit.normal_x, -1, 0.01, "normal")
+        assert(physics2d.raycast(0, 40, 1, 0, 40) == nil, "too far")
+        hit = physics2d.raycast(0, 40, 1, 0, nil, { mask = 2 })
+        assert(hit.entity == ball)
+        near(hit.x, 200, 0.01, "circle")
+        assert(#physics2d.raycastAll(0, 40, 1, 0) == 3)
+        hit = physics2d.circleCast(60, 40, 10, 200, 0, { include_triggers = false })
+        assert(hit.entity == wall)
+        near(hit.distance, 30, 0.1, "cast")
+        assert(#physics2d.overlapCircle(110, 50, 5) == 1)
+        assert(#physics2d.overlapBox(40, 0, 200, 60) == 3)
+        assert(#physics2d.overlapBox(40, 0, 200, 60, 0, { exclude_entity_id = wall.id }) == 2)
+        assert(physics2d.overlapPoint(110, 50)[1] == wall)
+        assert(#physics2d.overlapPoint(202, 22) == 0, "corner of the circle")
+        wall.x = 150
+        run(0.1)
+        near(physics2d.raycast(70, 40, 1, 0).x, 150, 0.01, "after moving")
+
+        -- Callbacks can ask, too.
+        local asked = false
+        local _, body, collider = box(185, 200, 20, 20, { velocity_y = -300, gravity_scale = 0 })
+        collider:setOnCollisionEnter(function() asked = physics2d.raycast(0, 40, 1, 0) ~= nil end)
+        run(1)
+        assert(asked)
+        "#,
+    )
+}
+
+/// Edits of a body in flight or on a slope, which each change where it ends up.
+#[test]
+fn physics2d_properties_of_moving_bodies_take_effect() -> mlua::Result<()> {
+    // setup, edit, seconds, what is true then
+    let edits = [
+        ("velocity_x = 300", "body.linear_damping = 20", 1.0, "crate.x < 380"),
+        ("velocity_x = 300", "body.max_speed = 50", 1.0, "crate.x < 405"),
+        ("velocity_x = 300", "body.freeze_x = true", 1.0, "crate.x < 352"),
+        ("velocity_y = 300", "body.freeze_y = true", 1.0, "crate.y < -648"),
+        ("angular_velocity = 2, angular_damping = 0", "body.freeze_rotation = true", 0.5, "math.abs(crate.rotation) < 1.1"),
+        ("angular_velocity = 2, angular_damping = 0", "body.max_angular_speed = 0.1", 0.5, "math.abs(crate.rotation) < 1.2"),
+        ("angular_velocity = 2, angular_damping = 0", "body.angular_damping = 50", 0.5, "math.abs(crate.rotation) < 1.2"),
+        ("", "body.torque = 1e6", 0.1, "math.abs(crate.rotation) > 0.1"),
+        ("mass = 1", "body.mass = 100; body:addForce(6000, 0)", 0.1, "math.abs(body.velocity_x - 1) < 0.1"),
+        ("", "crate.rotation = 1", 0.1, "math.abs(crate.rotation - 1) < 0.01"),
+        ("", "crate.x += 50; body.velocity_x = 60", 1.0, "math.abs(crate.x - 310) < 1.5"),
+        ("velocity_x = 60", "crate.parent.x += 100", 0.5, "math.abs(crate:getWorldPosition() - 360) < 2"),
+        ("", "crate.pivot_x, crate.pivot_y = 0.5, 0.5", 0.1, "math.abs(crate.x - 200) < 0.1"),
+        ("velocity_x = 300", "body.is_static = true", 0.5, "crate.x < 352"),
+        ("velocity_x = 300", "body.enabled = body.enabled; crate:RemoveComponent(body)", 0.5, "crate.x < 352"),
+        ("", "body.gravity_scale = 1; body.gravity_y = 100", 1.0, "math.abs(body.velocity_y - 100) < 3"),
+        ("is_static = true", "body.is_static = false; body.velocity_x = 100", 0.5, "math.abs(crate.x - 250) < 2"),
+        ("is_kinematic = true", "body.is_kinematic = false; body.velocity_x = 100", 0.5, "math.abs(crate.x - 250) < 2"),
+    ];
+    let mut wrong = Vec::new();
+    for (setup, edit, seconds, expected) in edits {
+        let script = format!(
+            r#"
+            local holder = ecs.newEntity("holder", ecs.root, 0, 0)
+            local crate, body, collider = box(200, -800, 40, 40, {{ gravity_scale = 0, {setup} }})
+            crate.parent = holder
+            run(0.5)
+            {edit}
+            run({seconds})
+            assert({expected}, `{{crate.x}}, {{crate.y}}, {{crate.rotation}}, {{body.velocity_x}}, {{body.velocity_y}}`)
+            "#
+        );
+        if let Err(error) = play_2d("moving_edits", &script) {
+            wrong.push(format!("{edit}: {}", error.to_string().lines().next().unwrap_or_default()));
+        }
+    }
+    // The surface, on a box that slides or drops.
+    for (edit, seconds, expected) in [
+        ("body.friction, floorCollider.friction = 0, 0", 1.0, "crate.x > 380"),
+        ("collider.friction, floorCollider.friction = 5, 5", 1.0, "crate.x < 210"),
+        ("body.restitution = 1; floorCollider.restitution = 1; crate.y -= 100", 0.75, "crate.y < 340"),
+        ("floor.rotation = 0.5; collider.friction, floorCollider.friction = 0, 0", 1.0, "crate.x > 300"),
+        ("collider.shape = 'circle'; floor.rotation = 0.1", 1.0, "math.abs(crate.rotation) > 0.3"),
+        ("crate.pivot_x, crate.pivot_y = 0, 0", 1.0, "math.abs(crate.y - 340) < 1"),
+    ] {
+        let script = format!(
+            r#"
+            local floor, _, floorCollider = box(-2000, 400, 6000, 40)
+            floor.pivot_x, floor.pivot_y = 0.5, 0.5
+            local crate, body, collider = box(200, 360, 40, 40, {{}})
+            run(1.5)
+            {edit}
+            body.velocity_x = if string.find([[{edit}]], "friction") then 200 else 0
+            run({seconds})
+            assert({expected}, `{{crate.x}}, {{crate.y}}, {{crate.rotation}}, {{body.velocity_x}}, {{body.velocity_y}}`)
+            "#
+        );
+        if let Err(error) = play_2d("surface_edits", &script) {
+            wrong.push(format!("{edit}: {}", error.to_string().lines().next().unwrap_or_default()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
 }

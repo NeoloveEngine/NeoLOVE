@@ -145,6 +145,7 @@ pub fn transform() -> Result<TransformModule> { FromValue::from_value(crate::glo
 pub fn transforms() -> Result<TransformModule> { FromValue::from_value(crate::global("transforms")?) }
 pub fn core() -> Result<CoreModule> { FromValue::from_value(crate::global("core")?) }
 pub fn lighting() -> Result<LightingModule> { FromValue::from_value(crate::global("lighting")?) }
+pub fn physics_2d() -> Result<Physics2DModule> { FromValue::from_value(crate::global("physics2d")?) }
 pub fn physics_3d() -> Result<Physics3DModule> { FromValue::from_value(crate::global("physics3d")?) }
 pub fn postprocess() -> Result<PostProcessModule> { FromValue::from_value(crate::global("postprocess")?) }
 pub fn post_process() -> Result<PostProcessModule> { FromValue::from_value(crate::global("postProcess")?) }
@@ -5698,6 +5699,9 @@ impl Collider2D {
     pub fn set_collision_mask(&self, value: f64) -> Result<()> { self.0.set("collision_mask", Value::from(value)) }
     pub fn non_physics(&self) -> Result<bool> { FromValue::from_value(self.0.get("non_physics")?) }
     pub fn set_non_physics(&self, value: bool) -> Result<()> { self.0.set("non_physics", Value::from(value)) }
+    /// Bodies pass through from below and the sides, and stand on top.
+    pub fn one_way(&self) -> Result<bool> { FromValue::from_value(self.0.get("one_way")?) }
+    pub fn set_one_way(&self, value: bool) -> Result<()> { self.0.set("one_way", Value::from(value)) }
     pub fn offset_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_x")?) }
     pub fn set_offset_x(&self, value: f64) -> Result<()> { self.0.set("offset_x", Value::from(value)) }
     pub fn offset_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_y")?) }
@@ -5950,8 +5954,10 @@ impl Rope2D {
     pub fn set_min_length(&self, value: f64) -> Result<()> { self.0.set("min_length", Value::from(value)) }
     pub fn max_length(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_length")?) }
     pub fn set_max_length(&self, value: f64) -> Result<()> { self.0.set("max_length", Value::from(value)) }
+    /// 1 doesn't stretch. Less is elastic.
     pub fn stiffness(&self) -> Result<f64> { FromValue::from_value(self.0.get("stiffness")?) }
     pub fn set_stiffness(&self, value: f64) -> Result<()> { self.0.set("stiffness", Value::from(value)) }
+    /// Of an elastic rope. 1 doesn't swing.
     pub fn damping(&self) -> Result<f64> { FromValue::from_value(self.0.get("damping")?) }
     pub fn set_damping(&self, value: f64) -> Result<()> { self.0.set("damping", Value::from(value)) }
     pub fn break_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("break_force")?) }
@@ -5963,6 +5969,70 @@ impl Rope2D {
     pub fn snapped(&self) -> Result<bool> { FromValue::from_value(self.0.get("snapped")?) }
     pub fn set_snapped(&self, value: bool) -> Result<()> { self.0.set("snapped", Value::from(value)) }
     pub fn link(&self, entity_a: &Entity, entity_b: &Entity) -> Result<()> { FromValue::from_value(self.0.invoke("link", trim(vec![Value::from(entity_a), Value::from(entity_b)]))?) }
+}
+
+/// What a physics2d query looks at. Without options: every collider.
+#[derive(Clone, Debug, Default)]
+pub struct Physics2DQueryOptions {
+    /// Collision layer of the query, 1 if only mask is set.
+    pub layer: Option<f64>,
+    /// Layers it finds. -1 is all.
+    pub mask: Option<f64>,
+    /// Default true.
+    pub include_triggers: Option<bool>,
+    /// Skips this entity, and colliders of children that are part of its body.
+    pub exclude_entity_id: Option<f64>,
+}
+impl FromValue for Physics2DQueryOptions {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected Physics2DQueryOptions, got nil".into())); }
+        Ok(Self { layer: FromValue::from_value(value.get("layer")?)?, mask: FromValue::from_value(value.get("mask")?)?, include_triggers: FromValue::from_value(value.get("include_triggers")?)?, exclude_entity_id: FromValue::from_value(value.get("exclude_entity_id")?)?, })
+    }
+}
+impl From<&Physics2DQueryOptions> for Value {
+    fn from(value: &Physics2DQueryOptions) -> Value { let mut fields = Vec::new(); push(&mut fields, "layer", value.layer.to_value()); push(&mut fields, "mask", value.mask.to_value()); push(&mut fields, "include_triggers", value.include_triggers.to_value()); push(&mut fields, "exclude_entity_id", value.exclude_entity_id.to_value()); Value::Record(fields) }
+}
+impl From<Physics2DQueryOptions> for Value { fn from(value: Physics2DQueryOptions) -> Value { Value::from(&value) } }
+impl ToValue for Physics2DQueryOptions { fn to_value(&self) -> Value { Value::from(self) } }
+
+#[derive(Clone, Debug, Default)]
+pub struct Physics2DHit {
+    pub entity_id: f64,
+    pub entity: Option<Entity>,
+    /// In pixels, along the ray or the movement of the circle.
+    pub distance: f64,
+    pub x: f64,
+    pub y: f64,
+    /// Away from the collider that was hit.
+    pub normal_x: f64,
+    pub normal_y: f64,
+    pub is_trigger: bool,
+}
+impl FromValue for Physics2DHit {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected Physics2DHit, got nil".into())); }
+        Ok(Self { entity_id: FromValue::from_value(value.get("entity_id")?)?, entity: FromValue::from_value(value.get("entity")?)?, distance: FromValue::from_value(value.get("distance")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, })
+    }
+}
+impl From<&Physics2DHit> for Value {
+    fn from(value: &Physics2DHit) -> Value { let mut fields = Vec::new(); push(&mut fields, "entity_id", value.entity_id.to_value()); push(&mut fields, "entity", value.entity.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); Value::Record(fields) }
+}
+impl From<Physics2DHit> for Value { fn from(value: Physics2DHit) -> Value { Value::from(&value) } }
+impl ToValue for Physics2DHit { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "Asks where Collider2D shapes are, as of the last physics step."] Physics2DModule);
+impl Physics2DModule {
+    /// The nearest collider on a ray. The direction may have any length.
+    pub fn raycast(&self, x: f64, y: f64, dir_x: f64, dir_y: f64, max_distance: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Option<Physics2DHit>> { FromValue::from_value(self.0.invoke("raycast", trim(vec![Value::from(x), Value::from(y), Value::from(dir_x), Value::from(dir_y), max_distance.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Every collider on a ray, nearest first.
+    pub fn raycast_all(&self, x: f64, y: f64, dir_x: f64, dir_y: f64, max_distance: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Physics2DHit>> { FromValue::from_value(self.0.invoke("raycastAll", trim(vec![Value::from(x), Value::from(y), Value::from(dir_x), Value::from(dir_y), max_distance.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// The first collider that a circle meets when it moves by dx, dy.
+    pub fn circle_cast(&self, x: f64, y: f64, radius: f64, dx: f64, dy: f64, options: Option<&Physics2DQueryOptions>) -> Result<Option<Physics2DHit>> { FromValue::from_value(self.0.invoke("circleCast", trim(vec![Value::from(x), Value::from(y), Value::from(radius), Value::from(dx), Value::from(dy), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Entities whose colliders overlap a circle, by id.
+    pub fn overlap_circle(&self, x: f64, y: f64, radius: f64, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapCircle", trim(vec![Value::from(x), Value::from(y), Value::from(radius), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// The same for a box from its top left corner, turned around its middle.
+    pub fn overlap_box(&self, x: f64, y: f64, width: f64, height: f64, rotation: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapBox", trim(vec![Value::from(x), Value::from(y), Value::from(width), Value::from(height), rotation.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn overlap_point(&self, x: f64, y: f64, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapPoint", trim(vec![Value::from(x), Value::from(y), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
 #[derive(Clone, Debug, Default)]

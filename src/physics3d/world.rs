@@ -418,11 +418,6 @@ impl World3D {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_sleeping(&self, id: u64) -> bool {
-        self.rapier_bodies[self.bodies[&id].handle].is_sleeping()
-    }
-
     /// How an angular impulse changes the turning of a body, in degrees per
     /// second. `None` if the body isn't simulated yet.
     pub(crate) fn turn_from_impulse(&self, id: u64, impulse: Vec3) -> Option<Vec3> {

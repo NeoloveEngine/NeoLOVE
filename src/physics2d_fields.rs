@@ -8,7 +8,6 @@ use crate::entity_placement::{Level, MAX_LEVELS, PlacementKeys, parent};
 use crate::raw_table::{Key, KeySet, RawTable, Simple, keys};
 use mlua::{Lua, Table};
 use std::cell::RefCell;
-use std::hash::Hasher;
 use std::rc::Rc;
 
 /// Defines a structure of component fields, their keys and two ways of reading
@@ -121,6 +120,12 @@ impl Texts {
         index as u32 + 1
     }
 
+    fn text(&self, code: u32) -> String {
+        code.checked_sub(1).map_or_else(String::new, |index| {
+            String::from_utf8_lossy(&self.0.borrow()[index as usize]).into_owned()
+        })
+    }
+
     fn is(&self, code: u32, text: &str) -> bool {
         code.checked_sub(1).is_some_and(|index| {
             self.0.borrow()[index as usize].eq_ignore_ascii_case(text.as_bytes())
@@ -156,7 +161,7 @@ fields! {
             offset_x = 0.0, offset_y = 0.0, size_x = 0.0, size_y = 0.0,
             last_hit_id = -1.0,
         }
-        flags { enabled, is_trigger, non_physics, touching, }
+        flags { enabled, is_trigger, non_physics, one_way, touching, }
         flags_on_when_unset {}
         bits { collision_layer = 1, collision_mask = 0xffff_ffff, }
         texts { shape, triangle_corner, }
@@ -335,6 +340,11 @@ impl PhysicsAccess {
         }
     }
 
+    /// What a text field says.
+    pub(crate) fn text(&self, code: u32) -> String {
+        self.texts.text(code)
+    }
+
     /// Whether the body stays inside the window.
     pub(crate) fn bounded_by_window(&self, rigidbody: &RigidbodyFields) -> bool {
         self.texts.is(rigidbody.bounds_mode, "window")
@@ -408,36 +418,6 @@ fn write<const COUNT: usize>(table: &Table, fields: [(&Key, Simple); COUNT]) -> 
         }
     }
     Ok(())
-}
-
-impl RigidbodyFields {
-    /// Hash the fields whose changes need a new physics world.
-    pub(crate) fn hash_topology(&self, hasher: &mut impl Hasher) {
-        for flag in [
-            self.is_kinematic,
-            self.is_static,
-            self.freeze_x,
-            self.freeze_y,
-            self.freeze_rotation,
-            self.collision_enabled,
-        ] {
-            hasher.write_u8(flag.into());
-        }
-    }
-}
-
-impl ColliderFields {
-    /// Hash the fields whose changes need a new physics world.
-    pub(crate) fn hash_topology(&self, hasher: &mut impl Hasher) {
-        for flag in [self.enabled, self.is_trigger, self.non_physics] {
-            hasher.write_u8(flag.into());
-        }
-        hasher.write_u32(self.shape);
-        hasher.write_u32(self.triangle_corner);
-        for number in [self.offset_x, self.offset_y, self.size_x, self.size_y] {
-            hasher.write_u32(number.to_bits());
-        }
-    }
 }
 
 #[cfg(test)]

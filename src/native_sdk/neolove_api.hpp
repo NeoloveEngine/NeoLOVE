@@ -545,6 +545,7 @@ class Rigidbody2D;
 class Bolt2D;
 class LegacyBolt2D;
 class Rope2D;
+class Physics2DModule;
 class Physics3DModule;
 class LightingModule;
 class PostProcessModule;
@@ -607,6 +608,8 @@ struct ParticleNumberKeypoint;
 struct TextFontOptions;
 struct UiTextStyle;
 struct ScrollListItem;
+struct Physics2DQueryOptions;
+struct Physics2DHit;
 struct Physics3DRaycastOptions;
 struct Physics3DRaycastHit;
 struct Physics3DSweepHit;
@@ -3791,6 +3794,9 @@ public:
     void set_collision_mask(double value) const;
     bool non_physics() const;
     void set_non_physics(bool value) const;
+    /// Bodies pass through from below and the sides, and stand on top.
+    bool one_way() const;
+    void set_one_way(bool value) const;
     double offset_x() const;
     void set_offset_x(double value) const;
     double offset_y() const;
@@ -3977,8 +3983,10 @@ public:
     void set_min_length(double value) const;
     double max_length() const;
     void set_max_length(double value) const;
+    /// 1 doesn't stretch. Less is elastic.
     double stiffness() const;
     void set_stiffness(double value) const;
+    /// Of an elastic rope. 1 doesn't swing.
     double damping() const;
     void set_damping(double value) const;
     double break_force() const;
@@ -3990,6 +3998,36 @@ public:
     bool snapped() const;
     void set_snapped(bool value) const;
     void link(const Entity & entity_a, const Entity & entity_b) const;
+};
+
+/// What a physics2d query looks at. Without options: every collider.
+struct Physics2DQueryOptions {
+    /// Collision layer of the query, 1 if only mask is set.
+    std::optional<double> layer;
+    /// Layers it finds. -1 is all.
+    std::optional<double> mask;
+    /// Default true.
+    std::optional<bool> include_triggers;
+    /// Skips this entity, and colliders of children that are part of its body.
+    std::optional<double> exclude_entity_id;
+};
+
+/// Asks where Collider2D shapes are, as of the last physics step.
+class Physics2DModule : public Value {
+public:
+    Physics2DModule() = default;
+    explicit Physics2DModule(const Value &value) : Value(value) {}
+    /// The nearest collider on a ray. The direction may have any length.
+    std::optional<Physics2DHit> raycast(double x, double y, double dir_x, double dir_y, std::optional<double> max_distance = {}, const std::optional<Physics2DQueryOptions> & options = {}) const;
+    /// Every collider on a ray, nearest first.
+    std::vector<Physics2DHit> raycast_all(double x, double y, double dir_x, double dir_y, std::optional<double> max_distance = {}, const std::optional<Physics2DQueryOptions> & options = {}) const;
+    /// The first collider that a circle meets when it moves by dx, dy.
+    std::optional<Physics2DHit> circle_cast(double x, double y, double radius, double dx, double dy, const std::optional<Physics2DQueryOptions> & options = {}) const;
+    /// Entities whose colliders overlap a circle, by id.
+    std::vector<Entity> overlap_circle(double x, double y, double radius, const std::optional<Physics2DQueryOptions> & options = {}) const;
+    /// The same for a box from its top left corner, turned around its middle.
+    std::vector<Entity> overlap_box(double x, double y, double width, double height, std::optional<double> rotation = {}, const std::optional<Physics2DQueryOptions> & options = {}) const;
+    std::vector<Entity> overlap_point(double x, double y, const std::optional<Physics2DQueryOptions> & options = {}) const;
 };
 
 struct Physics3DContactOptions {
@@ -4872,6 +4910,19 @@ struct ScrollListItem {
     std::optional<Color4Value> icon_color;
 };
 
+struct Physics2DHit {
+    double entity_id{};
+    std::optional<Entity> entity;
+    /// In pixels, along the ray or the movement of the circle.
+    double distance{};
+    double x{};
+    double y{};
+    /// Away from the collider that was hit.
+    double normal_x{};
+    double normal_y{};
+    bool is_trigger{};
+};
+
 struct Physics3DRaycastHit {
     double entity_id{};
     double distance{};
@@ -5086,6 +5137,10 @@ namespace detail { template <> struct Convert<RaycastOptions> {
     static RaycastOptions from(const Value &value) { RaycastOptions out; if (value.is_nil()) return out; out.ignore = Convert<Value>::from(value.get("ignore")); out.ignore_entity = Convert<Value>::from(value.get("ignoreEntity")); return out; }
     static Value to(const RaycastOptions &value) { return record_of({{"ignore", Convert<Value>::to(value.ignore)}, {"ignoreEntity", Convert<Value>::to(value.ignore_entity)}}); }
 }; }
+namespace detail { template <> struct Convert<Physics2DQueryOptions> {
+    static Physics2DQueryOptions from(const Value &value) { Physics2DQueryOptions out; if (value.is_nil()) return out; out.layer = Convert<std::optional<double>>::from(value.get("layer")); out.mask = Convert<std::optional<double>>::from(value.get("mask")); out.include_triggers = Convert<std::optional<bool>>::from(value.get("include_triggers")); out.exclude_entity_id = Convert<std::optional<double>>::from(value.get("exclude_entity_id")); return out; }
+    static Value to(const Physics2DQueryOptions &value) { return record_of({{"layer", Convert<std::optional<double>>::to(value.layer)}, {"mask", Convert<std::optional<double>>::to(value.mask)}, {"include_triggers", Convert<std::optional<bool>>::to(value.include_triggers)}, {"exclude_entity_id", Convert<std::optional<double>>::to(value.exclude_entity_id)}}); }
+}; }
 namespace detail { template <> struct Convert<Physics3DContactOptions> {
     static Physics3DContactOptions from(const Value &value) { Physics3DContactOptions out; if (value.is_nil()) return out; out.include_triggers = Convert<std::optional<bool>>::from(value.get("include_triggers")); out.include_bounds = Convert<std::optional<bool>>::from(value.get("include_bounds")); out.entity_id = Convert<std::optional<double>>::from(value.get("entity_id")); return out; }
     static Value to(const Physics3DContactOptions &value) { return record_of({{"include_triggers", Convert<std::optional<bool>>::to(value.include_triggers)}, {"include_bounds", Convert<std::optional<bool>>::to(value.include_bounds)}, {"entity_id", Convert<std::optional<double>>::to(value.entity_id)}}); }
@@ -5277,6 +5332,10 @@ namespace detail { template <> struct Convert<UiTextStyle> {
 namespace detail { template <> struct Convert<ScrollListItem> {
     static ScrollListItem from(const Value &value) { ScrollListItem out; if (value.is_nil()) return out; out.text = Convert<std::optional<std::string>>::from(value.get("text")); out.label = Convert<std::optional<std::string>>::from(value.get("label")); out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.value = Convert<Value>::from(value.get("value")); out.id = Convert<Value>::from(value.get("id")); out.image = Convert<std::optional<ImageHandle>>::from(value.get("image")); out.icon = Convert<std::optional<ImageHandle>>::from(value.get("icon")); out.image_color = Convert<std::optional<Color4Value>>::from(value.get("image_color")); out.icon_color = Convert<std::optional<Color4Value>>::from(value.get("icon_color")); return out; }
     static Value to(const ScrollListItem &value) { return record_of({{"text", Convert<std::optional<std::string>>::to(value.text)}, {"label", Convert<std::optional<std::string>>::to(value.label)}, {"name", Convert<std::optional<std::string>>::to(value.name)}, {"value", Convert<Value>::to(value.value)}, {"id", Convert<Value>::to(value.id)}, {"image", Convert<std::optional<ImageHandle>>::to(value.image)}, {"icon", Convert<std::optional<ImageHandle>>::to(value.icon)}, {"image_color", Convert<std::optional<Color4Value>>::to(value.image_color)}, {"icon_color", Convert<std::optional<Color4Value>>::to(value.icon_color)}}); }
+}; }
+namespace detail { template <> struct Convert<Physics2DHit> {
+    static Physics2DHit from(const Value &value) { Physics2DHit out; if (value.is_nil()) return out; out.entity_id = Convert<double>::from(value.get("entity_id")); out.entity = Convert<std::optional<Entity>>::from(value.get("entity")); out.distance = Convert<double>::from(value.get("distance")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.normal_x = Convert<double>::from(value.get("normal_x")); out.normal_y = Convert<double>::from(value.get("normal_y")); out.is_trigger = Convert<bool>::from(value.get("is_trigger")); return out; }
+    static Value to(const Physics2DHit &value) { return record_of({{"entity_id", Convert<double>::to(value.entity_id)}, {"entity", Convert<std::optional<Entity>>::to(value.entity)}, {"distance", Convert<double>::to(value.distance)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"normal_x", Convert<double>::to(value.normal_x)}, {"normal_y", Convert<double>::to(value.normal_y)}, {"is_trigger", Convert<bool>::to(value.is_trigger)}}); }
 }; }
 namespace detail { template <> struct Convert<Physics3DRaycastHit> {
     static Physics3DRaycastHit from(const Value &value) { Physics3DRaycastHit out; if (value.is_nil()) return out; out.entity_id = Convert<double>::from(value.get("entity_id")); out.distance = Convert<double>::from(value.get("distance")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.z = Convert<double>::from(value.get("z")); out.normal_x = Convert<double>::from(value.get("normal_x")); out.normal_y = Convert<double>::from(value.get("normal_y")); out.normal_z = Convert<double>::from(value.get("normal_z")); out.front_face = Convert<bool>::from(value.get("front_face")); out.is_trigger = Convert<bool>::from(value.get("is_trigger")); out.triangle_index = Convert<std::optional<double>>::from(value.get("triangle_index")); out.barycentric = Convert<std::optional<std::vector<double>>>::from(value.get("barycentric")); return out; }
@@ -7659,6 +7718,8 @@ inline double Collider2D::collision_mask() const { return detail::Convert<double
 inline void Collider2D::set_collision_mask(double value) const { Value::set("collision_mask", Value(value)); }
 inline bool Collider2D::non_physics() const { return detail::Convert<bool>::from(Value::get("non_physics")); }
 inline void Collider2D::set_non_physics(bool value) const { Value::set("non_physics", Value(value)); }
+inline bool Collider2D::one_way() const { return detail::Convert<bool>::from(Value::get("one_way")); }
+inline void Collider2D::set_one_way(bool value) const { Value::set("one_way", Value(value)); }
 inline double Collider2D::offset_x() const { return detail::Convert<double>::from(Value::get("offset_x")); }
 inline void Collider2D::set_offset_x(double value) const { Value::set("offset_x", Value(value)); }
 inline double Collider2D::offset_y() const { return detail::Convert<double>::from(Value::get("offset_y")); }
@@ -7834,6 +7895,12 @@ inline void Rope2D::set_tension(double value) const { Value::set("tension", Valu
 inline bool Rope2D::snapped() const { return detail::Convert<bool>::from(Value::get("snapped")); }
 inline void Rope2D::set_snapped(bool value) const { Value::set("snapped", Value(value)); }
 inline void Rope2D::link(const Entity & entity_a, const Entity & entity_b) const { detail::invoke(*this, "link", {detail::Convert<Entity>::to(entity_a), detail::Convert<Entity>::to(entity_b)}); }
+inline std::optional<Physics2DHit> Physics2DModule::raycast(double x, double y, double dir_x, double dir_y, std::optional<double> max_distance, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::optional<Physics2DHit>>::from(detail::invoke(*this, "raycast", {Value(x), Value(y), Value(dir_x), Value(dir_y), detail::Convert<std::optional<double>>::to(max_distance), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
+inline std::vector<Physics2DHit> Physics2DModule::raycast_all(double x, double y, double dir_x, double dir_y, std::optional<double> max_distance, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::vector<Physics2DHit>>::from(detail::invoke(*this, "raycastAll", {Value(x), Value(y), Value(dir_x), Value(dir_y), detail::Convert<std::optional<double>>::to(max_distance), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
+inline std::optional<Physics2DHit> Physics2DModule::circle_cast(double x, double y, double radius, double dx, double dy, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::optional<Physics2DHit>>::from(detail::invoke(*this, "circleCast", {Value(x), Value(y), Value(radius), Value(dx), Value(dy), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
+inline std::vector<Entity> Physics2DModule::overlap_circle(double x, double y, double radius, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::vector<Entity>>::from(detail::invoke(*this, "overlapCircle", {Value(x), Value(y), Value(radius), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
+inline std::vector<Entity> Physics2DModule::overlap_box(double x, double y, double width, double height, std::optional<double> rotation, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::vector<Entity>>::from(detail::invoke(*this, "overlapBox", {Value(x), Value(y), Value(width), Value(height), detail::Convert<std::optional<double>>::to(rotation), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
+inline std::vector<Entity> Physics2DModule::overlap_point(double x, double y, const std::optional<Physics2DQueryOptions> & options) const { return detail::Convert<std::vector<Entity>>::from(detail::invoke(*this, "overlapPoint", {Value(x), Value(y), detail::Convert<std::optional<Physics2DQueryOptions>>::to(options)})); }
 inline std::optional<Physics3DRaycastHit> Physics3DModule::raycast(double origin_x, double origin_y, double origin_z, double dir_x, double dir_y, double dir_z, std::optional<double> max_distance, const std::optional<Physics3DRaycastOptions> & options) const { return detail::Convert<std::optional<Physics3DRaycastHit>>::from(detail::invoke(*this, "raycast", {Value(origin_x), Value(origin_y), Value(origin_z), Value(dir_x), Value(dir_y), Value(dir_z), detail::Convert<std::optional<double>>::to(max_distance), detail::Convert<std::optional<Physics3DRaycastOptions>>::to(options)})); }
 inline std::optional<Physics3DSweepHit> Physics3DModule::sweep_capsule(double center_x, double center_y, double center_z, double radius, double height, double dx, double dy, double dz, const std::optional<Physics3DRaycastOptions> & options) const { return detail::Convert<std::optional<Physics3DSweepHit>>::from(detail::invoke(*this, "sweepCapsule", {Value(center_x), Value(center_y), Value(center_z), Value(radius), Value(height), Value(dx), Value(dy), Value(dz), detail::Convert<std::optional<Physics3DRaycastOptions>>::to(options)})); }
 inline std::vector<Physics3DContact> Physics3DModule::contacts(const std::optional<Physics3DContactOptions> & options) const { return detail::Convert<std::vector<Physics3DContact>>::from(detail::invoke(*this, "contacts", {detail::Convert<std::optional<Physics3DContactOptions>>::to(options)})); }
@@ -8114,6 +8181,7 @@ inline TransformModule transform() { return detail::Convert<TransformModule>::fr
 inline TransformModule transforms() { return detail::Convert<TransformModule>::from(neo::global("transforms")); }
 inline CoreModule core() { return detail::Convert<CoreModule>::from(neo::global("core")); }
 inline LightingModule lighting() { return detail::Convert<LightingModule>::from(neo::global("lighting")); }
+inline Physics2DModule physics_2d() { return detail::Convert<Physics2DModule>::from(neo::global("physics2d")); }
 inline Physics3DModule physics_3d() { return detail::Convert<Physics3DModule>::from(neo::global("physics3d")); }
 inline PostProcessModule postprocess() { return detail::Convert<PostProcessModule>::from(neo::global("postprocess")); }
 inline PostProcessModule post_process() { return detail::Convert<PostProcessModule>::from(neo::global("postProcess")); }

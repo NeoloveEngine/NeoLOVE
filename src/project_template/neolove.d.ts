@@ -2344,6 +2344,7 @@ type Collider2D = ComponentInstance & {
     collision_layer: number;
     collision_mask: number;
     non_physics: boolean;
+    one_way: boolean;
     offset_x: number;
     offset_y: number;
     size_x: number;
@@ -2462,6 +2463,33 @@ type Rope2D = ComponentInstance & {
     tension: number;
     snapped: boolean;
     link: (entityA: Entity, entityB: Entity) => void;
+};
+
+type Physics2DQueryOptions = {
+    layer?: (number | null | undefined);
+    mask?: (number | null | undefined);
+    include_triggers?: (boolean | null | undefined);
+    exclude_entity_id?: (number | null | undefined);
+};
+
+type Physics2DHit = {
+    entity_id: number;
+    entity?: (Entity | null | undefined);
+    distance: number;
+    x: number;
+    y: number;
+    normal_x: number;
+    normal_y: number;
+    is_trigger: boolean;
+};
+
+type Physics2DModule = {
+    raycast: (x: number, y: number, dir_x: number, dir_y: number, max_distance?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => (Physics2DHit | null | undefined);
+    raycastAll: (x: number, y: number, dir_x: number, dir_y: number, max_distance?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Physics2DHit>;
+    circleCast: (x: number, y: number, radius: number, dx: number, dy: number, options?: (Physics2DQueryOptions | null | undefined)) => (Physics2DHit | null | undefined);
+    overlapCircle: (x: number, y: number, radius: number, options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
+    overlapBox: (x: number, y: number, width: number, height: number, rotation?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
+    overlapPoint: (x: number, y: number, options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
 };
 
 type Physics3DRaycastOptions = {
@@ -2901,6 +2929,10 @@ declare const core: CoreModule;
 
 declare const lighting: LightingModule;
 
+declare const physics2d: Physics2DModule;
+
+declare const physics2D: Physics2DModule;
+
 declare const physics3d: Physics3DModule;
 
 declare const physics3D: Physics3DModule;
@@ -3124,6 +3156,8 @@ declare const neolove: {
     readonly transforms: typeof transforms;
     readonly core: typeof core;
     readonly lighting: typeof lighting;
+    readonly physics2d: typeof physics2d;
+    readonly physics2D: typeof physics2D;
     readonly physics3d: typeof physics3d;
     readonly physics3D: typeof physics3D;
     readonly postprocess: typeof postprocess;

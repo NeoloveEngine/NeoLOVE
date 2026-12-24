@@ -216,18 +216,20 @@ mode keeps the body's bounds inside the current logical window.
 a Rigidbody is represented as a static body. A Rigidbody may exist without a
 Collider and still integrate motion.
 
-`is_kinematic = true` makes a non-static body position-driven. Set the entity's
-position/rotation each update; Rapier derives contact velocity from that motion,
-allowing moving platforms and hands to push/carry dynamic objects through
-collision and friction. Scenes with kinematic bodies interpolate their targets
-in physics steps no longer than 1/120 second. Gravity, forces, velocity inputs,
-damping, freeze flags, and speed limits do not drive this mode; constrain the
-script's target motion
-instead. Static mode takes precedence. Kinematic bodies are not displaced by
+`is_kinematic = true` makes a non-static body that only scripts move. Set
+`velocity_x/y` and `angular_velocity`, and it keeps moving until they change, or
+set the entity's position/rotation each update. Both push and carry dynamic
+objects through collision and friction. After a move by position, the velocity
+fields report how fast it was. Moving faster than 20,000 pixels per second is a
+jump and pushes nothing. Freeze flags and speed limits apply to the velocities;
+gravity, forces and damping don't. Static mode takes precedence. Kinematic bodies are not displaced by
 collisions, including walls or other kinematic bodies. Add a kinematic Rigidbody
 to each moving child hitbox: colliders do not inherit a parent's Rigidbody.
 Static and kinematic poses stay under hierarchy/script control; only dynamic
 poses are written back from the simulation.
+
+Every field can change while the game runs, `is_static` and `is_kinematic`
+included. A body that becomes kinematic stops until a script sets a velocity.
 
 ## Rigidbody method reference
 

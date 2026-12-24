@@ -42,6 +42,8 @@ public static partial class Engine
     public static dynamic @transforms => Global("transforms");
     public static dynamic @core => Global("core");
     public static dynamic @lighting => Global("lighting");
+    public static dynamic @physics2d => Global("physics2d");
+    public static dynamic @physics2D => Global("physics2D");
     public static dynamic @physics3d => Global("physics3d");
     public static dynamic @physics3D => Global("physics3D");
     public static dynamic @postprocess => Global("postprocess");
@@ -94,6 +96,7 @@ public static partial class Engine
     public static TransformModule Transform => Engine.ReadGlobal<TransformModule>("transform");
     public static CoreModule Core => Engine.ReadGlobal<CoreModule>("core");
     public static LightingModule Lighting => Engine.ReadGlobal<LightingModule>("lighting");
+    public static Physics2DModule Physics2D => Engine.ReadGlobal<Physics2DModule>("physics2d");
     public static Physics3DModule Physics3D => Engine.ReadGlobal<Physics3DModule>("physics3d");
     public static PostProcessModule Postprocess => Engine.ReadGlobal<PostProcessModule>("postprocess");
     public static Environment3DModule Environment3D => Engine.ReadGlobal<Environment3DModule>("environment3d");
@@ -146,6 +149,8 @@ public sealed partial class GameContext
     public dynamic @transforms => Global("transforms");
     public dynamic @core => Global("core");
     public dynamic @lighting => Global("lighting");
+    public dynamic @physics2d => Global("physics2d");
+    public dynamic @physics2D => Global("physics2D");
     public dynamic @physics3d => Global("physics3d");
     public dynamic @physics3D => Global("physics3D");
     public dynamic @postprocess => Global("postprocess");
@@ -219,6 +224,8 @@ public sealed partial class GameContext
     public CoreModule Core => _core ??= Engine.ReadGlobal<CoreModule>("core");
     private LightingModule _lighting;
     public LightingModule Lighting => _lighting ??= Engine.ReadGlobal<LightingModule>("lighting");
+    private Physics2DModule _physics2d;
+    public Physics2DModule Physics2D => _physics2d ??= Engine.ReadGlobal<Physics2DModule>("physics2d");
     private Physics3DModule _physics3d;
     public Physics3DModule Physics3D => _physics3d ??= Engine.ReadGlobal<Physics3DModule>("physics3d");
     private PostProcessModule _postprocess;
@@ -3198,6 +3205,8 @@ public partial class Collider2D : ComponentInstance
     public double CollisionLayer { get => Get<double>("collision_layer"); set => Set<double>("collision_layer", value); }
     public double CollisionMask { get => Get<double>("collision_mask"); set => Set<double>("collision_mask", value); }
     public bool NonPhysics { get => Get<bool>("non_physics"); set => Set<bool>("non_physics", value); }
+    /// <summary>Bodies pass through from below and the sides, and stand on top.</summary>
+    public bool OneWay { get => Get<bool>("one_way"); set => Set<bool>("one_way", value); }
     public double OffsetX { get => Get<double>("offset_x"); set => Set<double>("offset_x", value); }
     public double OffsetY { get => Get<double>("offset_y"); set => Set<double>("offset_y", value); }
     public double SizeX { get => Get<double>("size_x"); set => Set<double>("size_x", value); }
@@ -3319,13 +3328,61 @@ public partial class Rope2D : ComponentInstance
     public Entity EntityB { get => Get<Entity>("entity_b"); set => Set<Entity>("entity_b", value); }
     public double MinLength { get => Get<double>("min_length"); set => Set<double>("min_length", value); }
     public double MaxLength { get => Get<double>("max_length"); set => Set<double>("max_length", value); }
+    /// <summary>1 doesn't stretch. Less is elastic.</summary>
     public double Stiffness { get => Get<double>("stiffness"); set => Set<double>("stiffness", value); }
+    /// <summary>Of an elastic rope. 1 doesn't swing.</summary>
     public double Damping { get => Get<double>("damping"); set => Set<double>("damping", value); }
     public double BreakForce { get => Get<double>("break_force"); set => Set<double>("break_force", value); }
     public double CurrentLength { get => Get<double>("current_length"); set => Set<double>("current_length", value); }
     public double Tension { get => Get<double>("tension"); set => Set<double>("tension", value); }
     public bool Snapped { get => Get<bool>("snapped"); set => Set<bool>("snapped", value); }
     public void Link(Entity entityA, Entity entityB) => CallVoid("link", entityA, entityB);
+}
+
+/// <summary>What a physics2d query looks at. Without options: every collider.</summary>
+public partial class Physics2DQueryOptions : IEngineRecord
+{
+    public Physics2DQueryOptions() { }
+    /// <summary>Collision layer of the query, 1 if only mask is set.</summary>
+    [EngineField("layer")] public double? Layer { get; set; }
+    /// <summary>Layers it finds. -1 is all.</summary>
+    [EngineField("mask")] public double? Mask { get; set; }
+    /// <summary>Default true.</summary>
+    [EngineField("include_triggers")] public bool? IncludeTriggers { get; set; }
+    /// <summary>Skips this entity, and colliders of children that are part of its body.</summary>
+    [EngineField("exclude_entity_id")] public double? ExcludeEntityId { get; set; }
+}
+
+public partial class Physics2DHit : IEngineRecord
+{
+    public Physics2DHit() { }
+    [EngineField("entity_id")] public double EntityId { get; set; }
+    [EngineField("entity")] public Entity Entity { get; set; }
+    /// <summary>In pixels, along the ray or the movement of the circle.</summary>
+    [EngineField("distance")] public double Distance { get; set; }
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    /// <summary>Away from the collider that was hit.</summary>
+    [EngineField("normal_x")] public double NormalX { get; set; }
+    [EngineField("normal_y")] public double NormalY { get; set; }
+    [EngineField("is_trigger")] public bool IsTrigger { get; set; }
+}
+
+/// <summary>Asks where Collider2D shapes are, as of the last physics step.</summary>
+public partial class Physics2DModule : EngineObject
+{
+    public Physics2DModule(EngineValue handle) : base(handle) { }
+    /// <summary>The nearest collider on a ray. The direction may have any length.</summary>
+    public Physics2DHit Raycast(double x, double y, double dir_x, double dir_y, double? max_distance = null, Physics2DQueryOptions options = null) => Call<Physics2DHit>("raycast", x, y, dir_x, dir_y, max_distance, options);
+    /// <summary>Every collider on a ray, nearest first.</summary>
+    public Physics2DHit[] RaycastAll(double x, double y, double dir_x, double dir_y, double? max_distance = null, Physics2DQueryOptions options = null) => Call<Physics2DHit[]>("raycastAll", x, y, dir_x, dir_y, max_distance, options);
+    /// <summary>The first collider that a circle meets when it moves by dx, dy.</summary>
+    public Physics2DHit CircleCast(double x, double y, double radius, double dx, double dy, Physics2DQueryOptions options = null) => Call<Physics2DHit>("circleCast", x, y, radius, dx, dy, options);
+    /// <summary>Entities whose colliders overlap a circle, by id.</summary>
+    public Entity[] OverlapCircle(double x, double y, double radius, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapCircle", x, y, radius, options);
+    /// <summary>The same for a box from its top left corner, turned around its middle.</summary>
+    public Entity[] OverlapBox(double x, double y, double width, double height, double? rotation = null, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapBox", x, y, width, height, rotation, options);
+    public Entity[] OverlapPoint(double x, double y, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapPoint", x, y, options);
 }
 
 public partial class Physics3DRaycastOptions : IEngineRecord

@@ -3485,6 +3485,8 @@ class Collider2D(ComponentInstance):
     collision_layer: float
     collision_mask: float
     non_physics: bool
+    one_way: bool
+    """Bodies pass through from below and the sides, and stand on top."""
     offset_x: float
     offset_y: float
     size_x: float
@@ -3612,12 +3614,73 @@ class Rope2D(ComponentInstance):
     min_length: float
     max_length: float
     stiffness: float
+    """1 doesn't stretch. Less is elastic."""
     damping: float
+    """Of an elastic rope. 1 doesn't swing."""
     break_force: float
     current_length: float
     tension: float
     snapped: bool
     def link(self, entityA: Entity | Mapping[str, Any], entityB: Entity | Mapping[str, Any], /) -> None:
+        ...
+
+class Physics2DQueryOptions:
+    """What a physics2d query looks at. Without options: every collider."""
+    layer: float | None
+    """Collision layer of the query, 1 if only mask is set."""
+    mask: float | None
+    """Layers it finds. -1 is all."""
+    include_triggers: bool | None
+    """Default true."""
+    exclude_entity_id: float | None
+    """Skips this entity, and colliders of children that are part of its body."""
+Physics2DQueryOptionsDict = TypedDict('Physics2DQueryOptionsDict', {
+    'layer': float,
+    'mask': float,
+    'include_triggers': bool,
+    'exclude_entity_id': float,
+}, total=False)
+
+class Physics2DHit:
+    entity_id: float
+    entity: Entity | None
+    distance: float
+    """In pixels, along the ray or the movement of the circle."""
+    x: float
+    y: float
+    normal_x: float
+    """Away from the collider that was hit."""
+    normal_y: float
+    is_trigger: bool
+Physics2DHitDict = TypedDict('Physics2DHitDict', {
+    'entity_id': float,
+    'entity': Entity | Mapping[str, Any],
+    'distance': float,
+    'x': float,
+    'y': float,
+    'normal_x': float,
+    'normal_y': float,
+    'is_trigger': bool,
+}, total=False)
+
+class Physics2DModule:
+    """Asks where Collider2D shapes are, as of the last physics step."""
+    def raycast(self, x: float, y: float, dir_x: float, dir_y: float, max_distance: float | None = ..., options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> Physics2DHit | None:
+        """The nearest collider on a ray. The direction may have any length."""
+        ...
+    def raycastAll(self, x: float, y: float, dir_x: float, dir_y: float, max_distance: float | None = ..., options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> EngineSequence[Physics2DHit]:
+        """Every collider on a ray, nearest first."""
+        ...
+    def circleCast(self, x: float, y: float, radius: float, dx: float, dy: float, options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> Physics2DHit | None:
+        """The first collider that a circle meets when it moves by dx, dy."""
+        ...
+    def overlapCircle(self, x: float, y: float, radius: float, options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> EngineSequence[Entity]:
+        """Entities whose colliders overlap a circle, by id."""
+        ...
+    def overlapBox(self, x: float, y: float, width: float, height: float, rotation: float | None = ..., options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> EngineSequence[Entity]:
+        """The same for a box from its top left corner, turned around its middle."""
+        ...
+    def overlapPoint(self, x: float, y: float, options: Physics2DQueryOptions | Physics2DQueryOptionsDict | None = ..., /) -> EngineSequence[Entity]:
         ...
 
 class Physics3DRaycastOptions:
@@ -4595,6 +4658,8 @@ transform: TransformModule
 transforms: TransformModule
 core: CoreModule
 lighting: LightingModule
+physics2d: Physics2DModule
+physics2D: Physics2DModule
 physics3d: Physics3DModule
 physics3D: Physics3DModule
 postprocess: PostProcessModule

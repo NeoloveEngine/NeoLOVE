@@ -18,7 +18,7 @@ to the owner, and supporting child contacts set the owner's `grounded` field.
 `collision_enabled = false` on the owner also disables child shapes. A child with
 its own Rigidbody2D remains an independent body.
 
-Dynamic platforms now exchange momentum with passengers. Use a position-driven
+Dynamic platforms now exchange momentum with passengers. Use a
 kinematic Rigidbody2D for a powered platform that should ignore contact forces;
 a dynamic platform needs suitable mass and constraints or driving forces.
 
@@ -29,7 +29,7 @@ wake bodies. Constant gravity does not repeatedly wake them. `can_sleep = false`
 is useful for bodies that must keep integrating very slow movement.
 
 `continuous_collision` defaults to true. Dynamic CCD prevents fast bodies crossing
-thin solid obstacles. Position-driven kinematic targets interpolate through the
+thin solid obstacles. Kinematic targets interpolate through the
 same bounded steps. Trigger contacts observed during any substep are retained for
 that render frame, with one enter/stay callback and a later exit when absent.
 Narrow sensors crossed entirely within one substep still require appropriate
@@ -78,9 +78,10 @@ body:addImpulse({x = 0, y = 10, z = 0})
 body:addTorque({x = 0, y = 0.3, z = 0})
 ```
 
-The 2D world still rebuilds for structural collider/body changes. This pass does
-not add a dedicated 2D character controller or change ECS raycasts into physics
-shape queries. See `src/physics2d_tests.rs` for runtime regression coverage.
+Edits change the 2D world in place: spawning, resizing or disabling something
+leaves the velocity, contacts and sleep of all other bodies alone. `physics2d`
+asks where shapes are. There is no dedicated 2D character controller. See
+`src/physics2d_tests.rs` for runtime regression coverage.
 
 Gameplay behaviour updates can read `grounded`, `touching`, and `last_hit_id` from
 the last completed physics step. Core component updates keep those outputs intact

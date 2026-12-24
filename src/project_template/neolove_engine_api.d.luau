@@ -2486,6 +2486,8 @@ export type Collider2D = ComponentInstance & {
 	collision_layer: number,
 	collision_mask: number,
 	non_physics: boolean,
+	-- Bodies pass through from below and the sides, and stand on top.
+	one_way: boolean,
 	offset_x: number,
 	offset_y: number,
 	size_x: number,
@@ -2597,13 +2599,83 @@ export type Rope2D = ComponentInstance & {
 	entity_b: Entity?,
 	min_length: number,
 	max_length: number,
+	-- 1 doesn't stretch. Less is elastic.
 	stiffness: number,
+	-- Of an elastic rope. 1 doesn't swing.
 	damping: number,
 	break_force: number,
 	current_length: number,
 	tension: number,
 	snapped: boolean,
 	link: (self: Rope2D, entityA: Entity, entityB: Entity) -> (),
+}
+
+-- What a physics2d query looks at. Without options: every collider.
+export type Physics2DQueryOptions = {
+	-- Collision layer of the query, 1 if only mask is set.
+	layer: number?,
+	-- Layers it finds. -1 is all.
+	mask: number?,
+	-- Default true.
+	include_triggers: boolean?,
+	-- Skips this entity, and colliders of children that are part of its body.
+	exclude_entity_id: number?,
+}
+
+export type Physics2DHit = {
+	entity_id: number,
+	entity: Entity?,
+	-- In pixels, along the ray or the movement of the circle.
+	distance: number,
+	x: number,
+	y: number,
+	-- Away from the collider that was hit.
+	normal_x: number,
+	normal_y: number,
+	is_trigger: boolean,
+}
+
+-- Asks where Collider2D shapes are, as of the last physics step.
+export type Physics2DModule = {
+	-- The nearest collider on a ray. The direction may have any length.
+	raycast: (
+		x: number,
+		y: number,
+		dir_x: number,
+		dir_y: number,
+		max_distance: number?,
+		options: Physics2DQueryOptions?
+	) -> Physics2DHit?,
+	-- Every collider on a ray, nearest first.
+	raycastAll: (
+		x: number,
+		y: number,
+		dir_x: number,
+		dir_y: number,
+		max_distance: number?,
+		options: Physics2DQueryOptions?
+	) -> { Physics2DHit },
+	-- The first collider that a circle meets when it moves by dx, dy.
+	circleCast: (
+		x: number,
+		y: number,
+		radius: number,
+		dx: number,
+		dy: number,
+		options: Physics2DQueryOptions?
+	) -> Physics2DHit?,
+	-- Entities whose colliders overlap a circle, by id.
+	overlapCircle: (x: number, y: number, radius: number, options: Physics2DQueryOptions?) -> { Entity },
+	-- The same for a box from its top left corner, turned around its middle.
+	overlapBox: (
+		x: number,
+		y: number,
+		width: number,
+		height: number,
+		rotation: number?,
+		options: Physics2DQueryOptions?
+	) -> { Entity },
+	overlapPoint: (x: number, y: number, options: Physics2DQueryOptions?) -> { Entity },
 }
 
 export type Physics3DRaycastOptions = {
@@ -3137,6 +3209,8 @@ declare transform: TransformModule
 declare transforms: TransformModule
 declare core: CoreModule
 declare lighting: LightingModule
+declare physics2d: Physics2DModule
+declare physics2D: Physics2DModule
 declare physics3d: Physics3DModule
 declare physics3D: Physics3DModule
 declare postprocess: PostProcessModule

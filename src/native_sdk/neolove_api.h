@@ -808,6 +808,29 @@ typedef struct NeoApiRigidbody2D { NeoValue raw; } NeoApiRigidbody2D;
 typedef struct NeoApiBolt2D { NeoValue raw; } NeoApiBolt2D;
 typedef struct NeoApiLegacyBolt2D { NeoValue raw; } NeoApiLegacyBolt2D;
 typedef struct NeoApiRope2D { NeoValue raw; } NeoApiRope2D;
+typedef struct NeoApiPhysics2DQueryOptions {
+    // Collision layer of the query, 1 if only mask is set.
+    NeoApiOptionalNumber layer;
+    // Layers it finds. -1 is all.
+    NeoApiOptionalNumber mask;
+    // Default true.
+    NeoApiOptionalBoolean include_triggers;
+    // Skips this entity, and colliders of children that are part of its body.
+    NeoApiOptionalNumber exclude_entity_id;
+} NeoApiPhysics2DQueryOptions;
+typedef struct NeoApiPhysics2DHit {
+    double entity_id;
+    NeoApiEntity entity;
+    // In pixels, along the ray or the movement of the circle.
+    double distance;
+    double x;
+    double y;
+    // Away from the collider that was hit.
+    double normal_x;
+    double normal_y;
+    bool is_trigger;
+} NeoApiPhysics2DHit;
+typedef struct NeoApiPhysics2DModule { NeoValue raw; } NeoApiPhysics2DModule;
 typedef struct NeoApiPhysics3DRaycastOptions {
     NeoApiOptionalNumber layer;
     NeoApiOptionalNumber mask;
@@ -1308,6 +1331,9 @@ typedef struct NeoApiScrollListOnChangedCallbackContext { NeoApiScrollListOnChan
 typedef struct NeoApiScrollListOnFocusCallback { NeoValue raw; } NeoApiScrollListOnFocusCallback;
 typedef void (*NeoApiScrollListOnFocusCallbackFn)(NeoApiEntity arg_0, NeoApiScrollList arg_1, void *user);
 typedef struct NeoApiScrollListOnFocusCallbackContext { NeoApiScrollListOnFocusCallbackFn fn; void *user; } NeoApiScrollListOnFocusCallbackContext;
+typedef struct NeoApiOptionalPhysics2DHit { bool has_value; NeoApiPhysics2DHit value; } NeoApiOptionalPhysics2DHit;
+typedef struct NeoApiOptionalPhysics2DQueryOptions { bool has_value; NeoApiPhysics2DQueryOptions value; } NeoApiOptionalPhysics2DQueryOptions;
+typedef struct NeoApiPhysics2DHitList { NeoValue raw; } NeoApiPhysics2DHitList;
 typedef struct NeoApiOptionalPhysics3DRaycastOptions { bool has_value; NeoApiPhysics3DRaycastOptions value; } NeoApiOptionalPhysics3DRaycastOptions;
 typedef struct NeoApiOptionalPhysics3DSweepHit { bool has_value; NeoApiPhysics3DSweepHit value; } NeoApiOptionalPhysics3DSweepHit;
 typedef struct NeoApiPhysics3DContactList { NeoValue raw; } NeoApiPhysics3DContactList;
@@ -5432,6 +5458,109 @@ static inline bool neo_api_rope_2d_is_nil(NeoApiRope2D value) { return neo_is_ni
 static inline NeoApiRope2D neo_api_rope_2d_keep(NeoApiRope2D value) { return neo_api_rope_2d_from_value(neo_keep(value.raw)); }
 static inline void neo_api_rope_2d_release(NeoApiRope2D value) { neo_release(value.raw); }
 
+static inline NeoApiPhysics2DQueryOptions neo_api_physics_2d_query_options_from_value(NeoValue value) {
+    NeoApiPhysics2DQueryOptions result = {0};
+    if (neo_is_nil(value)) return result;
+    result.layer = neo_api_optional_number_from_value(neo_get(value, "layer"));
+    result.mask = neo_api_optional_number_from_value(neo_get(value, "mask"));
+    result.include_triggers = neo_api_optional_boolean_from_value(neo_get(value, "include_triggers"));
+    result.exclude_entity_id = neo_api_optional_number_from_value(neo_get(value, "exclude_entity_id"));
+    return result;
+}
+static inline NeoValue neo_api_physics_2d_query_options_to_value(NeoApiPhysics2DQueryOptions value) {
+    NeoValue pairs[8];
+    size_t count = 0;
+    NeoValue layer_value = neo_api_optional_number_to_value(value.layer);
+    if (!neo_is_nil(layer_value)) {
+        pairs[count++] = neo_string("layer");
+        pairs[count++] = layer_value;
+    }
+    NeoValue mask_value = neo_api_optional_number_to_value(value.mask);
+    if (!neo_is_nil(mask_value)) {
+        pairs[count++] = neo_string("mask");
+        pairs[count++] = mask_value;
+    }
+    NeoValue include_triggers_value = neo_api_optional_boolean_to_value(value.include_triggers);
+    if (!neo_is_nil(include_triggers_value)) {
+        pairs[count++] = neo_string("include_triggers");
+        pairs[count++] = include_triggers_value;
+    }
+    NeoValue exclude_entity_id_value = neo_api_optional_number_to_value(value.exclude_entity_id);
+    if (!neo_is_nil(exclude_entity_id_value)) {
+        pairs[count++] = neo_string("exclude_entity_id");
+        pairs[count++] = exclude_entity_id_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiPhysics2DHit neo_api_physics_2d_hit_from_value(NeoValue value) {
+    NeoApiPhysics2DHit result = {0};
+    if (neo_is_nil(value)) return result;
+    result.entity_id = neo_api_number_from_value(neo_get(value, "entity_id"));
+    result.entity = neo_api_entity_from_value(neo_get(value, "entity"));
+    result.distance = neo_api_number_from_value(neo_get(value, "distance"));
+    result.x = neo_api_number_from_value(neo_get(value, "x"));
+    result.y = neo_api_number_from_value(neo_get(value, "y"));
+    result.normal_x = neo_api_number_from_value(neo_get(value, "normal_x"));
+    result.normal_y = neo_api_number_from_value(neo_get(value, "normal_y"));
+    result.is_trigger = neo_api_boolean_from_value(neo_get(value, "is_trigger"));
+    return result;
+}
+static inline NeoValue neo_api_physics_2d_hit_to_value(NeoApiPhysics2DHit value) {
+    NeoValue pairs[16];
+    size_t count = 0;
+    NeoValue entity_id_value = neo_api_number_to_value(value.entity_id);
+    if (!neo_is_nil(entity_id_value)) {
+        pairs[count++] = neo_string("entity_id");
+        pairs[count++] = entity_id_value;
+    }
+    NeoValue entity_value = neo_api_entity_to_value(value.entity);
+    if (!neo_is_nil(entity_value)) {
+        pairs[count++] = neo_string("entity");
+        pairs[count++] = entity_value;
+    }
+    NeoValue distance_value = neo_api_number_to_value(value.distance);
+    if (!neo_is_nil(distance_value)) {
+        pairs[count++] = neo_string("distance");
+        pairs[count++] = distance_value;
+    }
+    NeoValue x_value = neo_api_number_to_value(value.x);
+    if (!neo_is_nil(x_value)) {
+        pairs[count++] = neo_string("x");
+        pairs[count++] = x_value;
+    }
+    NeoValue y_value = neo_api_number_to_value(value.y);
+    if (!neo_is_nil(y_value)) {
+        pairs[count++] = neo_string("y");
+        pairs[count++] = y_value;
+    }
+    NeoValue normal_x_value = neo_api_number_to_value(value.normal_x);
+    if (!neo_is_nil(normal_x_value)) {
+        pairs[count++] = neo_string("normal_x");
+        pairs[count++] = normal_x_value;
+    }
+    NeoValue normal_y_value = neo_api_number_to_value(value.normal_y);
+    if (!neo_is_nil(normal_y_value)) {
+        pairs[count++] = neo_string("normal_y");
+        pairs[count++] = normal_y_value;
+    }
+    NeoValue is_trigger_value = neo_api_boolean_to_value(value.is_trigger);
+    if (!neo_is_nil(is_trigger_value)) {
+        pairs[count++] = neo_string("is_trigger");
+        pairs[count++] = is_trigger_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiPhysics2DModule neo_api_physics_2d_module_from_value(NeoValue value) {
+    return (NeoApiPhysics2DModule){value};
+}
+static inline NeoValue neo_api_physics_2d_module_to_value(NeoApiPhysics2DModule value) { return value.raw; }
+static inline NeoApiPhysics2DModule neo_api_physics_2d_module_none(void) { return neo_api_physics_2d_module_from_value(neo_nil()); }
+static inline bool neo_api_physics_2d_module_is_nil(NeoApiPhysics2DModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPhysics2DModule neo_api_physics_2d_module_keep(NeoApiPhysics2DModule value) { return neo_api_physics_2d_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_physics_2d_module_release(NeoApiPhysics2DModule value) { neo_release(value.raw); }
+
 static inline NeoApiPhysics3DRaycastOptions neo_api_physics_3d_raycast_options_from_value(NeoValue value) {
     NeoApiPhysics3DRaycastOptions result = {0};
     if (neo_is_nil(value)) return result;
@@ -7655,6 +7784,10 @@ static inline bool neo_api_collider_2d_set_collision_mask(NeoApiCollider2D objec
 
 static inline bool neo_api_collider_2d_get_non_physics(NeoApiCollider2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "non_physics")); }
 static inline bool neo_api_collider_2d_set_non_physics(NeoApiCollider2D object, bool value) { return neo_set(object.raw, "non_physics", neo_api_boolean_to_value(value)) != 0; }
+
+// Bodies pass through from below and the sides, and stand on top.
+static inline bool neo_api_collider_2d_get_one_way(NeoApiCollider2D object) { return neo_api_boolean_from_value(neo_get(object.raw, "one_way")); }
+static inline bool neo_api_collider_2d_set_one_way(NeoApiCollider2D object, bool value) { return neo_set(object.raw, "one_way", neo_api_boolean_to_value(value)) != 0; }
 
 static inline double neo_api_collider_2d_get_offset_x(NeoApiCollider2D object) { return neo_api_number_from_value(neo_get(object.raw, "offset_x")); }
 static inline bool neo_api_collider_2d_set_offset_x(NeoApiCollider2D object, double value) { return neo_set(object.raw, "offset_x", neo_api_number_to_value(value)) != 0; }
@@ -15925,9 +16058,11 @@ static inline bool neo_api_rope_2d_set_min_length(NeoApiRope2D object, double va
 static inline double neo_api_rope_2d_get_max_length(NeoApiRope2D object) { return neo_api_number_from_value(neo_get(object.raw, "max_length")); }
 static inline bool neo_api_rope_2d_set_max_length(NeoApiRope2D object, double value) { return neo_set(object.raw, "max_length", neo_api_number_to_value(value)) != 0; }
 
+// 1 doesn't stretch. Less is elastic.
 static inline double neo_api_rope_2d_get_stiffness(NeoApiRope2D object) { return neo_api_number_from_value(neo_get(object.raw, "stiffness")); }
 static inline bool neo_api_rope_2d_set_stiffness(NeoApiRope2D object, double value) { return neo_set(object.raw, "stiffness", neo_api_number_to_value(value)) != 0; }
 
+// Of an elastic rope. 1 doesn't swing.
 static inline double neo_api_rope_2d_get_damping(NeoApiRope2D object) { return neo_api_number_from_value(neo_get(object.raw, "damping")); }
 static inline bool neo_api_rope_2d_set_damping(NeoApiRope2D object, double value) { return neo_set(object.raw, "damping", neo_api_number_to_value(value)) != 0; }
 
@@ -15946,6 +16081,106 @@ static inline bool neo_api_rope_2d_set_snapped(NeoApiRope2D object, bool value) 
 static inline void neo_api_rope_2d_link(NeoApiRope2D object, NeoApiEntity arg_0_entity_a, NeoApiEntity arg_1_entity_b) {
     NeoValue fixed[] = { neo_api_entity_to_value(arg_0_entity_a), neo_api_entity_to_value(arg_1_entity_b) };
     (void)neo_invoke(object.raw, "link", fixed, 2);
+}
+
+static inline NeoApiOptionalPhysics2DHit neo_api_optional_physics_2d_hit_some(NeoApiPhysics2DHit value) { return (NeoApiOptionalPhysics2DHit){true, value}; }
+static inline NeoApiOptionalPhysics2DHit neo_api_optional_physics_2d_hit_none(void) { return (NeoApiOptionalPhysics2DHit){0}; }
+static inline NeoValue neo_api_optional_physics_2d_hit_to_value(NeoApiOptionalPhysics2DHit value) {
+    return value.has_value ? neo_api_physics_2d_hit_to_value(value.value) : neo_nil();
+}
+static inline NeoApiOptionalPhysics2DHit neo_api_optional_physics_2d_hit_from_value(NeoValue value) {
+    return neo_is_nil(value) ? neo_api_optional_physics_2d_hit_none() : neo_api_optional_physics_2d_hit_some(neo_api_physics_2d_hit_from_value(value));
+}
+
+static inline NeoApiOptionalPhysics2DQueryOptions neo_api_optional_physics_2d_query_options_some(NeoApiPhysics2DQueryOptions value) { return (NeoApiOptionalPhysics2DQueryOptions){true, value}; }
+static inline NeoApiOptionalPhysics2DQueryOptions neo_api_optional_physics_2d_query_options_none(void) { return (NeoApiOptionalPhysics2DQueryOptions){0}; }
+static inline NeoValue neo_api_optional_physics_2d_query_options_to_value(NeoApiOptionalPhysics2DQueryOptions value) {
+    return value.has_value ? neo_api_physics_2d_query_options_to_value(value.value) : neo_nil();
+}
+static inline NeoApiOptionalPhysics2DQueryOptions neo_api_optional_physics_2d_query_options_from_value(NeoValue value) {
+    return neo_is_nil(value) ? neo_api_optional_physics_2d_query_options_none() : neo_api_optional_physics_2d_query_options_some(neo_api_physics_2d_query_options_from_value(value));
+}
+
+// The nearest collider on a ray. The direction may have any length.
+static inline NeoApiOptionalPhysics2DHit neo_api_physics_2d_module_raycast(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, double arg_2_dir_x, double arg_3_dir_y, NeoApiOptionalNumber arg_4_max_distance, NeoApiOptionalPhysics2DQueryOptions arg_5_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_dir_x), neo_api_number_to_value(arg_3_dir_y), neo_api_optional_number_to_value(arg_4_max_distance), neo_api_optional_physics_2d_query_options_to_value(arg_5_options) };
+    size_t count = 6;
+    while (count > 4 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "raycast"), fixed, count);
+    return neo_api_optional_physics_2d_hit_from_value(result);
+}
+
+static inline NeoApiPhysics2DHitList neo_api_physics_2d_hit_list_from_value(NeoValue value) {
+    return (NeoApiPhysics2DHitList){value};
+}
+static inline NeoValue neo_api_physics_2d_hit_list_to_value(NeoApiPhysics2DHitList value) { return value.raw; }
+static inline NeoApiPhysics2DHitList neo_api_physics_2d_hit_list_none(void) { return neo_api_physics_2d_hit_list_from_value(neo_nil()); }
+static inline bool neo_api_physics_2d_hit_list_is_nil(NeoApiPhysics2DHitList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPhysics2DHitList neo_api_physics_2d_hit_list_keep(NeoApiPhysics2DHitList value) { return neo_api_physics_2d_hit_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_physics_2d_hit_list_release(NeoApiPhysics2DHitList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_physics_2d_hit_list_length(NeoApiPhysics2DHitList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiPhysics2DHit neo_api_physics_2d_hit_list_at(NeoApiPhysics2DHitList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_physics_2d_hit_from_value(value);
+}
+static inline NeoApiPhysics2DHitList neo_api_physics_2d_hit_list_from_items(const NeoApiPhysics2DHit *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_physics_2d_hit_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_physics_2d_hit_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_physics_2d_hit_to_value(items[i]);
+    NeoApiPhysics2DHitList list = neo_api_physics_2d_hit_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+// Every collider on a ray, nearest first.
+static inline NeoApiPhysics2DHitList neo_api_physics_2d_module_raycast_all(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, double arg_2_dir_x, double arg_3_dir_y, NeoApiOptionalNumber arg_4_max_distance, NeoApiOptionalPhysics2DQueryOptions arg_5_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_dir_x), neo_api_number_to_value(arg_3_dir_y), neo_api_optional_number_to_value(arg_4_max_distance), neo_api_optional_physics_2d_query_options_to_value(arg_5_options) };
+    size_t count = 6;
+    while (count > 4 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "raycastAll"), fixed, count);
+    return neo_api_physics_2d_hit_list_from_value(result);
+}
+
+// The first collider that a circle meets when it moves by dx, dy.
+static inline NeoApiOptionalPhysics2DHit neo_api_physics_2d_module_circle_cast(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, double arg_2_radius, double arg_3_dx, double arg_4_dy, NeoApiOptionalPhysics2DQueryOptions arg_5_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_radius), neo_api_number_to_value(arg_3_dx), neo_api_number_to_value(arg_4_dy), neo_api_optional_physics_2d_query_options_to_value(arg_5_options) };
+    size_t count = 6;
+    while (count > 5 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "circleCast"), fixed, count);
+    return neo_api_optional_physics_2d_hit_from_value(result);
+}
+
+// Entities whose colliders overlap a circle, by id.
+static inline NeoApiEntityList neo_api_physics_2d_module_overlap_circle(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, double arg_2_radius, NeoApiOptionalPhysics2DQueryOptions arg_3_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_radius), neo_api_optional_physics_2d_query_options_to_value(arg_3_options) };
+    size_t count = 4;
+    while (count > 3 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "overlapCircle"), fixed, count);
+    return neo_api_entity_list_from_value(result);
+}
+
+// The same for a box from its top left corner, turned around its middle.
+static inline NeoApiEntityList neo_api_physics_2d_module_overlap_box(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, double arg_2_width, double arg_3_height, NeoApiOptionalNumber arg_4_rotation, NeoApiOptionalPhysics2DQueryOptions arg_5_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_width), neo_api_number_to_value(arg_3_height), neo_api_optional_number_to_value(arg_4_rotation), neo_api_optional_physics_2d_query_options_to_value(arg_5_options) };
+    size_t count = 6;
+    while (count > 4 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "overlapBox"), fixed, count);
+    return neo_api_entity_list_from_value(result);
+}
+
+static inline NeoApiEntityList neo_api_physics_2d_module_overlap_point(NeoApiPhysics2DModule object, double arg_0_x, double arg_1_y, NeoApiOptionalPhysics2DQueryOptions arg_2_options) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_optional_physics_2d_query_options_to_value(arg_2_options) };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "overlapPoint"), fixed, count);
+    return neo_api_entity_list_from_value(result);
 }
 
 static inline NeoApiOptionalPhysics3DRaycastOptions neo_api_optional_physics_3d_raycast_options_some(NeoApiPhysics3DRaycastOptions value) { return (NeoApiOptionalPhysics3DRaycastOptions){true, value}; }
@@ -17274,6 +17509,7 @@ static inline NeoApiTransformModule neo_api_transform(void) { return neo_api_tra
 static inline NeoApiTransformModule neo_api_transforms(void) { return neo_api_transform_module_from_value(neo_global("transforms")); }
 static inline NeoApiCoreModule neo_api_core(void) { return neo_api_core_module_from_value(neo_global("core")); }
 static inline NeoApiLightingModule neo_api_lighting(void) { return neo_api_lighting_module_from_value(neo_global("lighting")); }
+static inline NeoApiPhysics2DModule neo_api_physics_2d(void) { return neo_api_physics_2d_module_from_value(neo_global("physics2d")); }
 static inline NeoApiPhysics3DModule neo_api_physics_3d(void) { return neo_api_physics_3d_module_from_value(neo_global("physics3d")); }
 static inline NeoApiPostProcessModule neo_api_postprocess(void) { return neo_api_post_process_module_from_value(neo_global("postprocess")); }
 static inline NeoApiPostProcessModule neo_api_post_process(void) { return neo_api_post_process_module_from_value(neo_global("postProcess")); }
