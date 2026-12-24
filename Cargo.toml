@@ -61,6 +61,7 @@ pyo3 = { version = "0.29.2", features = ["auto-initialize"], optional = true }
 mlua = { version = "0.11.5", features = ["luau"] }
 hound = "3.5.1"
 rapier2d = "0.23"
+rapier3d = { version = "0.23", features = ["simd-stable"] }
 bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
 dunce = "1.0.5"
@@ -119,6 +120,7 @@ naga = { version = "29.0.1", default-features = false, features = ["glsl-in"], o
 mlua = { version = "0.11.5", features = ["luau"] }
 hound = "3.5.1"
 rapier2d = "0.23"
+rapier3d = { version = "0.23", features = ["simd-stable"] }
 bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
 dunce = "1.0.5"
@@ -194,4 +196,14 @@ debug = false
 
 # Compresses exported games, which takes minutes without optimization.
 [profile.dev.package.lzma-rust2]
+opt-level = 3
+
+# The physics solvers, which are too slow to play with otherwise.
+[profile.dev.package.rapier2d]
+opt-level = 3
+[profile.dev.package.parry2d]
+opt-level = 3
+[profile.dev.package.rapier3d]
+opt-level = 3
+[profile.dev.package.parry3d]
 opt-level = 3

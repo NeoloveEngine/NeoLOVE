@@ -1637,10 +1637,8 @@ export type ParticleSystem3D = ComponentInstance & {
 	Emit: (self: ParticleSystem3D, count: number?) -> (),
 }
 
--- Lightweight velocity/gravity integration with automatic positional and
--- velocity response for exact primitive contacts. Translational CCD also
--- resolves exact round-shape mesh hits and conservative bounds hits where an
--- exact box/mesh or non-uniform-round sweep is unavailable.
+-- A body that gravity, forces and other colliders move and spin. Every field can
+-- change at any time. The simulation runs 60 fixed steps per second.
 export type Rigidbody3D = ComponentInstance & {
 	__neolove_component: "Rigidbody3D",
 	enabled: boolean,
@@ -1651,6 +1649,7 @@ export type Rigidbody3D = ComponentInstance & {
 	gravity_x: number,
 	gravity_y: number,
 	gravity_z: number,
+	-- 0 works it out from the mass and the shape.
 	angular_inertia: number,
 	max_linear_speed: number,
 	max_angular_speed: number,
@@ -1672,9 +1671,10 @@ export type Rigidbody3D = ComponentInstance & {
 	freeze_rotation_x: boolean,
 	freeze_rotation_y: boolean,
 	freeze_rotation_z: boolean,
-	-- Sweep every attached response-enabled Collider3D before discrete contacts.
+	-- Keep a fast body from passing through thin colliders.
 	continuous_collision: boolean,
 	auto_resolve: boolean,
+	-- Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
 	contact_slop: number,
 	ccd_hit: boolean,
 	ccd_hit_count: number,
@@ -2775,7 +2775,7 @@ export type Physics3DModule = {
 	-- are conservative candidates, not exact mesh/ellipsoid manifolds.
 	contacts: (options: Physics3DContactOptions?) -> { Physics3DContact },
 	-- Runs optional translational CCD, then resolves discrete exact primitive
-	-- contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+	-- contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
 	resolveBody: (
 		entity: Entity,
 		body: Rigidbody3D,

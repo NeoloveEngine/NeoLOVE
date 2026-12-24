@@ -2315,10 +2315,8 @@ public:
     void emit(std::optional<double> count = {}) const;
 };
 
-/// Lightweight velocity/gravity integration with automatic positional and
-/// velocity response for exact primitive contacts. Translational CCD also
-/// resolves exact round-shape mesh hits and conservative bounds hits where an
-/// exact box/mesh or non-uniform-round sweep is unavailable.
+/// A body that gravity, forces and other colliders move and spin. Every field can
+/// change at any time. The simulation runs 60 fixed steps per second.
 class Rigidbody3D : public ComponentInstance {
 public:
     Rigidbody3D() = default;
@@ -2341,6 +2339,7 @@ public:
     void set_gravity_y(double value) const;
     double gravity_z() const;
     void set_gravity_z(double value) const;
+    /// 0 works it out from the mass and the shape.
     double angular_inertia() const;
     void set_angular_inertia(double value) const;
     double max_linear_speed() const;
@@ -2379,11 +2378,12 @@ public:
     void set_freeze_rotation_y(bool value) const;
     bool freeze_rotation_z() const;
     void set_freeze_rotation_z(bool value) const;
-    /// Sweep every attached response-enabled Collider3D before discrete contacts.
+    /// Keep a fast body from passing through thin colliders.
     bool continuous_collision() const;
     void set_continuous_collision(bool value) const;
     bool auto_resolve() const;
     void set_auto_resolve(bool value) const;
+    /// Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
     double contact_slop() const;
     void set_contact_slop(double value) const;
     bool ccd_hit() const;
@@ -4023,7 +4023,7 @@ public:
     /// are conservative candidates, not exact mesh/ellipsoid manifolds.
     std::vector<Physics3DContact> contacts(const std::optional<Physics3DContactOptions> & options = {}) const;
     /// Runs optional translational CCD, then resolves discrete exact primitive
-    /// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+    /// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
     Physics3DResolveResult resolve_body(const Entity & entity, const Rigidbody3D & body, const std::optional<Physics3DResolveOptions> & options = {}) const;
     std::vector<Physics3DBroadphasePair> broadphase_pairs() const;
 };

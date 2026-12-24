@@ -12231,6 +12231,7 @@ static inline bool neo_api_rigidbody_3d_set_gravity_y(NeoApiRigidbody3D object, 
 static inline double neo_api_rigidbody_3d_get_gravity_z(NeoApiRigidbody3D object) { return neo_api_number_from_value(neo_get(object.raw, "gravity_z")); }
 static inline bool neo_api_rigidbody_3d_set_gravity_z(NeoApiRigidbody3D object, double value) { return neo_set(object.raw, "gravity_z", neo_api_number_to_value(value)) != 0; }
 
+// 0 works it out from the mass and the shape.
 static inline double neo_api_rigidbody_3d_get_angular_inertia(NeoApiRigidbody3D object) { return neo_api_number_from_value(neo_get(object.raw, "angular_inertia")); }
 static inline bool neo_api_rigidbody_3d_set_angular_inertia(NeoApiRigidbody3D object, double value) { return neo_set(object.raw, "angular_inertia", neo_api_number_to_value(value)) != 0; }
 
@@ -12302,13 +12303,14 @@ static inline bool neo_api_rigidbody_3d_set_freeze_rotation_y(NeoApiRigidbody3D 
 static inline bool neo_api_rigidbody_3d_get_freeze_rotation_z(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "freeze_rotation_z")); }
 static inline bool neo_api_rigidbody_3d_set_freeze_rotation_z(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "freeze_rotation_z", neo_api_boolean_to_value(value)) != 0; }
 
-// Sweep every attached response-enabled Collider3D before discrete contacts.
+// Keep a fast body from passing through thin colliders.
 static inline bool neo_api_rigidbody_3d_get_continuous_collision(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "continuous_collision")); }
 static inline bool neo_api_rigidbody_3d_set_continuous_collision(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "continuous_collision", neo_api_boolean_to_value(value)) != 0; }
 
 static inline bool neo_api_rigidbody_3d_get_auto_resolve(NeoApiRigidbody3D object) { return neo_api_boolean_from_value(neo_get(object.raw, "auto_resolve")); }
 static inline bool neo_api_rigidbody_3d_set_auto_resolve(NeoApiRigidbody3D object, bool value) { return neo_set(object.raw, "auto_resolve", neo_api_boolean_to_value(value)) != 0; }
 
+// Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
 static inline double neo_api_rigidbody_3d_get_contact_slop(NeoApiRigidbody3D object) { return neo_api_number_from_value(neo_get(object.raw, "contact_slop")); }
 static inline bool neo_api_rigidbody_3d_set_contact_slop(NeoApiRigidbody3D object, double value) { return neo_set(object.raw, "contact_slop", neo_api_number_to_value(value)) != 0; }
 
@@ -16040,7 +16042,7 @@ static inline NeoApiOptionalPhysics3DResolveOptions neo_api_optional_physics_3d_
 }
 
 // Runs optional translational CCD, then resolves discrete exact primitive
-// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
 static inline NeoApiPhysics3DResolveResult neo_api_physics_3d_module_resolve_body(NeoApiPhysics3DModule object, NeoApiEntity arg_0_entity, NeoApiRigidbody3D arg_1_body, NeoApiOptionalPhysics3DResolveOptions arg_2_options) {
     NeoValue fixed[] = { neo_api_entity_to_value(arg_0_entity), neo_api_rigidbody_3d_to_value(arg_1_body), neo_api_optional_physics_3d_resolve_options_to_value(arg_2_options) };
     size_t count = 3;

@@ -3167,7 +3167,7 @@ impl ParticleSystem3D {
     pub fn emit(&self, count: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("emit", trim(vec![count.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
-handle!(#[doc = "Lightweight velocity/gravity integration with automatic positional and"] #[doc = "velocity response for exact primitive contacts. Translational CCD also"] #[doc = "resolves exact round-shape mesh hits and conservative bounds hits where an"] #[doc = "exact box/mesh or non-uniform-round sweep is unavailable."] Rigidbody3D);
+handle!(#[doc = "A body that gravity, forces and other colliders move and spin. Every field can"] #[doc = "change at any time. The simulation runs 60 fixed steps per second."] Rigidbody3D);
 impl IsComponentType for Rigidbody3D {}
 impl IsComponentInstance for Rigidbody3D {}
 impl From<Rigidbody3D> for ComponentType { fn from(value: Rigidbody3D) -> Self { Self(value.0) } }
@@ -3203,6 +3203,7 @@ impl Rigidbody3D {
     pub fn set_gravity_y(&self, value: f64) -> Result<()> { self.0.set("gravity_y", Value::from(value)) }
     pub fn gravity_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("gravity_z")?) }
     pub fn set_gravity_z(&self, value: f64) -> Result<()> { self.0.set("gravity_z", Value::from(value)) }
+    /// 0 works it out from the mass and the shape.
     pub fn angular_inertia(&self) -> Result<f64> { FromValue::from_value(self.0.get("angular_inertia")?) }
     pub fn set_angular_inertia(&self, value: f64) -> Result<()> { self.0.set("angular_inertia", Value::from(value)) }
     pub fn max_linear_speed(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_linear_speed")?) }
@@ -3241,11 +3242,12 @@ impl Rigidbody3D {
     pub fn set_freeze_rotation_y(&self, value: bool) -> Result<()> { self.0.set("freeze_rotation_y", Value::from(value)) }
     pub fn freeze_rotation_z(&self) -> Result<bool> { FromValue::from_value(self.0.get("freeze_rotation_z")?) }
     pub fn set_freeze_rotation_z(&self, value: bool) -> Result<()> { self.0.set("freeze_rotation_z", Value::from(value)) }
-    /// Sweep every attached response-enabled Collider3D before discrete contacts.
+    /// Keep a fast body from passing through thin colliders.
     pub fn continuous_collision(&self) -> Result<bool> { FromValue::from_value(self.0.get("continuous_collision")?) }
     pub fn set_continuous_collision(&self, value: bool) -> Result<()> { self.0.set("continuous_collision", Value::from(value)) }
     pub fn auto_resolve(&self) -> Result<bool> { FromValue::from_value(self.0.get("auto_resolve")?) }
     pub fn set_auto_resolve(&self, value: bool) -> Result<()> { self.0.set("auto_resolve", Value::from(value)) }
+    /// Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
     pub fn contact_slop(&self) -> Result<f64> { FromValue::from_value(self.0.get("contact_slop")?) }
     pub fn set_contact_slop(&self, value: f64) -> Result<()> { self.0.set("contact_slop", Value::from(value)) }
     pub fn ccd_hit(&self) -> Result<bool> { FromValue::from_value(self.0.get("ccd_hit")?) }
@@ -6238,7 +6240,7 @@ impl Physics3DModule {
     /// are conservative candidates, not exact mesh/ellipsoid manifolds.
     pub fn contacts(&self, options: Option<&Physics3DContactOptions>) -> Result<Vec<Physics3DContact>> { FromValue::from_value(self.0.invoke("contacts", trim(vec![options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     /// Runs optional translational CCD, then resolves discrete exact primitive
-    /// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+    /// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
     pub fn resolve_body(&self, entity: &Entity, body: &Rigidbody3D, options: Option<&Physics3DResolveOptions>) -> Result<Physics3DResolveResult> { FromValue::from_value(self.0.invoke("resolveBody", trim(vec![Value::from(entity), Value::from(body), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn broadphase_pairs(&self) -> Result<Vec<Physics3DBroadphasePair>> { FromValue::from_value(self.0.invoke("broadphasePairs", trim(vec![]))?) }
 }

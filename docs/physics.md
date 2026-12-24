@@ -47,22 +47,25 @@ constraint updates that joint; disabling/removing it releases its bodies. Joint
 force diagnostics use the actual substep duration. Collision callbacks run after
 entity transforms and velocities are synchronized, so they see the completed step.
 
-3D Rigidbody gravity and damping now use the exact constant-acceleration/linear-drag
-solution for both velocity and distance. Angular damping uses the same integration.
-Travel is consistent across render rates, and damping no longer abruptly zeros
-velocity on a long frame. Invalid negative/non-finite frame durations are rejected.
-3D exact primitive contacts and CCD exchange linear impulses between dynamic
-bodies according to mass, restitution, and friction. Per-axis locks contribute
-to effective inverse mass. Kinematic bodies follow authored velocities and
-act as moving surfaces for dynamic bodies. Angular contact impulse and a full
-iterative constraint solver remain future work.
+3D uses Rapier, too. It advances in fixed steps of 1/60 second at every frame
+rate. A frame that ends between two steps shows the place in between, so motion
+stays even at 144 or 90 FPS. Contacts push and spin bodies, stacks stand still,
+and resting bodies sleep. Whatever a script changes on a Rigidbody3D, its
+Collider3D or its entity takes effect in the next frame.
+
+Mass is spread over the shape of the collider unless `angular_inertia` is above
+zero. Dynamic bodies with a mesh collide as its convex hull; static meshes keep
+their triangles. Damping takes away `1 - e^(-damping × seconds)` of the speed.
+Bodies with `auto_resolve = false` stay outside of the simulation, for scripts
+that call `physics3d.resolveBody`. 3D has no joints yet, and colliders of child
+entities don't join their parent's body.
 
 Rigidbody3D exposes `addForce`, `addImpulse`, `addTorque`, and
 `addAngularImpulse`, each accepting a Vec3 record. Forces and torques
 accumulate until the next nonzero update and impulses update velocity
 immediately. Angular inputs are in radians-based physical units, angular
 velocities and entity Euler rotations remain degrees. `mass` and
-`angular_inertia` determine the response. `gravity_x/y/z` default to
+the shape, or `angular_inertia` if it is above zero, determine the response. `gravity_x/y/z` default to
 (0, -9.81, 0), scaled by `gravity_scale`. `max_linear_speed` and
 `max_angular_speed` default to 0 (unlimited). `is_kinematic` follows
 authored velocity without gravity, damping, or contact impulses.

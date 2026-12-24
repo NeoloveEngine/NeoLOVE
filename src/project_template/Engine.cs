@@ -2145,10 +2145,8 @@ public partial class ParticleSystem3D : ComponentInstance
 }
 
 /// <summary>
-/// Lightweight velocity/gravity integration with automatic positional and
-/// velocity response for exact primitive contacts. Translational CCD also
-/// resolves exact round-shape mesh hits and conservative bounds hits where an
-/// exact box/mesh or non-uniform-round sweep is unavailable.
+/// A body that gravity, forces and other colliders move and spin. Every field can
+/// change at any time. The simulation runs 60 fixed steps per second.
 /// </summary>
 public partial class Rigidbody3D : ComponentInstance
 {
@@ -2161,6 +2159,7 @@ public partial class Rigidbody3D : ComponentInstance
     public double GravityX { get => Get<double>("gravity_x"); set => Set<double>("gravity_x", value); }
     public double GravityY { get => Get<double>("gravity_y"); set => Set<double>("gravity_y", value); }
     public double GravityZ { get => Get<double>("gravity_z"); set => Set<double>("gravity_z", value); }
+    /// <summary>0 works it out from the mass and the shape.</summary>
     public double AngularInertia { get => Get<double>("angular_inertia"); set => Set<double>("angular_inertia", value); }
     public double MaxLinearSpeed { get => Get<double>("max_linear_speed"); set => Set<double>("max_linear_speed", value); }
     public double MaxAngularSpeed { get => Get<double>("max_angular_speed"); set => Set<double>("max_angular_speed", value); }
@@ -2182,9 +2181,10 @@ public partial class Rigidbody3D : ComponentInstance
     public bool FreezeRotationX { get => Get<bool>("freeze_rotation_x"); set => Set<bool>("freeze_rotation_x", value); }
     public bool FreezeRotationY { get => Get<bool>("freeze_rotation_y"); set => Set<bool>("freeze_rotation_y", value); }
     public bool FreezeRotationZ { get => Get<bool>("freeze_rotation_z"); set => Set<bool>("freeze_rotation_z", value); }
-    /// <summary>Sweep every attached response-enabled Collider3D before discrete contacts.</summary>
+    /// <summary>Keep a fast body from passing through thin colliders.</summary>
     public bool ContinuousCollision { get => Get<bool>("continuous_collision"); set => Set<bool>("continuous_collision", value); }
     public bool AutoResolve { get => Get<bool>("auto_resolve"); set => Set<bool>("auto_resolve", value); }
+    /// <summary>Overlap that physics3d.resolveBody leaves. Only without auto_resolve.</summary>
     public double ContactSlop { get => Get<double>("contact_slop"); set => Set<double>("contact_slop", value); }
     public bool CcdHit { get => Get<bool>("ccd_hit"); set => Set<bool>("ccd_hit", value); }
     public double CcdHitCount { get => Get<double>("ccd_hit_count"); set => Set<double>("ccd_hit_count", value); }
@@ -3500,7 +3500,7 @@ public partial class Physics3DModule : EngineObject
     public Physics3DContact[] Contacts(Physics3DContactOptions options = null) => Call<Physics3DContact[]>("contacts", options);
     /// <summary>
     /// Runs optional translational CCD, then resolves discrete exact primitive
-    /// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+    /// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
     /// </summary>
     public Physics3DResolveResult ResolveBody(Entity entity, Rigidbody3D body, Physics3DResolveOptions options = null) => Call<Physics3DResolveResult>("resolveBody", entity, body, options);
     public Physics3DBroadphasePair[] BroadphasePairs() => Call<Physics3DBroadphasePair[]>("broadphasePairs");

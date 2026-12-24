@@ -1294,7 +1294,7 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("gravity_x", "Gravity X", 0.0),
             Prop::num_adv("gravity_y", "Gravity Y", -9.81),
             Prop::num_adv("gravity_z", "Gravity Z", 0.0),
-            Prop::num_adv("angular_inertia", "Angular Inertia", 1.0),
+            Prop::num_adv("angular_inertia", "Angular Inertia", 0.0),
             Prop::num_adv("max_linear_speed", "Max Speed", 0.0),
             Prop::num_adv("max_angular_speed", "Max Angular Speed", 0.0),
             Prop::num("linear_damping", "Lin Damping", 0.0),

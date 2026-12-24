@@ -7662,6 +7662,17 @@ impl Runtime {
             })?;
         }
 
+        #[cfg(not(neolove_2d))]
+        if !self.editor_preview {
+            panic_stage.set("simulate 3D physics");
+            protect_lua_call("simulating 3D physics", || {
+                crate::core::physics3d_step::step_physics_3d(&self.lua, dt)
+            })
+            .map_err(|error| {
+                format!("3D physics update failed:\n{}", describe_lua_error(&error))
+            })?;
+        }
+
         panic_stage.set("simulate_rapier_physics");
         if let Some(trace) = web_trace {
             web_debug_log(&format!(
@@ -9415,16 +9426,23 @@ public class Behaviour : MovingComponent {
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
 
         let actor: Table = runtime.lua.globals().get("runtimeCcdActor")?;
-        let x = actor.get::<f32>("x")?;
-        assert!(x > -0.52 && x < -0.50, "CCD lifecycle x={x}");
         assert!(body.get::<bool>("ccd_hit")?);
         assert_eq!(
             body.get::<u64>("ccd_entity_id")?,
             runtime.lua.globals().get::<u64>("runtimeCcdWallId")?
         );
-        assert_close(body.get::<f32>("velocity_x")?, 0.0);
         assert_eq!(runtime.lua.globals().get::<u32>("runtimeCcdTriggers")?, 1);
         assert_eq!(runtime.lua.globals().get::<u32>("runtimeCcdContacts")?, 1);
+
+        // What little it went in is pushed out again.
+        body.set("onContact", Value::Nil)?;
+        body.set("onTrigger", Value::Nil)?;
+        for _ in 0..20 {
+            runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+        }
+        let x = actor.get::<f32>("x")?;
+        assert!(x > -0.52 && x < -0.50, "CCD lifecycle x={x}");
+        assert_close(body.get::<f32>("velocity_x")?, 0.0);
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())

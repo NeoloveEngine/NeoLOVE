@@ -2493,10 +2493,8 @@ class ParticleSystem3D(ComponentInstance):
         ...
 
 class Rigidbody3D(ComponentInstance):
-    """Lightweight velocity/gravity integration with automatic positional and
-    velocity response for exact primitive contacts. Translational CCD also
-    resolves exact round-shape mesh hits and conservative bounds hits where an
-    exact box/mesh or non-uniform-round sweep is unavailable.
+    """A body that gravity, forces and other colliders move and spin. Every field can
+    change at any time. The simulation runs 60 fixed steps per second.
     """
     __neolove_component: Literal['Rigidbody3D']  # type: ignore[override]
     enabled: bool
@@ -2508,6 +2506,7 @@ class Rigidbody3D(ComponentInstance):
     gravity_y: float
     gravity_z: float
     angular_inertia: float
+    """0 works it out from the mass and the shape."""
     max_linear_speed: float
     max_angular_speed: float
     def addForce(self, force: Vec3 | Vec3Dict, /) -> None:
@@ -2533,9 +2532,10 @@ class Rigidbody3D(ComponentInstance):
     freeze_rotation_y: bool
     freeze_rotation_z: bool
     continuous_collision: bool
-    """Sweep every attached response-enabled Collider3D before discrete contacts."""
+    """Keep a fast body from passing through thin colliders."""
     auto_resolve: bool
     contact_slop: float
+    """Overlap that physics3d.resolveBody leaves. Only without auto_resolve."""
     ccd_hit: bool
     ccd_hit_count: float
     ccd_entity_id: float | None
@@ -3870,7 +3870,7 @@ class Physics3DModule:
         ...
     def resolveBody(self, entity: Entity | Mapping[str, Any], body: Rigidbody3D | Mapping[str, Any], options: Physics3DResolveOptions | Physics3DResolveOptionsDict | None = ..., /) -> Physics3DResolveResult:
         """Runs optional translational CCD, then resolves discrete exact primitive
-        contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+        contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
         """
         ...
     def broadphasePairs(self) -> EngineSequence[Physics3DBroadphasePair]:

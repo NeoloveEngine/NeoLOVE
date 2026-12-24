@@ -329,7 +329,7 @@ extern "C" void game_start(void *) {
 | `height` | `number` | `1` | Capsule only: length of the **straight middle part**, between the centres of the two rounded ends. Total height is `height + 2 × radius`. |
 | `mesh` | `MeshHandle?` | `nil` | `"mesh"` shape: exact triangles of this mesh. |
 | `mesh_path` | `string` | `""` | `"mesh"` shape: mesh file, used when `mesh` is `nil`. |
-| `convex` | `boolean` | `false` | Reserved; has no effect. Mesh shapes always use the exact triangles. |
+| `convex` | `boolean` | `false` | Bodies collide with the convex hull of a mesh instead of its triangles. Meshes of dynamic bodies always do. Raycasts and character controllers use the triangles. |
 | `offset_x`, `offset_y`, `offset_z` | `number` | `0` | Moves the shape from the entity's origin, in the entity's local units. |
 | `fit_to_mesh` | `boolean` | `true` in the editor | Editor only: keeps the size fields matched to the entity's MeshRenderer3D primitive while you edit. Ignored at runtime. |
 

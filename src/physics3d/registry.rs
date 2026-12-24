@@ -200,6 +200,9 @@ pub(crate) struct ColliderRegistry {
     grid_built: bool,
     unordered: bool,
     meshes: usize,
+    /// Keys of colliders that were added, changed or removed since
+    /// `take_changes`. `None` while nobody asks.
+    changes: Option<Vec<usize>>,
 }
 
 fn is_mesh(collider: &Collider3D) -> bool {
@@ -229,6 +232,9 @@ impl ColliderRegistry {
             self.sources.push(None);
             self.unordered = true;
             self.grid_built = false;
+            if let Some(changes) = &mut self.changes {
+                changes.push(key);
+            }
         }
     }
 
@@ -251,6 +257,9 @@ impl ColliderRegistry {
         let Some(place) = self.places.remove(&key) else {
             return;
         };
+        if let Some(changes) = &mut self.changes {
+            changes.push(key);
+        }
         self.meshes -= usize::from(is_mesh(&self.colliders[place]));
         self.keys.swap_remove(place);
         self.added.swap_remove(place);
@@ -264,8 +273,58 @@ impl ColliderRegistry {
         self.grid_built = false;
     }
 
-    /// The bounds of a collider must be measured again.
+    /// Start over: the next `take_changes` gives every collider.
+    pub(crate) fn forget_changes(&mut self) {
+        self.changes = None;
+    }
+
+    /// The keys of colliders that something else than `place_entity` changed
+    /// since the last call, in order, or of every collider on the first.
+    pub(crate) fn take_changes(&mut self) -> Physics3dResult<Vec<usize>> {
+        self.refresh()?;
+        let Some(changes) = self.changes.replace(Vec::new()) else {
+            return Ok(self.keys.clone());
+        };
+        // Keys are addresses. Bring them in an order that every run shares.
+        let mut seen = std::collections::HashSet::with_capacity(changes.len());
+        let (mut places, mut gone) = (Vec::new(), Vec::new());
+        for key in changes {
+            if seen.insert(key) {
+                match self.places.get(&key) {
+                    Some(place) => places.push(*place),
+                    None => gone.push(key),
+                }
+            }
+        }
+        places.sort_unstable();
+        gone.extend(places.into_iter().map(|place| self.keys[place]));
+        Ok(gone)
+    }
+
+    pub(crate) fn keys_of(&mut self, id: u64) -> Vec<usize> {
+        self.order();
+        self.keys[self.places_of(id)].to_vec()
+    }
+
+    /// Bring the colliders of an entity where the simulation moved it.
+    pub(crate) fn place_entity(&mut self, id: u64, mut change: impl FnMut(&mut Collider3D)) {
+        self.order();
+        for place in self.places_of(id) {
+            change(&mut self.colliders[place]);
+            self.moved(place);
+            self.sources[place] = None;
+        }
+    }
+
     fn changed(&mut self, place: usize) {
+        if let Some(changes) = &mut self.changes {
+            changes.push(self.keys[place]);
+        }
+        self.moved(place);
+    }
+
+    /// The bounds of a collider must be measured again.
+    fn moved(&mut self, place: usize) {
         if !matches!(self.bounds[place], Bounds::Stale) {
             self.stale.push(place as u32);
         }
