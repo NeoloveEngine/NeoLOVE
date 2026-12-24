@@ -3606,6 +3606,7 @@ fn ensure_android_debug_keystore(toolchain: &AndroidToolchain) -> Result<PathBuf
 
 fn build_android(project_root: &Path) -> Result<PathBuf, String> {
     require_luau_export(project_root)?;
+    require_no_native_code(project_root)?;
     let output_stem = project_output_stem(project_root);
     let output_dir = project_root.join("dist");
     fs::create_dir_all(&output_dir).map_err(|error| {
@@ -5737,11 +5738,14 @@ resizable = true
         )
         .map_err(|e| e.to_string())?;
         if language.is_native() {
-            fs::write(
-                project_path.join(".vscode/settings.json"),
-                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n",
-            )
-            .map_err(|e| e.to_string())?;
+            let settings = if language == ProjectLanguage::Rust {
+                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n"
+            } else {
+                // For Microsoft's C/C++ extension; clangd reads compile_flags.txt.
+                "{\n  \"C_Cpp.default.includePath\": [\"${workspaceFolder}/native/sdk\", \"${workspaceFolder}/native/src\"],\n  \"C_Cpp.default.cStandard\": \"c11\",\n  \"C_Cpp.default.cppStandard\": \"c++17\"\n}\n"
+            };
+            fs::write(project_path.join(".vscode/settings.json"), settings)
+                .map_err(|e| e.to_string())?;
         } else if language == ProjectLanguage::CSharp {
             fs::write(project_path.join(".vscode/settings.json"), "{}\n")
                 .map_err(|e| e.to_string())?;
@@ -5874,22 +5878,28 @@ fn handle_api_command(project_dir: Option<&str>) -> Result<Vec<PathBuf>, String>
         ));
     }
 
-    if ProjectLanguage::read(&project_root)?.is_native() {
-        native_module::write_sdk(&project_root)
-            .map_err(|error| format!("failed to write native/sdk: {error}"))?;
-        return Ok(vec![project_root.join("native").join("sdk")]);
+    let language = ProjectLanguage::read(&project_root)?;
+    let mut paths = Vec::new();
+    // Any project can have native code next to its scripts.
+    if language.is_native() || native_module::has_sources(&project_root) {
+        native_module::refresh(&project_root)?;
+        paths.push(project_root.join("native").join("sdk"));
     }
-    if ProjectLanguage::read(&project_root)? == ProjectLanguage::CSharp {
-        return write_csharp_api(&project_root).map(|p| vec![p]);
+    if !language.is_native() {
+        paths.extend(write_script_api(&project_root, language)?);
     }
-    if ProjectLanguage::read(&project_root)? == ProjectLanguage::Python {
-        return write_python_api(&project_root).map(|path| vec![path]);
+    Ok(paths)
+}
+
+fn write_script_api(project_root: &Path, language: ProjectLanguage) -> Result<Vec<PathBuf>, String> {
+    if language == ProjectLanguage::CSharp {
+        return write_csharp_api(project_root).map(|p| vec![p]);
     }
-    if matches!(
-        ProjectLanguage::read(&project_root)?,
-        ProjectLanguage::JavaScript | ProjectLanguage::TypeScript
-    ) {
-        return write_javascript_api(&project_root).map(|path| vec![path]);
+    if language == ProjectLanguage::Python {
+        return write_python_api(project_root).map(|path| vec![path]);
+    }
+    if matches!(language, ProjectLanguage::JavaScript | ProjectLanguage::TypeScript) {
+        return write_javascript_api(project_root).map(|path| vec![path]);
     }
     let types_dir = project_root.join("types");
     fs::create_dir_all(&types_dir)
@@ -6643,7 +6653,12 @@ fn run_cli() -> Result<(), String> {
                 println!("To build a standalone executable, run `neolove build`");
                 if language.is_native() {
                     println!(
-                        "Native code lives in native/: Rust projects need Cargo (rustup.rs); C and C++ projects need clang or gcc. Exported games ship the compiled library."
+                        "Your code is in native/. NeoLOVE compiles it when you run the game, and players need no compiler."
+                    );
+                    println!(
+                        "To compile it here, {} is needed. Install your own or run `neolove language install {}`",
+                        language_tools::needed_name(language),
+                        language.as_str()
                     );
                 } else if language != ProjectLanguage::Luau {
                     let (needs, download) = match language {
@@ -7415,6 +7430,14 @@ fn require_luau_export(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// iOS exports wrap the web build, which has the project's native code in it.
+fn require_no_native_code(root: &Path) -> Result<(), String> {
+    if native_module::has_sources(root) {
+        return Err("this project has native code (native/), which Android exports cannot include yet; remove native/ and the scripts that use it, or export for desktop or the web".into());
+    }
+    Ok(())
+}
+
 fn write_python_api(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("types");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -7493,6 +7516,53 @@ mod language_project_tests {
             ProjectLanguage::read(&root).unwrap(),
             ProjectLanguage::CSharp
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn native_projects_set_up_editors_and_refresh_generated_files() {
+        for (language, setting) in [
+            (ProjectLanguage::Rust, "rust-analyzer.linkedProjects"),
+            (ProjectLanguage::C, "C_Cpp.default.includePath"),
+            (ProjectLanguage::Cpp, "C_Cpp.default.includePath"),
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("neolove_native_editor_{}", uuid::Uuid::new_v4()));
+            create_project_at(&root, "Native", ProjectKind::TwoD, language, false).unwrap();
+            let settings = std::fs::read_to_string(root.join(".vscode/settings.json")).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+            assert!(settings.get(setting).is_some(), "{settings}");
+            assert_eq!(settings.get("rust-analyzer.linkedProjects").is_some(), language == ProjectLanguage::Rust);
+            if language == ProjectLanguage::Rust {
+                std::fs::write(
+                    root.join("native/src/slime.rs"),
+                    native_module::component_template(language, "slime"),
+                )
+                .unwrap();
+            }
+            std::fs::remove_dir_all(root.join("native/sdk")).unwrap();
+            assert_eq!(
+                handle_api_command(Some(root.to_str().unwrap())).unwrap(),
+                vec![root.join("native").join("sdk")]
+            );
+            assert!(root.join("native/sdk/neolove.h").is_file());
+            if language == ProjectLanguage::Rust {
+                let modules =
+                    std::fs::read_to_string(root.join("native/src/neolove_components.rs")).unwrap();
+                assert!(modules.contains("pub mod slime;"), "{modules}");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn android_exports_refuse_native_code() {
+        let root =
+            std::env::temp_dir().join(format!("neolove_native_android_{}", uuid::Uuid::new_v4()));
+        create_project_at(&root, "Mixed", ProjectKind::TwoD, ProjectLanguage::Luau, false).unwrap();
+        assert!(require_no_native_code(&root).is_ok());
+        std::fs::create_dir_all(root.join("native/src")).unwrap();
+        std::fs::write(root.join("native/src/main.c"), "").unwrap();
+        assert!(build_android(&root).unwrap_err().contains("native code"));
+        assert!(!root.join("dist").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

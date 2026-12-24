@@ -33,47 +33,58 @@ pub(crate) fn script_registers_component_picker(source: &str, source_name: &str)
         .unwrap_or(false)
 }
 
+/// The length of the string or character literal `text` starts with, if it does.
+/// A Rust lifetime (`'a`) or a C++ digit separator (`1'000`) is not a literal.
+fn c_literal_len(text: &str) -> Option<usize> {
+    let quote = text.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    if quote == '\'' {
+        let mut after = text.chars().skip(1);
+        if after.next()? != '\\' && after.next()? != '\'' {
+            return None;
+        }
+    }
+    let mut escaped = false;
+    for (index, c) in text.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            return Some(index + 1);
+        }
+    }
+    Some(text.len())
+}
+
+/// Remove the comments of a language with C's syntax (C#, Rust, C, C++), keeping
+/// quoted text and the gaps between declarations.
+fn strip_c_comments(source: &str) -> String {
+    let mut clean = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(c) = rest.chars().next() {
+        let used = if let Some(length) = c_literal_len(rest) {
+            clean.push_str(&rest[..length]);
+            length
+        } else if rest.starts_with("//") {
+            clean.push('\n');
+            rest.find('\n').map_or(rest.len(), |end| end + 1)
+        } else if let Some(comment) = rest.strip_prefix("/*") {
+            clean.push(' ');
+            comment.find("*/").map_or(rest.len(), |end| end + 4)
+        } else {
+            clean.push(c);
+            c.len_utf8()
+        };
+        rest = &rest[used..];
+    }
+    clean
+}
+
 /// C# Inspector declarations are read without compiling or executing project code.
 /// Literal defaults deliberately form a small, predictable authoring syntax.
 fn parse_csharp_inspector(source: &str) -> Result<InspectorModule, String> {
     let mut variables = Vec::new();
-    // Strip comments while preserving quoted strings and declaration boundaries.
-    let mut clean = String::new();
-    let mut chars = source.chars().peekable();
-    let mut quoted = false;
-    while let Some(c) = chars.next() {
-        if quoted {
-            clean.push(c);
-            if c == '\\' {
-                if let Some(next) = chars.next() {
-                    clean.push(next);
-                }
-            } else if c == '"' {
-                quoted = false;
-            }
-        } else if c == '"' {
-            quoted = true;
-            clean.push(c);
-        } else if c == '/' && chars.peek() == Some(&'/') {
-            for next in chars.by_ref() {
-                if next == '\n' {
-                    break;
-                }
-            }
-            clean.push('\n');
-        } else if c == '/' && chars.peek() == Some(&'*') {
-            chars.next();
-            while let Some(next) = chars.next() {
-                if next == '*' && chars.peek() == Some(&'/') {
-                    chars.next();
-                    break;
-                }
-            }
-            clean.push(' ');
-        } else {
-            clean.push(c);
-        }
-    }
+    let clean = strip_c_comments(source);
     // Mask string contents at identical byte offsets so markers and semicolons
     // inside a string literal cannot become declarations.
     let mut masked = String::new();
@@ -400,52 +411,152 @@ fn javascript_declaration(source: &str) -> Result<String, String> {
     ))
 }
 
-/// Native components declare inspector values with `field("speed", 100)`
-/// (Rust, C++) or `neo_api_define_number_field("speed", 100)` (C). Rewrite the
-/// literal ones as an equivalent Luau table for the shared parser.
+/// The arguments of a native call, given the text after its opening parenthesis.
+/// `None` when the call never closes or holds statements.
+fn native_arguments(text: &str) -> Option<Vec<&str>> {
+    let mut arguments = Vec::new();
+    let (mut depth, mut start, mut index) = (0usize, 0, 0);
+    while let Some(c) = text[index..].chars().next() {
+        if let Some(length) = c_literal_len(&text[index..]) {
+            index += length;
+            continue;
+        }
+        match c {
+            '(' | '[' => depth += 1,
+            ')' if depth == 0 => {
+                let last = text[start..index].trim();
+                // Nothing follows a trailing comma.
+                if arguments.is_empty() || !last.is_empty() {
+                    arguments.push(last);
+                }
+                return Some(arguments);
+            }
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                arguments.push(text[start..index].trim());
+                start = index + 1;
+            }
+            ';' => return None,
+            _ => {}
+        }
+        index += c.len_utf8();
+    }
+    None
+}
+
+/// A Rust, C or C++ number literal: `100`, `1_000.5`, `2.0f`, `10u8`.
+fn native_number(text: &str) -> Option<f64> {
+    if !text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '.')) {
+        return None;
+    }
+    let text = text.replace(['_', '\''], "");
+    let digits = [
+        "f32", "f64", "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
+    ]
+    .iter()
+    .find_map(|suffix| text.strip_suffix(suffix))
+    .unwrap_or_else(|| text.trim_end_matches(['f', 'F', 'l', 'L', 'u', 'U']));
+    digits.parse().ok().filter(|number: &f64| number.is_finite())
+}
+
+/// A string literal that means the same in Rust, C, C++ and Luau.
+fn native_string(text: &str) -> Option<&str> {
+    if !text.starts_with('"') || c_literal_len(text) != Some(text.len()) || text.len() < 2 {
+        return None;
+    }
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\n' || (c == '\\' && !matches!(chars.next(), Some('n' | 'r' | 't' | '\\' | '"' | '\''))) {
+            return None;
+        }
+    }
+    Some(text)
+}
+
+/// Native components declare Inspector values by calling the SDK: `field("speed", 100)`
+/// (Rust, C++), `neo_api_define_number_field("speed", 100)` (C), and
+/// `slider_field`, `entity_field` and so on, which C prefixes with `neo_`.
+/// Rewrite the literal ones as an equivalent Luau table for the shared parser.
 fn native_inspector_source(source: &str) -> String {
-    let mut out = String::from("return {\n");
-    for (start, _) in source.match_indices("field(\"") {
-        let rest = &source[start + 7..];
-        let Some(name_end) = rest.find('"') else { continue };
-        let name = &rest[..name_end];
+    let clean = strip_c_comments(source);
+    let mut fields = String::new();
+    let mut picker = false;
+    let mut index = 0;
+    while let Some(c) = clean[index..].chars().next() {
+        if let Some(length) = c_literal_len(&clean[index..]) {
+            index += length;
+            continue;
+        }
+        if c != '_' && !c.is_alphanumeric() {
+            index += c.len_utf8();
+            continue;
+        }
+        let rest = &clean[index..];
+        let end = rest.find(|c: char| c != '_' && !c.is_alphanumeric()).unwrap_or(rest.len());
+        let (function, rest) = rest.split_at(end);
+        index += end;
+        let kind = match function.strip_prefix("neo_").unwrap_or(function) {
+            "field" | "module_field" | "api_define_number_field" | "api_define_boolean_field"
+            | "api_define_string_field" => "",
+            "slider_field" => "slider",
+            "color_field" => "color",
+            "entity_field" => "IEntity",
+            "component_field" => "IComponent",
+            "image_field" => "IImage",
+            "audio_field" => "IAudio",
+            "shader_field" => "IShader",
+            "animation_field" => "IAnimation",
+            "component_picker" => "picker",
+            _ => continue,
+        };
+        let Some(arguments) = rest.trim_start().strip_prefix('(').and_then(native_arguments) else {
+            continue;
+        };
+        if kind == "picker" {
+            picker |= arguments == [""];
+            continue;
+        }
+        let Some(name) = arguments[0].strip_prefix('"').and_then(|name| name.strip_suffix('"')) else {
+            continue;
+        };
         if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric()) {
             continue;
         }
-        let Some(rest) = rest[name_end + 1..].trim_start().strip_prefix(',') else { continue };
-        // The value runs to the call's closing parenthesis.
-        let mut depth = 0usize;
-        let mut end = None;
-        for (index, c) in rest.char_indices() {
-            match c {
-                '(' => depth += 1,
-                ')' if depth == 0 => {
-                    end = Some(index);
-                    break;
+        let value = match (kind, &arguments[1..]) {
+            ("", [value]) => {
+                let mut value = *value;
+                for wrapper in ["neo_number(", "neo_int(", "neo_bool(", "neo_string(", "neo::Value("] {
+                    if let Some(inner) = value.strip_prefix(wrapper).and_then(|v| v.strip_suffix(')')) {
+                        value = inner.trim();
+                    }
                 }
-                ')' => depth -= 1,
-                '\n' | ';' => break,
-                _ => {}
+                if matches!(value, "true" | "false") {
+                    Some(value.to_owned())
+                } else {
+                    native_number(value)
+                        .map(|number| number.to_string())
+                        .or_else(|| native_string(value).map(str::to_owned))
+                }
             }
-        }
-        let Some(end) = end else { continue };
-        let mut value = rest[..end].trim();
-        for wrapper in ["neo_number(", "neo_int(", "neo_bool(", "neo_string(", "neo::Value("] {
-            if let Some(inner) = value.strip_prefix(wrapper).and_then(|v| v.strip_suffix(')')) {
-                value = inner.trim();
-            }
-        }
-        let value = value.trim_end_matches(['f', 'F']).replace("_f32", "").replace("_f64", "");
-        let literal = value == "true"
-            || value == "false"
-            || value.parse::<f64>().is_ok()
-            || (value.len() >= 2 && value.starts_with('"') && value.ends_with('"') && !value[1..value.len() - 1].contains('"'));
-        if literal {
-            out.push_str(&format!("\t{name} = Inspector({value}),\n"));
+            ("slider", [first, last]) => native_number(first).zip(native_number(last)).map(|(a, b)| {
+                format!("{a}, {b}, {}", first.contains('.') || last.contains('.'))
+            }),
+            ("color", channels @ ([_, _, _] | [_, _, _, _])) => channels
+                .iter()
+                .map(|channel| native_number(channel).map(|number| number.to_string()))
+                .collect::<Option<Vec<_>>>()
+                .map(|channels| format!("Color4({})", channels.join(", "))),
+            (placeholder, []) if placeholder.starts_with('I') => Some(placeholder.to_owned()),
+            _ => None,
+        };
+        if let Some(value) = value {
+            fields.push_str(&format!("\t[\"{name}\"] = Inspector({value}),\n"));
         }
     }
-    out.push_str("}\n");
-    out
+    format!(
+        "local Behaviour = {{\n{fields}}}\n{}return Behaviour\n",
+        if picker { "IComponentPicker(Behaviour)\n" } else { "" }
+    )
 }
 
 pub(crate) fn parse_inspector_module(
@@ -1040,6 +1151,88 @@ mod tests {
         let source = crate::native_module::component_template(crate::project_language::ProjectLanguage::C, "mover");
         let parsed = parse_inspector_module(&source, "mover.c").expect("typed C Inspector declarations");
         assert!(parsed.variables.iter().any(|value| value.name == "speed" && value.value == VarValue::Number(100.0)));
+    }
+
+    #[test]
+    fn native_fields_cover_every_inspector_control_and_skip_comments() {
+        let rust = r#"
+//! script.field("in_docs", 1);
+pub fn component(script: &mut Component<'_>) {
+    // script.field("old", 5.0); 'quote
+    /* script.field("older", 5.0); */
+    script.component_picker();
+    let quote = '"'; // script.field("after_quote", 1);
+    script.field("speed", 1_000.5_f64).field("label", "a // \"b\", c");
+    script.field("active", true).field("end", 2u8).field("computed", speed());
+    script.slider_field("lives", 1, 10);
+    script.slider_field("opacity", 0.0, 1.0);
+    script.color_field("tint", 255, 120, 80, 128);
+    script
+        .entity_field(
+            "target", // a trailing comment
+        )
+        .component_field("renderer");
+    script.image_field("sprite").audio_field("sound");
+    script.shader_field("material").animation_field("clip");
+}
+"#;
+        let c = r#"
+NEO_COMPONENT(mover) {
+    neo_component_picker();
+    neo_api_define_number_field("speed", 1000.5f);
+    neo_api_define_string_field("label", "a // \"b\", c");
+    neo_api_define_boolean_field("active", true);
+    neo_module_field("end", neo_int(2));
+    /* neo_slider_field("old", 1, 2); */
+    neo_slider_field("lives", 1, 10);
+    neo_slider_field("opacity", 0.0, 1.0);
+    neo_color_field("tint", 255, 120, 80, 128);
+    neo_entity_field("target");
+    neo_component_field("renderer");
+    neo_image_field("sprite");
+    neo_audio_field("sound");
+    neo_shader_field("material");
+    neo_animation_field("clip");
+}
+"#;
+        let cpp = c
+            .replace("neo_module_field", "neo::field")
+            .replace("neo_int(2)", "2")
+            .replace("neo_api_define_number_field", "neo::field")
+            .replace("neo_api_define_string_field", "field")
+            .replace("neo_api_define_boolean_field", "neo::field")
+            .replace("neo_", "neo::");
+        let slider = |max, fractional| VarControl::Slider { min: if fractional { 0.0 } else { 1.0 }, max, fractional };
+        let field = VarControl::Field;
+        let expected = [
+            ("speed", VarValue::Number(1000.5), field.clone()),
+            ("label", VarValue::Text("a // \"b\", c".into()), field.clone()),
+            ("active", VarValue::Bool(true), field.clone()),
+            ("end", VarValue::Number(2.0), field.clone()),
+            ("lives", VarValue::Number(1.0), slider(10.0, false)),
+            ("opacity", VarValue::Number(0.0), slider(1.0, true)),
+            ("tint", VarValue::Color([255, 120, 80, 128]), field.clone()),
+            ("target", VarValue::Entity(None), field.clone()),
+            ("renderer", VarValue::Component(None), field.clone()),
+            ("sprite", VarValue::Image(String::new()), field.clone()),
+            ("sound", VarValue::Audio(String::new()), field.clone()),
+            ("material", VarValue::Shader(String::new()), field.clone()),
+            ("clip", VarValue::Animation(String::new()), field),
+        ];
+        for (name, source) in [("mover.rs", rust), ("mover.c", c), ("mover.cpp", &cpp)] {
+            let module = parse_inspector_module(source, name).unwrap();
+            assert!(module.registers_component_picker, "{name}");
+            let found: Vec<_> = module
+                .variables
+                .iter()
+                .map(|variable| (variable.name.as_str(), variable.value.clone(), variable.control.clone()))
+                .collect();
+            assert_eq!(found, expected, "{name}");
+        }
+        assert!(
+            !script_registers_component_picker("// script.component_picker();", "plain.rs"),
+            "a commented marker must not register"
+        );
     }
 
     #[test]
