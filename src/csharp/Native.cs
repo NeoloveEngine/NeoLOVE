@@ -264,6 +264,8 @@ public static unsafe class NativeExports
         Native.Enabled = true; Native.Closed = false;
         return Dispatch;
     }
+    /// The host sends finished Console lines here.
+    public static void Print(string line) => Bridge.Print(line);
     public static void Close() { Bridge.CloseNative(); Native.Closed = true; Native.Enabled = false; Native.Engine = null; }
     static int Dispatch(uint operation, ulong id, nint argumentPointer, nint resultPointer) {
         var argument = (NativeValue*)argumentPointer;

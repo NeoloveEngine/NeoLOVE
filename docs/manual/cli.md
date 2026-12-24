@@ -4,12 +4,13 @@
 ```text
 neolove
 neolove hub
-neolove new [--2d|--3d] [--language luau|python|csharp|javascript|typescript] [--git] <project-name>
+neolove new [--2d|--3d] [--language luau|python|csharp|javascript|typescript|rust|c|cpp] [--git] <project-name>
 neolove run [project-dir] [run options]
 neolove validate-3d [project-dir] --baseline <png> [validation options]
 neolove editor [project-dir]
 neolove build [project-dir] [target option]
 neolove api [project-dir]
+neolove language [install|remove <language>]
 neolove update
 neolove setup-path
 neolove setup-start-menu
@@ -30,12 +31,13 @@ the corresponding explicit setup command was requested.
 | Command | Arguments | Behavior |
 | --- | --- | --- |
 | `hub` | none | Opens the graphical project launcher. |
-| `new` | one project name; optional `--2d`/`--3d`, `--language luau`/`python`/`csharp`/`javascript`/`typescript`, `--git` | Creates language-specific starter files and declarations; optionally initializes Git without a commit. |
+| `new` | one project name; optional `--2d`/`--3d`, `--language luau`/`python`/`csharp`/`javascript`/`typescript`/`rust`/`c`/`cpp`, `--git` | Creates language-specific starter files and declarations; optionally initializes Git without a commit. |
 | `run` | zero or one project path, then run options in any order | Validates the selected entry point and starts the game. |
 | `validate-3d` | zero or one project path, required baseline path, then validation options | Runs the isolated real 3D runtime headlessly, captures one lossless frame, writes a structured report, and exits nonzero on runtime or visual failure. |
 | `editor` | zero or one project path | Opens a directory in the visual editor; `main.luau` is not required. |
 | `build` | zero or one project path plus at most one target | Validates the selected entry point and writes a package under `dist/`. |
 | `api` | zero or one project path | Refreshes `types/neolove_engine_api.d.luau` for Luau (and an existing root copy), `types/neolove.pyi` for Python, C# declarations and `NeoLOVE.csproj`, or `types/neolove.d.ts` and a missing `tsconfig.json` for JavaScript/TypeScript. |
+| `language` | nothing, or `install`/`remove` and a language | Lists what each language needs and whether it was found. `install` downloads it for NeoLOVE only, and `remove` deletes that download. |
 | `update` | none | Fast-forwards the tracked engine branch, rebuilds the same feature set, and replaces the executable. The source checkout must be clean. |
 | `setup-path` | none | Adds NeoLOVE to the user PATH if needed. |
 | `setup-start-menu` | none | Refreshes the per-user application-launcher entry. |

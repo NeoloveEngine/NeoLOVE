@@ -1199,7 +1199,9 @@ fn collect_project_files(
         let rel = path
             .strip_prefix(root)
             .map_err(|e| format!("failed to strip prefix: {e}"))?;
-        if should_skip_in_build(rel) {
+        let ide_output = root.join("NeoLOVE.csproj").is_file()
+            && (rel.starts_with("bin") || rel.starts_with("obj"));
+        if ide_output || should_skip_in_build(rel) {
             continue;
         }
 
@@ -4675,6 +4677,83 @@ fn runtime_frame_draw_stats(render_state: &crate::renderer::SharedRenderState) -
     (draw_calls, triangles)
 }
 
+/// The line of the project's own code that an error of any language is about:
+/// `main.luau:3:`, `at update (/game/enemy.js:3:5)`, `in /game/Enemy.cs:line 3`,
+/// `File "/game/enemy.py", line 3`, `--> src/enemy.rs:3:5`.
+#[cfg(not(neolove_packaged))]
+fn script_location(message: &str, root: &Path) -> Option<(String, u32)> {
+    let root = root.canonicalize().ok()?;
+    let mut found = None;
+    for text in message.lines() {
+        for (dot, _) in text.match_indices('.') {
+            let after = &text[dot + 1..];
+            let length = after
+                .find(|letter: char| !letter.is_ascii_alphanumeric())
+                .unwrap_or(after.len());
+            if !matches!(
+                &after[..length],
+                "luau" | "lua" | "py" | "cs" | "js" | "ts" | "rs" | "c" | "cc" | "cpp" | "cxx"
+                    | "h" | "hpp"
+            ) {
+                continue;
+            }
+            let rest = &after[length..];
+            let python = rest.starts_with("\", line ");
+            let Some(rest) = ["\", line ", ":line ", ":"]
+                .iter()
+                .find_map(|separator| rest.strip_prefix(separator))
+            else {
+                continue;
+            };
+            let digits = rest.find(|letter: char| !letter.is_ascii_digit()).unwrap_or(rest.len());
+            let Ok(line) = rest[..digits].parse::<u32>() else {
+                continue;
+            };
+            let path = &text[..dot + 1 + length];
+            // Paths can have spaces, so take the longest one that exists.
+            let starts = std::iter::once(0).chain(path.char_indices().filter_map(
+                |(index, letter)| {
+                    (letter.is_whitespace() || "\"'(@[".contains(letter))
+                        .then_some(index + letter.len_utf8())
+                },
+            ));
+            let script = starts.into_iter().find_map(|start| {
+                let path = &path[start..];
+                let path = path.strip_prefix("file://").unwrap_or(path);
+                if path.is_empty() {
+                    return None;
+                }
+                // Cargo and compilers name native code from inside of native/.
+                [root.join(path), root.join("native").join(path)]
+                    .into_iter()
+                    .filter(|path| path.is_file())
+                    .find_map(|path| {
+                        let path = path.canonicalize().ok()?;
+                        Some(path.strip_prefix(&root).ok()?.to_path_buf())
+                    })
+            });
+            // Skip what NeoLOVE and package managers put there.
+            let Some(script) = script.filter(|script| {
+                ![".neolove", ".venv", "node_modules", "types", "native/sdk"]
+                    .iter()
+                    .any(|folder| script.starts_with(folder))
+            }) else {
+                continue;
+            };
+            let location = (script.to_string_lossy().replace('\\', "/"), line);
+            // Python names the innermost call last, the others name it first.
+            if !python {
+                return Some(location);
+            }
+            found = Some(location);
+        }
+        if found.is_some() && !text.starts_with([' ', '\t']) && !text.starts_with("Traceback") {
+            break;
+        }
+    }
+    found
+}
+
 #[cfg(not(neolove_packaged))]
 fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
     let marker = |name: &str| {
@@ -4704,21 +4783,9 @@ fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
             let end = message[start..].find('\'')? + start;
             Some(message[start..end].to_string())
         });
-    let (script, line) = message
-        .split_whitespace()
-        .filter_map(|token| {
-            let token = token.trim_matches(|character: char| {
-                matches!(character, '[' | ']' | '(' | ')' | '\'' | '"' | ',')
-            });
-            let source = token.strip_prefix('@')?.trim_end_matches(':');
-            let (path, line) = source.rsplit_once(':')?;
-            let line = line
-                .trim_matches(|character: char| !character.is_ascii_digit())
-                .parse::<u32>()
-                .ok()?;
-            Some((path.to_string(), line))
-        })
-        .next()
+    let (script, line) = env::current_dir()
+        .ok()
+        .and_then(|root| script_location(&message, &root))
         .map(|(script, line)| (Some(script), Some(line)))
         .unwrap_or_default();
     let entity_id = marker("entity_id");
@@ -5665,6 +5732,13 @@ resizable = true
         "dist/\n.neolove/\nnode_modules/\n__pycache__/\n*.py[cod]\n.venv/\nnative/target/\nnative/lib/\n",
     )
     .map_err(|e| format!("could not write .gitignore: {e}"))?;
+    if language == ProjectLanguage::CSharp {
+        // An IDE that opens NeoLOVE.csproj builds into these.
+        let ignored = project_path.join(".gitignore");
+        fs::read_to_string(&ignored)
+            .and_then(|lines| fs::write(&ignored, lines + "/bin/\n/obj/\n"))
+            .map_err(|e| format!("could not write .gitignore: {e}"))?;
+    }
     if git {
         let output = std::process::Command::new("git")
             .arg("init")
@@ -6507,8 +6581,13 @@ fn run_cli() -> Result<(), String> {
                         "Native code lives in native/: Rust projects need Cargo (rustup.rs); C and C++ projects need clang or gcc. Exported games ship the compiled library."
                     );
                 } else if language != ProjectLanguage::Luau {
+                    let (needs, download) = match language {
+                        ProjectLanguage::Python => ("Python 3.10 or newer", "python"),
+                        ProjectLanguage::CSharp => ("the .NET 8 SDK or newer", "csharp"),
+                        _ => ("Node.js 22.18 or newer", "javascript"),
+                    };
                     println!(
-                        "Python requires Python 3.10+; C# requires the .NET 8+ SDK; JavaScript/TypeScript require Node.js 22.18+, including exported games."
+                        "The project needs {needs}, and so do exported games. If you don't have it, run `neolove language install {download}`."
                     );
                 } else {
                     println!("To build the webasm package, run `neolove build --webasm`");
@@ -7165,15 +7244,44 @@ mod build_compression_tests {
     #[test]
     fn runtime_error_logs_extract_entity_component_and_script_links() {
         let diagnostic = runtime_error_log(
-            "rendering failed [entity_id=27 component_index=3 component=MeshRenderer3D]: @scripts/spinner.luau:42: bad material"
+            "rendering failed [entity_id=27 component_index=3 component=MeshRenderer3D]: bad material"
                 .to_string(),
         );
         assert_eq!(diagnostic.level, "error");
         assert_eq!(diagnostic.entity_id, Some(27));
         assert_eq!(diagnostic.component_index, Some(3));
         assert_eq!(diagnostic.component.as_deref(), Some("MeshRenderer3D"));
-        assert_eq!(diagnostic.script.as_deref(), Some("scripts/spinner.luau"));
-        assert_eq!(diagnostic.line, Some(42));
+    }
+
+    #[test]
+    fn errors_of_every_language_link_to_the_projects_code() {
+        let root = env::temp_dir().join(format!("neolove links {}", uuid::Uuid::new_v4()));
+        for script in [
+            "main.luau", "my enemies/boss.py", "main.py", "Enemy.cs", "enemy.js", "native/src/enemy.rs",
+            "native/sdk/lib.rs", "types/Bridge.cs", "native/src/enemy.c",
+        ] {
+            let path = root.join(script);
+            fs::create_dir_all(path.parent().expect("folder")).expect("project folder");
+            fs::write(path, "").expect("project file");
+        }
+        let at = root.display();
+        for (message, script, line) in [
+            ("main.luau:3: attempt to index nil\nstack traceback:\n\tmain.luau:9: in update".to_string(), "main.luau", 3),
+            (format!("running update: @{at}/main.luau:12: bad"), "main.luau", 12),
+            (format!("Traceback (most recent call last):\n  File \"<string>\", line 441, in respond\n  File \"{at}/main.py\", line 2, in update\n    hit()\n  File \"{at}/my enemies/boss.py\", line 7, in hit\n    1 / 0\nZeroDivisionError: division by zero"), "my enemies/boss.py", 7),
+            (format!("System.Exception: no\n   at NeoLOVE.Bridge.Call() in {at}/types/Bridge.cs:line 9\n   at Enemy.OnUpdate(Double dt) in {at}/Enemy.cs:line 14"), "Enemy.cs", 14),
+            (format!("TypeError: x is undefined\n    at Object.update ({at}/enemy.js:5:17)\n    at dispatch ([eval]:3:1)"), "enemy.js", 5),
+            ("error[E0425]: cannot find value\n --> src/enemy.rs:8:13".to_string(), "native/src/enemy.rs", 8),
+            ("src/enemy.c:4:2: error: expected ';'".to_string(), "native/src/enemy.c", 4),
+        ] {
+            assert_eq!(
+                script_location(&message, &root),
+                Some((script.to_string(), line)),
+                "{message}"
+            );
+        }
+        assert_eq!(script_location("lib.rs:3:1 and gone.luau:2: no such file", &root), None);
+        fs::remove_dir_all(root).expect("remove project");
     }
 }
 
@@ -7305,7 +7413,9 @@ fn write_csharp_api(root: &Path) -> Result<PathBuf, String> {
     fs::write(dir.join("Bridge.cs"), include_str!("csharp/Bridge.cs"))
         .map_err(|e| e.to_string())?;
     fs::write(dir.join("Native.cs"), include_str!("csharp/Native.cs")).map_err(|e| e.to_string())?;
-    fs::write(root.join("NeoLOVE.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n").map_err(|e| e.to_string())?;
+    // What the installed SDK can target offline, or else what NeoLOVE downloads.
+    let framework = csharp_runtime::framework().unwrap_or_else(|_| "net10.0".into());
+    fs::write(root.join("NeoLOVE.csproj"), format!("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n")).map_err(|e| e.to_string())?;
     Ok(path)
 }
 

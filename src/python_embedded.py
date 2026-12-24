@@ -96,7 +96,7 @@ class Environment:
         self.modules["neolove"] = EngineModule(neo, api)
         project_sys = types.ModuleType("sys")
         project_sys.__dict__.update(vars(sys))
-        project_sys.stdout = self.output
+        project_sys.stdout = project_sys.stderr = self.output
         project_sys.path = ([self.root] if self.root else []) + list(sys.path)
         project_sys.modules = collections.ChainMap(self.modules, sys.modules)
         self.modules["sys"] = project_sys
@@ -241,10 +241,7 @@ class Environment:
                 module = self._load_path("_file_" + str(len(self.files)), path)
         if module is None:
             raise ModuleNotFoundError(path)
-        behaviour = getattr(module, "Behaviour", None)
-        if not isinstance(behaviour, dict):
-            raise TypeError(f"{path}: Python component modules must define @component class Behaviour or a Behaviour dictionary")
-        return behaviour
+        return component_of(vars(module), path)
 
     def flush(self):
         self.output.flush()

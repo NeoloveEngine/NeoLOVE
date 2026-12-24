@@ -34,7 +34,7 @@ pub(crate) fn script_registers_component_picker(source: &str, source_name: &str)
 }
 
 /// C# Inspector declarations are read without compiling or executing project code.
-/// Primitive field literals deliberately form a small, predictable authoring syntax.
+/// Literal defaults deliberately form a small, predictable authoring syntax.
 fn parse_csharp_inspector(source: &str) -> Result<InspectorModule, String> {
     let mut variables = Vec::new();
     // Strip comments while preserving quoted strings and declaration boundaries.
@@ -96,8 +96,27 @@ fn parse_csharp_inspector(source: &str) -> Result<InspectorModule, String> {
             masked.push(c);
         }
     }
-    for (offset, _) in masked.match_indices("[Inspector]") {
-        let start = offset + "[Inspector]".len();
+    for (offset, marker) in masked.match_indices("[Inspector") {
+        let start = offset + marker.len();
+        let (start, range) = match masked[start..].chars().next() {
+            Some(']') => (start + 1, None),
+            Some('(') => {
+                let end = start
+                    + masked[start..]
+                        .find(")]")
+                        .ok_or("Expected ')]' after a C# Inspector range")?;
+                let bounds = clean[start + 1..end]
+                    .split(',')
+                    .map(csharp_number)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let [min, max] = bounds[..] else {
+                    return Err("Use [Inspector(minimum, maximum)] for a slider".into());
+                };
+                (end + 2, Some((min, max)))
+            }
+            // Another attribute, such as [InspectorName].
+            _ => continue,
+        };
         let end = start
             + masked[start..]
                 .find(';')
@@ -105,45 +124,140 @@ fn parse_csharp_inspector(source: &str) -> Result<InspectorModule, String> {
         let declaration = clean[start..end].trim();
         let (head, value) = declaration
             .split_once('=')
-            .ok_or("C# [Inspector] fields need a literal initializer")?;
+            .ok_or("C# [Inspector] fields need an initializer")?;
         let parts: Vec<_> = head.split_whitespace().collect();
         if parts.len() != 3 || parts[0] != "public" {
             return Err("Use [Inspector] public TYPE name = literal;".into());
         }
+        let (kind, name) = (parts[1], parts[2]);
         let value = value.trim();
         let value = if let Some(expression) = value.strip_prefix('>') {
-            expression.trim().strip_prefix("Field(").and_then(|v| v.strip_suffix(')'))
-                .ok_or("Use [Inspector] public TYPE Name => Field(literal);")?.trim()
+            expression
+                .trim()
+                .strip_prefix("Field")
+                .map(|rest| rest.strip_prefix(&format!("<{kind}>")).unwrap_or(rest))
+                .and_then(|rest| rest.strip_prefix('('))
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or("Use [Inspector] public TYPE Name => Field(literal);")?
         } else {
             value
         };
-        let value = match parts[1] {
-            "bool" => VarValue::Bool(value.parse().map_err(|_| "Expected a bool literal")?),
-            "string" => VarValue::Text(
-                serde_json::from_str(value).map_err(|_| "Expected a quoted string literal")?,
-            ),
-            "double" | "float" | "int" | "long" => VarValue::Number(
-                value
-                    .trim_end_matches(['f', 'F', 'd', 'D', 'l', 'L'])
-                    .parse()
-                    .map_err(|_| "Expected a numeric literal")?,
-            ),
-            _ => {
-                return Err(
-                    "C# [Inspector] currently supports bool, string and numeric fields".into(),
-                );
+        let control = match range {
+            Some((min, max)) if matches!(kind, "double" | "float" | "int" | "long") => {
+                VarControl::Slider {
+                    min,
+                    max,
+                    fractional: matches!(kind, "double" | "float"),
+                }
             }
+            Some(_) => return Err(format!("{name}: only numbers can have an Inspector range")),
+            None => VarControl::Field,
         };
         variables.push(ScriptVar {
-            name: parts[2].into(),
-            value,
-            control: VarControl::Field,
+            name: name.into(),
+            value: csharp_value(kind, value.trim()).map_err(|error| format!("{name}: {error}"))?,
+            control,
         });
     }
     Ok(InspectorModule {
         variables,
         registers_component_picker: masked.contains("[ComponentPicker]"),
     })
+}
+
+fn csharp_number(value: &str) -> Result<f32, String> {
+    value
+        .trim()
+        .trim_end_matches(['f', 'F', 'd', 'D', 'l', 'L'])
+        .replace('_', "")
+        .parse()
+        .map_err(|_| "expected a numeric literal".into())
+}
+
+/// What the Inspector edits for the default value of a C# field.
+fn csharp_value(kind: &str, value: &str) -> Result<VarValue, String> {
+    let kind = kind.trim_end_matches('?');
+    if let Some(item) = kind.strip_suffix("[]") {
+        let items = value
+            .strip_prefix("new")
+            .map(|rest| rest.trim_start().strip_prefix(item).unwrap_or(rest).trim_start())
+            .and_then(|rest| rest.strip_prefix("[]"))
+            .and_then(|rest| rest.trim().strip_prefix('{')?.strip_suffix('}'))
+            .or_else(|| value.strip_prefix('[')?.strip_suffix(']'))
+            .ok_or("expected new[] { literals }")?;
+        return split_arguments(items)
+            .into_iter()
+            .map(|value| csharp_value(item, value))
+            .collect::<Result<_, _>>()
+            .map(VarValue::List);
+    }
+    let reference = match kind {
+        "bool" => {
+            return value
+                .parse()
+                .map(VarValue::Bool)
+                .map_err(|_| "expected true or false".into());
+        }
+        "string" => {
+            return serde_json::from_str(value)
+                .map(VarValue::Text)
+                .map_err(|_| "expected a quoted string literal".into());
+        }
+        "double" | "float" | "int" | "long" => return csharp_number(value).map(VarValue::Number),
+        "Color4Value" => {
+            let channels = value
+                .strip_prefix("new")
+                .map(|rest| rest.trim_start())
+                .map(|rest| rest.strip_prefix("Color4Value").unwrap_or(rest))
+                .and_then(|rest| rest.trim_start().strip_prefix('(')?.strip_suffix(')'))
+                .ok_or("expected new Color4Value(red, green, blue, alpha)")?;
+            let channels = split_arguments(channels)
+                .into_iter()
+                .map(|channel| Ok(csharp_number(channel)?.round().clamp(0.0, 255.0) as u8))
+                .collect::<Result<Vec<_>, String>>()?;
+            return <[u8; 4]>::try_from(channels)
+                .map(VarValue::Color)
+                .map_err(|_| "a Color4Value has four numbers".into());
+        }
+        "dynamic" | "object" | "var" => {
+            return Err(format!("the Inspector can't edit fields of type {kind}"));
+        }
+        "Entity" => VarValue::Entity(None),
+        "ImageHandle" => VarValue::Image(String::new()),
+        "SoundHandle" => VarValue::Audio(String::new()),
+        "ShaderHandle" => VarValue::Shader(String::new()),
+        "AnimationClip" => VarValue::Animation(String::new()),
+        // Rigidbody2D, TextLabel and the like.
+        _ => VarValue::Component(None),
+    };
+    if value == "null" {
+        Ok(reference)
+    } else {
+        Err(format!("expected null as the initial {kind}"))
+    }
+}
+
+/// Split at commas that aren't inside of strings.
+fn split_arguments(text: &str) -> Vec<&str> {
+    let (mut parts, mut start, mut quoted, mut escaped) = (Vec::new(), 0, false, false);
+    for (index, letter) in text.char_indices() {
+        match letter {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                parts.push(text[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(text[start..].trim());
+    // C# allows a comma after the last item.
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    parts
 }
 
 /// Extract only literal Inspector calls. Never execute JavaScript or project imports.
@@ -973,6 +1087,64 @@ mod tests {
         ] {
             assert!(parse_inspector_module(source, name).is_err());
         }
+    }
+
+    #[test]
+    fn csharp_inspector_has_the_controls_of_other_languages() {
+        let source = r#"
+            public class Turret : ScriptComponent {
+                [Inspector(1, 10)] public int Lives => Field(3);
+                [Inspector(0, 1)] public double Opacity => Field(0.5);
+                [Inspector] public Color4Value Tint => Field(new Color4Value(255, 120, 80, 255));
+                [Inspector] public string[] Items => Field(new[] { "a, b", "key" });
+                [Inspector] public double[] Waves => Field(new double[] { 1, 2.5, });
+                [Inspector] public Entity Target => Field<Entity>(null);
+                [Inspector] public Rigidbody2D Body => Field<Rigidbody2D>(null);
+                [Inspector] public ImageHandle Sprite => Field<ImageHandle>(null);
+            }
+        "#;
+        let module = parse_inspector_module(source, "Turret.cs").unwrap();
+        let text = |text: &str| VarValue::Text(text.into());
+        assert_eq!(
+            module.variables.iter().map(|field| field.value.clone()).collect::<Vec<_>>(),
+            [
+                VarValue::Number(3.0),
+                VarValue::Number(0.5),
+                VarValue::Color([255, 120, 80, 255]),
+                VarValue::List(vec![text("a, b"), text("key")]),
+                VarValue::List(vec![VarValue::Number(1.0), VarValue::Number(2.5)]),
+                VarValue::Entity(None),
+                VarValue::Component(None),
+                VarValue::Image(String::new()),
+            ]
+        );
+        let slider = |min, max, fractional| VarControl::Slider { min, max, fractional };
+        assert_eq!(module.variables[0].control, slider(1.0, 10.0, false));
+        assert_eq!(module.variables[1].control, slider(0.0, 1.0, true));
+        for wrong in ["[Inspector] public Entity Target => Field(Find());",
+            "[Inspector(1, 2)] public string Name => Field(\"\");",
+            "[Inspector] public dynamic Any => Field<dynamic>(null);"] {
+            assert!(parse_inspector_module(wrong, "Wrong.cs").is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn python_inspector_finds_component_classes_of_any_name() {
+        let source = r#"
+import neolove as neo
+class Helper:
+    speed = neo.Inspector(1)
+@neo.component
+class LedgeWalker:
+    speed = neo.Inspector(80.0)
+    tint = neo.Inspector(neo.Color4(10, 20, 30))
+if neo.IComponentPicker:
+    neo.IComponentPicker(LedgeWalker)
+"#;
+        let module = parse_inspector_module(source, "ledge_walker.py").unwrap();
+        assert!(module.registers_component_picker);
+        assert_eq!(module.variables.len(), 2);
+        assert_eq!(module.variables[0].value, VarValue::Number(80.0));
     }
 
     #[test]

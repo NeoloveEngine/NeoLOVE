@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 
 namespace NeoLOVE;
@@ -266,7 +267,11 @@ public sealed class EngineFunction<TArgument, TResult> : EngineObject
 }
 
 [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
-public sealed class InspectorAttribute : Attribute { }
+public sealed class InspectorAttribute : Attribute {
+    public InspectorAttribute() { }
+    /// A slider. It has steps of 1 for int and long fields.
+    public InspectorAttribute(double min, double max) { }
+}
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class ComponentPickerAttribute : Attribute { }
 
@@ -621,6 +626,8 @@ internal static class Bridge
         if (Native.Closed) throw new InvalidOperationException("C# runtime has stopped");
         if (Environment.CurrentManagedThreadId != thread) throw new InvalidOperationException("NeoLOVE engine calls must run on the gameplay callback thread");
     }
+    internal static bool OnEngineThread => !Native.Closed && Environment.CurrentManagedThreadId == thread;
+    internal static void Print(string line) => Call((EngineValue)Global("print"), null, new object[] { line });
     internal static object Request(string operation, params (string key, object value)[] fields)
     {
         try {
@@ -717,7 +724,28 @@ internal static class Bridge
         thread = Environment.CurrentManagedThreadId;
         // Console.In would decode with the console's code page on Windows.
         input = new StreamReader(Console.OpenStandardInput(), bufferSize: 65536); output = new StreamWriter(Console.OpenStandardOutput());
-        Console.SetOut(Console.Error); Console.SetIn(TextReader.Null);
+        // Stdout carries the messages to the engine.
+        var log = new EngineOutput(Console.Error);
+        Console.SetOut(log); Console.SetError(log); Console.SetIn(TextReader.Null);
         try { while (true) Respond(Read()); } catch (EndOfStreamException) { }
     }
+}
+
+/// Prints finished lines through the engine, so that they show in the editor.
+/// Other threads can't call the engine, and write to the terminal.
+internal sealed class EngineOutput : TextWriter
+{
+    readonly TextWriter terminal;
+    readonly StringBuilder line = new();
+    internal EngineOutput(TextWriter terminal) { this.terminal = terminal; }
+    public override Encoding Encoding => Encoding.UTF8;
+    public override void Write(char value) => Write(value.ToString());
+    public override void Write(string value) {
+        if (!Bridge.OnEngineThread) { terminal.Write(value); return; }
+        foreach (char letter in value ?? "") {
+            if (letter == '\n') { string text = line.ToString().TrimEnd('\r'); line.Clear(); Bridge.Print(text); }
+            else line.Append(letter);
+        }
+    }
+    public override void Flush() => terminal.Flush();
 }

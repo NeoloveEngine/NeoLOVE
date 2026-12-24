@@ -36,53 +36,106 @@ return Behaviour
 
 == Python
 ```python
-import math
-import neolove as neo
-from neolove import *
+from neolove import (Color4, Entity, IAnimation, IAudio, IComponent, IEntity,
+                     IImage, IShader, Inspector, component)
 
-Behaviour = {"speed": Inspector(100), "lives": Inspector(1, 10), "opacity": Inspector(0, 1, True), "tint": Inspector(Color4(255, 120, 80)), "inventory": Inspector(["sword", "key"]), "stats": Inspector({"health": 100, "mana": 40}), "target": Inspector(IEntity), "renderer": Inspector(IComponent), "sprite": Inspector(IImage), "sound": Inspector(IAudio), "material": Inspector(IShader), "clip": Inspector(IAnimation)}
-def onEvent1(entity, self):
-    print(self.speed)
-Behaviour["awake"] = onEvent1
-def onEvent2(entity, self, dt):
-    pass
-Behaviour["update"] = onEvent2
+
+@component
+class Behaviour:
+    entity: Entity  # supplied by NeoLOVE
+    speed = Inspector(100)
+    lives = Inspector(1, 10)
+    opacity = Inspector(0, 1, True)
+    tint = Inspector(Color4(255, 120, 80))
+    inventory = Inspector(["sword", "key"])
+    stats = Inspector({"health": 100, "mana": 40})
+    target = Inspector(IEntity)
+    renderer = Inspector(IComponent)
+    sprite = Inspector(IImage)
+    sound = Inspector(IAudio)
+    material = Inspector(IShader)
+    clip = Inspector(IAnimation)
+
+    def awake(self) -> None:
+        print(self.speed)
+
+    def update(self, dt: float) -> None:
+        pass
 ```
 
 == C#
 ```csharp
-dynamic Behaviour = Engine.Table(("speed", Inspector(100)), ("lives", Inspector(1, 10)), ("opacity", Inspector(0, 1, true)), ("tint", Inspector(Color4(255, 120, 80))), ("inventory", Inspector(new object[] { "sword", "key" })), ("stats", Inspector(Engine.Table(("health", 100), ("mana", 40)))), ("target", Inspector(IEntity)), ("renderer", Inspector(IComponent)), ("sprite", Inspector(IImage)), ("sound", Inspector(IAudio)), ("material", Inspector(IShader)), ("clip", Inspector(IAnimation)));
-Behaviour.awake = (Action<dynamic, dynamic>)((entity, self) => {
-    print(self.speed);
-});
-Behaviour.update = (Action<dynamic, dynamic, dynamic>)((entity, self, dt) => {
+using System;
+using NeoLOVE;
 
-});
-return Behaviour;
+public class Behaviour : ScriptComponent
+{
+    public Behaviour(GameContext game) : base(game) { }
+
+    [Inspector] public double Speed => Field(100.0);
+    [Inspector(1, 10)] public int Lives => Field(1);
+    [Inspector(0, 1)] public double Opacity => Field(0.0);
+    [Inspector] public Color4Value Tint => Field(new Color4Value(255, 120, 80, 255));
+    [Inspector] public string[] Inventory => Field(new[] { "sword", "key" });
+    [Inspector] public Entity Target => Field<Entity>(null);
+    [Inspector] public Rigidbody2D Body => Field<Rigidbody2D>(null);
+    [Inspector] public ImageHandle Sprite => Field<ImageHandle>(null);
+    [Inspector] public SoundHandle Sound => Field<SoundHandle>(null);
+    [Inspector] public ShaderHandle Material => Field<ShaderHandle>(null);
+    [Inspector] public AnimationClip Clip => Field<AnimationClip>(null);
+
+    protected override void OnAwake() => Console.WriteLine(Speed);
+
+    protected override void OnUpdate(double dt) { }
+}
 ```
 
 == JavaScript
 ```javascript
-let Behaviour = {"speed": Inspector(100), "lives": Inspector(1, 10), "opacity": Inspector(0, 1, true), "tint": Inspector(Color4(255, 120, 80)), "inventory": Inspector(["sword", "key"]), "stats": Inspector({"health": 100, "mana": 40}), "target": Inspector(IEntity), "renderer": Inspector(IComponent), "sprite": Inspector(IImage), "sound": Inspector(IAudio), "material": Inspector(IShader), "clip": Inspector(IAnimation)};
-Behaviour.awake = (entity, self) => {
-    print(self.speed);
-};
-Behaviour.update = (entity, self, dt) => {
+export default neolove.component({
+    speed: Inspector(100),
+    lives: Inspector(1, 10),
+    opacity: Inspector(0, 1, true),
+    tint: Inspector(Color4(255, 120, 80)),
+    inventory: Inspector(["sword", "key"]),
+    stats: Inspector({ health: 100, mana: 40 }),
+    target: Inspector(IEntity),
+    renderer: Inspector(IComponent),
+    sprite: Inspector(IImage),
+    sound: Inspector(IAudio),
+    material: Inspector(IShader),
+    clip: Inspector(IAnimation),
 
-};
-module.exports = Behaviour;
+    awake() {
+        console.log(this.speed);
+    },
+
+    update(dt) {},
+});
 ```
 
 == TypeScript
 ```typescript
-let Behaviour: any = {"speed": Inspector(100), "lives": Inspector(1, 10), "opacity": Inspector(0, 1, true), "tint": Inspector(Color4(255, 120, 80)), "inventory": Inspector(["sword", "key"]), "stats": Inspector({"health": 100, "mana": 40}), "target": Inspector(IEntity), "renderer": Inspector(IComponent), "sprite": Inspector(IImage), "sound": Inspector(IAudio), "material": Inspector(IShader), "clip": Inspector(IAnimation)};
-Behaviour.awake = (entity: any, self: any) => {
-    print(self.speed);
-};
-Behaviour.update = (entity: any, self: any, dt: number) => {
+export default neolove.component({
+    speed: Inspector(100),
+    lives: Inspector(1, 10),
+    opacity: Inspector(0, 1, true),
+    tint: Inspector(Color4(255, 120, 80)),
+    inventory: Inspector(["sword", "key"]),
+    stats: Inspector({ health: 100, mana: 40 }),
+    target: Inspector(IEntity),
+    renderer: Inspector(IComponent),
+    sprite: Inspector(IImage),
+    sound: Inspector(IAudio),
+    material: Inspector(IShader),
+    clip: Inspector(IAnimation),
 
-};
-export default Behaviour;
+    awake() {
+        console.log(this.speed);
+    },
+
+    update(dt: number) {},
+});
 ```
 
 == Rust
@@ -145,6 +198,7 @@ At runtime, `Inspector` returns its first argument unchanged. In the editor:
 - two numbers create a slider whose first value is both the initial value and
   one endpoint;
 - `fractional = true`, or fractional bounds, allows fractional slider values;
+- in C#, `[Inspector(minimum, maximum)]` makes a slider, with whole steps for `int`;
 - strings, booleans, and `Color4` create their corresponding controls;
 - consecutive integer-key tables starting at 1 are editable lists;
 - other tables are editable dictionaries;
@@ -185,38 +239,58 @@ end
 
 == Python
 ```python
-import math
-import neolove as neo
-from neolove import *
+from neolove import IComponentPicker, Inspector, component
 
-if bool(IComponentPicker):
-    IComponentPicker(Behaviour)
+
+@component
+class Turret:
+    speed = Inspector(100)
+
+    def update(self, dt: float) -> None:
+        pass
+
+
+IComponentPicker(Turret)
 ```
 
 == C#
 ```csharp
-if (Engine.Truth(IComponentPicker)) {
-    IComponentPicker(Behaviour);
+using NeoLOVE;
+
+[ComponentPicker]
+public class Turret : ScriptComponent
+{
+    public Turret(GameContext game) : base(game) { }
+    [Inspector] public double Speed => Field(100.0);
+    protected override void OnUpdate(double dt) { }
 }
 ```
 
 == JavaScript
 ```javascript
-if (neolove.truth(IComponentPicker)) {
-    IComponentPicker(Behaviour);
-}
+const Turret = neolove.component({
+    speed: Inspector(100),
+    update(dt) {},
+});
+
+IComponentPicker(Turret);
+export default Turret;
 ```
 
 == TypeScript
 ```typescript
-if (neolove.truth(IComponentPicker)) {
-    IComponentPicker(Behaviour);
-}
+const Turret = neolove.component({
+    speed: Inspector(100),
+    update(dt: number) {},
+});
+
+IComponentPicker(Turret);
+export default Turret;
 ```
 :::
 
 Calling `IComponentPicker` while the editor parses the module registers the
-behaviour in **Add Component** search results. The current game runtime does not
-install this function, despite its generated declaration, so guard the call as
-shown. The reference sentinels are likewise editor parser values; unassigned
+behaviour in **Add Component** search results, and so does `[ComponentPicker]` in
+C#. Luau games don't have the function while they run, so guard the call as shown.
+In the other languages it does nothing in a running game. The reference sentinels are likewise editor parser values; unassigned
 runtime references should be expected to become `nil` through `Inspector`.

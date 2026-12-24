@@ -354,7 +354,7 @@ function dispatch(message) {
                 if (!(key in globalThis)) globalThis[key] = null;
             }
             // Keep stdout exclusively for the wire protocol, including project logs.
-            console.log = console.info = (...args) => engineGlobal('print')(util.format(...args));
+            console.log = console.info = console.debug = console.warn = console.error = (...args) => engineGlobal('print')(util.format(...args));
             return null;
         }
         case 'run':

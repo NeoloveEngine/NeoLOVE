@@ -327,7 +327,7 @@ def write_fields(objects, fields, rows):
 
 
 def engine_print(*args, sep=" ", end="\n", file=None, flush=False):
-    if file is not None and file is not sys.stdout:
+    if file is not None and file is not sys.stdout and file is not sys.stderr:
         return _original_print(*args, sep=sep, end=end, file=file, flush=flush)
     request("global", key="print")(sep.join(str(arg) for arg in args) + end.rstrip("\n"))
 
@@ -340,7 +340,7 @@ class EngineOutput:
 
     def write(self, text):
         if threading.get_ident() != _engine_thread:
-            return sys.stderr.write(text)
+            return sys.__stderr__.write(text)
         self.pending += text
         while "\n" in self.pending:
             line, self.pending = self.pending.split("\n", 1)
@@ -348,6 +348,8 @@ class EngineOutput:
         return len(text)
 
     def flush(self):
+        if threading.get_ident() != _engine_thread:
+            return sys.__stderr__.flush()
         if self.pending:
             line, self.pending = self.pending, ""
             request("global", key="print")(line)
@@ -369,7 +371,8 @@ def dispatch(message):
     if op == "init":
         if sys.version_info < (3, 10):
             raise RuntimeError("NeoLOVE requires Python 3.10 or newer")
-        sys.stdout = EngineOutput()
+        # Logging and warnings go to stderr, and belong in the console too.
+        sys.stdout = sys.stderr = EngineOutput()
         module = types.ModuleType("neolove")
         # Standard Python libraries keep their normal meaning. Every engine
         # global remains available explicitly as neolove.<name>.
@@ -425,9 +428,7 @@ def dispatch(message):
                     sys.modules.pop(name, None)
                     raise
         namespace = vars(module)
-        result = namespace.get("Behaviour")
-        if not isinstance(result, dict):
-            raise TypeError(f"{path}: Python component modules must define @component class Behaviour or a Behaviour dictionary")
+        result = component_of(namespace, path)
         _modules[path] = result
         return result
     if op == "callback":
@@ -449,6 +450,13 @@ def respond(message):
 def inspect_source(source):
     """Read declarations without importing or executing project code."""
     tree = ast.parse(source)
+    def name_of(node):
+        """`Inspector`, also when it is written as `neolove.Inspector`."""
+        if isinstance(node, ast.Name): return node.id
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name): return node.attr
+        return None
+    def is_call(node, name):
+        return isinstance(node, ast.Call) and name_of(node.func) == name
     def literal(node):
         if isinstance(node, ast.Constant):
             if node.value is None: return "nil"
@@ -462,28 +470,33 @@ def inspect_source(source):
                     else: chars.append(char)
                 return '"' + "".join(chars) + '"'
             if isinstance(node.value, (int, float)): return json.dumps(node.value)
-        if isinstance(node, ast.Name) and node.id in {"IEntity", "IComponent", "IImage", "IAudio", "IShader", "IAnimation"}:
-            return node.id
+        if name_of(node) in {"IEntity", "IComponent", "IImage", "IAudio", "IShader", "IAnimation"}:
+            return name_of(node)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             return "-" + literal(node.operand)
         if isinstance(node, (ast.List, ast.Tuple)):
             return "{" + ",".join(literal(item) for item in node.elts) + "}"
         if isinstance(node, ast.Dict):
             return "{" + ",".join("[" + literal(key) + "]=" + literal(value) for key, value in zip(node.keys, node.values)) + "}"
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"Inspector", "Color4", "IEntity", "IComponent", "IImage", "IAudio", "IFont"}:
+        if isinstance(node, ast.Call) and name_of(node.func) in {"Inspector", "Color4", "IEntity", "IComponent", "IImage", "IAudio", "IFont"}:
             if node.keywords: raise ValueError("Inspector declarations use positional arguments")
-            return node.func.id + "(" + ",".join(literal(arg) for arg in node.args) + ")"
+            return name_of(node.func) + "(" + ",".join(literal(arg) for arg in node.args) + ")"
         raise ValueError("Python Inspector defaults must be literals or supported engine constructors")
-    fields, picker = [], False
+    fields = []
+    picker = any(is_call(call, "IComponentPicker") for node in tree.body
+                 if isinstance(node, (ast.Expr, ast.If)) for call in ast.walk(node))
+    classes = [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    behaviours = [node for node in classes if node.name == "Behaviour"]
+    components = [node for node in classes
+                  if any(name_of(decorator) == "component" for decorator in node.decorator_list)]
+    if not behaviours and len(components) == 1: behaviours = components
     for node in tree.body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "IComponentPicker": picker = True
-        if isinstance(node, ast.ClassDef) and node.name == "Behaviour":
+        if node in behaviours:
             for member in node.body:
                 if not isinstance(member, (ast.Assign, ast.AnnAssign)):
                     continue
                 value = member.value
-                if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                        and value.func.id == "Inspector"):
+                if not is_call(value, "Inspector"):
                     continue
                 targets = member.targets if isinstance(member, ast.Assign) else [member.target]
                 for target in targets:
@@ -493,7 +506,7 @@ def inspect_source(source):
             for target in node.targets:
                 if isinstance(target, ast.Name) and target.id == "Behaviour" and isinstance(node.value, ast.Dict):
                     for key, value in zip(node.value.keys, node.value.values):
-                        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "Inspector":
+                        if is_call(value, "Inspector"):
                             fields.append("[" + literal(key) + "]=" + literal(value))
     return "local Behaviour = {" + ",".join(fields) + "}\n" + ("IComponentPicker(Behaviour)\n" if picker else "") + "return Behaviour"
 

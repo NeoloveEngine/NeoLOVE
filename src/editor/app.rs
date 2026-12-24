@@ -19108,8 +19108,26 @@ impl EditorApp {
             targets.insert(1, (BuildTarget::WindowsDesktop, icon::VIEW_IN_AR));
             targets.insert(2, (BuildTarget::LinuxDesktop, icon::VIEW_IN_AR));
         }
+        let language = self.language;
+        let note = if language.is_native() {
+            targets.retain(|(target, _)| {
+                !matches!(target, BuildTarget::Android | BuildTarget::Ios)
+            });
+            "Android and iOS need a Luau project."
+        } else if language != crate::ProjectLanguage::Luau {
+            targets.retain(|(target, _)| {
+                !matches!(
+                    target,
+                    BuildTarget::Webasm | BuildTarget::Android | BuildTarget::Ios
+                )
+            });
+            "Web, Android and iOS need a Luau project."
+        } else {
+            ""
+        };
+        let note_height = if note.is_empty() { 0.0 } else { 22.0 };
         let width = (w - 32.0).min(430.0).max(340.0);
-        let height = (96.0 + targets.len() as f32 * 34.0)
+        let height = (96.0 + targets.len() as f32 * 34.0 + note_height)
             .min(h - 24.0)
             .max(210.0);
         let px = (w - width) * 0.5;
@@ -19143,6 +19161,8 @@ impl EditorApp {
             }
             y += 34.0;
         }
+        ui.painter
+            .text(px + 18.0, y, note, 12.0, self.config.theme.text_dim);
 
         let cancel = Rect::new(panel.right() - 106.0, panel.bottom() - 36.0, 90.0, 26.0);
         let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
