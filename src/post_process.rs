@@ -411,10 +411,12 @@ impl PostProcessStack {
         self.time = (self.time + seconds) % 3600.0;
     }
 
+    #[cfg(feature = "vulkan")]
     pub fn time(&self) -> f32 {
         self.time
     }
 
+    #[cfg(feature = "vulkan")]
     pub fn history_epoch(&self) -> u32 {
         self.history_epoch
     }

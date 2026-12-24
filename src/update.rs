@@ -17,6 +17,7 @@ pub(crate) struct AvailableUpdate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateOutcome {
     UpToDate,
+    #[cfg(any(not(windows), test))]
     Updated {
         revision: String,
     },
@@ -30,6 +31,7 @@ impl fmt::Display for UpdateOutcome {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UpToDate => write!(formatter, "NeoLOVE is already up to date."),
+            #[cfg(any(not(windows), test))]
             Self::Updated { revision } => write!(
                 formatter,
                 "NeoLOVE updated successfully to {}. Restart it to use the new version.",

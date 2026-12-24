@@ -616,7 +616,7 @@ fn dispatch_events(lua: &Lua, state: &Rc<RefCell<MediaState>>) -> mlua::Result<(
 
         let cancelled = pending.cancelled.load(Ordering::Acquire);
         let payload = match event {
-            BackendEvent::Devices { result, .. } if cancelled => {
+            BackendEvent::Devices { .. } if cancelled => {
                 error_payload(lua, MediaError::cancelled())?
             }
             BackendEvent::Access { result, .. } if cancelled => {

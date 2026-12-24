@@ -1,6 +1,6 @@
 //! Direct CPython adapter over the shared engine bindings.
 //! Python objects contain integer handles, never Lua pointers or Rust Rc values.
-use crate::{script_handles::Handles, script_runtime::ScriptRuntime};
+use crate::script_handles::Handles;
 use mlua::{Lua, MultiValue, Value};
 use pyo3::{
     IntoPyObjectExt,
@@ -1218,7 +1218,9 @@ install(lambda entity, state, dt: dt * 2)
             let runtime = if embedded {
                 crate::script_runtime::ProjectRuntime::Python(EmbeddedPython::start(&lua, &root)?)
             } else {
-                crate::script_runtime::ProjectRuntime::Worker(ScriptRuntime::start(&lua, &root)?)
+                crate::script_runtime::ProjectRuntime::Worker(
+                    crate::script_runtime::ScriptRuntime::start(&lua, &root)?,
+                )
             };
             runtime.run(&lua, &entry)?;
             let update: mlua::Function = lua.globals().get("update")?;
