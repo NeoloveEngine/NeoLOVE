@@ -29,6 +29,7 @@ use crate::platform::{
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
 mod component_queries;
+mod physics2d;
 
 pub struct Runtime {
     /// Authored Scene View uses the real component/render pipeline, with game
@@ -43,6 +44,15 @@ pub struct Runtime {
         not(target_os = "android")
     ))]
     script_runtime: Option<crate::script_runtime::ProjectRuntime>,
+    /// Runtimes of other languages, started when a plugin's script needs one.
+    #[cfg(all(
+        feature = "scripting",
+        not(target_arch = "wasm32"),
+        not(target_os = "android")
+    ))]
+    other_runtimes: Rc<RefCell<Vec<Rc<crate::script_runtime::ProjectRuntime>>>>,
+    /// Seconds the game has run, which shaders read as `time`.
+    shader_time: f64,
     /// The project's Rust/C/C++ library (`native/`), built on first use. Web
     /// exports link it into the engine instead.
     #[cfg(all(
@@ -82,7 +92,7 @@ pub struct Runtime {
     entity_max: usize,
     exit_requested: Rc<RefCell<bool>>,
     exit_reason: Rc<RefCell<Option<String>>>,
-    physics_world: Option<PhysicsWorld>,
+    physics_world: physics2d::SharedPhysicsWorld,
     physics_signature: u64,
     /// Cheap no-physics guard. Once set it intentionally stays set; the full
     /// marker scan remains authoritative after a project has used physics.
@@ -887,6 +897,9 @@ pub(crate) fn attach_entity_methods(lua: &Lua, entity: &Table) -> mlua::Result<(
         })?;
     entity.set("isInside", is_inside.clone())?;
     entity.set("IsInside", is_inside)?;
+    if crate::pose::finish_entity(lua, entity)? {
+        return Ok(());
+    }
     let methods = lua.create_table()?;
     for pair in entity.clone().pairs::<String, Value>() {
         let (key, value) = pair?;
@@ -1338,7 +1351,7 @@ pub fn get_global_size(entity: &Table) -> mlua::Result<(f32, f32)> {
 
 use crate::core::component_scan::{self, CachedKind, ComponentRecord, ScanKeys, UpdateKind};
 use crate::entity_placement::{Level, PlacementKeys};
-use crate::physics2d_fields::{EntityFields, Found, PhysicsAccess};
+use crate::physics2d_fields::{ColliderFields, EntityFields, Found, PhysicsAccess};
 use crate::raw_table::{Key, KeySet, RawTable};
 
 /// A component to render this frame, in draw order.
@@ -1368,9 +1381,8 @@ pub(crate) struct GlobalTransform3D {
     pub model: crate::render3d::Mat4,
     pub position: crate::render3d::Vec3,
     pub scale: crate::render3d::Vec3,
-    /// Additive world Euler angles in degrees. The model matrix remains the
-    /// authoritative transform for geometry; this value is used for camera and
-    /// light directions, whose authored controls are Euler-based.
+    /// How it is turned in the world: Euler angles in degrees, near the sum of
+    /// its own and its parents'. Unlike the model matrix, without any scale.
     pub euler: crate::render3d::Vec3,
 }
 
@@ -1507,6 +1519,26 @@ pub(crate) fn get_global_transform_3d_cached(
     Ok(transform)
 }
 
+/// The angles of `child`, turned by `parent`.
+fn compose_euler_degrees(
+    parent: crate::render3d::Vec3,
+    child: crate::render3d::Vec3,
+) -> crate::render3d::Vec3 {
+    use crate::render3d::{Mat4, Vec3};
+
+    let sum = Vec3::new(parent.x + child.x, parent.y + child.y, parent.z + child.z);
+    // Z turns last and X first. Angles add up where the same axes meet.
+    if (parent.x == 0.0 && parent.y == 0.0)
+        || (child.y == 0.0 && child.z == 0.0)
+        || (parent.x == 0.0 && child.z == 0.0)
+    {
+        return sum;
+    }
+    Mat4::rotation_euler_degrees(parent)
+        .mul(Mat4::rotation_euler_degrees(child))
+        .euler_degrees_near(sum)
+}
+
 /// A world transform from an entity's own fields and its parent's transform.
 /// `local` is position, Euler rotation in degrees, then scale.
 pub(crate) fn compose_transform_3d(
@@ -1522,11 +1554,7 @@ pub(crate) fn compose_transform_3d(
     let (model, world_euler) = match parent {
         Some(parent) => (
             parent.model.mul(local_model),
-            Vec3::new(
-                parent.euler.x + euler.x,
-                parent.euler.y + euler.y,
-                parent.euler.z + euler.z,
-            ),
+            compose_euler_degrees(parent.euler, euler),
         ),
         None => (local_model, euler),
     };
@@ -2319,14 +2347,17 @@ struct RapierBodySync {
     entity: Table,
     rigidbody: Option<Table>,
     body_handle: RigidBodyHandle,
-    size_x: f32,
-    size_y: f32,
-    is_static: bool,
+    shape: Cell<physics2d::EntityShape>,
     // Last authored world pose after write-back. Comparing world poses also
     // detects script-driven ancestor motion, which must move descendant bodies.
     last_sync_pose: Cell<Option<(f32, f32, f32)>>,
     last_acceleration: Cell<Option<(f32, f32)>>,
     last_mass: Cell<(f32, f32)>,
+    /// What the component's velocities were set to after the last step. A
+    /// script set them if they are something else now.
+    last_velocity: Cell<Option<(f32, f32, f32)>>,
+    /// The velocities a script gave a kinematic body.
+    drive: Cell<(f32, f32, f32)>,
 }
 
 struct RapierColliderSync {
@@ -2337,6 +2368,11 @@ struct RapierColliderSync {
     handle: ColliderHandle,
     collider: Table,
     is_trigger: bool,
+    one_way: bool,
+    /// What the shape was made for.
+    key: Option<physics2d::ShapeKey>,
+    /// Where the shape is from the rotation pivot of its entity.
+    place: nalgebra::Isometry2<f32>,
 }
 
 struct RapierRopeSync {
@@ -2354,11 +2390,11 @@ struct RapierBoltSync {
 }
 
 struct AttachedCollider2D {
-    handle: ColliderHandle,
+    /// Position in `PhysicsWorld::collider_sync`.
+    collider: usize,
     entity: Table,
     owner: Table,
     owner_id: usize,
-    shape_pose: nalgebra::Isometry2<f32>,
 }
 
 struct PhysicsWorld {
@@ -2381,6 +2417,8 @@ struct PhysicsWorld {
     collider_by_entity_id: IdMap<usize>,
     body_by_entity_id: IdMap<RigidBodyHandle>,
     entity_by_id: IdMap<Table>,
+    /// Finds colliders for scripts. Made when one asks after a step.
+    queries: RefCell<Option<rapier2d::prelude::QueryPipeline>>,
 }
 
 impl PhysicsWorld {
@@ -2669,12 +2707,14 @@ pub(crate) fn is_physics_component_name(name: &str) -> bool {
     )
 }
 
+/// Changes when bodies or colliders come, go or get another parent.
 fn physics_topology_signature(physics_infos: &[EntityPhysicsInfo]) -> u64 {
     let mut hasher = hierarchy::IdHasher::default();
     physics_infos.len().hash(&mut hasher);
 
     for info in physics_infos {
         info.entity_id.hash(&mut hasher);
+        info.entity.to_pointer().hash(&mut hasher);
         info.rigidbody
             .as_ref()
             .map(|value| value.to_pointer())
@@ -2683,43 +2723,15 @@ fn physics_topology_signature(physics_infos: &[EntityPhysicsInfo]) -> u64 {
             .as_ref()
             .map(|value| value.to_pointer())
             .hash(&mut hasher);
-        let levels = &info.fields.levels;
-        let (size, scale, pivot) = if let Some(level) = levels.first() {
-            for id in &info.fields.parent_ids {
-                id.hash(&mut hasher);
-            }
-            let scale = levels
-                .iter()
-                .rev()
-                .fold(1.0, |scale, level| scale * level.scale());
-            (level.size(), scale.max(0.0), level.rotation_pivot())
-        } else {
+        if info.fields.levels.is_empty() {
             let mut parent = info.entity.get::<Option<Table>>("parent").ok().flatten();
             while let Some(entity) = parent {
                 entity.get::<usize>("id").unwrap_or(0).hash(&mut hasher);
                 parent = entity.get::<Option<Table>>("parent").ok().flatten();
             }
-            (
-                (
-                    info.entity.get::<f32>("size_x").unwrap_or(0.0),
-                    info.entity.get::<f32>("size_y").unwrap_or(0.0),
-                ),
-                get_global_scale(&info.entity).unwrap_or(1.0),
-                physics_pivot_fraction(&info.entity),
-            )
-        };
-        for number in [size.0, size.1, scale, pivot.0, pivot.1] {
-            hasher.write_u32(number.to_bits());
+        } else {
+            info.fields.parent_ids.hash(&mut hasher);
         }
-        if info.rigidbody.is_some() {
-            info.fields.rigidbody.hash_topology(&mut hasher);
-        }
-        if info.collider.is_some() {
-            info.fields.collider.hash_topology(&mut hasher);
-        }
-
-        info.bolts.len().hash(&mut hasher);
-        info.legacy_bolts.len().hash(&mut hasher);
     }
 
     hasher.finish()
@@ -2998,7 +3010,7 @@ fn web_scene_cache_reuses_bytecode_and_honors_file_changes() {
 }
 
 impl Runtime {
-    #[cfg(test)]
+    #[cfg(not(neolove_packaged))]
     pub(crate) fn lua(&self) -> &Lua {
         &self.lua
     }
@@ -3019,6 +3031,13 @@ impl Runtime {
                 not(target_os = "android")
             ))]
             script_runtime: None,
+            #[cfg(all(
+                feature = "scripting",
+                not(target_arch = "wasm32"),
+                not(target_os = "android")
+            ))]
+            other_runtimes: Rc::default(),
+            shader_time: 0.0,
             #[cfg(all(
                 any(feature = "scripting", target_arch = "wasm32"),
                 not(target_os = "android")
@@ -3051,7 +3070,7 @@ impl Runtime {
             entity_max: 1,
             exit_requested: Rc::new(RefCell::new(false)),
             exit_reason: Rc::new(RefCell::new(None)),
-            physics_world: None,
+            physics_world: Default::default(),
             physics_signature: 0,
             physics_ever_registered: Rc::new(Cell::new(false)),
             platform: new_shared_platform_state(),
@@ -4356,6 +4375,7 @@ impl Runtime {
         crate::discord::add_discord_module(&self.lua, env_root.clone(), data_root)?;
         crate::commands::add_commands_module(&self.lua, env_root.clone())?;
         crate::shader::add_shader_module(&self.lua, env_root.clone())?;
+        crate::gpu_compute::add_gpu_module(&self.lua, env_root.clone())?;
         crate::tweening::add_tweening_module(&self.lua)?;
         crate::animation::add_animation_module(&self.lua, env_root.clone())?;
         self.install_async_module()?;
@@ -5122,6 +5142,7 @@ impl Runtime {
         }
 
         self.lua.globals().set("ecs", ecs)?;
+        physics2d::install(&self.lua, &self.physics_world)?;
         self.lua.globals().set("transform", transforms.clone())?;
         self.lua.globals().set("transforms", transforms)?;
         crate::prefabs::add_prefab_module(&self.lua, &env_root)?;
@@ -5154,6 +5175,21 @@ impl Runtime {
             return Err(mlua::Error::external(
                 "Non-Luau projects currently require the desktop runtime",
             ));
+        }
+        #[cfg(all(
+            feature = "scripting",
+            not(target_arch = "wasm32"),
+            not(target_os = "android")
+        ))]
+        crate::script_runtime::ProjectRuntime::install_loaders(
+            &self.lua,
+            &env_root,
+            language,
+            &self.other_runtimes,
+        )?;
+        let plugins = crate::plugins::Plugins::install(&self.lua, &env_root)?;
+        if editor_source.is_none() {
+            plugins.start(&self.lua)?;
         }
         if let Some(source) = editor_source {
             let core: Table = self.lua.globals().get("core")?;
@@ -5498,341 +5534,6 @@ impl Runtime {
         }
     }
 
-    fn rebuild_physics_world(&mut self, physics_infos: &[EntityPhysicsInfo]) -> mlua::Result<()> {
-        let mut bodies = RigidBodySet::new();
-        let mut colliders = ColliderSet::new();
-
-        let mut body_sync: Vec<RapierBodySync> = Vec::new();
-        let mut collider_sync: Vec<RapierColliderSync> = Vec::new();
-        let mut collider_map = HashMap::default();
-        let mut body_by_entity_id = IdMap::default();
-        let mut entity_by_id = IdMap::default();
-
-        for info in physics_infos {
-            if info.entity_id > 0 {
-                entity_by_id.insert(info.entity_id, info.entity.clone());
-            }
-        }
-
-        for (info_index, info) in physics_infos.iter().enumerate() {
-            let entity_id = info.entity_id;
-            if entity_id == 0 {
-                continue;
-            }
-
-            let entity = &info.entity;
-            let rigidbody = info.rigidbody.clone();
-            let collider = info.collider.clone();
-            if rigidbody.is_none() && collider.is_none() {
-                continue;
-            }
-
-            let (entity_w, entity_h) = get_global_size(entity).unwrap_or((0.0, 0.0));
-            let entity_w = entity_w.max(0.0);
-            let entity_h = entity_h.max(0.0);
-            let (body_x, body_y, entity_rotation, pivot_x, pivot_y) =
-                physics_body_pose_from_entity(entity, entity_w, entity_h)?;
-            let mut is_static = rigidbody
-                .as_ref()
-                .and_then(|rb| rb.get::<Option<bool>>("is_static").ok().flatten())
-                .unwrap_or(true);
-            if rigidbody.is_none() {
-                is_static = true;
-            }
-
-            let is_kinematic = !is_static
-                && rigidbody
-                    .as_ref()
-                    .and_then(|rb| rb.get::<bool>("is_kinematic").ok())
-                    .unwrap_or(false);
-            let mut builder = if is_static {
-                RigidBodyBuilder::fixed()
-            } else if is_kinematic {
-                RigidBodyBuilder::kinematic_position_based()
-            } else {
-                RigidBodyBuilder::dynamic()
-            };
-            builder = builder
-                .user_data(entity_id as u128)
-                .translation(vector![body_x, body_y])
-                .rotation(entity_rotation);
-
-            if let Some(ref rb) = rigidbody {
-                let freeze_x = rb.get::<bool>("freeze_x").unwrap_or(false);
-                let freeze_y = rb.get::<bool>("freeze_y").unwrap_or(false);
-                let freeze_rotation = rb.get::<bool>("freeze_rotation").unwrap_or(false);
-                let velocity_x = rb.get::<f32>("velocity_x").unwrap_or(0.0);
-                let velocity_y = rb.get::<f32>("velocity_y").unwrap_or(0.0);
-                let angular_velocity = rb.get::<f32>("angular_velocity").unwrap_or(0.0);
-
-                builder = builder
-                    .linvel(vector![velocity_x, velocity_y])
-                    .angvel(angular_velocity)
-                    .linear_damping(rb.get::<f32>("linear_damping").unwrap_or(0.0).max(0.0))
-                    .angular_damping(rb.get::<f32>("angular_damping").unwrap_or(0.0).max(0.0))
-                    .enabled_translations(!freeze_x, !freeze_y)
-                    .ccd_enabled(!is_static)
-                    .additional_solver_iterations(if is_static { 0 } else { 4 });
-                if freeze_rotation {
-                    builder = builder.lock_rotations();
-                }
-            }
-
-            let body_handle = bodies.insert(builder.build());
-            body_by_entity_id.insert(entity_id, body_handle);
-            body_sync.push(RapierBodySync {
-                entity_id,
-                info: info_index,
-                entity: entity.clone(),
-                rigidbody: rigidbody.clone(),
-                body_handle,
-                size_x: entity_w,
-                size_y: entity_h,
-                is_static,
-                last_sync_pose: Cell::new(None),
-                last_acceleration: Cell::new(None),
-                last_mass: Cell::new((f32::NAN, f32::NAN)),
-            });
-
-            if let Some(collider_component) = collider {
-                collider_component.set("touching", false)?;
-                collider_component.set("last_hit_id", 0)?;
-
-                if !collider_component.get::<bool>("enabled").unwrap_or(true) {
-                    continue;
-                }
-
-                let collision_enabled = rigidbody
-                    .as_ref()
-                    .and_then(|rb| rb.get::<Option<bool>>("collision_enabled").ok().flatten())
-                    .unwrap_or(true);
-                if !collision_enabled {
-                    continue;
-                }
-
-                let global_scale = get_global_scale(entity).unwrap_or(1.0);
-                let offset_x =
-                    collider_component.get::<f32>("offset_x").unwrap_or(0.0) * global_scale;
-                let offset_y =
-                    collider_component.get::<f32>("offset_y").unwrap_or(0.0) * global_scale;
-                let collider_w = {
-                    let w = collider_component.get::<f32>("size_x").unwrap_or(0.0);
-                    if w > 0.0 { w * global_scale } else { entity_w }
-                };
-                let collider_h = {
-                    let h = collider_component.get::<f32>("size_y").unwrap_or(0.0);
-                    if h > 0.0 { h * global_scale } else { entity_h }
-                };
-                if collider_w <= 0.0 || collider_h <= 0.0 {
-                    continue;
-                }
-
-                let rb_restitution = rigidbody
-                    .as_ref()
-                    .and_then(|rb| rb.get::<f32>("restitution").ok())
-                    .unwrap_or(0.25)
-                    .clamp(0.0, 1.0);
-                let rb_friction = rigidbody
-                    .as_ref()
-                    .and_then(|rb| rb.get::<f32>("friction").ok())
-                    .unwrap_or(0.45)
-                    .max(0.0);
-                let collider_restitution_raw =
-                    collider_component.get::<f32>("restitution").unwrap_or(-1.0);
-                let collider_restitution = if collider_restitution_raw >= 0.0 {
-                    collider_restitution_raw.clamp(0.0, 1.0)
-                } else {
-                    rb_restitution
-                };
-                let collider_friction_raw =
-                    collider_component.get::<f32>("friction").unwrap_or(-1.0);
-                let collider_friction = if collider_friction_raw >= 0.0 {
-                    collider_friction_raw
-                } else {
-                    rb_friction
-                };
-                let shape = parse_collider_shape(
-                    &collider_component
-                        .get::<String>("shape")
-                        .unwrap_or_else(|_| "box".to_string()),
-                    &collider_component
-                        .get::<String>("triangle_corner")
-                        .unwrap_or_else(|_| "bl".to_string()),
-                );
-                let is_trigger = collider_component
-                    .get::<bool>("is_trigger")
-                    .unwrap_or(false);
-                let non_physics = collider_component
-                    .get::<bool>("non_physics")
-                    .unwrap_or(false);
-
-                let mut collider_builder = match shape {
-                    ColliderShape::Box => ColliderBuilder::cuboid(
-                        (collider_w * 0.5).max(0.0001),
-                        (collider_h * 0.5).max(0.0001),
-                    )
-                    .translation(vector![
-                        offset_x + collider_w * 0.5 - pivot_x,
-                        offset_y + collider_h * 0.5 - pivot_y,
-                    ]),
-                    ColliderShape::Circle => {
-                        let radius = (collider_w.min(collider_h) * 0.5).max(0.0001);
-                        ColliderBuilder::ball(radius).translation(vector![
-                            offset_x + collider_w * 0.5 - pivot_x,
-                            offset_y + collider_h * 0.5 - pivot_y,
-                        ])
-                    }
-                    ColliderShape::Capsule => {
-                        let radius = collider_w.min(collider_h) * 0.5;
-                        let half_segment = (collider_w.max(collider_h) * 0.5 - radius).max(0.0);
-                        let builder = if collider_h >= collider_w {
-                            ColliderBuilder::capsule_y(half_segment, radius)
-                        } else {
-                            ColliderBuilder::capsule_x(half_segment, radius)
-                        };
-                        builder.translation(vector![
-                            offset_x + collider_w * 0.5 - pivot_x,
-                            offset_y + collider_h * 0.5 - pivot_y
-                        ])
-                    }
-                    ColliderShape::RightTriangle(corner) => {
-                        let (a, b, c) = triangle_local_points(
-                            corner, pivot_x, pivot_y, offset_x, offset_y, collider_w, collider_h,
-                        );
-                        ColliderBuilder::triangle(
-                            point![a.0, a.1],
-                            point![b.0, b.1],
-                            point![c.0, c.1],
-                        )
-                    }
-                };
-                collider_builder = collider_builder
-                    .sensor(is_trigger || non_physics)
-                    .restitution(collider_restitution)
-                    .friction(collider_friction);
-                // Mass belongs to the Rigidbody, including compound children.
-                // Derive one mass distribution after every shape is attached.
-                collider_builder = collider_builder.density(0.0);
-
-                let collider_handle = colliders.insert_with_parent(
-                    collider_builder.build(),
-                    body_handle,
-                    &mut bodies,
-                );
-                let index = collider_sync.len();
-                collider_sync.push(RapierColliderSync {
-                    entity_id,
-                    info: info_index,
-                    owner_id: entity_id,
-                    handle: collider_handle,
-                    collider: collider_component,
-                    is_trigger,
-                });
-                collider_map.insert(collider_handle, index);
-            }
-        }
-
-        // A descendant shape is part of its nearest ancestor Rigidbody.
-        // Separate transform-driven bodies cannot transmit collision impulses
-        // back to that ancestor and can pass straight through fixed geometry.
-        let mut attached_colliders = Vec::new();
-        let rigidbody_ids: HashSet<_> = physics_infos
-            .iter()
-            .filter(|info| info.rigidbody.is_some())
-            .map(|info| info.entity_id)
-            .collect();
-        let mut attached_entity_ids = HashSet::new();
-        for info in physics_infos.iter().filter(|info| info.rigidbody.is_none()) {
-            let Some(&child_handle) = body_by_entity_id.get(&info.entity_id) else {
-                continue;
-            };
-            let mut parent = info.entity.get::<Option<Table>>("parent")?;
-            while let Some(owner) = parent {
-                let owner_id = owner.get::<usize>("id").unwrap_or(0);
-                if rigidbody_ids.contains(&owner_id) {
-                    let owner_handle = body_by_entity_id[&owner_id];
-                    let child_to_owner =
-                        bodies[owner_handle].position().inverse() * bodies[child_handle].position();
-                    let handles = bodies[child_handle].colliders().to_vec();
-                    for handle in handles {
-                        let shape_pose = colliders[handle]
-                            .position_wrt_parent()
-                            .copied()
-                            .unwrap_or_default();
-                        colliders.set_parent(handle, Some(owner_handle), &mut bodies);
-                        colliders[handle].set_position_wrt_parent(child_to_owner * shape_pose);
-                        if let Some(index) = collider_map.get(&handle) {
-                            collider_sync[*index].owner_id = owner_id;
-                        }
-                        attached_colliders.push(AttachedCollider2D {
-                            handle,
-                            entity: info.entity.clone(),
-                            owner: owner.clone(),
-                            owner_id,
-                            shape_pose,
-                        });
-                    }
-                    attached_entity_ids.insert(info.entity_id);
-                    body_by_entity_id.insert(info.entity_id, owner_handle);
-                    // No collider remains on this temporary body.
-                    bodies.remove(
-                        child_handle,
-                        &mut IslandManager::new(),
-                        &mut colliders,
-                        &mut ImpulseJointSet::new(),
-                        &mut MultibodyJointSet::new(),
-                        false,
-                    );
-                    break;
-                }
-                parent = owner.get::<Option<Table>>("parent")?;
-            }
-        }
-        body_sync.retain(|sync| !attached_entity_ids.contains(&sync.entity_id));
-        // A child with its own body must convert its world pose relative to
-        // its parent's completed pose, even when it predates that parent.
-        body_sync.sort_by_cached_key(|sync| {
-            let mut depth = 0usize;
-            let mut parent = sync.entity.get::<Option<Table>>("parent").ok().flatten();
-            while let Some(entity) = parent {
-                depth += 1;
-                parent = entity.get::<Option<Table>>("parent").ok().flatten();
-            }
-            (depth, sync.entity_id)
-        });
-
-        self.physics_world = Some(PhysicsWorld {
-            pipeline: PhysicsPipeline::new(),
-            attached_colliders,
-            body_sync_index: body_sync
-                .iter()
-                .enumerate()
-                .map(|(i, body)| (body.entity_id, i))
-                .collect(),
-            joint_handles: IdMap::default(),
-            collider_by_entity_id: collider_sync
-                .iter()
-                .enumerate()
-                .map(|(index, sync)| (sync.entity_id, index))
-                .collect(),
-            islands: IslandManager::new(),
-            broad_phase: DefaultBroadPhase::new(),
-            narrow_phase: NarrowPhase::new(),
-            bodies,
-            colliders,
-            impulse_joints: ImpulseJointSet::new(),
-            multibody_joints: MultibodyJointSet::new(),
-            ccd_solver: CCDSolver::new(),
-            body_sync,
-            collider_sync,
-            collider_map,
-            body_by_entity_id,
-            entity_by_id,
-        });
-
-        Ok(())
-    }
-
     fn simulate_rapier_physics(&mut self, dt: f32, web_trace: Option<usize>) -> mlua::Result<()> {
         let access = match self.physics_access.take() {
             Some(access) => access,
@@ -5956,7 +5657,7 @@ impl Runtime {
         }
 
         if !self.physics_ever_registered.get() {
-            self.physics_world = None;
+            *self.physics_world.borrow_mut() = None;
             self.physics_signature = 0;
             return Ok(());
         }
@@ -5987,7 +5688,7 @@ impl Runtime {
         }
 
         if !has_physics_work {
-            self.physics_world = None;
+            *self.physics_world.borrow_mut() = None;
             self.physics_signature = 0;
             if let Some(trace) = web_trace {
                 web_debug_log(&format!(
@@ -5998,22 +5699,24 @@ impl Runtime {
         }
 
         let signature = physics_topology_signature(physics_infos);
-        let rebuild = self.physics_world.is_none() || signature != self.physics_signature;
+        let shared_world = Rc::clone(&self.physics_world);
+        let mut world_guard = shared_world.borrow_mut();
+        let rebuild = world_guard.is_none() || signature != self.physics_signature;
+        let world = world_guard.get_or_insert_with(PhysicsWorld::new);
         if rebuild {
             if let Some(trace) = web_trace {
                 web_debug_log(&format!(
-                    "runtime.update {trace}: rebuilding rapier world signature={} previous_signature={}",
+                    "runtime.update {trace}: updating rapier world signature={} previous_signature={}",
                     signature, self.physics_signature
                 ));
             }
-            self.rebuild_physics_world(physics_infos)?;
+            // Another one follows if this fails.
+            self.physics_signature = 0;
+            world.reconcile(physics_infos)?;
             self.physics_signature = signature;
         }
-
-        let world = match self.physics_world.as_mut() {
-            Some(world) => world,
-            None => return Ok(()),
-        };
+        *world.queries.get_mut() = None;
+        world.sync_colliders(access, physics_infos)?;
         if let Some(trace) = web_trace {
             web_debug_log(&format!(
                 "runtime.update {trace}: rapier world ready bodies={} colliders={} body_sync={} collider_sync={}",
@@ -6036,8 +5739,8 @@ impl Runtime {
             let (ox, oy, oa, _, _) = physics_body_pose_from_entity(&attachment.owner, ow, oh)?;
             let relative = nalgebra::Isometry2::new(vector![ox, oy], oa).inverse()
                 * nalgebra::Isometry2::new(vector![x, y], angle)
-                * attachment.shape_pose;
-            let collider = &mut world.colliders[attachment.handle];
+                * world.collider_sync[attachment.collider].place;
+            let collider = &mut world.colliders[world.collider_sync[attachment.collider].handle];
             let changed = collider.position_wrt_parent().is_none_or(|previous| {
                 (previous.translation.vector - relative.translation.vector).norm_squared() > 1e-8
                     || (previous.rotation / relative.rotation).angle().abs() > 1e-5
@@ -6053,53 +5756,6 @@ impl Runtime {
                 }
             }
         }
-        for sync in &world.collider_sync {
-            let owner = world
-                .body_sync_index
-                .get(&sync.owner_id)
-                .map(|index| &world.body_sync[*index])
-                .filter(|body| body.rigidbody.is_some())
-                .map(|body| &physics_infos[body.info].fields.rigidbody);
-            let fields = &physics_infos[sync.info].fields.collider;
-            // Negative values take those of the body.
-            let restitution = if fields.restitution >= 0.0 {
-                fields.restitution
-            } else {
-                owner.map_or(0.25, |owner| owner.restitution)
-            }
-            .clamp(0.0, 1.0);
-            let friction = if fields.friction >= 0.0 {
-                fields.friction
-            } else {
-                owner.map_or(0.45, |owner| owner.friction)
-            }
-            .max(0.0);
-            let enabled = fields.enabled && owner.is_none_or(|owner| owner.collision_enabled);
-            let groups = rapier2d::prelude::InteractionGroups::new(
-                rapier2d::prelude::Group::from_bits_retain(fields.collision_layer),
-                rapier2d::prelude::Group::from_bits_retain(fields.collision_mask),
-            );
-            let collision_types = rapier2d::prelude::ActiveCollisionTypes::all();
-            // Rapier visits every collider that was borrowed to be changed.
-            let current = &world.colliders[sync.handle];
-            if current.restitution() == restitution
-                && current.friction() == friction
-                && current.is_enabled() == enabled
-                && current.collision_groups() == groups
-                && (!current.is_sensor() || current.active_collision_types() == collision_types)
-            {
-                continue;
-            }
-            let collider = &mut world.colliders[sync.handle];
-            collider.set_restitution(restitution);
-            collider.set_enabled(enabled);
-            collider.set_friction(friction);
-            collider.set_collision_groups(groups);
-            if collider.is_sensor() {
-                collider.set_active_collision_types(collision_types);
-            }
-        }
-
         for sync in &world.body_sync {
             // Collider-only entities are synchronized after Rigidbody inputs,
             // so they can inherit this frame's ancestor motion as surface velocity.
@@ -6111,6 +5767,9 @@ impl Runtime {
             };
             let info = &physics_infos[sync.info];
             let fields = &info.fields.rigidbody;
+            let shape = physics2d::EntityShape::of(info);
+            sync.shape.set(shape);
+            let (size_x, size_y) = shape.size;
             if let Some(rb) = sync.rigidbody.as_ref() {
                 let mass = fields.mass.max(0.0001);
                 let inertia = fields.inertia.max(0.0);
@@ -6118,7 +5777,7 @@ impl Runtime {
                     let mut props = rapier2d::prelude::MassProperties::default();
                     for handle in body.colliders() {
                         let collider = &world.colliders[*handle];
-                        if !collider.is_sensor() {
+                        if !collider.is_sensor() && collider.is_enabled() {
                             props += collider.shape().mass_properties(1.0).transform_by(
                                 &collider.position_wrt_parent().copied().unwrap_or_default(),
                             );
@@ -6127,12 +5786,11 @@ impl Runtime {
                     if props.mass() > 0.0 {
                         props.set_mass(mass, true);
                     } else {
-                        let (_, _, _, px, py) =
-                            physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
+                        let (px, py) = shape.pivot;
                         props = rapier2d::prelude::MassProperties::new(
-                            point![sync.size_x * 0.5 - px, sync.size_y * 0.5 - py],
+                            point![size_x * 0.5 - px, size_y * 0.5 - py],
                             mass,
-                            mass * (sync.size_x.powi(2) + sync.size_y.powi(2)).max(1.0) / 12.0,
+                            mass * (size_x.powi(2) + size_y.powi(2)).max(1.0) / 12.0,
                         );
                     }
                     if inertia > 0.0 {
@@ -6171,20 +5829,52 @@ impl Runtime {
                 }
             }
 
-            // Position-driven bodies sweep toward the authored world pose. Rapier
-            // derives their velocity, so contacts transfer motion and friction.
-            let (body_x, body_y, rotation) = info.body_pose(sync.size_x, sync.size_y)?;
-            if !sync.is_static && fields.is_kinematic {
+            let (body_x, body_y, rotation) = info.body_pose(size_x, size_y)?;
+            let authored = nalgebra::Isometry2::new(vector![body_x, body_y], rotation);
+            let velocities = (
+                fields.velocity_x,
+                fields.velocity_y,
+                fields.angular_velocity,
+            );
+            // Kinematic bodies follow their entity and the velocity a script gave
+            // them. Rapier derives how they move, so contacts transfer motion
+            // and friction.
+            if fields.is_kinematic && !fields.is_static {
+                if sync.last_velocity.get() != Some(velocities) {
+                    sync.drive.set(velocities);
+                }
+                let (x, y, turn) = sync.drive.get();
+                let mut velocity = vector![
+                    if fields.freeze_x { 0.0 } else { x },
+                    if fields.freeze_y { 0.0 } else { y }
+                ];
+                let mut turn = if fields.freeze_rotation { 0.0 } else { turn };
+                if fields.max_speed > 0.0 {
+                    velocity = velocity.cap_magnitude(fields.max_speed);
+                }
+                if fields.max_angular_speed > 0.0 {
+                    turn = turn.clamp(-fields.max_angular_speed, fields.max_angular_speed);
+                }
+                body.set_body_type(
+                    rapier2d::prelude::RigidBodyType::KinematicPositionBased,
+                    true,
+                );
+                let distance = (authored.translation.vector - body.translation()).norm();
+                if distance > physics2d::JUMP_SPEED * step_dt {
+                    body.set_position(authored, true);
+                }
                 body.set_next_kinematic_position(nalgebra::Isometry2::new(
-                    vector![body_x, body_y],
-                    rotation,
+                    authored.translation.vector + velocity * step_dt,
+                    rotation + turn * step_dt,
                 ));
                 continue;
             }
+            sync.drive.set((0.0, 0.0, 0.0));
 
-            if sync.is_static {
-                body.set_translation(vector![body_x, body_y], true);
-                body.set_rotation(nalgebra::UnitComplex::new(rotation), true);
+            if fields.is_static || sync.last_sync_pose.get().is_none() {
+                if *body.position() != authored {
+                    body.set_position(authored, true);
+                }
             } else if let Some((last_x, last_y, last_rotation)) = sync.last_sync_pose.get() {
                 let epsilon = 1e-4
                     + 8.0
@@ -6214,6 +5904,15 @@ impl Runtime {
                 let is_static = fields.is_static;
                 let body_mass = fields.mass.max(0.0001);
 
+                // Only dynamic bodies take forces.
+                body.set_body_type(
+                    if is_static {
+                        rapier2d::prelude::RigidBodyType::Fixed
+                    } else {
+                        rapier2d::prelude::RigidBodyType::Dynamic
+                    },
+                    true,
+                );
                 body.reset_forces(false);
                 body.reset_torques(false);
                 if !is_static {
@@ -6266,14 +5965,6 @@ impl Runtime {
                         angular_velocity.clamp(-max_angular_speed, max_angular_speed);
                 }
 
-                body.set_body_type(
-                    if is_static {
-                        rapier2d::prelude::RigidBodyType::Fixed
-                    } else {
-                        rapier2d::prelude::RigidBodyType::Dynamic
-                    },
-                    true,
-                );
                 body.set_linvel(vector![velocity_x, velocity_y], true);
                 body.set_angvel(angular_velocity, true);
                 body.set_linear_damping(fields.linear_damping.max(0.0));
@@ -6309,7 +6000,10 @@ impl Runtime {
             if sync.rigidbody.is_some() {
                 continue;
             }
-            let (x, y, rotation) = physics_infos[sync.info].body_pose(sync.size_x, sync.size_y)?;
+            let shape = physics2d::EntityShape::of(&physics_infos[sync.info]);
+            let (x, y, rotation) =
+                physics_infos[sync.info].body_pose(shape.size.0, shape.size.1)?;
+            let resized = sync.shape.replace(shape) != shape;
             let mut target = nalgebra::Isometry2::new(vector![x, y], rotation);
             let fields = &physics_infos[sync.info].fields;
             let follows_a_body = fields.levels.is_empty()
@@ -6333,8 +6027,17 @@ impl Runtime {
             let Some(body) = world.bodies.get(sync.body_handle) else {
                 continue;
             };
-            let moved = (target.translation.vector - body.translation()).norm_squared() > 1e-8
-                || (target.rotation / body.rotation()).angle().abs() > 1e-4;
+            let distance = (target.translation.vector - body.translation()).norm();
+            let mut moved =
+                distance > 1e-4 || (target.rotation / body.rotation()).angle().abs() > 1e-4;
+            // Growing around a pivot isn't motion, and neither is a jump.
+            if moved && (resized || distance > physics2d::JUMP_SPEED * step_dt) {
+                world.bodies[sync.body_handle].set_position(target, true);
+                moved = false;
+            }
+            let Some(body) = world.bodies.get(sync.body_handle) else {
+                continue;
+            };
             if !moved && body.is_fixed() {
                 // Rapier would visit it for nothing.
                 continue;
@@ -6381,23 +6084,15 @@ impl Runtime {
                 if body_a == body_b {
                     continue;
                 }
-                let min_length = rope.get::<f32>("min_length").unwrap_or(0.0).max(0.0);
-                let max_length = rope.get::<f32>("max_length").unwrap_or(0.0).max(min_length);
-                let rope_length = max_length.max(0.001);
                 let anchor_a = world.joint_anchor(&entity_a, body_a, 0.0, 0.0)?;
                 let anchor_b = world.joint_anchor(&entity_b, body_b, 0.0, 0.0)?;
                 let key = rope.to_pointer() as usize;
                 active_joints.insert(key);
-                let joint_handle = world.sync_joint(
-                    key,
-                    body_a,
-                    body_b,
-                    RopeJointBuilder::new(rope_length)
-                        .local_anchor1(anchor_a)
-                        .local_anchor2(anchor_b)
-                        .contacts_enabled(true)
-                        .build(),
-                );
+                let distance = (world.bodies[body_b].position() * anchor_b
+                    - world.bodies[body_a].position() * anchor_a)
+                    .norm();
+                let joint = physics2d::rope_joint(rope, distance, [anchor_a, anchor_b]);
+                let joint_handle = world.sync_joint(key, body_a, body_b, joint);
                 rope_sync.push(RapierRopeSync {
                     rope: rope.clone(),
                     body_a,
@@ -6631,7 +6326,7 @@ impl Runtime {
                 &mut world.multibody_joints,
                 &mut world.ccd_solver,
                 None,
-                &(),
+                &physics2d::OneWayPlatforms,
                 &(),
             );
             // Retain contacts crossed between render frames, especially narrow
@@ -6649,6 +6344,15 @@ impl Runtime {
                     continue;
                 };
                 let (a, b) = (&world.collider_sync[ai], &world.collider_sync[bi]);
+                // Passing through a one-way collider isn't a collision.
+                if (a.one_way || b.one_way)
+                    && pair
+                        .manifolds
+                        .iter()
+                        .all(|manifold| manifold.data.solver_contacts.is_empty())
+                {
+                    continue;
+                }
                 current_collision_ids
                     .entry(a.entity_id)
                     .or_default()
@@ -6761,10 +6465,16 @@ impl Runtime {
             // Static and position-kinematic transforms are authored by scripts
             // and hierarchy. Writing their old world pose back after a parent
             // moves would cancel that movement in the child's local coordinates.
-            if sync.is_static || body.is_kinematic() {
+            let fields = &physics_infos[sync.info].fields.rigidbody;
+            let is_static = sync.rigidbody.is_none() || fields.is_static;
+            let driven = body.is_kinematic() && sync.drive.get() != (0.0, 0.0, 0.0);
+            if is_static || body.is_kinematic() && !driven {
+                sync.last_sync_pose.set(None);
                 if let Some(rb) = sync.rigidbody.as_ref() {
                     let grounded = grounded_entities.contains(&sync.entity_id);
                     let velocity = (body.linvel().x, body.linvel().y);
+                    sync.last_velocity
+                        .set(Some((velocity.0, velocity.1, body.angvel())));
                     access.write_rigidbody(
                         rb,
                         velocity,
@@ -6819,17 +6529,15 @@ impl Runtime {
             // Rapier stores a normalized angle. Keep authored local angles
             // continuous instead of jumping by a full turn at +/- pi.
             let rotation = previous_rotation + delta.sin().atan2(delta.cos());
-            let mut velocity_x = body.linvel().x;
-            let mut velocity_y = body.linvel().y;
-            let mut angular_velocity = body.angvel();
+            let (mut velocity_x, mut velocity_y, mut angular_velocity) = if driven {
+                sync.drive.get()
+            } else {
+                (body.linvel().x, body.linvel().y, body.angvel())
+            };
             let mut grounded = grounded_entities.contains(&sync.entity_id);
             let mut position_clamped = false;
 
-            if sync.is_static {
-                velocity_x = 0.0;
-                velocity_y = 0.0;
-                angular_velocity = 0.0;
-            }
+            let (size_x, size_y) = sync.shape.get().size;
 
             if let Some(rigidbody) = sync.rigidbody.as_ref() {
                 let fields = &fields.rigidbody;
@@ -6842,8 +6550,8 @@ impl Runtime {
                         if velocity_x < 0.0 {
                             velocity_x = -velocity_x * restitution;
                         }
-                    } else if x + sync.size_x > window_w {
-                        x = (window_w - sync.size_x).max(0.0);
+                    } else if x + size_x > window_w {
+                        x = (window_w - size_x).max(0.0);
                         position_clamped = true;
                         if velocity_x > 0.0 {
                             velocity_x = -velocity_x * restitution;
@@ -6856,8 +6564,8 @@ impl Runtime {
                         if velocity_y < 0.0 {
                             velocity_y = -velocity_y * restitution;
                         }
-                    } else if y + sync.size_y > window_h {
-                        y = (window_h - sync.size_y).max(0.0);
+                    } else if y + size_y > window_h {
+                        y = (window_h - size_y).max(0.0);
                         position_clamped = true;
                         if velocity_y > 0.0 {
                             velocity_y = -velocity_y * restitution;
@@ -6886,6 +6594,11 @@ impl Runtime {
                     velocity_y = 0.0;
                 }
 
+                let velocities = (velocity_x, velocity_y, angular_velocity);
+                sync.last_velocity.set(Some(velocities));
+                if driven {
+                    sync.drive.set(velocities);
+                }
                 access.write_rigidbody(
                     rigidbody,
                     (velocity_x, velocity_y),
@@ -6907,16 +6620,22 @@ impl Runtime {
 
             access.write_pose(&sync.entity, x, y, rotation)?;
             let (world_x, world_y, world_rotation) = if let Some((level, placed)) = &placed {
-                placed.pose(&level.moved(x, y, rotation), sync.size_x, sync.size_y)
+                placed.pose(&level.moved(x, y, rotation), size_x, size_y)
             } else {
                 let (x, y, rotation, _, _) =
-                    physics_body_pose_from_entity(&sync.entity, sync.size_x, sync.size_y)?;
+                    physics_body_pose_from_entity(&sync.entity, size_x, size_y)?;
                 (x, y, rotation)
             };
             sync.last_sync_pose
                 .set(Some((world_x, world_y, world_rotation)));
         }
 
+        // Callbacks may ask `physics2d`.
+        drop(world_guard);
+        let world_guard = shared_world.borrow();
+        let Some(world) = world_guard.as_ref() else {
+            return Ok(());
+        };
         for sync in &world.collider_sync {
             // Most colliders touch nothing, and didn't in the last frame.
             if !physics_infos[sync.info].fields.had_contacts
@@ -7143,15 +6862,22 @@ impl Runtime {
         panic_stage: &Cell<&'static str>,
     ) -> Result<(), String> {
         panic_stage.set("runtime.update startup");
+        self.shader_time += f64::from(dt);
+        crate::shader::set_time(self.shader_time);
         #[cfg(all(
             feature = "scripting",
             not(target_arch = "wasm32"),
             not(target_os = "android")
         ))]
-        if let Some(runtime) = &self.script_runtime {
-            runtime
-                .tick()
-                .map_err(|error| format!("script event loop failed: {error}"))?;
+        {
+            // A script can start another runtime meanwhile.
+            let others = self.other_runtimes.borrow().clone();
+            let others = others.iter().map(Rc::as_ref);
+            for runtime in self.script_runtime.iter().chain(others) {
+                runtime
+                    .tick()
+                    .map_err(|error| format!("script event loop failed: {error}"))?;
+            }
         }
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: begin dt={dt:.6}"));
@@ -7659,6 +7385,17 @@ impl Runtime {
             panic_stage.set("component awake callbacks");
             self.drain_pending_component_awakes().map_err(|error| {
                 format!("component awake failed:\n{}", describe_lua_error(&error))
+            })?;
+        }
+
+        #[cfg(not(neolove_2d))]
+        if !self.editor_preview {
+            panic_stage.set("simulate 3D physics");
+            protect_lua_call("simulating 3D physics", || {
+                crate::core::physics3d_step::step_physics_3d(&self.lua, dt)
+            })
+            .map_err(|error| {
+                format!("3D physics update failed:\n{}", describe_lua_error(&error))
             })?;
         }
 
@@ -9415,16 +9152,23 @@ public class Behaviour : MovingComponent {
         runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
 
         let actor: Table = runtime.lua.globals().get("runtimeCcdActor")?;
-        let x = actor.get::<f32>("x")?;
-        assert!(x > -0.52 && x < -0.50, "CCD lifecycle x={x}");
         assert!(body.get::<bool>("ccd_hit")?);
         assert_eq!(
             body.get::<u64>("ccd_entity_id")?,
             runtime.lua.globals().get::<u64>("runtimeCcdWallId")?
         );
-        assert_close(body.get::<f32>("velocity_x")?, 0.0);
         assert_eq!(runtime.lua.globals().get::<u32>("runtimeCcdTriggers")?, 1);
         assert_eq!(runtime.lua.globals().get::<u32>("runtimeCcdContacts")?, 1);
+
+        // What little it went in is pushed out again.
+        body.set("onContact", Value::Nil)?;
+        body.set("onTrigger", Value::Nil)?;
+        for _ in 0..20 {
+            runtime.update(1.0 / 60.0).map_err(mlua::Error::external)?;
+        }
+        let x = actor.get::<f32>("x")?;
+        assert!(x > -0.52 && x < -0.50, "CCD lifecycle x={x}");
+        assert_close(body.get::<f32>("velocity_x")?, 0.0);
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())

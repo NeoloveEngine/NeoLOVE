@@ -254,10 +254,12 @@ impl Designer {
             if ui.input.rename {
                 self.bin_start_rename();
             }
-            if ui.input.delete {
+            // On a Mac, Command+Delete deletes a file, as in Finder.
+            let command_delete = cfg!(target_os = "macos") && ui.input.ctrl && ui.input.backspace;
+            if ui.input.delete || command_delete {
                 self.bin_delete();
             }
-            if ui.input.backspace && !self.bin.folder.is_empty() {
+            if ui.input.backspace && !command_delete && !self.bin.folder.is_empty() {
                 let folder = parent(&self.bin.folder);
                 self.bin_enter(folder);
             }

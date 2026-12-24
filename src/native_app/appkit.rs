@@ -51,6 +51,8 @@ unsafe extern "C" {
     fn objc_getClass(name: *const c_char) -> Id;
     fn sel_registerName(name: *const c_char) -> Sel;
     fn objc_msgSend();
+    #[cfg(target_arch = "x86_64")]
+    fn objc_msgSend_stret();
     fn objc_allocateClassPair(superclass: Id, name: *const c_char, extra: usize) -> Id;
     fn objc_registerClassPair(class: Id);
     fn class_addMethod(class: Id, name: Sel, imp: *const c_void, types: *const c_char) -> i8;
@@ -111,6 +113,24 @@ fn rust_string(string: Id) -> String {
             String::new()
         } else {
             CStr::from_ptr(bytes).to_string_lossy().into_owned()
+        }
+    }
+}
+
+/// The `bounds` of a view. Intel Macs return a struct of this size through
+/// another function than anything else.
+fn bounds(view: Id) -> NSRect {
+    // SAFETY: a view's property, with the calling convention of each processor.
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let function: unsafe extern "C" fn(Id, Sel) -> NSRect =
+                std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
+            function(view, sel("bounds"))
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            send!(view, "bounds"; NSRect)
         }
     }
 }
@@ -343,7 +363,7 @@ extern "C" fn draw_bitmap(this: Id, _cmd: Sel, _dirty: NSRect) {
         };
         // SAFETY: drawing an NSImage into our own view's bounds.
         unsafe {
-            let bounds: NSRect = send!(this, "bounds"; NSRect);
+            let bounds: NSRect = bounds(this);
             send!(
                 picture,
                 "drawInRect:fromRect:operation:fraction:respectFlipped:hints:",
@@ -388,7 +408,7 @@ fn pointer_event(view: Id, event: Id, kind: EventKind) {
             let pressed = STATE.with(|state| state.borrow_mut().pressed.take()) == Some(id);
             send_event(Event { control: id, kind: EventKind::MouseUp, x, y });
             // SAFETY: our own view.
-            let bounds: NSRect = unsafe { send!(view, "bounds"; NSRect) };
+            let bounds: NSRect = bounds(view);
             if pressed && x >= 0.0 && y >= 0.0 && x < bounds.width && y < bounds.height {
                 send_event(Event { control: id, kind: EventKind::Click, x, y });
             }
@@ -1102,7 +1122,7 @@ impl Backend for AppKitBackend {
             if !data.is_null() {
                 std::ptr::copy_nonoverlapping(image.rgba.as_ptr(), data, image.rgba.len());
             }
-            let bounds: NSRect = send!(outer, "bounds"; NSRect);
+            let bounds: NSRect = bounds(outer);
             let picture: Id = send!(class("NSImage"), "alloc"; Id);
             let picture: Id = send!(
                 picture,
@@ -1201,7 +1221,7 @@ impl Backend for AppKitBackend {
                 Prop::Visible => send!(outer, "setHidden:", 1 - on => i8; ()),
                 Prop::ScrollX | Prop::ScrollY if kind == ControlKind::ScrollBox => {
                     let clip: Id = send!(outer, "contentView"; Id);
-                    let bounds: NSRect = send!(clip, "bounds"; NSRect);
+                    let bounds: NSRect = bounds(clip);
                     let point = if prop == Prop::ScrollX {
                         NSPoint { x: value, y: bounds.y }
                     } else {
@@ -1273,7 +1293,7 @@ impl Backend for AppKitBackend {
                 Prop::Visible => (send!(outer, "isHidden"; i8) == 0) as i32 as f64,
                 Prop::ScrollX | Prop::ScrollY if kind == ControlKind::ScrollBox => {
                     let clip: Id = send!(outer, "contentView"; Id);
-                    let bounds: NSRect = send!(clip, "bounds"; NSRect);
+                    let bounds: NSRect = bounds(clip);
                     if prop == Prop::ScrollX { bounds.x } else { bounds.y }
                 }
                 Prop::Enabled => {
@@ -1442,6 +1462,7 @@ impl Backend for AppKitBackend {
                 1i8 => i8;
                 Id
             );
+            crate::macos::set_native_app_menu(main, &rust_string(send!(main, "title"; Id)));
             send!(main, "makeKeyAndOrderFront:", NIL => Id; ());
             send!(app, "activateIgnoringOtherApps:", 1i8 => i8; ());
             send!(app, "run"; ());

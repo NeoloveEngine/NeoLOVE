@@ -4,6 +4,24 @@
 use mlua::{MultiValue, ObjectLike, Value};
 use std::collections::HashSet;
 
+/// The names of methods that get their object as `self` in every table. Those of
+/// `Vec3` and `Pose` are short names that a script's own table may use as well,
+/// so these tell about their methods themselves.
+pub(crate) fn declared_methods() -> HashSet<&'static str> {
+    let mut own = false;
+    include_str!("project_template/neolove_engine_api.d.luau")
+        .lines()
+        .filter_map(|line| {
+            if line.starts_with("export type ") {
+                own = line.starts_with("export type Vec3Value ")
+                    || line.starts_with("export type Pose ");
+            }
+            let (name, signature) = line.trim().split_once(':')?;
+            (!own && signature.trim_start().starts_with("(self:")).then_some(name)
+        })
+        .collect()
+}
+
 // Named native fields can push the string directly with the table access.
 // Building a separate Lua String/Value first allocates a registry reference
 // and clones it again before every scalar read/write.

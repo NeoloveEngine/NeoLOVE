@@ -69,6 +69,34 @@ void main() {
 }
 "#;
 
+// For custom shaders that read the surface they are on.
+const SURFACE_VERTEX_SHADER: &str = r#"#version 450
+layout(location = 0) in vec4 position;
+layout(location = 1) in vec4 color;
+layout(location = 2) in vec2 uv;
+layout(location = 3) in vec3 surface_position;
+layout(location = 4) in vec3 surface_normal;
+layout(location = 5) in vec3 surface_view;
+layout(location = 6) in vec4 surface_base;
+
+layout(location = 0) out vec4 v_color;
+layout(location = 1) out vec2 v_uv;
+layout(location = 2) out vec3 v_position;
+layout(location = 3) out vec3 v_normal;
+layout(location = 4) out vec3 v_view;
+layout(location = 5) out vec4 v_base;
+
+void main() {
+    gl_Position = position;
+    v_color = color;
+    v_uv = uv;
+    v_position = surface_position;
+    v_normal = surface_normal;
+    v_view = surface_view;
+    v_base = surface_base;
+}
+"#;
+
 // Pairs only with `BUILTIN_FRAGMENT_SHADER`: vulkano requires the stage
 // interfaces to match exactly, so other fragment shaders (light composite,
 // custom user shaders) keep `BUILTIN_VERTEX_SHADER` without this varying.
@@ -1264,11 +1292,38 @@ const WHITE_TEXTURE: TextureKey = TextureKey(0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct CubemapTextureKey(u64);
 
+/// What a vertex has besides `GpuVertex` for custom shaders on meshes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Zeroable, Pod, Vertex)]
+struct GpuSurfaceVertex {
+    #[format(R32G32B32_SFLOAT)]
+    surface_position: [f32; 3],
+    #[format(R32G32B32_SFLOAT)]
+    surface_normal: [f32; 3],
+    #[format(R32G32B32_SFLOAT)]
+    surface_view: [f32; 3],
+    #[format(R32G32B32A32_SFLOAT)]
+    surface_base: [f32; 4],
+}
+
+impl From<crate::shader::Surface> for GpuSurfaceVertex {
+    fn from(surface: crate::shader::Surface) -> Self {
+        Self {
+            surface_position: surface.position,
+            surface_normal: surface.normal,
+            surface_view: surface.view,
+            surface_base: surface.base_color,
+        }
+    }
+}
+
 struct TextureBatch {
     texture: TextureKey,
     filter: TextureFilter,
     vertices: Vec<GpuVertex>,
     shader: BatchShaderState,
+    /// One for each vertex if the shader reads them and this is a mesh.
+    surface: Vec<GpuSurfaceVertex>,
 }
 
 thread_local! {
@@ -1805,6 +1860,7 @@ struct CustomShaderState {
     pipeline_key: u64,
     fragment_source: ShaderSource,
     uses_uniform_buffer: bool,
+    uses_surface: bool,
     uniform_slots: [[f32; 4]; crate::shader::MAX_SHADER_FLOAT_UNIFORMS],
     extra_textures: Vec<(u32, TextureKey)>,
     extra_cubemaps: Vec<(u32, CubemapTextureKey)>,
@@ -2004,6 +2060,8 @@ impl Default for NativeTonemapSettings {
 }
 
 mod builtin_shaders;
+#[cfg(all(test, feature = "shader-compiler"))]
+pub(crate) use builtin_shaders::check_fragment as check_fragment_shader;
 use builtin_shaders::{BuiltinShader, ShaderSource};
 mod render_target;
 mod screen_effects;
@@ -2138,6 +2196,45 @@ pub(crate) struct VulkanPresenter {
     next_cubemap_key: u64,
 }
 
+/// Vulkan on a Mac is MoltenVK, which leaves out a few features and is only
+/// listed for programs that ask for such drivers. vulkano ignores this where the
+/// loader doesn't know it.
+pub(crate) const VULKAN_INSTANCE_FLAGS: vulkano::instance::InstanceCreateFlags =
+    vulkano::instance::InstanceCreateFlags::ENUMERATE_PORTABILITY;
+
+/// The computer's Vulkan loader. A Mac has none of its own: this uses the
+/// MoltenVK that a game brings along, or else the one from the Vulkan SDK or
+/// Homebrew, whose folder macOS doesn't search on Apple silicon.
+pub(crate) fn vulkan_library() -> Result<Arc<VulkanLibrary>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let load = |path: std::path::PathBuf| {
+            // SAFETY: these files are the Khronos loader or MoltenVK.
+            let loader = unsafe { vulkano::library::DynamicLibraryLoader::new(path) }.ok()?;
+            VulkanLibrary::with_loader(loader).ok()
+        };
+        let game = std::env::var_os("NEOLOVE_LAUNCHER_PATH")
+            .map(std::path::PathBuf::from)
+            .and_then(|game| Some(game.parent()?.to_path_buf()));
+        if let Some(library) = game.and_then(|folder| {
+            ["../Frameworks/libMoltenVK.dylib", "vulkan/libMoltenVK.dylib"]
+                .into_iter()
+                .find_map(|name| load(folder.join(name)))
+        }) {
+            return Ok(library);
+        }
+        if let Ok(library) = VulkanLibrary::new() {
+            return Ok(library);
+        }
+        ["libvulkan.1.dylib", "libMoltenVK.dylib"]
+            .into_iter()
+            .find_map(|name| load(std::path::Path::new("/opt/homebrew/lib").join(name)))
+            .ok_or_else(|| "MoltenVK was not found; `brew install molten-vk` installs it".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    VulkanLibrary::new().map_err(|error| error.to_string())
+}
+
 impl VulkanPresenter {
     #[cfg(not(neolove_packaged))]
     pub(crate) fn presentation_queue(&self) -> Arc<Queue> {
@@ -2167,8 +2264,7 @@ impl VulkanPresenter {
         window: Arc<Window>,
         transparent: bool,
     ) -> Result<(Self, Arc<Surface>), String> {
-        let library = VulkanLibrary::new().map_err(|e| e.to_string())?;
-        Self::with_library(library, event_loop, window, transparent)
+        Self::with_library(vulkan_library()?, event_loop, window, transparent)
     }
 
     /// A software Vulkan driver shipped beside the game, for computers without
@@ -2196,7 +2292,13 @@ impl VulkanPresenter {
             std::env::set_var("VK_DRIVER_FILES", &manifest);
             std::env::set_var("VK_ICD_FILENAMES", &manifest);
         }
-        let loader = folder.join(if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" });
+        let loader = folder.join(if cfg!(windows) {
+            "vulkan-1.dll"
+        } else if cfg!(target_os = "macos") {
+            "libvulkan.1.dylib"
+        } else {
+            "libvulkan.so.1"
+        });
         let library = if loader.is_file() {
             // SAFETY: the loader is the Khronos Vulkan loader shipped with the game.
             let loader = unsafe { vulkano::library::DynamicLibraryLoader::new(&loader) }
@@ -2217,6 +2319,7 @@ impl VulkanPresenter {
         let instance = vulkano::instance::Instance::new(
             library,
             vulkano::instance::InstanceCreateInfo {
+                flags: VULKAN_INSTANCE_FLAGS,
                 enabled_extensions: Surface::required_extensions(event_loop),
                 max_api_version: Some(Version::V1_1),
                 ..Default::default()
@@ -3286,6 +3389,31 @@ impl VulkanPresenter {
             .map_err(|e| e.to_string())
     }
 
+    fn surface_vertex_input_state() -> Result<VertexInputState, String> {
+        let plain = GpuVertex::per_vertex();
+        let surface = GpuSurfaceVertex::per_vertex();
+        let mut state = VertexInputState::new();
+        for (binding, layout) in [&plain, &surface].into_iter().enumerate() {
+            state = state.binding(
+                binding as u32,
+                VertexInputBindingDescription { stride: layout.stride, input_rate: layout.input_rate },
+            );
+        }
+        let members = ["position", "color", "uv"].map(|name| (0, &plain, name)).into_iter().chain(
+            ["surface_position", "surface_normal", "surface_view", "surface_base"]
+                .map(|name| (1, &surface, name)),
+        );
+        for (location, (binding, layout, name)) in members.enumerate() {
+            let member = layout.members.get(name)
+                .ok_or_else(|| format!("vertex layout missing {name} field"))?;
+            state = state.attribute(
+                location as u32,
+                VertexInputAttributeDescription { binding, format: member.format, offset: member.offset as u32 },
+            );
+        }
+        Ok(state)
+    }
+
     fn gpu_vertex_input_state() -> Result<VertexInputState, String> {
         let description = GpuVertex::per_vertex();
         let position = description
@@ -3649,11 +3777,16 @@ impl VulkanPresenter {
             return Ok(pipeline.clone());
         }
 
+        let (vertex_shader, vertex_input) = match &shader.custom {
+            Some(custom) if custom.uses_surface => (BuiltinShader::SurfaceVertex, Self::surface_vertex_input_state()?),
+            Some(_) => (BuiltinShader::PlainVertex, Self::gpu_vertex_input_state()?),
+            None => (BuiltinShader::SpriteVertex, Self::gpu_vertex_input_state()?),
+        };
         let pipeline = Self::create_pipeline_with_sources_and_state(
             self.device.clone(), self.render_pass.clone(), width, height, self.msaa_samples,
-            if shader.custom.is_some() { BuiltinShader::PlainVertex } else { BuiltinShader::SpriteVertex }.into(),
+            vertex_shader.into(),
             shader.custom.as_ref().map_or(BuiltinShader::SpriteFragment.into(), |custom| custom.fragment_source.clone()),
-            Some(Self::source_over_blend()), Self::gpu_vertex_input_state()?,
+            Some(Self::source_over_blend()), vertex_input,
             RasterizationState::default(), shader.depth,
         )?;
         self.shader_cache.insert(key, pipeline.clone());
@@ -5054,6 +5187,38 @@ impl VulkanPresenter {
                 .map_err(|error| format!("transient descriptor bind failed: {error:?}"))?;
         }
         let count = batch.vertices.len() as u32;
+        if batch.shader.custom.as_ref().is_some_and(|custom| custom.uses_surface) {
+            let surface = if batch.surface.len() == batch.vertices.len() {
+                batch.surface.clone()
+            } else {
+                batch.vertices.iter()
+                    .map(|vertex| crate::shader::Surface::flat(vertex.color).into())
+                    .collect()
+            };
+            let surface = Buffer::from_iter(
+                self.memory_allocator.clone(),
+                BufferCreateInfo { usage: BufferUsage::VERTEX_BUFFER, ..Default::default() },
+                AllocationCreateInfo {
+                    memory_type_filter: MemoryTypeFilter::PREFER_HOST
+                        | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
+                    ..Default::default()
+                },
+                surface,
+            )
+            .map_err(|error| format!("surface vertex allocation failed: {error}"))?;
+            let first = u64::from(draws.first);
+            builder
+                .bind_vertex_buffers(
+                    0, (draws.vertices.clone().slice(first..first + u64::from(count)), surface),
+                )
+                .map_err(|error| format!("surface vertex-buffer bind failed: {error:?}"))?
+                .draw(count, 1, 0, 0)
+                .map_err(|error| format!("surface draw failed: {error:?}"))?;
+            draws.first += count;
+            // The next batch needs the whole vertex buffer again.
+            draws.pipeline = None;
+            return Ok(());
+        }
         builder
             .draw(count, 1, draws.first, 0)
             .map_err(|error| format!("transient draw failed: {error:?}"))?;
@@ -6613,6 +6778,11 @@ impl VulkanPresenter {
                     }
                     list.close();
                     let filter = command.filter.unwrap_or(TextureFilter::Linear);
+                    let uses_surface = shader.custom.as_ref().is_some_and(|custom| custom.uses_surface);
+                    let surface_of = |triangle: &crate::render3d::ProjectedTriangle| {
+                        let surface = triangle.surface(command.camera_position);
+                        surface.into_iter().filter(move |_| uses_surface).map(GpuSurfaceVertex::from)
+                    };
                     if custom_shader_mesh_is_opaque(command) {
                         // Opaque: depth testing orders it, so the whole mesh is
                         // one draw per texture instead of one sorted draw per
@@ -6624,14 +6794,18 @@ impl VulkanPresenter {
                             let texture = explicit_texture.or_else(|| triangle.material
                                 .and_then(|index| material_textures.get(index)).copied().flatten())
                                 .unwrap_or(self.white_texture);
+                            let surface = surface_of(&triangle);
                             let vertices = triangle.vertices.into_iter().map(|vertex| GpuVertex {
                                 position: vertex.clip_position, color: vertex.color, uv: vertex.uv, texel_aa: 0.0,
                             });
                             match by_texture.iter_mut().find(|batch| batch.texture == texture) {
-                                Some(batch) => batch.vertices.extend(vertices),
+                                Some(batch) => {
+                                    batch.vertices.extend(vertices);
+                                    batch.surface.extend(surface);
+                                }
                                 None => by_texture.push(TextureBatch {
                                     texture, filter, shader: opaque_shader.clone(),
-                                    vertices: vertices.collect(),
+                                    vertices: vertices.collect(), surface: surface.collect(),
                                 }),
                             }
                         }
@@ -6659,7 +6833,9 @@ impl VulkanPresenter {
                             }
                             let batch = run.get_or_insert_with(|| TextureBatch {
                                 texture, filter, shader: transparent_shader.clone(), vertices: Vec::new(),
+                                surface: Vec::new(),
                             });
+                            batch.surface.extend(surface_of(&triangle));
                             batch.vertices.extend(triangle.vertices.into_iter().map(|vertex| GpuVertex {
                                 position: vertex.clip_position, color: vertex.color, uv: vertex.uv, texel_aa: 0.0,
                             }));
@@ -6779,6 +6955,7 @@ impl VulkanPresenter {
                 texture: white_texture,
                 filter: TextureFilter::Linear,
                 vertices,
+                surface: Vec::new(),
                 shader: BatchShaderState::default_pipeline(),
             }
         };
@@ -6832,12 +7009,14 @@ impl VulkanPresenter {
             texture,
             filter: TextureFilter::Linear,
             vertices: fullscreen([1.0; 4], [1.0; 4]).into(),
+            surface: Vec::new(),
             shader: BatchShaderState {
                 depth: DepthMode::Disabled,
                 custom: Some(Arc::new(CustomShaderState {
                     pipeline_key: hasher.finish(),
                     fragment_source: fragment_source.into(),
                     uses_uniform_buffer: true,
+                    uses_surface: false,
                     uniform_slots,
                     extra_textures: Vec::new(),
                     extra_cubemaps,
@@ -6874,6 +7053,7 @@ impl VulkanPresenter {
                 pipeline_key: snapshot.pipeline_key,
                 fragment_source: ShaderSource::Custom(snapshot.fragment_source),
                 uses_uniform_buffer: snapshot.uses_uniform_buffer,
+                uses_surface: snapshot.uses_surface,
                 uniform_slots: snapshot.uniform_slots,
                 extra_textures,
                 extra_cubemaps: Vec::new(),
@@ -7602,6 +7782,7 @@ fn order_scene_batches(batches: Vec<RenderBatch>, particles: &[ParticleRun]) -> 
                             && previous.shader == next.shader =>
                     {
                         previous.vertices.append(&mut next.vertices);
+                        previous.surface.append(&mut next.surface);
                     }
                     (batch, _) => merged.extend(batch),
                 }
@@ -7629,7 +7810,7 @@ fn order_scene_batches(batches: Vec<RenderBatch>, particles: &[ParticleRun]) -> 
                     }
                     _ => {
                         merged.push(RenderBatch::Transient(TextureBatch {
-                            texture, filter, shader, vertices: spare_vertices(),
+                            texture, filter, shader, vertices: spare_vertices(), surface: Vec::new(),
                         }));
                         match merged.last_mut() {
                             Some(RenderBatch::Transient(batch)) => &mut batch.vertices,
@@ -7784,7 +7965,7 @@ fn append_vertices(
         list.close();
     }
     let batch = list.current.get_or_insert_with(|| TextureBatch {
-        texture, filter, shader: shader.clone(), vertices: spare_vertices(),
+        texture, filter, shader: shader.clone(), vertices: spare_vertices(), surface: Vec::new(),
     });
     if plain(batch.texture) {
         (batch.texture, batch.filter) = (texture, filter);
@@ -8043,7 +8224,7 @@ mod environment_shader_tests {
             shader.depth = depth_mode;
             RenderBatch::Transient(TextureBatch {
                 texture: TextureKey(0), filter: TextureFilter::Nearest, shader,
-                vertices: vec![GpuVertex { position: [0.0, 0.0, depth, 1.0],
+                surface: Vec::new(), vertices: vec![GpuVertex { position: [0.0, 0.0, depth, 1.0],
                     color: [marker, 0.0, 0.0, 1.0], uv: [0.0; 2], texel_aa: 0.0 }; 3],
             })
         };
@@ -8072,7 +8253,7 @@ mod environment_shader_tests {
             shader.depth = DepthMode::Transparent;
             RenderBatch::Transient(TextureBatch {
                 texture: TextureKey(texture), filter: TextureFilter::Nearest, shader,
-                vertices: vec![vertex(depth, marker); 3],
+                surface: Vec::new(), vertices: vec![vertex(depth, marker); 3],
             })
         };
         let run = |after, texture, particles: &[(f32, f32)]| ParticleRun {

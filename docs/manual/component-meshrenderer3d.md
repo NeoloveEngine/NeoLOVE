@@ -346,7 +346,7 @@ Sizes are in the entity's local units, so entity `scale_x/y/z` multiplies them.
 | `texture` | `ImageHandle?` | `nil` | Colour texture used when no material is assigned. |
 | `filter` | `"inherit"` \| `"nearest"` \| `"linear"` \| `"smooth"` | `nil` (inherit) | Texture filtering. `"nearest"` gives a pixel-art look. |
 | `surface_shader` | `"pbr"` \| `"toon"` \| `"rim"` \| `"unlit"` | `"pbr"` | Built-in lighting model. See [Built-in 3D surface shaders](rendering-3d.md#built-in-3d-surface-shaders). |
-| `shader` | `ShaderHandle?` | `nil` | A custom shader. See [Custom 3D material shaders](rendering-3d.md#custom-3d-material-shaders). |
+| `shader` | `ShaderHandle?` | `nil` | A shader of your own, which replaces the built-in look. See the tutorial, [Write your own shader](recipe-shaders.md). |
 | `double_sided` | `boolean` | `false` | Draw the back faces too (for leaves, flat cards, open meshes). |
 | `visible` | `boolean` | `true` | `false` stops drawing. The collider, scripts and animation keep running. |
 | `casts_shadows` | `boolean` | `true` | Whether the mesh throws shadows. |

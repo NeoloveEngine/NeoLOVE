@@ -103,6 +103,7 @@ pub trait IsTextBox: Handle {}
 pub trait IsVec2: Handle {}
 
 pub fn color4(r: f64, g: f64, b: f64, a: Option<f64>) -> Result<Color4Value> { FromValue::from_value(crate::global("Color4")?.call(trim(vec![Value::from(r), Value::from(g), Value::from(b), a.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+pub fn pose() -> Result<PoseModule> { FromValue::from_value(crate::global("Pose")?) }
 pub fn inspector(default_value: impl Into<Value>, max: Option<f64>, fractional: Option<bool>) -> Result<Value> { FromValue::from_value(crate::global("Inspector")?.call(trim(vec![default_value.into(), max.map(|v| Value::from(v)).unwrap_or_default(), fractional.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 /// Inspector reference placeholders. The visual editor replaces these with a
 /// selected scene entity/component when it generates the scene.
@@ -134,6 +135,9 @@ pub fn command() -> Result<CommandsModule> { FromValue::from_value(crate::global
 pub fn servers() -> Result<ServersModule> { FromValue::from_value(crate::global("servers")?) }
 pub fn discord() -> Result<DiscordModule> { FromValue::from_value(crate::global("discord")?) }
 pub fn shaders() -> Result<ShadersModule> { FromValue::from_value(crate::global("shaders")?) }
+pub fn gpu() -> Result<GpuModule> { FromValue::from_value(crate::global("gpu")?) }
+pub fn plugins() -> Result<PluginsModule> { FromValue::from_value(crate::global("plugins")?) }
+pub fn editor() -> Result<EditorModule> { FromValue::from_value(crate::global("editor")?) }
 pub fn ecs() -> Result<EcsModule> { FromValue::from_value(crate::global("ecs")?) }
 pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefabs")?) }
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
@@ -145,6 +149,7 @@ pub fn transform() -> Result<TransformModule> { FromValue::from_value(crate::glo
 pub fn transforms() -> Result<TransformModule> { FromValue::from_value(crate::global("transforms")?) }
 pub fn core() -> Result<CoreModule> { FromValue::from_value(crate::global("core")?) }
 pub fn lighting() -> Result<LightingModule> { FromValue::from_value(crate::global("lighting")?) }
+pub fn physics_2d() -> Result<Physics2DModule> { FromValue::from_value(crate::global("physics2d")?) }
 pub fn physics_3d() -> Result<Physics3DModule> { FromValue::from_value(crate::global("physics3d")?) }
 pub fn postprocess() -> Result<PostProcessModule> { FromValue::from_value(crate::global("postprocess")?) }
 pub fn post_process() -> Result<PostProcessModule> { FromValue::from_value(crate::global("postProcess")?) }
@@ -189,7 +194,7 @@ impl Vec2 {
     pub fn set_y(&self, value: f64) -> Result<()> { self.0.set("y", Value::from(value)) }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Copy, PartialEq)]
 pub struct Vec3 {
     pub x: f64,
     pub y: f64,
@@ -206,6 +211,59 @@ impl From<&Vec3> for Value {
 }
 impl From<Vec3> for Value { fn from(value: Vec3) -> Value { Value::from(&value) } }
 impl ToValue for Vec3 { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "A place and a rotation in 3D. It never changes; its methods return a new one."] #[doc = "`a * b` is b seen from a, `pose * point` brings a point into the world, and"] #[doc = "`pose + vector` moves it."] Pose);
+impl Pose {
+    pub fn x(&self) -> Result<f64> { FromValue::from_value(self.0.get("x")?) }
+    pub fn y(&self) -> Result<f64> { FromValue::from_value(self.0.get("y")?) }
+    pub fn z(&self) -> Result<f64> { FromValue::from_value(self.0.get("z")?) }
+    pub fn position(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("position")?) }
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    pub fn rotation(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("rotation")?) }
+    /// Where it faces, with length 1.
+    pub fn look_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("lookVector")?) }
+    pub fn right_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("rightVector")?) }
+    pub fn up_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("upVector")?) }
+    /// Move along its own axes. Forward is -z.
+    pub fn offset(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("offset", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    /// Turn around its own axes, in degrees.
+    pub fn turn(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("turn", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    /// Go to a place, and keep the rotation.
+    pub fn move_to(&self, position: &Vec3) -> Result<Pose> { FromValue::from_value(self.0.invoke("moveTo", trim(vec![Value::from(position)]))?) }
+    /// Move along the world's axes.
+    pub fn move_by(&self, movement: &Vec3) -> Result<Pose> { FromValue::from_value(self.0.invoke("moveBy", trim(vec![Value::from(movement)]))?) }
+    /// Turn to face a place.
+    pub fn face(&self, target: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("face", trim(vec![Value::from(target), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// From here (0) to the goal (1), turning the short way.
+    pub fn lerp(&self, goal: &Pose, alpha: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("lerp", trim(vec![Value::from(goal), Value::from(alpha)]))?) }
+    /// The other pose, seen from this one, in the world.
+    pub fn mul(&self, other: &Pose) -> Result<Pose> { FromValue::from_value(self.0.invoke("mul", trim(vec![Value::from(other)]))?) }
+    /// The other pose in the world, seen from this one.
+    pub fn to_local(&self, other: &Pose) -> Result<Pose> { FromValue::from_value(self.0.invoke("toLocal", trim(vec![Value::from(other)]))?) }
+    pub fn inverse(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("inverse", trim(vec![]))?) }
+    pub fn point_to_world(&self, point: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("pointToWorld", trim(vec![Value::from(point)]))?) }
+    pub fn point_to_local(&self, point: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("pointToLocal", trim(vec![Value::from(point)]))?) }
+    pub fn direction_to_world(&self, direction: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("directionToWorld", trim(vec![Value::from(direction)]))?) }
+    pub fn direction_to_local(&self, direction: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("directionToLocal", trim(vec![Value::from(direction)]))?) }
+    /// How far the rotations are apart, in degrees.
+    pub fn angle_to(&self, other: &Pose) -> Result<f64> { FromValue::from_value(self.0.invoke("angleTo", trim(vec![Value::from(other)]))?) }
+}
+
+handle!(PoseModule);
+impl PoseModule {
+    /// At the origin, not turned.
+    pub fn identity(&self) -> Result<Pose> { FromValue::from_value(self.0.get("identity")?) }
+    pub fn new(&self, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> Result<Pose> { FromValue::from_value(self.0.invoke("new", trim(vec![x.map(|v| Value::from(v)).unwrap_or_default(), y.map(|v| Value::from(v)).unwrap_or_default(), z.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// A place, and a rotation in degrees.
+    pub fn at(&self, position: &Vec3, rotation: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("at", trim(vec![Value::from(position), rotation.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    pub fn from_rotation(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("fromRotation", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    pub fn from_axis_angle(&self, axis: &Vec3, degrees: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("fromAxisAngle", trim(vec![Value::from(axis), Value::from(degrees)]))?) }
+    /// At one place, facing another.
+    pub fn look_at(&self, from: &Vec3, target: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("lookAt", trim(vec![Value::from(from), Value::from(target), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// At a place, facing a direction.
+    pub fn look_along(&self, from: &Vec3, direction: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("lookAlong", trim(vec![Value::from(from), Value::from(direction), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
 
 /// Accepted values for `PositionPivot` (pass them as `&str`).
 #[allow(non_upper_case_globals)]
@@ -339,6 +397,18 @@ impl Entity {
     pub fn get_world_rotation(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("getWorldRotation", trim(vec![]))?) }
     pub fn get_world_position_3d(&self) -> Result<(f64, f64, f64)> { FromValue::from_value(self.0.invoke("getWorldPosition3D", trim(vec![]))?) }
     pub fn get_world_rotation_3d(&self) -> Result<(f64, f64, f64)> { FromValue::from_value(self.0.invoke("getWorldRotation3D", trim(vec![]))?) }
+    /// Where the entity is and how it is turned in the 3D world.
+    pub fn get_pose(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("getPose", trim(vec![]))?) }
+    pub fn set_pose(&self, pose: &Pose) -> Result<()> { FromValue::from_value(self.0.invoke("setPose", trim(vec![Value::from(pose)]))?) }
+    /// The same, seen from its parent.
+    pub fn get_local_pose(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("getLocalPose", trim(vec![]))?) }
+    pub fn set_local_pose(&self, pose: &Pose) -> Result<()> { FromValue::from_value(self.0.invoke("setLocalPose", trim(vec![Value::from(pose)]))?) }
+    /// Face another entity or a place in the 3D world.
+    pub fn look_at(&self, target: impl Into<Value>, up: Option<&Vec3>) -> Result<()> { FromValue::from_value(self.0.invoke("lookAt", trim(vec![target.into(), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Where the entity faces in the 3D world, with length 1.
+    pub fn get_look_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getLookVector", trim(vec![]))?) }
+    pub fn get_right_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getRightVector", trim(vec![]))?) }
+    pub fn get_up_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getUpVector", trim(vec![]))?) }
     pub fn is_inside(&self, world_x: f64, world_y: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("isInside", trim(vec![Value::from(world_x), Value::from(world_y)]))?) }
     /// Attach an engine component (`core()?.mesh_renderer_3d()?`) and get its typed live instance back.
     pub fn add_component<C: Handle>(&self, component: &C) -> Result<C> {
@@ -1882,6 +1952,154 @@ impl ShadersModule {
     pub fn supports_3d_shaders(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("supports3DShaders", trim(vec![]))?) }
 }
 
+handle!(#[doc = "Numbers in the memory of the graphics card. Positions start at 1."] GpuBuffer);
+impl GpuBuffer {
+    /// How many numbers it holds.
+    pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
+    /// Replaces numbers, from position `first` (1) on.
+    pub fn write(&self, values: &[f64], first: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("write", trim(vec![Value::Array(values.iter().map(|item| Value::from(*item)).collect()), first.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Waits for the runs that use this buffer, then copies numbers back: all of
+    /// them, or `count` from position `first` on.
+    pub fn read(&self, first: Option<f64>, count: Option<f64>) -> Result<Vec<f64>> { FromValue::from_value(self.0.invoke("read", trim(vec![first.map(|v| Value::from(v)).unwrap_or_default(), count.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Whether `read` would return without waiting.
+    pub fn is_ready(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isReady", trim(vec![]))?) }
+    /// Fills an image from a "uint" buffer with one number per pixel, row by row:
+    /// red | green << 8 | blue << 16 | alpha << 24.
+    pub fn copy_to_image(&self, image: &ImageHandle) -> Result<()> { FromValue::from_value(self.0.invoke("copyToImage", trim(vec![Value::from(image)]))?) }
+    /// Frees its memory now rather than when the garbage collector finds it.
+    pub fn unload(&self) -> Result<()> { FromValue::from_value(self.0.invoke("unload", trim(vec![]))?) }
+}
+
+handle!(GpuProgram);
+impl GpuProgram {
+    /// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+    /// or every triple. `inputs` has the program's buffers and uniforms by name.
+    /// Returns at once; runs happen in order.
+    pub fn run(&self, inputs: impl Into<Value>, x: f64, y: Option<f64>, z: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("run", trim(vec![inputs.into(), Value::from(x), y.map(|v| Value::from(v)).unwrap_or_default(), z.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
+handle!(#[doc = "Runs large calculations on the graphics card."] GpuModule);
+impl GpuModule {
+    /// False without a Vulkan graphics driver, on the web and on phones.
+    pub fn is_available(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isAvailable", trim(vec![]))?) }
+    pub fn device_name(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("deviceName", trim(vec![]))?) }
+    /// Compiles a GLSL compute shader from a file of the project.
+    pub fn load(&self, path: &str) -> Result<GpuProgram> { FromValue::from_value(self.0.invoke("load", trim(vec![Value::from(path)]))?) }
+    pub fn from_source(&self, source: &str) -> Result<GpuProgram> { FromValue::from_value(self.0.invoke("fromSource", trim(vec![Value::from(source)]))?) }
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    pub fn new_buffer(&self, values: impl Into<Value>, kind: Option<&str>) -> Result<GpuBuffer> { FromValue::from_value(self.0.invoke("newBuffer", trim(vec![values.into(), kind.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
+/// A plugin in the project's `plugins` folder.
+#[derive(Clone, Debug, Default)]
+pub struct PluginInfo {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    /// Its folder, such as `plugins/screen-shake`.
+    pub path: String,
+}
+impl FromValue for PluginInfo {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected PluginInfo, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, title: FromValue::from_value(value.get("title")?)?, version: FromValue::from_value(value.get("version")?)?, description: FromValue::from_value(value.get("description")?)?, author: FromValue::from_value(value.get("author")?)?, path: FromValue::from_value(value.get("path")?)?, })
+    }
+}
+impl From<&PluginInfo> for Value {
+    fn from(value: &PluginInfo) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "title", value.title.to_value()); push(&mut fields, "version", value.version.to_value()); push(&mut fields, "description", value.description.to_value()); push(&mut fields, "author", value.author.to_value()); push(&mut fields, "path", value.path.to_value()); Value::Record(fields) }
+}
+impl From<PluginInfo> for Value { fn from(value: PluginInfo) -> Value { Value::from(&value) } }
+impl ToValue for PluginInfo { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "The plugins of this project. Their `main` scripts run before the game does."] PluginsModule);
+impl PluginsModule {
+    /// Every plugin that is switched on.
+    pub fn list(&self) -> Result<Vec<PluginInfo>> { FromValue::from_value(self.0.invoke("list", trim(vec![]))?) }
+    pub fn has(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("has", trim(vec![Value::from(name)]))?) }
+    /// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+    pub fn require(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("require", trim(vec![Value::from(name)]))?) }
+}
+
+/// A component of an entity in the scene that is open in the editor.
+#[derive(Clone, Debug, Default)]
+pub struct EditorComponent {
+    /// Such as `Rect2D`, or the path of a script.
+    pub name: String,
+    pub properties: Value,
+}
+impl FromValue for EditorComponent {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorComponent, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, properties: FromValue::from_value(value.get("properties")?)?, })
+    }
+}
+impl From<&EditorComponent> for Value {
+    fn from(value: &EditorComponent) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "properties", value.properties.to_value()); Value::Record(fields) }
+}
+impl From<EditorComponent> for Value { fn from(value: EditorComponent) -> Value { Value::from(&value) } }
+impl ToValue for EditorComponent { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// An entity of the scene that is open in the editor.
+#[derive(Clone, Debug, Default)]
+pub struct EditorEntity {
+    pub id: f64,
+    pub name: String,
+    pub parent: Option<f64>,
+    pub x: f64,
+    pub y: f64,
+    pub position_z: f64,
+    pub size_x: f64,
+    pub size_y: f64,
+    pub rotation: f64,
+    pub enabled: bool,
+    pub components: Vec<EditorComponent>,
+}
+impl FromValue for EditorEntity {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorEntity, got nil".into())); }
+        Ok(Self { id: FromValue::from_value(value.get("id")?)?, name: FromValue::from_value(value.get("name")?)?, parent: FromValue::from_value(value.get("parent")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, position_z: FromValue::from_value(value.get("position_z")?)?, size_x: FromValue::from_value(value.get("size_x")?)?, size_y: FromValue::from_value(value.get("size_y")?)?, rotation: FromValue::from_value(value.get("rotation")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, components: FromValue::from_value(value.get("components")?)?, })
+    }
+}
+impl From<&EditorEntity> for Value {
+    fn from(value: &EditorEntity) -> Value { let mut fields = Vec::new(); push(&mut fields, "id", value.id.to_value()); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "parent", value.parent.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "position_z", value.position_z.to_value()); push(&mut fields, "size_x", value.size_x.to_value()); push(&mut fields, "size_y", value.size_y.to_value()); push(&mut fields, "rotation", value.rotation.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "components", value.components.to_value()); Value::Record(fields) }
+}
+impl From<EditorEntity> for Value { fn from(value: EditorEntity) -> Value { Value::from(&value) } }
+impl ToValue for EditorEntity { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "Changes the scene that is open in the editor. Only commands of plugins have it."] #[doc = "All changes of one command are undone together."] EditorModule);
+impl EditorModule {
+    /// What the person chose for one of the command's options.
+    pub fn option(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("option", trim(vec![Value::from(name)]))?) }
+    /// `2d` or `3d`.
+    pub fn scene_kind(&self) -> Result<String> { FromValue::from_value(self.0.invoke("sceneKind", trim(vec![]))?) }
+    /// The entities that were selected, by their ids.
+    pub fn selection(&self) -> Result<Vec<f64>> { FromValue::from_value(self.0.invoke("selection", trim(vec![]))?) }
+    /// Selects entities once the command is done.
+    pub fn select(&self, entities: &[f64]) -> Result<()> { FromValue::from_value(self.0.invoke("select", trim(vec![Value::Array(entities.iter().map(|item| Value::from(*item)).collect())]))?) }
+    pub fn entities(&self) -> Result<Vec<EditorEntity>> { FromValue::from_value(self.0.invoke("entities", trim(vec![]))?) }
+    pub fn entity(&self, entity: f64) -> Result<Option<EditorEntity>> { FromValue::from_value(self.0.invoke("entity", trim(vec![Value::from(entity)]))?) }
+    /// The first entity with that name.
+    pub fn find(&self, name: &str) -> Result<Option<f64>> { FromValue::from_value(self.0.invoke("find", trim(vec![Value::from(name)]))?) }
+    /// Creates an entity and returns its id. `fields` are like those of `editor.change`.
+    pub fn create(&self, name: &str, fields: Option<Value>, parent: Option<f64>) -> Result<f64> { FromValue::from_value(self.0.invoke("create", trim(vec![Value::from(name), fields.unwrap_or_default(), parent.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+    pub fn change(&self, entity: f64, fields: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("change", trim(vec![Value::from(entity), fields.into()]))?) }
+    /// Puts the entity in another one, or in none.
+    pub fn set_parent(&self, entity: f64, parent: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("setParent", trim(vec![Value::from(entity), parent.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Removes the entity and everything in it.
+    pub fn remove(&self, entity: f64) -> Result<()> { FromValue::from_value(self.0.invoke("remove", trim(vec![Value::from(entity)]))?) }
+    /// Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+    pub fn add_component(&self, entity: f64, component: &str, properties: Option<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("addComponent", trim(vec![Value::from(entity), Value::from(component), properties.unwrap_or_default()]))?) }
+    /// Changes properties of the component at a place in the entity, counted from 1.
+    pub fn set_component(&self, entity: f64, index: f64, properties: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("setComponent", trim(vec![Value::from(entity), Value::from(index), properties.into()]))?) }
+    pub fn remove_component(&self, entity: f64, index: f64) -> Result<()> { FromValue::from_value(self.0.invoke("removeComponent", trim(vec![Value::from(entity), Value::from(index)]))?) }
+    /// Shows a line in the editor's status bar when the command is done.
+    pub fn message(&self, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("message", trim(vec![Value::from(text)]))?) }
+}
+
 handle!(TransformModule);
 impl TransformModule {
     pub fn get_world_position(&self, entity: &Entity) -> Result<(f64, f64)> { FromValue::from_value(self.0.invoke("getWorldPosition", trim(vec![Value::from(entity)]))?) }
@@ -3167,7 +3385,7 @@ impl ParticleSystem3D {
     pub fn emit(&self, count: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("emit", trim(vec![count.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
-handle!(#[doc = "Lightweight velocity/gravity integration with automatic positional and"] #[doc = "velocity response for exact primitive contacts. Translational CCD also"] #[doc = "resolves exact round-shape mesh hits and conservative bounds hits where an"] #[doc = "exact box/mesh or non-uniform-round sweep is unavailable."] Rigidbody3D);
+handle!(#[doc = "A body that gravity, forces and other colliders move and spin. Every field can"] #[doc = "change at any time. The simulation runs 60 fixed steps per second."] Rigidbody3D);
 impl IsComponentType for Rigidbody3D {}
 impl IsComponentInstance for Rigidbody3D {}
 impl From<Rigidbody3D> for ComponentType { fn from(value: Rigidbody3D) -> Self { Self(value.0) } }
@@ -3203,6 +3421,7 @@ impl Rigidbody3D {
     pub fn set_gravity_y(&self, value: f64) -> Result<()> { self.0.set("gravity_y", Value::from(value)) }
     pub fn gravity_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("gravity_z")?) }
     pub fn set_gravity_z(&self, value: f64) -> Result<()> { self.0.set("gravity_z", Value::from(value)) }
+    /// 0 works it out from the mass and the shape.
     pub fn angular_inertia(&self) -> Result<f64> { FromValue::from_value(self.0.get("angular_inertia")?) }
     pub fn set_angular_inertia(&self, value: f64) -> Result<()> { self.0.set("angular_inertia", Value::from(value)) }
     pub fn max_linear_speed(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_linear_speed")?) }
@@ -3241,11 +3460,12 @@ impl Rigidbody3D {
     pub fn set_freeze_rotation_y(&self, value: bool) -> Result<()> { self.0.set("freeze_rotation_y", Value::from(value)) }
     pub fn freeze_rotation_z(&self) -> Result<bool> { FromValue::from_value(self.0.get("freeze_rotation_z")?) }
     pub fn set_freeze_rotation_z(&self, value: bool) -> Result<()> { self.0.set("freeze_rotation_z", Value::from(value)) }
-    /// Sweep every attached response-enabled Collider3D before discrete contacts.
+    /// Keep a fast body from passing through thin colliders.
     pub fn continuous_collision(&self) -> Result<bool> { FromValue::from_value(self.0.get("continuous_collision")?) }
     pub fn set_continuous_collision(&self, value: bool) -> Result<()> { self.0.set("continuous_collision", Value::from(value)) }
     pub fn auto_resolve(&self) -> Result<bool> { FromValue::from_value(self.0.get("auto_resolve")?) }
     pub fn set_auto_resolve(&self, value: bool) -> Result<()> { self.0.set("auto_resolve", Value::from(value)) }
+    /// Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
     pub fn contact_slop(&self) -> Result<f64> { FromValue::from_value(self.0.get("contact_slop")?) }
     pub fn set_contact_slop(&self, value: f64) -> Result<()> { self.0.set("contact_slop", Value::from(value)) }
     pub fn ccd_hit(&self) -> Result<bool> { FromValue::from_value(self.0.get("ccd_hit")?) }
@@ -3429,6 +3649,104 @@ impl Trigger3D {
     pub fn set_on_exit(&self, callback: impl FnMut(Trigger3DOverlap) -> Result<()> + 'static) -> Result<()> { self.0.set("onExit", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Trigger3DOverlap = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
 }
 
+/// Accepted values for `Joint3DKind` (pass them as `&str`).
+#[allow(non_upper_case_globals)]
+pub mod joint_3d_kind {
+    pub const BALL: &str = "ball";
+    pub const HINGE: &str = "hinge";
+    pub const SLIDER: &str = "slider";
+    pub const FIXED: &str = "fixed";
+    pub const ROPE: &str = "rope";
+    pub const SPRING: &str = "spring";
+}
+
+handle!(#[doc = "Holds the Rigidbody3D of its entity to another one, or to the world."] Joint3D);
+impl IsComponentType for Joint3D {}
+impl IsComponentInstance for Joint3D {}
+impl From<Joint3D> for ComponentType { fn from(value: Joint3D) -> Self { Self(value.0) } }
+impl From<Joint3D> for ComponentInstance { fn from(value: Joint3D) -> Self { Self(value.0) } }
+impl Joint3D {
+    pub fn name(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("name")?) }
+    pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
+    pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
+    pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
+    pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn set_on_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("onDestroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn neolove_rendering(&self) -> Result<Option<bool>> { FromValue::from_value(self.0.get("NEOLOVE_RENDERING")?) }
+    pub fn set_neolove_rendering(&self, value: Option<bool>) -> Result<()> { self.0.set("NEOLOVE_RENDERING", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("entity")?) }
+    pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
+    pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
+    pub fn kind(&self) -> Result<String> { FromValue::from_value(self.0.get("kind")?) }
+    pub fn set_kind(&self, value: &str) -> Result<()> { self.0.set("kind", Value::from(value)) }
+    /// The entity it is joined to. Without one, it is joined to the world.
+    pub fn connected_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("connected_entity")?) }
+    pub fn set_connected_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("connected_entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// Finds connected_entity by its name when that isn't set.
+    pub fn connected_name(&self) -> Result<String> { FromValue::from_value(self.0.get("connected_name")?) }
+    pub fn set_connected_name(&self, value: &str) -> Result<()> { self.0.set("connected_name", Value::from(value)) }
+    /// Where the joint is, and its axis, seen from its entity.
+    pub fn anchor_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_x")?) }
+    pub fn set_anchor_x(&self, value: f64) -> Result<()> { self.0.set("anchor_x", Value::from(value)) }
+    pub fn anchor_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_y")?) }
+    pub fn set_anchor_y(&self, value: f64) -> Result<()> { self.0.set("anchor_y", Value::from(value)) }
+    pub fn anchor_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_z")?) }
+    pub fn set_anchor_z(&self, value: f64) -> Result<()> { self.0.set("anchor_z", Value::from(value)) }
+    pub fn axis_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_x")?) }
+    pub fn set_axis_x(&self, value: f64) -> Result<()> { self.0.set("axis_x", Value::from(value)) }
+    pub fn axis_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_y")?) }
+    pub fn set_axis_y(&self, value: f64) -> Result<()> { self.0.set("axis_y", Value::from(value)) }
+    pub fn axis_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_z")?) }
+    pub fn set_axis_z(&self, value: f64) -> Result<()> { self.0.set("axis_z", Value::from(value)) }
+    /// The far end of a rope or spring, seen from the other entity.
+    pub fn connected_anchor_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_x")?) }
+    pub fn set_connected_anchor_x(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_x", Value::from(value)) }
+    pub fn connected_anchor_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_y")?) }
+    pub fn set_connected_anchor_y(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_y", Value::from(value)) }
+    pub fn connected_anchor_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_z")?) }
+    pub fn set_connected_anchor_z(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_z", Value::from(value)) }
+    /// Degrees for hinges and balls, units for sliders.
+    pub fn use_limits(&self) -> Result<bool> { FromValue::from_value(self.0.get("use_limits")?) }
+    pub fn set_use_limits(&self, value: bool) -> Result<()> { self.0.set("use_limits", Value::from(value)) }
+    pub fn lower_limit(&self) -> Result<f64> { FromValue::from_value(self.0.get("lower_limit")?) }
+    pub fn set_lower_limit(&self, value: f64) -> Result<()> { self.0.set("lower_limit", Value::from(value)) }
+    pub fn upper_limit(&self) -> Result<f64> { FromValue::from_value(self.0.get("upper_limit")?) }
+    pub fn set_upper_limit(&self, value: f64) -> Result<()> { self.0.set("upper_limit", Value::from(value)) }
+    pub fn motor_speed(&self) -> Result<f64> { FromValue::from_value(self.0.get("motor_speed")?) }
+    pub fn set_motor_speed(&self, value: f64) -> Result<()> { self.0.set("motor_speed", Value::from(value)) }
+    pub fn max_motor_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_motor_force")?) }
+    pub fn set_max_motor_force(&self, value: f64) -> Result<()> { self.0.set("max_motor_force", Value::from(value)) }
+    pub fn use_spring(&self) -> Result<bool> { FromValue::from_value(self.0.get("use_spring")?) }
+    pub fn set_use_spring(&self, value: bool) -> Result<()> { self.0.set("use_spring", Value::from(value)) }
+    pub fn target(&self) -> Result<f64> { FromValue::from_value(self.0.get("target")?) }
+    pub fn set_target(&self, value: f64) -> Result<()> { self.0.set("target", Value::from(value)) }
+    pub fn stiffness(&self) -> Result<f64> { FromValue::from_value(self.0.get("stiffness")?) }
+    pub fn set_stiffness(&self, value: f64) -> Result<()> { self.0.set("stiffness", Value::from(value)) }
+    pub fn damping(&self) -> Result<f64> { FromValue::from_value(self.0.get("damping")?) }
+    pub fn set_damping(&self, value: f64) -> Result<()> { self.0.set("damping", Value::from(value)) }
+    /// Of a rope or spring. 0 keeps the distance it starts with.
+    pub fn length(&self) -> Result<f64> { FromValue::from_value(self.0.get("length")?) }
+    pub fn set_length(&self, value: f64) -> Result<()> { self.0.set("length", Value::from(value)) }
+    /// 0 never breaks.
+    pub fn break_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("break_force")?) }
+    pub fn set_break_force(&self, value: f64) -> Result<()> { self.0.set("break_force", Value::from(value)) }
+    pub fn contacts_enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("contacts_enabled")?) }
+    pub fn set_contacts_enabled(&self, value: bool) -> Result<()> { self.0.set("contacts_enabled", Value::from(value)) }
+    pub fn broken(&self) -> Result<bool> { FromValue::from_value(self.0.get("broken")?) }
+    pub fn set_broken(&self, value: bool) -> Result<()> { self.0.set("broken", Value::from(value)) }
+    pub fn position(&self) -> Result<f64> { FromValue::from_value(self.0.get("position")?) }
+    pub fn set_position(&self, value: f64) -> Result<()> { self.0.set("position", Value::from(value)) }
+    pub fn force(&self) -> Result<f64> { FromValue::from_value(self.0.get("force")?) }
+    pub fn set_force(&self, value: f64) -> Result<()> { self.0.set("force", Value::from(value)) }
+    pub fn set_on_break(&self, callback: impl FnMut(Joint3D) -> Result<()> + 'static) -> Result<()> { self.0.set("onBreak", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Joint3D = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
+    pub fn connect(&self, entity: Option<&Entity>) -> Result<()> { FromValue::from_value(self.0.invoke("connect", trim(vec![entity.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
 handle!(CharacterController3D);
 impl IsComponentType for CharacterController3D {}
 impl IsComponentInstance for CharacterController3D {}
@@ -3472,6 +3790,9 @@ impl CharacterController3D {
     pub fn set_ground_snap_distance(&self, value: f64) -> Result<()> { self.0.set("ground_snap_distance", Value::from(value)) }
     pub fn max_iterations(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_iterations")?) }
     pub fn set_max_iterations(&self, value: f64) -> Result<()> { self.0.set("max_iterations", Value::from(value)) }
+    /// The most force it pushes a Rigidbody3D with. 0 pushes nothing.
+    pub fn push_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("push_force")?) }
+    pub fn set_push_force(&self, value: f64) -> Result<()> { self.0.set("push_force", Value::from(value)) }
     pub fn layer(&self) -> Result<f64> { FromValue::from_value(self.0.get("layer")?) }
     pub fn set_layer(&self, value: f64) -> Result<()> { self.0.set("layer", Value::from(value)) }
     pub fn mask(&self) -> Result<f64> { FromValue::from_value(self.0.get("mask")?) }
@@ -5696,6 +6017,9 @@ impl Collider2D {
     pub fn set_collision_mask(&self, value: f64) -> Result<()> { self.0.set("collision_mask", Value::from(value)) }
     pub fn non_physics(&self) -> Result<bool> { FromValue::from_value(self.0.get("non_physics")?) }
     pub fn set_non_physics(&self, value: bool) -> Result<()> { self.0.set("non_physics", Value::from(value)) }
+    /// Bodies pass through from below and the sides, and stand on top.
+    pub fn one_way(&self) -> Result<bool> { FromValue::from_value(self.0.get("one_way")?) }
+    pub fn set_one_way(&self, value: bool) -> Result<()> { self.0.set("one_way", Value::from(value)) }
     pub fn offset_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_x")?) }
     pub fn set_offset_x(&self, value: f64) -> Result<()> { self.0.set("offset_x", Value::from(value)) }
     pub fn offset_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("offset_y")?) }
@@ -5948,8 +6272,10 @@ impl Rope2D {
     pub fn set_min_length(&self, value: f64) -> Result<()> { self.0.set("min_length", Value::from(value)) }
     pub fn max_length(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_length")?) }
     pub fn set_max_length(&self, value: f64) -> Result<()> { self.0.set("max_length", Value::from(value)) }
+    /// 1 doesn't stretch. Less is elastic.
     pub fn stiffness(&self) -> Result<f64> { FromValue::from_value(self.0.get("stiffness")?) }
     pub fn set_stiffness(&self, value: f64) -> Result<()> { self.0.set("stiffness", Value::from(value)) }
+    /// Of an elastic rope. 1 doesn't swing.
     pub fn damping(&self) -> Result<f64> { FromValue::from_value(self.0.get("damping")?) }
     pub fn set_damping(&self, value: f64) -> Result<()> { self.0.set("damping", Value::from(value)) }
     pub fn break_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("break_force")?) }
@@ -5961,6 +6287,70 @@ impl Rope2D {
     pub fn snapped(&self) -> Result<bool> { FromValue::from_value(self.0.get("snapped")?) }
     pub fn set_snapped(&self, value: bool) -> Result<()> { self.0.set("snapped", Value::from(value)) }
     pub fn link(&self, entity_a: &Entity, entity_b: &Entity) -> Result<()> { FromValue::from_value(self.0.invoke("link", trim(vec![Value::from(entity_a), Value::from(entity_b)]))?) }
+}
+
+/// What a physics2d query looks at. Without options: every collider.
+#[derive(Clone, Debug, Default)]
+pub struct Physics2DQueryOptions {
+    /// Collision layer of the query, 1 if only mask is set.
+    pub layer: Option<f64>,
+    /// Layers it finds. -1 is all.
+    pub mask: Option<f64>,
+    /// Default true.
+    pub include_triggers: Option<bool>,
+    /// Skips this entity, and colliders of children that are part of its body.
+    pub exclude_entity_id: Option<f64>,
+}
+impl FromValue for Physics2DQueryOptions {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected Physics2DQueryOptions, got nil".into())); }
+        Ok(Self { layer: FromValue::from_value(value.get("layer")?)?, mask: FromValue::from_value(value.get("mask")?)?, include_triggers: FromValue::from_value(value.get("include_triggers")?)?, exclude_entity_id: FromValue::from_value(value.get("exclude_entity_id")?)?, })
+    }
+}
+impl From<&Physics2DQueryOptions> for Value {
+    fn from(value: &Physics2DQueryOptions) -> Value { let mut fields = Vec::new(); push(&mut fields, "layer", value.layer.to_value()); push(&mut fields, "mask", value.mask.to_value()); push(&mut fields, "include_triggers", value.include_triggers.to_value()); push(&mut fields, "exclude_entity_id", value.exclude_entity_id.to_value()); Value::Record(fields) }
+}
+impl From<Physics2DQueryOptions> for Value { fn from(value: Physics2DQueryOptions) -> Value { Value::from(&value) } }
+impl ToValue for Physics2DQueryOptions { fn to_value(&self) -> Value { Value::from(self) } }
+
+#[derive(Clone, Debug, Default)]
+pub struct Physics2DHit {
+    pub entity_id: f64,
+    pub entity: Option<Entity>,
+    /// In pixels, along the ray or the movement of the circle.
+    pub distance: f64,
+    pub x: f64,
+    pub y: f64,
+    /// Away from the collider that was hit.
+    pub normal_x: f64,
+    pub normal_y: f64,
+    pub is_trigger: bool,
+}
+impl FromValue for Physics2DHit {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected Physics2DHit, got nil".into())); }
+        Ok(Self { entity_id: FromValue::from_value(value.get("entity_id")?)?, entity: FromValue::from_value(value.get("entity")?)?, distance: FromValue::from_value(value.get("distance")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, })
+    }
+}
+impl From<&Physics2DHit> for Value {
+    fn from(value: &Physics2DHit) -> Value { let mut fields = Vec::new(); push(&mut fields, "entity_id", value.entity_id.to_value()); push(&mut fields, "entity", value.entity.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); Value::Record(fields) }
+}
+impl From<Physics2DHit> for Value { fn from(value: Physics2DHit) -> Value { Value::from(&value) } }
+impl ToValue for Physics2DHit { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "Asks where Collider2D shapes are, as of the last physics step."] Physics2DModule);
+impl Physics2DModule {
+    /// The nearest collider on a ray. The direction may have any length.
+    pub fn raycast(&self, x: f64, y: f64, dir_x: f64, dir_y: f64, max_distance: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Option<Physics2DHit>> { FromValue::from_value(self.0.invoke("raycast", trim(vec![Value::from(x), Value::from(y), Value::from(dir_x), Value::from(dir_y), max_distance.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Every collider on a ray, nearest first.
+    pub fn raycast_all(&self, x: f64, y: f64, dir_x: f64, dir_y: f64, max_distance: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Physics2DHit>> { FromValue::from_value(self.0.invoke("raycastAll", trim(vec![Value::from(x), Value::from(y), Value::from(dir_x), Value::from(dir_y), max_distance.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// The first collider that a circle meets when it moves by dx, dy.
+    pub fn circle_cast(&self, x: f64, y: f64, radius: f64, dx: f64, dy: f64, options: Option<&Physics2DQueryOptions>) -> Result<Option<Physics2DHit>> { FromValue::from_value(self.0.invoke("circleCast", trim(vec![Value::from(x), Value::from(y), Value::from(radius), Value::from(dx), Value::from(dy), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Entities whose colliders overlap a circle, by id.
+    pub fn overlap_circle(&self, x: f64, y: f64, radius: f64, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapCircle", trim(vec![Value::from(x), Value::from(y), Value::from(radius), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// The same for a box from its top left corner, turned around its middle.
+    pub fn overlap_box(&self, x: f64, y: f64, width: f64, height: f64, rotation: Option<f64>, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapBox", trim(vec![Value::from(x), Value::from(y), Value::from(width), Value::from(height), rotation.map(|v| Value::from(v)).unwrap_or_default(), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn overlap_point(&self, x: f64, y: f64, options: Option<&Physics2DQueryOptions>) -> Result<Vec<Entity>> { FromValue::from_value(self.0.invoke("overlapPoint", trim(vec![Value::from(x), Value::from(y), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -6152,6 +6542,8 @@ impl ToValue for Physics3DContact { fn to_value(&self) -> Value { Value::from(se
 pub struct Physics3DBodyContact {
     pub self_id: f64,
     pub other_id: f64,
+    /// The entity that has the other collider. It can be a child of other_id.
+    pub collider_id: f64,
     pub normal_x: f64,
     pub normal_y: f64,
     pub normal_z: f64,
@@ -6170,11 +6562,11 @@ pub struct Physics3DBodyContact {
 impl FromValue for Physics3DBodyContact {
     fn from_value(value: Value) -> Result<Self> {
         if value.is_nil() { return Err(Error("expected Physics3DBodyContact, got nil".into())); }
-        Ok(Self { self_id: FromValue::from_value(value.get("self_id")?)?, other_id: FromValue::from_value(value.get("other_id")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, normal_z: FromValue::from_value(value.get("normal_z")?)?, penetration: FromValue::from_value(value.get("penetration")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, z: FromValue::from_value(value.get("z")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, quality: FromValue::from_value(value.get("quality")?)?, exact: FromValue::from_value(value.get("exact")?)?, can_resolve: FromValue::from_value(value.get("can_resolve")?)?, continuous: FromValue::from_value(value.get("continuous")?)?, distance: FromValue::from_value(value.get("distance")?)?, time_fraction: FromValue::from_value(value.get("time_fraction")?)?, })
+        Ok(Self { self_id: FromValue::from_value(value.get("self_id")?)?, other_id: FromValue::from_value(value.get("other_id")?)?, collider_id: FromValue::from_value(value.get("collider_id")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, normal_z: FromValue::from_value(value.get("normal_z")?)?, penetration: FromValue::from_value(value.get("penetration")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, z: FromValue::from_value(value.get("z")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, quality: FromValue::from_value(value.get("quality")?)?, exact: FromValue::from_value(value.get("exact")?)?, can_resolve: FromValue::from_value(value.get("can_resolve")?)?, continuous: FromValue::from_value(value.get("continuous")?)?, distance: FromValue::from_value(value.get("distance")?)?, time_fraction: FromValue::from_value(value.get("time_fraction")?)?, })
     }
 }
 impl From<&Physics3DBodyContact> for Value {
-    fn from(value: &Physics3DBodyContact) -> Value { let mut fields = Vec::new(); push(&mut fields, "self_id", value.self_id.to_value()); push(&mut fields, "other_id", value.other_id.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "normal_z", value.normal_z.to_value()); push(&mut fields, "penetration", value.penetration.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "z", value.z.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); push(&mut fields, "quality", value.quality.to_value()); push(&mut fields, "exact", value.exact.to_value()); push(&mut fields, "can_resolve", value.can_resolve.to_value()); push(&mut fields, "continuous", value.continuous.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "time_fraction", value.time_fraction.to_value()); Value::Record(fields) }
+    fn from(value: &Physics3DBodyContact) -> Value { let mut fields = Vec::new(); push(&mut fields, "self_id", value.self_id.to_value()); push(&mut fields, "other_id", value.other_id.to_value()); push(&mut fields, "collider_id", value.collider_id.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "normal_z", value.normal_z.to_value()); push(&mut fields, "penetration", value.penetration.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "z", value.z.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); push(&mut fields, "quality", value.quality.to_value()); push(&mut fields, "exact", value.exact.to_value()); push(&mut fields, "can_resolve", value.can_resolve.to_value()); push(&mut fields, "continuous", value.continuous.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "time_fraction", value.time_fraction.to_value()); Value::Record(fields) }
 }
 impl From<Physics3DBodyContact> for Value { fn from(value: Physics3DBodyContact) -> Value { Value::from(&value) } }
 impl ToValue for Physics3DBodyContact { fn to_value(&self) -> Value { Value::from(self) } }
@@ -6238,7 +6630,7 @@ impl Physics3DModule {
     /// are conservative candidates, not exact mesh/ellipsoid manifolds.
     pub fn contacts(&self, options: Option<&Physics3DContactOptions>) -> Result<Vec<Physics3DContact>> { FromValue::from_value(self.0.invoke("contacts", trim(vec![options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     /// Runs optional translational CCD, then resolves discrete exact primitive
-    /// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+    /// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
     pub fn resolve_body(&self, entity: &Entity, body: &Rigidbody3D, options: Option<&Physics3DResolveOptions>) -> Result<Physics3DResolveResult> { FromValue::from_value(self.0.invoke("resolveBody", trim(vec![Value::from(entity), Value::from(body), options.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn broadphase_pairs(&self) -> Result<Vec<Physics3DBroadphasePair>> { FromValue::from_value(self.0.invoke("broadphasePairs", trim(vec![]))?) }
 }
@@ -6552,6 +6944,8 @@ impl CoreModule {
     pub fn set_collider_3d(&self, value: &Collider3D) -> Result<()> { self.0.set("Collider3D", Value::from(value)) }
     pub fn trigger_3d(&self) -> Result<Trigger3D> { FromValue::from_value(self.0.get("Trigger3D")?) }
     pub fn set_trigger_3d(&self, value: &Trigger3D) -> Result<()> { self.0.set("Trigger3D", Value::from(value)) }
+    pub fn joint_3d(&self) -> Result<Joint3D> { FromValue::from_value(self.0.get("Joint3D")?) }
+    pub fn set_joint_3d(&self, value: &Joint3D) -> Result<()> { self.0.set("Joint3D", Value::from(value)) }
     pub fn character_controller_3d(&self) -> Result<CharacterController3D> { FromValue::from_value(self.0.get("CharacterController3D")?) }
     pub fn set_character_controller_3d(&self, value: &CharacterController3D) -> Result<()> { self.0.set("CharacterController3D", Value::from(value)) }
     pub fn raycast_3d(&self) -> Result<Raycast3D> { FromValue::from_value(self.0.get("Raycast3D")?) }
@@ -6970,3 +7364,32 @@ impl From<&AnonymousTable> for Value {
 impl From<AnonymousTable> for Value { fn from(value: AnonymousTable) -> Value { Value::from(&value) } }
 impl ToValue for AnonymousTable { fn to_value(&self) -> Value { Value::from(self) } }
 
+
+/// `vec3(1.0, 2.0, 3.0)`: a place or a direction.
+pub const fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+impl Vec3 {
+    pub const fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }
+    /// How long it is.
+    pub fn magnitude(self) -> f64 { self.dot(self).sqrt() }
+    /// The same direction with length 1.
+    pub fn unit(self) -> Self { let length = self.magnitude(); if length == 0.0 { self } else { self / length } }
+    /// 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+    pub fn dot(self, other: Self) -> f64 { self.x * other.x + self.y * other.y + self.z * other.z }
+    /// A direction at a right angle to both.
+    pub fn cross(self, other: Self) -> Self {
+        vec3(self.y * other.z - self.z * other.y, self.z * other.x - self.x * other.z, self.x * other.y - self.y * other.x)
+    }
+    /// From here (0) to the goal (1).
+    pub fn lerp(self, goal: Self, alpha: f64) -> Self { self + (goal - self) * alpha }
+    pub fn distance_to(self, other: Self) -> f64 { (self - other).magnitude() }
+    /// In degrees.
+    pub fn angle_to(self, other: Self) -> f64 { self.cross(other).magnitude().atan2(self.dot(other)).to_degrees() }
+}
+impl std::ops::Add for Vec3 { type Output = Self; fn add(self, other: Self) -> Self { vec3(self.x + other.x, self.y + other.y, self.z + other.z) } }
+impl std::ops::Sub for Vec3 { type Output = Self; fn sub(self, other: Self) -> Self { vec3(self.x - other.x, self.y - other.y, self.z - other.z) } }
+impl std::ops::Neg for Vec3 { type Output = Self; fn neg(self) -> Self { vec3(-self.x, -self.y, -self.z) } }
+impl std::ops::Mul<f64> for Vec3 { type Output = Self; fn mul(self, factor: f64) -> Self { vec3(self.x * factor, self.y * factor, self.z * factor) } }
+impl std::ops::Mul<Vec3> for f64 { type Output = Vec3; fn mul(self, vector: Vec3) -> Vec3 { vector * self } }
+impl std::ops::Div<f64> for Vec3 { type Output = Self; fn div(self, divisor: f64) -> Self { vec3(self.x / divisor, self.y / divisor, self.z / divisor) } }
+impl std::ops::AddAssign for Vec3 { fn add_assign(&mut self, other: Self) { *self = *self + other; } }
+impl std::ops::SubAssign for Vec3 { fn sub_assign(&mut self, other: Self) { *self = *self - other; } }

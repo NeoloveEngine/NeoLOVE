@@ -101,6 +101,25 @@ void neo_module_field(const char *key, NeoValue value);
 void neo_module_function(const char *key, NeoFn fn, void *user);
 void neo_module_end(void);
 
+/* Inspector fields other than plain values. The scene assigns what you pick in
+ * the editor before `awake` runs; a component attached from code starts with the
+ * default. The editor reads the calls without running them, so pass literals.
+ *
+ * A slider from `first` (also the default) to `last`. It moves in whole steps
+ * unless an end is written with a decimal point: neo_slider_field("opacity", 0.0, 1.0). */
+void neo_slider_field(const char *name, double first, double last);
+/* A color, with 0 to 255 per channel. It reads as a table with r, g, b and a. */
+void neo_color_field(const char *name, double r, double g, double b, double a);
+/* References to pick in the editor. Each is nil until one is assigned. */
+void neo_entity_field(const char *name);
+void neo_component_field(const char *name);
+void neo_image_field(const char *name);
+void neo_audio_field(const char *name);
+void neo_shader_field(const char *name);
+void neo_animation_field(const char *name);
+/* List this component under Add Component in the editor. */
+void neo_component_picker(void);
+
 /* Self-registering component:
  *     NEO_COMPONENT(player) {
  *         neo_module_field("speed", neo_number(100));

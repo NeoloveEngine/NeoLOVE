@@ -223,6 +223,47 @@ pub struct Prop {
     pub optional: bool,
 }
 
+/// Properties of this name hold what a component's shader gets for a uniform. A
+/// vector has one for each number, named `shader:Offset.x`.
+pub const SHADER_VALUE: &str = "shader:";
+
+/// The values for the shader of a component, as a Luau table.
+fn shader_values_luau(props: &[Prop]) -> Option<String> {
+    let assigned = props.iter().any(|prop| {
+        prop.name == "shader" && matches!(&prop.value, PropValue::Shader(path) if !path.is_empty())
+    });
+    let mut values: Vec<(&str, Vec<String>)> = Vec::new();
+    for prop in props.iter().filter(|_| assigned) {
+        let Some(name) = prop.name.strip_prefix(SHADER_VALUE) else {
+            continue;
+        };
+        let value = match &prop.value {
+            PropValue::Image(path) if path.is_empty() => continue,
+            PropValue::Image(path) => format!("Images[\"{}\"]", escape_luau(path)),
+            value => value.to_luau(),
+        };
+        match name.split_once('.') {
+            Some((name, _)) if values.last().is_some_and(|(last, _)| *last == name) => {
+                if let Some((_, numbers)) = values.last_mut() {
+                    numbers.push(value);
+                }
+            }
+            Some((name, _)) => values.push((name, vec![value])),
+            None => values.push((name, vec![value])),
+        }
+    }
+    (!values.is_empty()).then(|| {
+        let entries: Vec<_> = values
+            .into_iter()
+            .map(|(name, values)| match &values[..] {
+                [value] => format!("[\"{}\"] = {value}", escape_luau(name)),
+                values => format!("[\"{}\"] = {{ {} }}", escape_luau(name), values.join(", ")),
+            })
+            .collect();
+        format!("{{ {} }}", entries.join(", "))
+    })
+}
+
 impl Prop {
     fn num(name: &str, label: &str, v: f32) -> Self {
         Self::new(name, label, PropValue::Number(v), false)
@@ -910,6 +951,7 @@ fn normalize_core_component(component: &mut Component) {
             | "Trigger3D"
             | "CharacterController3D"
             | "Raycast3D"
+            | "Joint3D"
             | "LODGroup3D"
             | "Visibility3D"
             | "RenderLayer3D"
@@ -942,6 +984,9 @@ fn normalize_core_component(component: &mut Component) {
                 ) = (&mut prop.value, &default.value)
                 {
                     options.clone_from(current);
+                }
+                if name == "MeshRenderer3D" && prop.name == "shader" {
+                    prop.advanced = false;
                 }
                 normalized.push(prop);
             } else {
@@ -997,6 +1042,7 @@ pub const CORE_COMPONENTS: &[&str] = &[
     "Rigidbody3D",
     "Collider3D",
     "Trigger3D",
+    "Joint3D",
     "CharacterController3D",
     "Raycast3D",
     "LODGroup3D",
@@ -1064,6 +1110,11 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             ),
             Prop::mesh("mesh_path", "Mesh", ""),
             Prop::material("material", "Material", ""),
+            // The Inspector shows the shader and the built-in looks as one field.
+            Prop {
+                advanced: false,
+                ..Prop::shader("shader", "Shader")
+            },
             Prop::enumv(
                 "surface_shader",
                 "Surface Shader",
@@ -1128,7 +1179,6 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::boolean("animation_playing", "Animation Playing", true),
             Prop::num("animation_speed", "Animation Speed", 1.0),
             Prop::num("animation_blend_time", "Animation Blend (s)", 0.0),
-            Prop::shader("shader", "Shader"),
         ],
         "Camera3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
@@ -1294,7 +1344,7 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("gravity_x", "Gravity X", 0.0),
             Prop::num_adv("gravity_y", "Gravity Y", -9.81),
             Prop::num_adv("gravity_z", "Gravity Z", 0.0),
-            Prop::num_adv("angular_inertia", "Angular Inertia", 1.0),
+            Prop::num_adv("angular_inertia", "Angular Inertia", 0.0),
             Prop::num_adv("max_linear_speed", "Max Speed", 0.0),
             Prop::num_adv("max_angular_speed", "Max Angular Speed", 0.0),
             Prop::num("linear_damping", "Lin Damping", 0.0),
@@ -1373,6 +1423,7 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num("step_height", "Step Height", 0.3),
             Prop::num("ground_snap_distance", "Ground Snap", 0.2),
             Prop::int("max_iterations", "Max Iterations", 6),
+            Prop::num("push_force", "Push Force", 100.0),
             Prop::int("layer", "Collision Layer", 1),
             Prop::int("mask", "Collision Mask", i32::MAX),
             Prop::boolean("include_triggers", "Include Triggers", false),
@@ -1381,6 +1432,38 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num("velocity_x", "Velocity X", 0.0),
             Prop::num("velocity_y", "Velocity Y", 0.0),
             Prop::num("velocity_z", "Velocity Z", 0.0),
+        ],
+        "Joint3D" => vec![
+            Prop::boolean("enabled", "Enabled", true),
+            Prop::enumv(
+                "kind",
+                "Kind",
+                "ball",
+                &["ball", "hinge", "slider", "fixed", "rope", "spring"],
+                false,
+            ),
+            Prop::text("connected_name", "Connected To", ""),
+            Prop::num("anchor_x", "Anchor X", 0.0),
+            Prop::num("anchor_y", "Anchor Y", 0.0),
+            Prop::num("anchor_z", "Anchor Z", 0.0),
+            Prop::num("axis_x", "Axis X", 0.0),
+            Prop::num("axis_y", "Axis Y", 1.0),
+            Prop::num("axis_z", "Axis Z", 0.0),
+            Prop::num_adv("connected_anchor_x", "Other Anchor X", 0.0),
+            Prop::num_adv("connected_anchor_y", "Other Anchor Y", 0.0),
+            Prop::num_adv("connected_anchor_z", "Other Anchor Z", 0.0),
+            Prop::boolean("use_limits", "Limits", false),
+            Prop::num("lower_limit", "Lower Limit", 0.0),
+            Prop::num("upper_limit", "Upper Limit", 0.0),
+            Prop::num("motor_speed", "Motor Speed", 0.0),
+            Prop::num("max_motor_force", "Motor Force", 0.0),
+            Prop::boolean("use_spring", "Spring", false),
+            Prop::num("target", "Spring Target", 0.0),
+            Prop::num("stiffness", "Stiffness", 50.0),
+            Prop::num("damping", "Damping", 5.0),
+            Prop::num("length", "Length", 0.0),
+            Prop::num("break_force", "Break Force", 0.0),
+            Prop::boolean_adv("contacts_enabled", "Contacts", false),
         ],
         "Raycast3D" => vec![
             Prop::boolean("enabled", "Enabled", true),
@@ -1759,6 +1842,13 @@ fn own_component_props(name: &str) -> Vec<Prop> {
                 &["box", "circle", "capsule", "triangle"],
                 false,
             ),
+            Prop::enumv(
+                "triangle_corner",
+                "Tri Corner",
+                "bl",
+                &["bl", "br", "tl", "tr"],
+                true,
+            ),
             Prop::num("size_x", "Size X", 0.0),
             Prop::num("size_y", "Size Y", 0.0),
             Prop::num_adv("offset_x", "Offset X", 0.0),
@@ -1766,12 +1856,13 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num_adv("restitution", "Restitution (-1 = Use Body)", -1.0),
             Prop::num_adv("friction", "Friction (-1 = Use Body)", -1.0),
             Prop::boolean_adv("non_physics", "Non Physics", false),
+            Prop::boolean_adv("one_way", "One-Way Platform", false),
             Prop::num_adv("collision_layer", "Collision Layer", 1.0),
             Prop::num_adv("collision_mask", "Collision Mask (-1 = All)", -1.0),
         ],
         "Rigidbody2D" => vec![
             Prop::boolean("is_static", "Static", false),
-            Prop::boolean("is_kinematic", "Kinematic (Position)", false),
+            Prop::boolean("is_kinematic", "Kinematic", false),
             Prop::num("mass", "Mass", 1.0),
             Prop::num("gravity_scale", "Gravity Scale", 1.0),
             Prop::num("linear_damping", "Lin Damping", 0.0),
@@ -1781,6 +1872,13 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::boolean_adv("freeze_y", "Freeze Y", false),
             Prop::num_adv("restitution", "Restitution", 0.0),
             Prop::num_adv("friction", "Friction", 0.5),
+            Prop::num_adv("gravity_x", "Gravity X", 0.0),
+            Prop::num_adv("gravity_y", "Gravity Y", 980.0),
+            Prop::num_adv("velocity_x", "Velocity X", 0.0),
+            Prop::num_adv("velocity_y", "Velocity Y", 0.0),
+            Prop::num_adv("angular_velocity", "Angular Velocity", 0.0),
+            Prop::boolean_adv("collision_enabled", "Collisions", true),
+            Prop::enumv("bounds_mode", "Bounds", "none", &["none", "window"], true),
             Prop::num_adv("max_speed", "Max Speed", 0.0),
             Prop::num_adv("max_angular_speed", "Max Angular Speed", 0.0),
             Prop::num_adv("inertia", "Inertia (0 = Auto)", 0.0),
@@ -3115,6 +3213,9 @@ impl Scene {
                             ));
                         }
                         for prop in props {
+                            if prop.name.starts_with(SHADER_VALUE) {
+                                continue;
+                            }
                             // Skip optional asset/text props left empty, and
                             // empty handle paths, so the runtime keeps defaults.
                             if prop.optional
@@ -3156,6 +3257,9 @@ impl Scene {
                                 sanitize_field(&prop.name),
                                 prop.value.to_luau()
                             ));
+                        }
+                        if let Some(values) = shader_values_luau(props) {
+                            out.push_str(&format!("{cvar}.shader:__set_values({values})\n"));
                         }
                     }
                     Component::Script {

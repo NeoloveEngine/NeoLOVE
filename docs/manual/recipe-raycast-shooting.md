@@ -33,15 +33,10 @@ function HitscanGun.update(entity, self, dt)
     if not input.isMousePressed("left") then
         return
     end
-    -- World position and rotation include the parent's yaw and this entity's pitch.
+    -- Where the camera is, and where it looks.
     local x, y, z = entity:getWorldPosition3D()
-    local pitch, yaw = entity:getWorldRotation3D()
-    pitch, yaw = math.rad(pitch), math.rad(yaw)
-    -- Forward is -Z at yaw 0; negative pitch looks down.
-    local dx = -math.sin(yaw) * math.cos(pitch)
-    local dy = math.sin(pitch)
-    local dz = -math.cos(yaw) * math.cos(pitch)
-    local hit = physics3d.raycast(x, y, z, dx, dy, dz, self.range, {
+    local look = entity:getLookVector()
+    local hit = physics3d.raycast(x, y, z, look.x, look.y, look.z, self.range, {
         exclude_entity_id = self.player.id,
         include_triggers = false, -- pass through Trigger3D volumes
     })
@@ -51,7 +46,7 @@ function HitscanGun.update(entity, self, dt)
     end
     print("hit entity", hit.entity_id, "at distance", hit.distance)
     if hit.entity_id == self.target:getEntity().id then
-        self.target:addImpulse({ x = dx * self.force, y = dy * self.force, z = dz * self.force })
+        self.target:addImpulse(look * self.force)
     end
 end
 
@@ -63,7 +58,6 @@ return HitscanGun
 `hitscan_gun.py`:
 
 ```python
-import math
 from neolove import Entity, IComponent, IEntity, Inspector, Rigidbody3D, component, input, physics3d
 
 
@@ -78,15 +72,10 @@ class HitscanGun:
     def update(self, dt: float) -> None:
         if not input.isMousePressed("left"):
             return
-        # World position and rotation include the parent's yaw and this entity's pitch.
+        # Where the camera is, and where it looks.
         x, y, z = self.entity.getWorldPosition3D()
-        pitch, yaw, _ = self.entity.getWorldRotation3D()
-        pitch, yaw = math.radians(pitch), math.radians(yaw)
-        # Forward is -Z at yaw 0; negative pitch looks down.
-        dx = -math.sin(yaw) * math.cos(pitch)
-        dy = math.sin(pitch)
-        dz = -math.cos(yaw) * math.cos(pitch)
-        hit = physics3d.raycast(x, y, z, dx, dy, dz, self.range,
+        look = self.entity.getLookVector()
+        hit = physics3d.raycast(x, y, z, look.x, look.y, look.z, self.range,
                                 {"exclude_entity_id": self.player.id, "include_triggers": False})
         if hit is None:
             print("miss")
@@ -94,7 +83,7 @@ class HitscanGun:
         print("hit entity", hit.entity_id, "at distance", hit.distance)
         target_entity = self.target.getEntity()
         if target_entity is not None and hit.entity_id == target_entity.id:
-            self.target.addImpulse({"x": dx * self.force, "y": dy * self.force, "z": dz * self.force})
+            self.target.addImpulse(look * self.force)
 ```
 
 == C#
@@ -102,7 +91,6 @@ class HitscanGun:
 `HitscanGun.cs`:
 
 ```csharp
-using System;
 using NeoLOVE;
 
 public class HitscanGun : ScriptComponent
@@ -117,15 +105,10 @@ public class HitscanGun : ScriptComponent
         if (!Game.Input.IsMousePressed("left")) return;
         var player = State.Get<Entity>("player"); // excluded so the ray does not hit the shooter
         var target = State.Get<Rigidbody3D>("target"); // the body to push when hit
-        // World position and rotation include the parent's yaw and this entity's pitch.
+        // Where the camera is, and where it looks.
         var (x, y, z) = Entity.GetWorldPosition3D();
-        var (pitchDegrees, yawDegrees, _) = Entity.GetWorldRotation3D();
-        double pitch = pitchDegrees * Math.PI / 180, yaw = yawDegrees * Math.PI / 180;
-        // Forward is -Z at yaw 0; negative pitch looks down.
-        double dx = -Math.Sin(yaw) * Math.Cos(pitch);
-        double dy = Math.Sin(pitch);
-        double dz = -Math.Cos(yaw) * Math.Cos(pitch);
-        Physics3DRaycastHit hit = Game.Physics3D.Raycast(x, y, z, dx, dy, dz, Range,
+        Vec3 look = Entity.GetLookVector();
+        Physics3DRaycastHit hit = Game.Physics3D.Raycast(x, y, z, look.X, look.Y, look.Z, Range,
             new Physics3DRaycastOptions { ExcludeEntityId = player.Id, IncludeTriggers = false });
         if (hit == null)
         {
@@ -134,7 +117,7 @@ public class HitscanGun : ScriptComponent
         }
         Game.Print("hit entity", hit.EntityId, "at distance", hit.Distance);
         if (hit.EntityId == target.GetEntity()?.Id)
-            target.AddImpulse(new Vec3(dx * Force, dy * Force, dz * Force));
+            target.AddImpulse(look * Force);
     }
 }
 ```
@@ -152,16 +135,10 @@ module.exports = neolove.component({
 
     update(dt) {
         if (!input.isMousePressed("left")) return;
-        // World position and rotation include the parent's yaw and this entity's pitch.
+        // Where the camera is, and where it looks.
         const [x, y, z] = this.entity.getWorldPosition3D();
-        const [pitchDegrees, yawDegrees] = this.entity.getWorldRotation3D();
-        const pitch = pitchDegrees * Math.PI / 180;
-        const yaw = yawDegrees * Math.PI / 180;
-        // Forward is -Z at yaw 0; negative pitch looks down.
-        const dx = -Math.sin(yaw) * Math.cos(pitch);
-        const dy = Math.sin(pitch);
-        const dz = -Math.cos(yaw) * Math.cos(pitch);
-        const hit = physics3d.raycast(x, y, z, dx, dy, dz, this.range, {
+        const look = this.entity.getLookVector();
+        const hit = physics3d.raycast(x, y, z, look.x, look.y, look.z, this.range, {
             exclude_entity_id: this.player.id,
             include_triggers: false, // pass through Trigger3D volumes
         });
@@ -171,7 +148,7 @@ module.exports = neolove.component({
         }
         print("hit entity", hit.entity_id, "at distance", hit.distance);
         if (hit.entity_id === this.target.getEntity()?.id) {
-            this.target.addImpulse({ x: dx * this.force, y: dy * this.force, z: dz * this.force });
+            this.target.addImpulse(look.mul(this.force));
         }
     },
 });
@@ -190,16 +167,10 @@ export default neolove.component({
 
     update(dt: number) {
         if (!input.isMousePressed("left")) return;
-        // World position and rotation include the parent's yaw and this entity's pitch.
+        // Where the camera is, and where it looks.
         const [x, y, z] = this.entity.getWorldPosition3D();
-        const [pitchDegrees, yawDegrees] = this.entity.getWorldRotation3D();
-        const pitch = pitchDegrees * Math.PI / 180;
-        const yaw = yawDegrees * Math.PI / 180;
-        // Forward is -Z at yaw 0; negative pitch looks down.
-        const dx = -Math.sin(yaw) * Math.cos(pitch);
-        const dy = Math.sin(pitch);
-        const dz = -Math.cos(yaw) * Math.cos(pitch);
-        const hit = physics3d.raycast(x, y, z, dx, dy, dz, this.range, {
+        const look = this.entity.getLookVector();
+        const hit = physics3d.raycast(x, y, z, look.x, look.y, look.z, this.range, {
             exclude_entity_id: this.player.id,
             include_triggers: false, // pass through Trigger3D volumes
         });
@@ -209,7 +180,7 @@ export default neolove.component({
         }
         print("hit entity", hit.entity_id, "at distance", hit.distance);
         if (hit.entity_id === this.target.getEntity()?.id) {
-            this.target.addImpulse({ x: dx * this.force, y: dy * this.force, z: dz * this.force });
+            this.target.addImpulse(look.mul(this.force));
         }
     },
 });
@@ -231,14 +202,9 @@ pub fn component(script: &mut Component) {
         if !input()?.is_mouse_pressed(Some("left"))? {
             return Ok(());
         }
-        // World position and rotation include the parent's yaw and this entity's pitch.
+        // Where the camera is, and where it looks.
         let (x, y, z) = entity.get_world_position_3d()?;
-        let (pitch, yaw, _) = entity.get_world_rotation_3d()?;
-        let (pitch, yaw) = (pitch.to_radians(), yaw.to_radians());
-        // Forward is -Z at yaw 0; negative pitch looks down.
-        let dx = -yaw.sin() * pitch.cos();
-        let dy = pitch.sin();
-        let dz = -yaw.cos() * pitch.cos();
+        let look = entity.get_look_vector()?;
         let player = Entity::from_value(state.get("player")?)?;
         let options = Physics3DRaycastOptions {
             exclude_entity_id: Some(player.id()?),
@@ -246,7 +212,7 @@ pub fn component(script: &mut Component) {
             ..Default::default()
         };
         let range = state.get("range")?.as_f64();
-        let Some(hit) = physics_3d()?.raycast(x, y, z, dx, dy, dz, Some(range), Some(&options))? else {
+        let Some(hit) = physics_3d()?.raycast(x, y, z, look.x, look.y, look.z, Some(range), Some(&options))? else {
             neolove::print("miss");
             return Ok(());
         };
@@ -255,7 +221,7 @@ pub fn component(script: &mut Component) {
         if let Some(target_entity) = target.get_entity()? {
             if hit.entity_id == target_entity.id()? {
                 let force = state.get("force")?.as_f64();
-                target.add_impulse(&Vec3 { x: dx * force, y: dy * force, z: dz * force })?;
+                target.add_impulse(&(look * force))?;
             }
         }
         Ok(())
@@ -268,32 +234,23 @@ pub fn component(script: &mut Component) {
 `native/src/hitscan_gun.c`:
 
 ```c
-#include <math.h>
 #include <stdio.h>
 #include "neolove_api.h"
-
-#define DEGREES_TO_RADIANS 0.017453292519943295 /* M_PI is not part of C11 */
 
 /* `player` (Entity, excluded from the ray) and `target` (Rigidbody3D) are set by game.c. */
 NEO_TYPED_UPDATE(update) {
     (void)dt;
     if (!neo_api_input_module_is_mouse_pressed(neo_api_input(), "left")) return;
-    /* World position and rotation include the parent's yaw and this entity's pitch. */
+    /* Where the camera is, and where it looks. */
     NeoApiResultNumberNumberNumber position = neo_api_entity_get_world_position_3d(entity);
-    NeoApiResultNumberNumberNumber rotation = neo_api_entity_get_world_rotation_3d(entity);
-    double pitch = rotation.item_1 * DEGREES_TO_RADIANS;
-    double yaw = rotation.item_2 * DEGREES_TO_RADIANS;
-    /* Forward is -Z at yaw 0; negative pitch looks down. */
-    double dx = -sin(yaw) * cos(pitch);
-    double dy = sin(pitch);
-    double dz = -cos(yaw) * cos(pitch);
+    NeoApiVec3 look = neo_api_entity_get_look_vector(entity);
     NeoApiEntity player = neo_api_entity_from_value(neo_get(state.raw, "player"));
     NeoApiPhysics3DRaycastOptions options = {
         .exclude_entity_id = neo_api_optional_number_some(neo_api_entity_get_id(player)),
         .include_triggers = neo_api_optional_boolean_some(false), /* pass through Trigger3D volumes */
     };
     NeoApiOptionalPhysics3DRaycastHit hit = neo_api_physics_3d_module_raycast(
-        neo_api_physics_3d(), position.item_1, position.item_2, position.item_3, dx, dy, dz,
+        neo_api_physics_3d(), position.item_1, position.item_2, position.item_3, look.x, look.y, look.z,
         neo_api_optional_number_some(neo_api_component_field_number(state, "range")),
         neo_api_optional_physics_3d_raycast_options_some(options));
     if (!hit.has_value) {
@@ -307,7 +264,7 @@ NEO_TYPED_UPDATE(update) {
     NeoApiEntity target_entity = neo_api_rigidbody_3d_get_entity(target);
     if (hit.value.entity_id == neo_api_entity_get_id(target_entity)) {
         double force = neo_api_component_field_number(state, "force");
-        neo_api_rigidbody_3d_add_impulse(target, (NeoApiVec3){dx * force, dy * force, dz * force});
+        neo_api_rigidbody_3d_add_impulse(target, neo_api_vec3_mul(look, force));
     }
 }
 
@@ -323,7 +280,6 @@ NEO_COMPONENT(hitscan_gun) {
 `native/src/hitscan_gun.cpp`:
 
 ```cpp
-#include <cmath>
 #include <string>
 #include "neolove_api.hpp"
 using namespace neo::api;
@@ -334,20 +290,13 @@ NEO_COMPONENT(hitscan_gun) {
     // `player` (Entity, excluded from the ray) and `target` (Rigidbody3D) are set by game.cpp.
     on_update([](Entity entity, ComponentInstance state, double) {
         if (!input().is_mouse_pressed("left")) return;
-        // World position and rotation include the parent's yaw and this entity's pitch.
+        // Where the camera is, and where it looks.
         auto [x, y, z] = entity.get_world_position_3d();
-        auto [pitch_degrees, yaw_degrees, roll] = entity.get_world_rotation_3d();
-        (void)roll;
-        const double to_radians = 3.14159265358979323846 / 180.0;
-        double pitch = pitch_degrees * to_radians, yaw = yaw_degrees * to_radians;
-        // Forward is -Z at yaw 0; negative pitch looks down.
-        double dx = -std::sin(yaw) * std::cos(pitch);
-        double dy = std::sin(pitch);
-        double dz = -std::cos(yaw) * std::cos(pitch);
+        Vec3 look = entity.get_look_vector();
         Physics3DRaycastOptions options;
         options.exclude_entity_id = Entity(state["player"]).id();
         options.include_triggers = false; // pass through Trigger3D volumes
-        auto hit = physics_3d().raycast(x, y, z, dx, dy, dz, state["range"].number(), options);
+        auto hit = physics_3d().raycast(x, y, z, look.x, look.y, look.z, state["range"].number(), options);
         if (!hit) {
             neo::print("miss");
             return;
@@ -358,7 +307,7 @@ NEO_COMPONENT(hitscan_gun) {
         auto target_entity = target.get_entity();
         if (target_entity && hit->entity_id == target_entity->id()) {
             double force = state["force"].number();
-            target.add_impulse(Vec3{dx * force, dy * force, dz * force});
+            target.add_impulse(look * force);
         }
     });
 }
@@ -569,17 +518,8 @@ friction stops it.
 ## How it works
 
 1. **Aim.** `getWorldPosition3D()` returns where the camera is in the world.
-   `getWorldRotation3D()` returns `(pitch, yaw, roll)` in degrees, with the
-   parent's yaw already added. The view direction is:
-
-   ```text
-   dx = -sin(yaw) × cos(pitch)
-   dy =  sin(pitch)
-   dz = -cos(yaw) × cos(pitch)
-   ```
-
-   This follows the engine's conventions: at yaw 0 the camera looks along -Z,
-   positive yaw turns left, and negative pitch looks down.
+   `getLookVector()` returns the direction it looks in, with length 1. Both
+   include the yaw of the parent. See [Pose and Vec3](pose.md).
 2. **Cast.** `physics3d.raycast(x, y, z, dx, dy, dz, range, options)` returns
    the nearest hit, or nothing (`nil` / `None` / `null` / an empty optional).
 3. **React.** The hit carries the other entity's id. The gun compares it with

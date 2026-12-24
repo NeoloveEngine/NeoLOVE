@@ -107,6 +107,10 @@ pub(crate) fn is_c_source(path: &Path) -> Option<bool> {
         _ => None,
     }
 }
+/// Folders in `native/` that hold no sources of the game.
+fn skipped_folder(name: &str) -> bool {
+    matches!(name, "target" | "sdk" | "lib" | "build") || name.starts_with('.')
+}
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
@@ -114,7 +118,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for path in entries {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
         if path.is_dir() {
-            if !matches!(name, "target" | "sdk" | "lib" | "build") && !name.starts_with('.') {
+            if !skipped_folder(name) {
                 walk(&path, out);
             }
         } else {
@@ -130,9 +134,104 @@ pub(crate) fn c_sources(root: &Path) -> Vec<PathBuf> {
     files
 }
 
+fn is_rust(root: &Path) -> bool {
+    root.join("native").join("Cargo.toml").is_file()
+}
+
 /// Whether `native/` has Rust or C/C++ sources to compile.
 pub(crate) fn has_sources(root: &Path) -> bool {
-    root.join("native").join("Cargo.toml").is_file() || !c_sources(root).is_empty()
+    is_rust(root) || !c_sources(root).is_empty()
+}
+
+/// The `native/src/` files that define `pub fn component`, with their module names.
+fn rust_components(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    walk(&root.join("native").join("src"), &mut files);
+    files
+        .into_iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .filter(|(name, path)| {
+            is_identifier(name)
+                && !RUST_ROOTS.contains(&name.as_str())
+                && std::fs::read_to_string(path).is_ok_and(|text| text.contains("pub fn component("))
+        })
+        .collect()
+}
+
+/// The files whose components the native libraries of the project and its
+/// plugins can hold.
+pub(crate) fn component_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = own_component_sources(root);
+    for plugin in crate::plugins::enabled_folders(root) {
+        files.extend(own_component_sources(&plugin));
+    }
+    files
+}
+fn own_component_sources(root: &Path) -> Vec<PathBuf> {
+    if is_rust(root) {
+        rust_components(root).into_iter().map(|(_, path)| path).collect()
+    } else {
+        c_sources(root)
+    }
+}
+
+/// Files in `native/src/` that are never components.
+const RUST_ROOTS: [&str; 4] = ["lib", "main", "mod", "neolove_components"];
+/// Words Rust does not allow as a module name.
+const RUST_KEYWORDS: [&str; 51] = [
+    "Self", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl",
+    "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+    "return", "self", "static", "struct", "super", "trait", "true", "try", "type", "typeof",
+    "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
+];
+
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic())
+        && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// Where New Script puts the native component `file` (a path in `native/src/`),
+/// or why the project could not use a component of that name.
+pub(crate) fn new_component_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+    let path = Path::new(file);
+    let name = path.file_stem().and_then(|name| name.to_str()).unwrap_or("");
+    let rust = path.extension().is_some_and(|extension| extension == "rs");
+    if !is_identifier(name) {
+        return Err("Native script names must be valid identifiers".into());
+    }
+    for folder in path.parent().into_iter().flat_map(Path::components) {
+        match folder {
+            std::path::Component::Normal(folder) if !skipped_folder(&folder.to_string_lossy()) => {}
+            _ => return Err(format!("{file} is not in a folder NeoLOVE compiles; use one inside native/src")),
+        }
+    }
+    if rust && (RUST_KEYWORDS.contains(&name) || RUST_ROOTS.contains(&name)) {
+        return Err(format!("\"{name}\" is reserved in Rust; choose another script name"));
+    }
+    if rust != is_rust(root) && has_sources(root) {
+        return Err(if rust {
+            "native/ holds C or C++ code, so it cannot hold a Rust script too".into()
+        } else {
+            "native/ is a Rust crate, so C and C++ scripts would not be compiled; create a .rs script".into()
+        });
+    }
+    if rust && !is_rust(root) {
+        return Err("Rust scripts need native/Cargo.toml; see Native Code in the Docs window".into());
+    }
+    let path = root.join("native").join("src").join(path);
+    // The library finds a component by its file name, whatever folder it is in.
+    let taken = component_sources(root).into_iter().find(|other| {
+        other.file_stem().is_some_and(|other| other.eq_ignore_ascii_case(name))
+    });
+    match taken.or_else(|| path.exists().then(|| path.clone())) {
+        Some(taken) => Err(format!(
+            "{} already exists; native scripts need different names",
+            taken.strip_prefix(root).unwrap_or(&taken).display()
+        )),
+        None => Ok(path),
+    }
 }
 
 /// Whether the project has native code to build or a packaged library.
@@ -151,12 +250,11 @@ fn library_extension() -> &'static str {
 }
 /// The prebuilt library an exported game ships, per platform.
 pub(crate) fn packaged_library(root: &Path) -> PathBuf {
-    root.join("native").join("lib").join(format!(
-        "{}-{}.{}",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        library_extension()
-    ))
+    root.join("native").join("lib").join(library_name())
+}
+/// Such as `linux-x86_64.so`.
+pub(crate) fn library_name() -> String {
+    format!("{}-{}.{}", std::env::consts::OS, std::env::consts::ARCH, library_extension())
 }
 
 fn run(mut command: Command, what: &str) -> Result<(), String> {
@@ -219,10 +317,22 @@ fn hash_file(hasher: &mut DefaultHasher, path: &Path) {
     std::fs::read(path).unwrap_or_default().hash(hasher);
 }
 
+/// The compiler arguments in `native/<file>`, one per line, which is how clangd
+/// reads compile_flags.txt. Relative paths in them start in `native/`.
+fn flags(root: &Path, file: &str) -> Vec<String> {
+    std::fs::read_to_string(root.join("native").join(file))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Compile the project's C/C++ files and the SDK's into `objects_dir`, several at
-/// a time. An object is named after everything that went into it, so what was
-/// compiled before is reused. `command` returns the compiler, with its flags, for
-/// C++ (true) or C.
+/// a time. The project's files also get the flags in compile_flags.txt. An object is
+/// named after everything that went into it, so what was compiled before is reused.
+/// `command` returns the compiler, with its flags, for C++ (true) or C.
 pub(crate) fn compile_objects(
     root: &Path,
     objects_dir: &Path,
@@ -244,18 +354,25 @@ pub(crate) fn compile_objects(
     ABI_VERSION.hash(&mut headers);
     let headers = headers.finish();
     std::fs::create_dir_all(objects_dir).map_err(|error| error.to_string())?;
+    let flags = flags(root, "compile_flags.txt");
     let mut objects = Vec::new();
     let mut missing = Vec::new();
     for source in c_sources(root).iter().chain([&sdk.join("neolove_sdk.c")]) {
         let plus = is_c_source(source) == Some(true);
         let mut command = command(plus)?;
         command
-            .current_dir(root)
+            .current_dir(root.join("native"))
             .arg(if plus { "-std=c++17" } else { "-std=c11" })
             .arg("-I")
             .arg(&sdk)
             .arg("-I")
             .arg(root.join("native").join("src"));
+        if !source.starts_with(&sdk) {
+            // A project can mix both languages; a standard is for one of them.
+            command.args(flags.iter().filter(|flag| {
+                flag.strip_prefix("-std=").is_none_or(|standard| standard.contains("++") == plus)
+            }));
+        }
         let mut hasher = DefaultHasher::new();
         headers.hash(&mut hasher);
         command.get_program().hash(&mut hasher);
@@ -265,6 +382,8 @@ pub(crate) fn compile_objects(
         if !object.is_file() {
             command.arg("-c").arg(source).arg("-o").arg(&object);
             let shown = source.strip_prefix(root).unwrap_or(source).display().to_string();
+            // Written the same on every system, as in the manual.
+            let shown = if cfg!(windows) { shown.replace('\\', "/") } else { shown };
             missing.push((command, format!("compiling {shown}")));
         }
         objects.push(object);
@@ -273,8 +392,8 @@ pub(crate) fn compile_objects(
     Ok(objects)
 }
 
-/// Run commands side by side, one per processor, and return the first error in
-/// their order.
+/// Run commands side by side, one per processor, and return every error, in the
+/// commands' order.
 fn run_all(commands: Vec<(Command, String)>) -> Result<(), String> {
     let workers = std::thread::available_parallelism().map_or(1, |count| count.get());
     let workers = workers.min(commands.len());
@@ -295,11 +414,12 @@ fn run_all(commands: Vec<(Command, String)>) -> Result<(), String> {
             });
         }
     });
-    let failures = failures.into_inner().map_err(|error| error.to_string())?;
-    match failures.into_iter().min() {
-        Some((_, error)) => Err(error),
-        None => Ok(()),
+    let mut failures = failures.into_inner().map_err(|error| error.to_string())?;
+    if failures.is_empty() {
+        return Ok(());
     }
+    failures.sort();
+    Err(failures.into_iter().map(|(_, error)| error).collect::<Vec<_>>().join("\n\n"))
 }
 
 /// Build the C/C++ sources; objects are cached by content.
@@ -320,12 +440,16 @@ fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
         command.args(["-O2", "-g", "-fPIC", "-fvisibility=hidden"]);
         Ok(command)
     })?;
+    let link_flags = flags(root, "link_flags.txt");
     let mut hasher = DefaultHasher::new();
     objects.hash(&mut hasher);
+    link_flags.hash(&mut hasher);
     let library = out.join(format!("game-{:016x}.{}", hasher.finish(), library_extension()));
     if !library.is_file() {
         let mut command = compile_with(if cpp { &cxx } else { &cc });
-        command.arg("-shared").args(&objects).arg("-o").arg(&library);
+        command.current_dir(root.join("native"));
+        // Libraries come after the objects that use them.
+        command.arg("-shared").args(&objects).arg("-o").arg(&library).args(&link_flags);
         if cfg!(target_os = "macos") {
             command.args(["-undefined", "dynamic_lookup"]);
         }
@@ -334,39 +458,39 @@ fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
     Ok(library)
 }
 
-/// Register every `src/*.rs` file that defines `pub fn component` so that
-/// component scripts work without editing `lib.rs`.
+/// Register every Rust file in `native/src/` that defines `pub fn component` so
+/// that component scripts work without editing `lib.rs`.
 pub(crate) fn write_rust_components(root: &Path) -> Result<(), String> {
     let src = root.join("native").join("src");
-    let mut modules = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&src) {
-        for path in entries.flatten().map(|entry| entry.path()) {
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-            if path.extension().is_none_or(|ext| ext != "rs")
-                || matches!(stem, "lib" | "main" | "neolove_components")
-                || !stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                || stem.starts_with(|c: char| c.is_ascii_digit())
-            {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if text.contains("pub fn component(") {
-                modules.push(stem.to_owned());
-            }
+    let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    let mut modules = rust_components(root);
+    modules.sort();
+    for (index, (name, path)) in modules.iter().enumerate() {
+        if RUST_KEYWORDS.contains(&name.as_str()) {
+            return Err(format!("{}: \"{name}\" is reserved in Rust; rename the file", shown(path)));
+        }
+        if let Some((_, other)) =
+            modules[..index].iter().find(|(other, _)| other.eq_ignore_ascii_case(name))
+        {
+            return Err(format!(
+                "{} and {} are both named {name}; native components need different names",
+                shown(other),
+                shown(path)
+            ));
         }
     }
-    modules.sort();
     let mut text = String::from(
-        "// Generated by NeoLOVE before each native build: registers every src/*.rs\n\
-         // file that defines `pub fn component`. Call `neolove_components::register(native)`\n\
+        "// Generated by NeoLOVE before each native build: registers every file in src/\n\
+         // that defines `pub fn component`. Call `neolove_components::register(native)`\n\
          // from `neolove::entry!` in lib.rs.\n",
     );
-    for module in &modules {
-        text.push_str(&format!("#[path = \"{module}.rs\"]\npub mod {module};\n"));
+    for (name, path) in &modules {
+        let path = path.strip_prefix(&src).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        text.push_str(&format!("#[path = \"{path}\"]\npub mod {name};\n"));
     }
-    text.push_str("\n#[allow(unused_variables)]\npub fn register(native: &mut neolove::Native) {\n");
-    for module in &modules {
-        text.push_str(&format!("    native.component(\"{module}\", {module}::component);\n"));
+    text.push_str("\n#[allow(unused_variables)]\npub fn register(native: &mut ::neolove::Native) {\n");
+    for (name, _) in &modules {
+        text.push_str(&format!("    native.component(\"{name}\", {name}::component);\n"));
     }
     text.push_str("}\n");
     let path = src.join(RUST_COMPONENTS);
@@ -375,6 +499,12 @@ pub(crate) fn write_rust_components(root: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(&src).map_err(|error| error.to_string())?;
     std::fs::write(path, text).map_err(|error| error.to_string())
+}
+
+/// Bring the generated files in `native/` up to date.
+pub(crate) fn refresh(root: &Path) -> Result<(), String> {
+    write_sdk(root).map_err(|error| format!("could not write native/sdk: {error}"))?;
+    if is_rust(root) { write_rust_components(root) } else { Ok(()) }
 }
 
 fn build_rust(root: &Path, out: &Path) -> Result<PathBuf, String> {
@@ -430,7 +560,7 @@ fn build_rust(root: &Path, out: &Path) -> Result<PathBuf, String> {
 /// Compile `native/` (when it has sources) and return the library to load.
 pub(crate) fn build(root: &Path) -> Result<PathBuf, String> {
     let prebuilt = packaged_library(root);
-    let rust = root.join("native").join("Cargo.toml").is_file();
+    let rust = is_rust(root);
     if cfg!(neolove_packaged) || (!rust && c_sources(root).is_empty()) {
         return if prebuilt.is_file() {
             Ok(prebuilt)
@@ -525,18 +655,16 @@ pub(crate) struct NativeModules {
     runtime: RefCell<Option<Rc<NativeRuntime>>>,
     exports: [RefCell<std::collections::HashMap<String, mlua::Table>>; 2],
     clone_table: mlua::Function,
+    /// The libraries of plugins, each compiled and loaded on its own.
+    plugins: RefCell<std::collections::HashMap<String, Rc<NativeModules>>>,
+    /// Use the library that came with the plugin rather than compiling it.
+    prebuilt: bool,
 }
 impl NativeModules {
     /// Install `native` and `requireNative`. The returned value owns the
     /// library session; the globals hold only weak references.
     pub(crate) fn install(lua: &Lua, root: &Path) -> mlua::Result<Rc<Self>> {
-        let modules = Rc::new(Self {
-            root: root.to_path_buf(),
-            lua: lua.weak(),
-            runtime: RefCell::new(None),
-            exports: Default::default(),
-            clone_table: lua.globals().get::<mlua::Table>("table")?.get("clone")?,
-        });
+        let modules = Rc::new(Self::new(lua, root, false)?);
         let weak = Rc::downgrade(&modules);
         let require = lua.create_function(
             move |_, (path, options): (Option<String>, Option<mlua::Table>)| {
@@ -569,6 +697,34 @@ impl NativeModules {
         lua.globals().set("native", native)?;
         Ok(modules)
     }
+    fn new(lua: &Lua, root: &Path, prebuilt: bool) -> mlua::Result<Self> {
+        Ok(Self {
+            root: root.to_path_buf(),
+            lua: lua.weak(),
+            runtime: RefCell::new(None),
+            exports: Default::default(),
+            clone_table: lua.globals().get::<mlua::Table>("table")?.get("clone")?,
+            plugins: RefCell::default(),
+            prebuilt,
+        })
+    }
+    /// The library of the plugin `name`. Its `on_start` functions run first.
+    fn plugin(&self, name: &str) -> mlua::Result<Rc<Self>> {
+        if let Some(plugin) = self.plugins.borrow().get(name) {
+            return Ok(plugin.clone());
+        }
+        let lua =
+            self.lua.try_upgrade().ok_or_else(|| mlua::Error::external("Lua state closed"))?;
+        let root = self.root.join(crate::plugins::FOLDER).join(name);
+        let installed = crate::plugins::records(&self.root)
+            .is_ok_and(|records| records.contains_key(name));
+        let plugin = Rc::new(Self::new(&lua, &root, installed)?);
+        let failed = |error| mlua::Error::external(format!("plugin {name}: {error}"));
+        let runtime = plugin.runtime().map_err(failed)?;
+        self.plugins.borrow_mut().insert(name.to_owned(), plugin.clone());
+        runtime.run(&root).map_err(failed)?;
+        Ok(plugin)
+    }
     pub(crate) fn runtime(&self) -> mlua::Result<Rc<NativeRuntime>> {
         if let Some(runtime) = self.runtime.borrow().as_ref() {
             return Ok(runtime.clone());
@@ -589,16 +745,25 @@ impl NativeModules {
                 "this project has no native code: add native/Cargo.toml (Rust) or .c/.cpp files under native/ (see the Native code docs)".into(),
             );
         }
-        build(&self.root).and_then(|path| load(&self.root, &path))
+        let prebuilt = packaged_library(&self.root);
+        let library = if self.prebuilt && prebuilt.is_file() { prebuilt } else { build(&self.root)? };
+        load(&self.root, &library)
     }
     #[cfg(target_os = "emscripten")]
     fn library(&self) -> Result<Library, String> {
         #[cfg(neolove_web_native)]
-        return linked::library();
+        if !self.root.parent().is_some_and(|folder| folder.ends_with(crate::plugins::FOLDER)) {
+            return linked::library();
+        }
+        #[cfg(neolove_web_native)]
+        return Err("native code of plugins does not run in web builds".into());
         #[cfg(not(neolove_web_native))]
         Err("this web build has no native code: the project had no native/ sources when it was exported".into())
     }
     pub(crate) fn require(&self, path: &str, data_only: bool) -> mlua::Result<Value> {
+        if let Some((plugin, path)) = crate::plugins::split_path(path) {
+            return self.plugin(plugin)?.require(path, data_only);
+        }
         // A session has a fixed library. Share immutable entries and callback
         // leases, never mutable defaults or callbacks across access modes.
         let cache = &self.exports[data_only as usize];
@@ -1076,12 +1241,166 @@ NEO_COMPONENT(mover) {
         assert_eq!(changed(&compile("-O1").unwrap(), &first), first.len());
         std::fs::write(src.join("part_3.c"), "int part_3(void) { return 33; }\n").unwrap();
         assert_eq!(changed(&compile("-O0").unwrap(), &first), 1);
-        // The first file with a mistake is the one reported.
+        // Every file with a mistake is reported, in order.
         for name in ["part_2.c", "part_4.c"] {
             std::fs::write(src.join(name), "mistake\n").unwrap();
         }
-        assert!(compile("-O0").unwrap_err().contains("part_2.c"));
+        let error = compile("-O0").unwrap_err();
+        let position = |name: &str| error.find(&format!("compiling native/src/{name} failed"));
+        assert!(position("part_2.c").unwrap() < position("part_4.c").unwrap(), "{error}");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The samples in docs/manual/inspector.md, in a subfolder.
+    #[test]
+    fn inspector_fields_start_with_their_defaults() {
+        for (language, tool_name, file, source) in [
+            (ProjectLanguage::Rust, "cargo", "slime.rs", r#"
+use neolove::api::*;
+use neolove::{Component, FromValue};
+pub fn component(script: &mut Component) {
+    script.component_picker();
+    script.slider_field("lives", 1, 10);
+    script.slider_field("opacity", 0.5, 1.0);
+    script.color_field("tint", 255, 120, 80, 128);
+    script.entity_field("target").component_field("renderer").image_field("sprite");
+    script.audio_field("sound").shader_field("material").animation_field("clip");
+    script.on_update(|entity, state, _dt| {
+        if let Some(target) = Option::<Entity>::from_value(state.get("target")?)? {
+            entity.set_x(target.x()?)?;
+        }
+        Ok(())
+    });
+}
+"#),
+            (ProjectLanguage::C, "cc", "slime.c", r#"
+#include "neolove_api.h"
+NEO_TYPED_UPDATE(update) {
+    (void)dt;
+    NeoValue target = neo_get(state.raw, "target");
+    if (!neo_is_nil(target)) {
+        neo_api_entity_set_x(entity, neo_api_entity_get_x(neo_api_entity_from_value(target)));
+    }
+}
+NEO_COMPONENT(slime) {
+    neo_component_picker();
+    neo_slider_field("lives", 1, 10);
+    neo_slider_field("opacity", 0.5, 1.0);
+    neo_color_field("tint", 255, 120, 80, 128);
+    neo_entity_field("target");
+    neo_component_field("renderer");
+    neo_image_field("sprite");
+    neo_audio_field("sound");
+    neo_shader_field("material");
+    neo_animation_field("clip");
+    neo_module_function("update", update, NULL);
+}
+"#),
+            (ProjectLanguage::Cpp, "c++", "slime.cpp", r#"
+#include "neolove_api.hpp"
+using namespace neo::api;
+NEO_COMPONENT(slime) {
+    neo::component_picker();
+    neo::slider_field("lives", 1, 10);
+    neo::slider_field("opacity", 0.5, 1.0);
+    neo::color_field("tint", 255, 120, 80, 128);
+    neo::entity_field("target");
+    neo::component_field("renderer");
+    neo::image_field("sprite");
+    neo::audio_field("sound");
+    neo::shader_field("material");
+    neo::animation_field("clip");
+    on_update([](Entity entity, ComponentInstance state, double) {
+        neo::Value target = state["target"];
+        if (!target.is_nil()) entity.set_x(Entity(target).x());
+    });
+}
+"#),
+        ] {
+            if !tool(tool_name) {
+                eprintln!("skipped: no {tool_name}");
+                continue;
+            }
+            let root = project(language);
+            std::fs::create_dir_all(root.join("native/src/enemies")).unwrap();
+            std::fs::write(root.join("native/src/enemies").join(file), source).unwrap();
+            let lua = lua();
+            let modules = NativeModules::install(&lua, &root).unwrap();
+            lua.load(format!(
+                r#"
+                local slime = requireNative("native/src/enemies/{file}")
+                assert(slime.lives == 1 and slime.opacity == 0.5)
+                local tint = slime.tint
+                assert(tint.r == 255 and tint.g == 120 and tint.b == 80 and tint.a == 128)
+                for _, name in {{ "target", "renderer", "sprite", "sound", "material", "clip" }} do
+                    assert(slime[name] == nil, name)
+                end
+                local entity = ecs.newEntity("Slime", ecs.root, 1, 2)
+                slime.update(entity, {{}}, 0)
+                assert(entity.x == 1)
+                slime.update(entity, {{ target = ecs.newEntity("Player", ecs.root, 9, 2) }}, 0)
+                assert(entity.x == 9)
+                "#
+            ))
+            .exec()
+            .unwrap();
+            drop(modules);
+            remove_project(root);
+        }
+    }
+
+    #[test]
+    fn rust_component_names_must_be_usable() {
+        let root = project(ProjectLanguage::Rust);
+        let src = root.join("native/src");
+        let source = component_template(ProjectLanguage::Rust, "any");
+        let write = |file: &str| std::fs::write(src.join(file), &source).unwrap();
+        std::fs::create_dir_all(src.join("enemies")).unwrap();
+        write("slime.rs");
+        write("enemies/ghost.rs");
+        write_rust_components(&root).unwrap();
+        write("enemies/Slime.rs");
+        let error = write_rust_components(&root).unwrap_err();
+        assert!(error.contains("different names"), "{error}");
+        std::fs::remove_file(src.join("enemies/Slime.rs")).unwrap();
+        write("enemies/match.rs");
+        let error = write_rust_components(&root).unwrap_err();
+        assert!(error.contains("reserved in Rust"), "{error}");
+        remove_project(root);
+    }
+
+    #[test]
+    fn flag_files_reach_the_compiler_and_linker() {
+        if !tool("c++") {
+            eprintln!("skipped: no C++ compiler");
+            return;
+        }
+        let root = project(ProjectLanguage::Cpp);
+        let native = root.join("native");
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
+        std::fs::write(root.join("vendor/bonus.h"), "static const double bonus = BONUS;\n").unwrap();
+        // A C file next to C++ ones: the C++ standard is not for it.
+        std::fs::write(
+            native.join("src/bonus.c"),
+            "#include \"neolove.h\"\n#include <bonus.h>\nNEO_COMPONENT(bonus) { neo_module_field(\"value\", neo_number(bonus)); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            native.join("compile_flags.txt"),
+            "-std=c++17\n-Isdk\n-Isrc\n\n-I../vendor\n-DBONUS=5\n",
+        )
+        .unwrap();
+        let first = build(&root).unwrap();
+        let lua = lua();
+        let modules = NativeModules::install(&lua, &root).unwrap();
+        lua.load("assert(requireNative('bonus').value == 5)").exec().unwrap();
+        std::fs::write(native.join("link_flags.txt"), "-L../vendor\n").unwrap();
+        assert_ne!(build(&root).unwrap(), first, "new link flags link again");
+        std::fs::write(native.join("link_flags.txt"), "-lneolove_no_such_library\n").unwrap();
+        let error = build(&root).unwrap_err();
+        assert!(error.contains("neolove_no_such_library"), "{error}");
+        drop(modules);
+        remove_project(root);
     }
 
     #[test]

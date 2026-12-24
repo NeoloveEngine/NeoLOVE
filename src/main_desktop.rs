@@ -54,6 +54,8 @@ mod texture_quality;
 mod entity_placement;
 mod physics2d_fields;
 mod generation_cache;
+mod gpu_compute;
+mod plugins;
 pub mod hierarchy;
 mod http;
 mod language_tools;
@@ -61,6 +63,9 @@ mod websocket;
 mod self_update;
 mod lighting;
 mod lua_error;
+mod mac_app;
+#[cfg(target_os = "macos")]
+mod macos;
 mod media;
 mod mesh;
 mod mobile_emulation;
@@ -73,6 +78,7 @@ mod physics3d;
 #[cfg(not(neolove_2d))]
 mod physics3d_fields;
 mod platform;
+mod pose;
 mod post_process;
 mod prefabs;
 mod render3d;
@@ -133,6 +139,7 @@ const TEMPLATE_LUAURC: &str = include_str!("project_template/.luaurc");
 const TEMPLATE_VSCODE_SETTINGS: &str = include_str!("project_template/vscode_settings.json");
 const TEMPLATE_NEOLOVE_ENGINE_API: &str =
     include_str!("project_template/neolove_engine_api.d.luau");
+#[cfg(all(unix, not(target_os = "macos")))]
 const NEOLOVE_DESKTOP_ID: &str = "neolove-hub";
 const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
@@ -702,6 +709,7 @@ fn setup_path_for_neolove() -> Result<bool, String> {
     ensure_path_contains_self_dir(binary_dir)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 fn write_text_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
     let existing = fs::read_to_string(path).ok();
     if existing.as_deref() == Some(contents) {
@@ -773,73 +781,22 @@ fn shell_quote(value: &str) -> String {
 #[cfg(target_os = "macos")]
 fn ensure_start_menu_entry(exe: &Path) -> Result<bool, String> {
     let home = user_home_dir().ok_or_else(|| "could not resolve home directory".to_string())?;
-    let app_root = home
-        .join("Applications")
-        .join("NeoLOVE Hub.app")
-        .join("Contents");
-    let macos_dir = app_root.join("MacOS");
-    let script_path = macos_dir.join("NeoLOVE Hub");
-    let plist_path = app_root.join("Info.plist");
-
     let script = format!(
         "#!/bin/sh\nexec {} hub \"$@\"\n",
         shell_quote(&exe.to_string_lossy())
     );
-    let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>NeoLOVE Hub</string>
-  <key>CFBundleIdentifier</key>
-  <string>org.neolove.hub</string>
-  <key>CFBundleName</key>
-  <string>NeoLOVE Hub</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>10.13</string>
-  <key>NSCameraUsageDescription</key>
-  <string>NeoLOVE games can request camera access for developer-defined gameplay features.</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>NeoLOVE games can request microphone access for developer-defined gameplay features.</string>
-</dict>
-</plist>
-"#;
-
-    let mut changed = write_text_if_changed(&script_path, &script).map_err(|e| {
-        format!(
-            "failed to write launcher script {}: {e}",
-            script_path.display()
-        )
-    })?;
-    changed |= write_text_if_changed(&plist_path, plist).map_err(|e| {
-        format!(
-            "failed to write launcher plist {}: {e}",
-            plist_path.display()
-        )
-    })?;
-
-    let metadata = fs::metadata(&script_path).map_err(|e| {
-        format!(
-            "failed to stat launcher script {}: {e}",
-            script_path.display()
-        )
-    })?;
-    let mut perms = metadata.permissions();
-    let mode = perms.mode();
-    if mode & 0o111 == 0 {
-        perms.set_mode(mode | 0o755);
-        fs::set_permissions(&script_path, perms).map_err(|e| {
-            format!(
-                "failed to make launcher script executable {}: {e}",
-                script_path.display()
-            )
-        })?;
-        changed = true;
+    let icon = image::load_from_memory(desktop_icon::LOGO_PNG)
+        .map_err(|error| format!("failed to read the NeoLOVE icon: {error}"))?;
+    mac_app::App {
+        name: "NeoLOVE Hub",
+        program: "NeoLOVE Hub",
+        identifier: "org.neolove.hub",
     }
-
-    Ok(changed)
+    .write(
+        &home.join("Applications").join("NeoLOVE Hub.app"),
+        script.as_bytes(),
+        &icon,
+    )
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1162,6 +1119,10 @@ fn should_skip_in_build(path: &Path) -> bool {
 
     // Native sources stay out of exports; the compiled library is in native/lib.
     let mut components = path.components();
+    if path.starts_with(plugins::FOLDER) {
+        // plugins/<name>/native
+        components.nth(1);
+    }
     if components.next().is_some_and(|first| first.as_os_str() == OsStr::new("native"))
         && components
             .next()
@@ -1199,7 +1160,9 @@ fn collect_project_files(
         let rel = path
             .strip_prefix(root)
             .map_err(|e| format!("failed to strip prefix: {e}"))?;
-        if should_skip_in_build(rel) {
+        let ide_output = root.join("NeoLOVE.csproj").is_file()
+            && (rel.starts_with("bin") || rel.starts_with("obj"));
+        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel) {
             continue;
         }
 
@@ -1876,6 +1839,29 @@ fn build_packaged_runtime(
 /// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
 /// `native/` an exported game embeds.
 fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> Result<(), String> {
+    let (plugins, errors) = plugins::find(project_root);
+    if let Some(error) = errors.first() {
+        return Err(error.clone());
+    }
+    for plugin in plugins.iter().filter(|plugin| plugin.enabled()) {
+        // An installed plugin brings its libraries with it.
+        let library = match target.target_triple() {
+            Some("x86_64-pc-windows-gnu") => plugin.folder.join("native/lib/windows-x86_64.dll"),
+            Some(_) => plugin.folder.join("native/lib/linux-x86_64.so"),
+            None => native_module::packaged_library(&plugin.folder),
+        };
+        if plugin.record.is_none() || !library.is_file() {
+            prepare_own_native_library(&plugin.folder, target)
+                .map_err(|error| format!("plugin {}: {error}", plugin.manifest.name))?;
+        }
+    }
+    prepare_own_native_library(project_root, target)
+}
+
+fn prepare_own_native_library(
+    project_root: &Path,
+    target: DesktopPackageTarget,
+) -> Result<(), String> {
     // A prebuilt-only native/lib ships as it is.
     if !native_module::has_sources(project_root) {
         return Ok(());
@@ -1990,6 +1976,8 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
         )
     })?;
     let output_path = output_dir.join(output_name);
+    // macOS kills a program that ran before if its file is written to.
+    let _ = fs::remove_file(&output_path);
 
     report_build_progress(0.75, "Compressing desktop runtime");
     let compressed_folder =
@@ -2051,9 +2039,38 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
             .map_err(|e| format!("failed to set executable permissions: {e}"))?;
     }
 
+    drop(out_file);
+
+    if target == DesktopPackageTarget::Host && cfg!(target_os = "macos") {
+        let app = export_mac_app(project_root, &settings, &output_path)?;
+        progress_bar(3, total_steps, "Build complete", 0.75, 0.98);
+        println!("Built executable: {}", output_path.display());
+        return Ok(app);
+    }
     progress_bar(3, total_steps, "Build complete", 0.75, 0.98);
 
     Ok(output_path)
+}
+
+/// Puts a copy of the exported game in an app, because Finder opens a bare
+/// program in the Terminal and shows no icon for it.
+fn export_mac_app(
+    project_root: &Path,
+    settings: &ProjectSettings,
+    executable: &Path,
+) -> Result<PathBuf, String> {
+    let (title, icon, ..) = window_options_for_project(project_root, settings);
+    let program = project_output_stem(project_root);
+    let app = executable.with_file_name(format!("{program}.app"));
+    let contents = fs::read(executable)
+        .map_err(|error| format!("failed to read {}: {error}", executable.display()))?;
+    mac_app::App {
+        name: &title,
+        program: &program,
+        identifier: &android_package_name(project_root),
+    }
+    .write(&app, &contents, &icon)?;
+    Ok(app)
 }
 
 fn engine_source_root() -> Result<PathBuf, String> {
@@ -2987,6 +3004,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     if native_module::has_sources(project_root) {
         report_build_progress(0.3, "Compiling native code for WebAssembly");
     }
+    require_no_native_plugins(project_root, "web")?;
     let native_args = build_web_native(project_root, &emsdk, &cargo_target_dir)?;
     cargo
         .arg("rustc")
@@ -3619,6 +3637,7 @@ fn ensure_android_debug_keystore(toolchain: &AndroidToolchain) -> Result<PathBuf
 
 fn build_android(project_root: &Path) -> Result<PathBuf, String> {
     require_luau_export(project_root)?;
+    require_no_native_code(project_root)?;
     let output_stem = project_output_stem(project_root);
     let output_dir = project_root.join("dist");
     fs::create_dir_all(&output_dir).map_err(|error| {
@@ -4284,16 +4303,30 @@ fn mouse_button_name(button: MouseButton) -> &'static str {
     }
 }
 
-fn normalize_mouse_wheel_delta(delta: MouseScrollDelta) -> (f32, f32) {
-    const PIXELS_PER_LINE: f32 = 40.0;
+/// Lines scrolled. Pixels are those of the display, so a touchpad reports twice
+/// as many of them at a scale of 2.
+fn normalize_mouse_wheel_delta(delta: MouseScrollDelta, scale_factor: f64) -> (f32, f32) {
+    let pixels_per_line = 40.0 * scale_factor.max(1.0) as f32;
 
     match delta {
         MouseScrollDelta::LineDelta(x, y) => (x, y),
         MouseScrollDelta::PixelDelta(pos) => (
-            pos.x as f32 / PIXELS_PER_LINE,
-            pos.y as f32 / PIXELS_PER_LINE,
+            pos.x as f32 / pixels_per_line,
+            pos.y as f32 / pixels_per_line,
         ),
     }
+}
+
+/// Keys that are let go while another window has the keyboard. On a Mac that
+/// includes Command after every Command+Tab, and winit doesn't report it.
+fn release_keys(input: &mut crate::platform::InputState) {
+    let held = std::mem::take(&mut input.keys_down);
+    input.keys_released.extend(held);
+}
+
+/// Command+V arrives with the text "v" on macOS, unlike Ctrl+V elsewhere.
+fn command_key_down(keys_down: &std::collections::BTreeSet<String>) -> bool {
+    keys_down.contains("leftsuper") || keys_down.contains("rightsuper")
 }
 
 fn frame_deadline(frame_started: Instant, now: Instant, max_fps: Option<f32>) -> Option<Instant> {
@@ -4314,30 +4347,30 @@ fn with_platform_state<R>(
 
 /// Set once we launch a game compiled with `neolove build`. Such games run
 /// without an attached terminal on Windows (the executable is linked against the
-/// GUI subsystem), so fatal errors have to surface through a native dialog
-/// instead of stderr.
-#[cfg(windows)]
+/// GUI subsystem) and as a Mac app, so fatal errors have to surface through a
+/// native dialog instead of stderr.
+#[cfg(any(windows, target_os = "macos"))]
 static GAME_ERROR_DIALOGS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn enable_native_error_dialogs() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     GAME_ERROR_DIALOGS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn native_error_dialogs_enabled() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         GAME_ERROR_DIALOGS.load(std::sync::atomic::Ordering::Relaxed)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
 }
 
-/// Show `message` in a native OS error dialog. Only does anything on Windows,
-/// where a compiled game has no console to print to.
+/// Show `message` in a native OS error dialog. Only does anything on Windows and
+/// macOS, where a compiled game has no console to print to.
 #[cfg(windows)]
 fn show_native_error(title: &str, message: &str) {
     #[link(name = "user32")]
@@ -4378,7 +4411,22 @@ fn show_native_error(title: &str, message: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn show_native_error(title: &str, message: &str) {
+    // The texts are arguments, so nothing in them can be taken for a command.
+    // Another program shows the dialog, because this one may be failing in the
+    // middle of an AppKit callback.
+    const SCRIPT: &str = "on run argv
+display alert (item 1 of argv) message (item 2 of argv) as critical
+end run";
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", SCRIPT, "--", title.trim_end_matches(':'), message])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn show_native_error(_title: &str, _message: &str) {}
 
 fn persist_diagnostic(title: &str, message: &str) -> Option<PathBuf> {
@@ -4675,6 +4723,83 @@ fn runtime_frame_draw_stats(render_state: &crate::renderer::SharedRenderState) -
     (draw_calls, triangles)
 }
 
+/// The line of the project's own code that an error of any language is about:
+/// `main.luau:3:`, `at update (/game/enemy.js:3:5)`, `in /game/Enemy.cs:line 3`,
+/// `File "/game/enemy.py", line 3`, `--> src/enemy.rs:3:5`.
+#[cfg(not(neolove_packaged))]
+fn script_location(message: &str, root: &Path) -> Option<(String, u32)> {
+    let root = root.canonicalize().ok()?;
+    let mut found = None;
+    for text in message.lines() {
+        for (dot, _) in text.match_indices('.') {
+            let after = &text[dot + 1..];
+            let length = after
+                .find(|letter: char| !letter.is_ascii_alphanumeric())
+                .unwrap_or(after.len());
+            if !matches!(
+                &after[..length],
+                "luau" | "lua" | "py" | "cs" | "js" | "ts" | "rs" | "c" | "cc" | "cpp" | "cxx"
+                    | "h" | "hpp"
+            ) {
+                continue;
+            }
+            let rest = &after[length..];
+            let python = rest.starts_with("\", line ");
+            let Some(rest) = ["\", line ", ":line ", ":"]
+                .iter()
+                .find_map(|separator| rest.strip_prefix(separator))
+            else {
+                continue;
+            };
+            let digits = rest.find(|letter: char| !letter.is_ascii_digit()).unwrap_or(rest.len());
+            let Ok(line) = rest[..digits].parse::<u32>() else {
+                continue;
+            };
+            let path = &text[..dot + 1 + length];
+            // Paths can have spaces, so take the longest one that exists.
+            let starts = std::iter::once(0).chain(path.char_indices().filter_map(
+                |(index, letter)| {
+                    (letter.is_whitespace() || "\"'(@[".contains(letter))
+                        .then_some(index + letter.len_utf8())
+                },
+            ));
+            let script = starts.into_iter().find_map(|start| {
+                let path = &path[start..];
+                let path = path.strip_prefix("file://").unwrap_or(path);
+                if path.is_empty() {
+                    return None;
+                }
+                // Cargo and compilers name native code from inside of native/.
+                [root.join(path), root.join("native").join(path)]
+                    .into_iter()
+                    .filter(|path| path.is_file())
+                    .find_map(|path| {
+                        let path = path.canonicalize().ok()?;
+                        Some(path.strip_prefix(&root).ok()?.to_path_buf())
+                    })
+            });
+            // Skip what NeoLOVE and package managers put there.
+            let Some(script) = script.filter(|script| {
+                ![".neolove", ".venv", "node_modules", "types", "native/sdk"]
+                    .iter()
+                    .any(|folder| script.starts_with(folder))
+            }) else {
+                continue;
+            };
+            let location = (script.to_string_lossy().replace('\\', "/"), line);
+            // Python names the innermost call last, the others name it first.
+            if !python {
+                return Some(location);
+            }
+            found = Some(location);
+        }
+        if found.is_some() && !text.starts_with([' ', '\t']) && !text.starts_with("Traceback") {
+            break;
+        }
+    }
+    found
+}
+
 #[cfg(not(neolove_packaged))]
 fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
     let marker = |name: &str| {
@@ -4704,21 +4829,9 @@ fn runtime_error_log(message: String) -> crate::window::RuntimeLogLine {
             let end = message[start..].find('\'')? + start;
             Some(message[start..end].to_string())
         });
-    let (script, line) = message
-        .split_whitespace()
-        .filter_map(|token| {
-            let token = token.trim_matches(|character: char| {
-                matches!(character, '[' | ']' | '(' | ')' | '\'' | '"' | ',')
-            });
-            let source = token.strip_prefix('@')?.trim_end_matches(':');
-            let (path, line) = source.rsplit_once(':')?;
-            let line = line
-                .trim_matches(|character: char| !character.is_ascii_digit())
-                .parse::<u32>()
-                .ok()?;
-            Some((path.to_string(), line))
-        })
-        .next()
+    let (script, line) = env::current_dir()
+        .ok()
+        .and_then(|root| script_location(&message, &root))
         .map(|(script, line)| (Some(script), Some(line)))
         .unwrap_or_default();
     let entity_id = marker("entity_id");
@@ -4784,7 +4897,7 @@ fn apply_editor_runtime_input(
     }
     platform.input_mut().wheel_x += snapshot.wheel_x;
     platform.input_mut().wheel_y += snapshot.wheel_y;
-    if !snapshot.text.is_empty() {
+    if !snapshot.text.is_empty() && !command_key_down(&platform.input_mut().keys_down) {
         platform.input_mut().char_pressed = Some(snapshot.text);
     }
 }
@@ -4999,8 +5112,15 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
         });
     }
 
-    let event_loop =
-        catch_desktop_panic("failed to initialize the window event loop", EventLoop::new)?;
+    let event_loop = catch_desktop_panic("failed to initialize the window event loop", || {
+        #[cfg(target_os = "macos")]
+        if editor_embedded {
+            return macos::background_event_loop();
+        }
+        EventLoop::new()
+    })?;
+    #[cfg(target_os = "macos")]
+    macos::set_app_name(&title);
     let title = if mobile_profile.enabled {
         format!(
             "{} - Mobile Emulator ({})",
@@ -5093,6 +5213,10 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
     #[cfg(not(neolove_packaged))]
     let mut editor_paused = false;
     event_loop.run(move |event, _target, control_flow| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(winit::event::StartCause::Init)) && !editor_embedded {
+            macos::set_dock_icon(&desktop_icon::png(&icon));
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let now = Instant::now();
             *control_flow = next_update_deadline
@@ -5194,7 +5318,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
                             &platform_state,
                             "updating mouse wheel state",
                             |platform| {
-                                let (x, y) = normalize_mouse_wheel_delta(delta);
+                                let (x, y) = normalize_mouse_wheel_delta(delta, window.scale_factor());
                                 platform.input_mut().wheel_x += x;
                                 platform.input_mut().wheel_y += y;
                             },
@@ -5202,13 +5326,18 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
                             exit_runtime_failure(control_flow, "Fatal Runtime Error:", &error);
                         }
                     }
+                    WindowEvent::Focused(false) if !editor_embedded => {
+                        release_keys(lock_platform_state(&platform_state).input_mut());
+                    }
                     WindowEvent::ReceivedCharacter(ch) => {
                         if !mobile_profile.enabled && !ch.is_control() {
                             if let Err(error) = with_platform_state(
                                 &platform_state,
                                 "recording text input",
                                 |platform| {
-                                    platform.input_mut().char_pressed = Some(ch.to_string());
+                                    if !command_key_down(&platform.input_mut().keys_down) {
+                                        platform.input_mut().char_pressed = Some(ch.to_string());
+                                    }
                                 },
                             ) {
                                 exit_runtime_failure(control_flow, "Fatal Runtime Error:", &error);
@@ -5640,11 +5769,14 @@ resizable = true
         )
         .map_err(|e| e.to_string())?;
         if language.is_native() {
-            fs::write(
-                project_path.join(".vscode/settings.json"),
-                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n",
-            )
-            .map_err(|e| e.to_string())?;
+            let settings = if language == ProjectLanguage::Rust {
+                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n"
+            } else {
+                // For Microsoft's C/C++ extension; clangd reads compile_flags.txt.
+                "{\n  \"C_Cpp.default.includePath\": [\"${workspaceFolder}/native/sdk\", \"${workspaceFolder}/native/src\"],\n  \"C_Cpp.default.cStandard\": \"c11\",\n  \"C_Cpp.default.cppStandard\": \"c++17\"\n}\n"
+            };
+            fs::write(project_path.join(".vscode/settings.json"), settings)
+                .map_err(|e| e.to_string())?;
         } else if language == ProjectLanguage::CSharp {
             fs::write(project_path.join(".vscode/settings.json"), "{}\n")
                 .map_err(|e| e.to_string())?;
@@ -5665,6 +5797,13 @@ resizable = true
         "dist/\n.neolove/\nnode_modules/\n__pycache__/\n*.py[cod]\n.venv/\nnative/target/\nnative/lib/\n",
     )
     .map_err(|e| format!("could not write .gitignore: {e}"))?;
+    if language == ProjectLanguage::CSharp {
+        // An IDE that opens NeoLOVE.csproj builds into these.
+        let ignored = project_path.join(".gitignore");
+        fs::read_to_string(&ignored)
+            .and_then(|lines| fs::write(&ignored, lines + "/bin/\n/obj/\n"))
+            .map_err(|e| format!("could not write .gitignore: {e}"))?;
+    }
     if git {
         let output = std::process::Command::new("git")
             .arg("init")
@@ -5770,22 +5909,28 @@ fn handle_api_command(project_dir: Option<&str>) -> Result<Vec<PathBuf>, String>
         ));
     }
 
-    if ProjectLanguage::read(&project_root)?.is_native() {
-        native_module::write_sdk(&project_root)
-            .map_err(|error| format!("failed to write native/sdk: {error}"))?;
-        return Ok(vec![project_root.join("native").join("sdk")]);
+    let language = ProjectLanguage::read(&project_root)?;
+    let mut paths = Vec::new();
+    // Any project can have native code next to its scripts.
+    if language.is_native() || native_module::has_sources(&project_root) {
+        native_module::refresh(&project_root)?;
+        paths.push(project_root.join("native").join("sdk"));
     }
-    if ProjectLanguage::read(&project_root)? == ProjectLanguage::CSharp {
-        return write_csharp_api(&project_root).map(|p| vec![p]);
+    if !language.is_native() {
+        paths.extend(write_script_api(&project_root, language)?);
     }
-    if ProjectLanguage::read(&project_root)? == ProjectLanguage::Python {
-        return write_python_api(&project_root).map(|path| vec![path]);
+    Ok(paths)
+}
+
+fn write_script_api(project_root: &Path, language: ProjectLanguage) -> Result<Vec<PathBuf>, String> {
+    if language == ProjectLanguage::CSharp {
+        return write_csharp_api(project_root).map(|p| vec![p]);
     }
-    if matches!(
-        ProjectLanguage::read(&project_root)?,
-        ProjectLanguage::JavaScript | ProjectLanguage::TypeScript
-    ) {
-        return write_javascript_api(&project_root).map(|path| vec![path]);
+    if language == ProjectLanguage::Python {
+        return write_python_api(project_root).map(|path| vec![path]);
+    }
+    if matches!(language, ProjectLanguage::JavaScript | ProjectLanguage::TypeScript) {
+        return write_javascript_api(project_root).map(|path| vec![path]);
     }
     let types_dir = project_root.join("types");
     fs::create_dir_all(&types_dir)
@@ -5822,6 +5967,7 @@ fn print_usage() {
     println!("  neolove build [project-dir] [--windows|--linux|--webasm|--android|--apk|--ios]");
     println!("  neolove api [project-dir]");
     println!("  neolove language [install|remove <language>]");
+    println!("  neolove plugin [search|add|update|remove|new|run|pack|publish]");
     println!("  neolove update");
     println!("  neolove setup-path");
     println!("  neolove setup-start-menu");
@@ -5899,6 +6045,13 @@ fn embedded_data_root(executable: &Path) -> Result<PathBuf, String> {
         .and_then(|value| value.to_str())
         .map(sanitize_executable_name)
         .unwrap_or_else(|| "game".to_string());
+    // Nothing may be written into a Mac app: it would be lost with the next
+    // version, and macOS can run a downloaded app from a read-only copy.
+    if mac_app::containing(executable).is_some()
+        && let Some(home) = user_home_dir()
+    {
+        return Ok(home.join("Library/Application Support").join(format!("{stem}_data")));
+    }
     Ok(parent.join(format!("{stem}_data")))
 }
 
@@ -6362,6 +6515,20 @@ fn should_register_editor_launch(command: Option<&str>, graphical_desktop: bool)
     }
 }
 
+/// `path` with those of `folders` that exist and are missing from it. Apps that
+/// Finder starts get a PATH without the user's own programs, such as Cargo and
+/// what Homebrew installed.
+#[cfg(all(any(target_os = "macos", test), not(neolove_packaged)))]
+fn path_with_folders(path: &OsStr, folders: &[PathBuf]) -> Option<std::ffi::OsString> {
+    let mut all = env::split_paths(path).collect::<Vec<_>>();
+    for folder in folders {
+        if folder.is_dir() && !all.contains(folder) {
+            all.push(folder.clone());
+        }
+    }
+    env::join_paths(all).ok()
+}
+
 fn run_cli() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
 
@@ -6377,8 +6544,8 @@ fn run_cli() -> Result<(), String> {
 
     if let Some(payload) = embedded_payload {
         if args.len() == 1 {
-            // A compiled game runs without a console on Windows, so route fatal
-            // errors to a native dialog instead of stderr.
+            // A compiled game runs without a console on Windows and as a Mac app,
+            // so route fatal errors to a native dialog instead of stderr.
             enable_native_error_dialogs();
             let project_root = extract_embedded_project(&payload)
                 .map_err(|error| format!("failed to extract embedded project: {error}"))?;
@@ -6398,6 +6565,20 @@ fn run_cli() -> Result<(), String> {
             args.get(1).map(String::as_str),
             graphical_desktop_available(),
         ) {
+            #[cfg(target_os = "macos")]
+            {
+                let folders = user_home_dir()
+                    .map(|home| home.join(".cargo/bin"))
+                    .into_iter()
+                    .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+                    .collect::<Vec<_>>();
+                let path = env::var_os("PATH").unwrap_or_default();
+                if let Some(path) = path_with_folders(&path, &folders) {
+                    // SAFETY: the program has only one thread at this point.
+                    unsafe { env::set_var("PATH", path) };
+                }
+            }
+
             match setup_path_for_neolove() {
                 Ok(true) => {
                     eprintln!("Added Neolove to PATH. Open a new terminal to use `neolove` globally.");
@@ -6438,6 +6619,12 @@ fn run_cli() -> Result<(), String> {
         match args[1].as_str() {
             "mcp" => mcp::command(&args[2..])?,
             "language" => language_tools::command(&args[2..])?,
+            "plugin" => plugins::packages::command(&args[2..])?,
+            // Started by the editor, and by `plugin run`.
+            "plugin-command" if args.len() == 3 => {
+                audio_system::mute_process();
+                plugins::commands::main(Path::new(&args[2]))?;
+            }
             "mcp-render" => {
                 if args.len() != 3 { return Err("mcp-render requires one capture job path".into()); }
                 mcp::render_capture(Path::new(&args[2]))?;
@@ -6504,11 +6691,21 @@ fn run_cli() -> Result<(), String> {
                 println!("To build a standalone executable, run `neolove build`");
                 if language.is_native() {
                     println!(
-                        "Native code lives in native/: Rust projects need Cargo (rustup.rs); C and C++ projects need clang or gcc. Exported games ship the compiled library."
+                        "Your code is in native/. NeoLOVE compiles it when you run the game, and players need no compiler."
+                    );
+                    println!(
+                        "To compile it here, {} is needed. Install your own or run `neolove language install {}`",
+                        language_tools::needed_name(language),
+                        language.as_str()
                     );
                 } else if language != ProjectLanguage::Luau {
+                    let (needs, download) = match language {
+                        ProjectLanguage::Python => ("Python 3.10 or newer", "python"),
+                        ProjectLanguage::CSharp => ("the .NET 8 SDK or newer", "csharp"),
+                        _ => ("Node.js 22.18 or newer", "javascript"),
+                    };
                     println!(
-                        "Python requires Python 3.10+; C# requires the .NET 8+ SDK; JavaScript/TypeScript require Node.js 22.18+, including exported games."
+                        "The project needs {needs}, and so do exported games. If you don't have it, run `neolove language install {download}`."
                     );
                 } else {
                     println!("To build the webasm package, run `neolove build --webasm`");
@@ -6651,7 +6848,7 @@ fn run_cli() -> Result<(), String> {
                     let output = build_executable(&project_root, desktop_target)
                         .map_err(|error| format!("build failed: {error}"))?;
                     emit_build_update(BuildUpdate::Artifact(output.clone()));
-                    println!("Built executable: {}", output.display());
+                    println!("Built {}: {}", if output.is_dir() { "app" } else { "executable" }, output.display());
                 }
             }
             "api" => {
@@ -6685,7 +6882,7 @@ fn run_cli() -> Result<(), String> {
 fn main() -> ExitCode {
     install_desktop_panic_hook();
     let report_to_stderr = env::args().nth(1).is_some_and(|command| {
-        matches!(command.as_str(), "mcp" | "mcp-render" | "language")
+        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "plugin-command")
             || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
@@ -6807,6 +7004,54 @@ mod build_compression_tests {
         assert_eq!(linear[3], 0x0000ff00);
         assert_ne!(linear[1], linear[0]);
         assert_ne!(linear[2], linear[3]);
+    }
+
+    #[test]
+    fn losing_the_keyboard_releases_held_keys() {
+        let mut input = crate::platform::InputState::default();
+        input.keys_down.extend(["leftsuper".to_string(), "w".to_string()]);
+        assert!(command_key_down(&input.keys_down));
+        release_keys(&mut input);
+        assert!(input.keys_down.is_empty() && !command_key_down(&input.keys_down));
+        assert!(input.keys_released.contains("w") && input.keys_released.contains("leftsuper"));
+    }
+
+    #[test]
+    fn wheel_pixels_do_not_depend_on_the_display_scale() {
+        let pixels = |amount| MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, amount));
+        assert_eq!(normalize_mouse_wheel_delta(pixels(40.0), 1.0), (0.0, 1.0));
+        assert_eq!(normalize_mouse_wheel_delta(pixels(80.0), 2.0), (0.0, 1.0));
+        assert_eq!(normalize_mouse_wheel_delta(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0), (0.0, 1.0));
+    }
+
+    #[cfg(not(neolove_packaged))]
+    #[test]
+    fn missing_program_folders_are_added_to_path() {
+        let present = env::temp_dir();
+        let path = env::join_paths([Path::new("/usr/bin")]).unwrap();
+        let folders = [present.clone(), present.clone(), present.join("neolove-no-such-folder")];
+        let extended = path_with_folders(&path, &folders).unwrap();
+        assert_eq!(
+            env::split_paths(&extended).collect::<Vec<_>>(),
+            [PathBuf::from("/usr/bin"), present]
+        );
+    }
+
+    #[test]
+    fn exported_mac_apps_keep_their_saves_outside() {
+        // Other tests read the environment, so leave NEOLOVE_LAUNCHER_PATH alone.
+        if env::var_os("NEOLOVE_LAUNCHER_PATH").is_some() {
+            return;
+        }
+        let home = user_home_dir().unwrap();
+        assert_eq!(
+            embedded_data_root(Path::new("/Applications/cats.app/Contents/MacOS/cats")).unwrap(),
+            home.join("Library/Application Support/cats_data")
+        );
+        assert_eq!(
+            embedded_data_root(Path::new("/games/cats")).unwrap(),
+            Path::new("/games/cats_data")
+        );
     }
 
     #[test]
@@ -7165,15 +7410,44 @@ mod build_compression_tests {
     #[test]
     fn runtime_error_logs_extract_entity_component_and_script_links() {
         let diagnostic = runtime_error_log(
-            "rendering failed [entity_id=27 component_index=3 component=MeshRenderer3D]: @scripts/spinner.luau:42: bad material"
+            "rendering failed [entity_id=27 component_index=3 component=MeshRenderer3D]: bad material"
                 .to_string(),
         );
         assert_eq!(diagnostic.level, "error");
         assert_eq!(diagnostic.entity_id, Some(27));
         assert_eq!(diagnostic.component_index, Some(3));
         assert_eq!(diagnostic.component.as_deref(), Some("MeshRenderer3D"));
-        assert_eq!(diagnostic.script.as_deref(), Some("scripts/spinner.luau"));
-        assert_eq!(diagnostic.line, Some(42));
+    }
+
+    #[test]
+    fn errors_of_every_language_link_to_the_projects_code() {
+        let root = env::temp_dir().join(format!("neolove links {}", uuid::Uuid::new_v4()));
+        for script in [
+            "main.luau", "my enemies/boss.py", "main.py", "Enemy.cs", "enemy.js", "native/src/enemy.rs",
+            "native/sdk/lib.rs", "types/Bridge.cs", "native/src/enemy.c",
+        ] {
+            let path = root.join(script);
+            fs::create_dir_all(path.parent().expect("folder")).expect("project folder");
+            fs::write(path, "").expect("project file");
+        }
+        let at = root.display();
+        for (message, script, line) in [
+            ("main.luau:3: attempt to index nil\nstack traceback:\n\tmain.luau:9: in update".to_string(), "main.luau", 3),
+            (format!("running update: @{at}/main.luau:12: bad"), "main.luau", 12),
+            (format!("Traceback (most recent call last):\n  File \"<string>\", line 441, in respond\n  File \"{at}/main.py\", line 2, in update\n    hit()\n  File \"{at}/my enemies/boss.py\", line 7, in hit\n    1 / 0\nZeroDivisionError: division by zero"), "my enemies/boss.py", 7),
+            (format!("System.Exception: no\n   at NeoLOVE.Bridge.Call() in {at}/types/Bridge.cs:line 9\n   at Enemy.OnUpdate(Double dt) in {at}/Enemy.cs:line 14"), "Enemy.cs", 14),
+            (format!("TypeError: x is undefined\n    at Object.update ({at}/enemy.js:5:17)\n    at dispatch ([eval]:3:1)"), "enemy.js", 5),
+            ("error[E0425]: cannot find value\n --> src/enemy.rs:8:13".to_string(), "native/src/enemy.rs", 8),
+            ("src/enemy.c:4:2: error: expected ';'".to_string(), "native/src/enemy.c", 4),
+        ] {
+            assert_eq!(
+                script_location(&message, &root),
+                Some((script.to_string(), line)),
+                "{message}"
+            );
+        }
+        assert_eq!(script_location("lib.rs:3:1 and gone.luau:2: no such file", &root), None);
+        fs::remove_dir_all(root).expect("remove project");
     }
 }
 
@@ -7190,6 +7464,25 @@ fn require_web_export(root: &Path) -> Result<(), String> {
 fn require_luau_export(root: &Path) -> Result<(), String> {
     if ProjectLanguage::read(root)? != ProjectLanguage::Luau {
         return Err("Python, C#, JavaScript, TypeScript, Rust, C and C++ projects currently support desktop exports only; Android, iOS and WebAssembly require Luau".into());
+    }
+    Ok(())
+}
+
+fn require_no_native_plugins(root: &Path, target: &str) -> Result<(), String> {
+    match plugins::enabled_folders(root).iter().find(|folder| native_module::available(folder)) {
+        Some(folder) => Err(format!(
+            "the plugin {} has native code, which {target} exports cannot include; switch the plugin off or export for desktop",
+            folder.file_name().unwrap_or_default().to_string_lossy()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// iOS exports wrap the web build, which has the project's native code in it.
+fn require_no_native_code(root: &Path) -> Result<(), String> {
+    require_no_native_plugins(root, "Android")?;
+    if native_module::has_sources(root) {
+        return Err("this project has native code (native/), which Android exports cannot include yet; remove native/ and the scripts that use it, or export for desktop or the web".into());
     }
     Ok(())
 }
@@ -7275,6 +7568,53 @@ mod language_project_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn native_projects_set_up_editors_and_refresh_generated_files() {
+        for (language, setting) in [
+            (ProjectLanguage::Rust, "rust-analyzer.linkedProjects"),
+            (ProjectLanguage::C, "C_Cpp.default.includePath"),
+            (ProjectLanguage::Cpp, "C_Cpp.default.includePath"),
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("neolove_native_editor_{}", uuid::Uuid::new_v4()));
+            create_project_at(&root, "Native", ProjectKind::TwoD, language, false).unwrap();
+            let settings = std::fs::read_to_string(root.join(".vscode/settings.json")).unwrap();
+            let settings: serde_json::Value = serde_json::from_str(&settings).unwrap();
+            assert!(settings.get(setting).is_some(), "{settings}");
+            assert_eq!(settings.get("rust-analyzer.linkedProjects").is_some(), language == ProjectLanguage::Rust);
+            if language == ProjectLanguage::Rust {
+                std::fs::write(
+                    root.join("native/src/slime.rs"),
+                    native_module::component_template(language, "slime"),
+                )
+                .unwrap();
+            }
+            std::fs::remove_dir_all(root.join("native/sdk")).unwrap();
+            assert_eq!(
+                handle_api_command(Some(root.to_str().unwrap())).unwrap(),
+                vec![root.join("native").join("sdk")]
+            );
+            assert!(root.join("native/sdk/neolove.h").is_file());
+            if language == ProjectLanguage::Rust {
+                let modules =
+                    std::fs::read_to_string(root.join("native/src/neolove_components.rs")).unwrap();
+                assert!(modules.contains("pub mod slime;"), "{modules}");
+            }
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+    #[test]
+    fn android_exports_refuse_native_code() {
+        let root =
+            std::env::temp_dir().join(format!("neolove_native_android_{}", uuid::Uuid::new_v4()));
+        create_project_at(&root, "Mixed", ProjectKind::TwoD, ProjectLanguage::Luau, false).unwrap();
+        assert!(require_no_native_code(&root).is_ok());
+        std::fs::create_dir_all(root.join("native/src")).unwrap();
+        std::fs::write(root.join("native/src/main.c"), "").unwrap();
+        assert!(build_android(&root).unwrap_err().contains("native code"));
+        assert!(!root.join("dist").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn new_cli_language_and_git_options() {
         let args: Vec<String> = ["--3d", "--language", "python", "--git", "game"]
             .into_iter()
@@ -7305,7 +7645,9 @@ fn write_csharp_api(root: &Path) -> Result<PathBuf, String> {
     fs::write(dir.join("Bridge.cs"), include_str!("csharp/Bridge.cs"))
         .map_err(|e| e.to_string())?;
     fs::write(dir.join("Native.cs"), include_str!("csharp/Native.cs")).map_err(|e| e.to_string())?;
-    fs::write(root.join("NeoLOVE.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n").map_err(|e| e.to_string())?;
+    // What the installed SDK can target offline, or else what NeoLOVE downloads.
+    let framework = csharp_runtime::framework().unwrap_or_else(|_| "net10.0".into());
+    fs::write(root.join("NeoLOVE.csproj"), format!("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n")).map_err(|e| e.to_string())?;
     Ok(path)
 }
 

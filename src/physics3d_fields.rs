@@ -4,6 +4,7 @@
 //! call, so small Luau functions handle what components and entities normally look like, and leave the rest, such as
 //! metatables, meshes and callbacks, to the general code in `core.rs`.
 use crate::entity_placement::load;
+use crate::render3d::Vec3;
 use mlua::{Buffer, Function, Lua, Table};
 
 /// Entity and parents read with the fields.
@@ -13,12 +14,11 @@ const LEVEL: usize = 9 * 4;
 /// one more word.
 const ID_AT: usize = BodyFields::BYTES;
 const LEVELS_AT: usize = ID_AT + 8;
+/// The parent whose body a collider is a part of.
+const OWNER_AT: usize = ID_AT - 4;
 const BYTES: usize = LEVELS_AT + MAX_LEVELS * LEVEL;
 /// How many numbers `write_body` takes.
 const WRITTEN: usize = 15;
-
-/// What `__last_world_x` is when nothing set it.
-const NO_PLACE: f32 = -3.0e38;
 
 /// Defines a structure of component fields, a Luau function that writes them
 /// to a buffer, and the general way of reading them. The value of a number is
@@ -120,14 +120,13 @@ macro_rules! fields {
 fields! {
     BodyFields {
         numbers {
-            mass = 1.0, angular_inertia = 1.0, linear_damping = 0.0, angular_damping = 0.0,
+            mass = 1.0, angular_inertia = 0.0, linear_damping = 0.0, angular_damping = 0.0,
             velocity_x = 0.0, velocity_y = 0.0, velocity_z = 0.0,
             angular_velocity_x = 0.0, angular_velocity_y = 0.0, angular_velocity_z = 0.0,
             gravity_x = 0.0, gravity_y = -9.81, gravity_z = 0.0, gravity_scale = 1.0,
             __force_x = 0.0, __force_y = 0.0, __force_z = 0.0,
             __torque_x = 0.0, __torque_y = 0.0, __torque_z = 0.0,
-            max_linear_speed = 0.0, max_angular_speed = 0.0, contact_slop = 0.001,
-            __last_world_x = -3.0e38, __last_world_y = -3.0e38, __last_world_z = -3.0e38,
+            max_linear_speed = 0.0, max_angular_speed = 0.0,
         }
         flags {
             enabled, is_static, is_kinematic, continuous_collision, auto_resolve,
@@ -157,7 +156,7 @@ fields! {
             size_x = 1.0, size_y = 1.0, size_z = 1.0, radius = 0.5, height = 1.0,
             friction = 0.5, restitution = 0.0,
         }
-        flags { enabled, is_trigger, non_physics, }
+        flags { enabled, is_trigger, non_physics, convex, }
         flags_on_when_unset {}
         bits { layer = 1, mask = 0xffff_ffff, }
         texts {}
@@ -167,13 +166,21 @@ fields! {
 const FUNCTIONS: &str = r#"
 local lower, writef32, readf32 = string.lower, buffer.writef32, buffer.readf32
 local NONE = 0/0
--- `physics3d.resolveBody` as the engine made it.
-local resolver
+-- Whether a parent of the entity that `write_levels` last wrote has a body.
+local nested
+-- The first parent with a body that moves, and how many levels are below it.
+local owner, mounted
+
+local function is_simulated(body)
+    return body.enabled and not body.is_static and body.auto_resolve
+end
 
 -- Write where an entity and its parents are: how many, or 0 if one needs the
 -- general way.
 local function write_levels(entity)
     local levels, at = 0, LEVELS_AT
+    nested = false
+    owner, mounted = 0, 0
     repeat
         if type(entity) ~= "table" or getmetatable(entity) ~= nil or levels == MAX_LEVELS then
             return 0
@@ -202,6 +209,16 @@ local function write_levels(entity)
         at += LEVEL
         levels += 1
         entity = entity.parent
+        if mounted == 0 and type(entity) == "table" then
+            local id = rawget(entity, "id")
+            local body = bodies[id]
+            if body ~= nil then
+                nested = true
+                if is_simulated(body) then
+                    owner, mounted = id, levels
+                end
+            end
+        end
     until entity == nil
     return levels
 end
@@ -215,16 +232,9 @@ local function write_id(entity)
     return id
 end
 
--- How many levels a body has. 0 if it needs the general way, also because it
--- has a callback or scripts replaced the resolver.
+-- How many levels a body has. 0 if it needs the general way.
 local function read_body(entity, body)
-    if getmetatable(entity) ~= nil or getmetatable(body) ~= nil
-        or body.onContact ~= nil or body.onTrigger ~= nil
-    then
-        return 0
-    end
-    local physics = globals.physics3d
-    if type(physics) ~= "table" or getmetatable(physics) ~= nil or physics.resolveBody ~= resolver then
+    if getmetatable(entity) ~= nil or getmetatable(body) ~= nil then
         return 0
     end
     local id = write_id(entity)
@@ -234,7 +244,25 @@ local function read_body(entity, body)
     if bodies[id] ~= body then
         bodies[id] = body
     end
-    return write_levels(entity)
+    local levels = write_levels(entity)
+    local listens = type(body.onContact) == "function" or type(body.onTrigger) == "function"
+    writeu32(out, ID_AT + 4, (if listens then 1 else 0) + (if nested then 2 else 0))
+    return levels
+end
+
+local function write_motion(body)
+    body.velocity_x = readf32(out, 24)
+    body.velocity_y = readf32(out, 28)
+    body.velocity_z = readf32(out, 32)
+    body.angular_velocity_x = readf32(out, 36)
+    body.angular_velocity_y = readf32(out, 40)
+    body.angular_velocity_z = readf32(out, 44)
+    body.__force_x = 0
+    body.__force_y = 0
+    body.__force_z = 0
+    body.__torque_x = 0
+    body.__torque_y = 0
+    body.__torque_z = 0
 end
 
 local function write_body(entity, body)
@@ -244,30 +272,10 @@ local function write_body(entity, body)
     entity.rotation_x = readf32(out, 12)
     entity.rotation_y = readf32(out, 16)
     entity.rotation_z = readf32(out, 20)
-    body.velocity_x = readf32(out, 24)
-    body.velocity_y = readf32(out, 28)
-    body.velocity_z = readf32(out, 32)
-    body.angular_velocity_x = readf32(out, 36)
-    body.angular_velocity_y = readf32(out, 40)
-    body.angular_velocity_z = readf32(out, 44)
+    write_motion(body)
     body.__last_world_x = readf32(out, 48)
     body.__last_world_y = readf32(out, 52)
     body.__last_world_z = readf32(out, 56)
-    body.__force_x = 0
-    body.__force_y = 0
-    body.__force_z = 0
-    body.__torque_x = 0
-    body.__torque_y = 0
-    body.__torque_z = 0
-    body.ccd_hit = false
-    body.ccd_hit_count = 0
-    body.ccd_entity_id = nil
-    body.ccd_distance = 0
-    body.ccd_time_fraction = 1
-    body.ccd_normal_x = 0
-    body.ccd_normal_y = 0
-    body.ccd_normal_z = 0
-    body.ccd_quality = nil
 end
 
 -- The body of an entity: nothing, true if its fields were written, or the body
@@ -318,6 +326,7 @@ local function read_collider(entity, collider)
     end
     -- Whether the first body of the entity never moves by itself.
     local fixed = 4
+    local own = false
     local index = 1
     local component = components[1]
     while component ~= nil do
@@ -325,6 +334,7 @@ local function read_collider(entity, collider)
             return 0
         end
         if component.__neolove_component == "Rigidbody3D" then
+            own = true
             if component.enabled and not component.is_static and not component.is_kinematic then
                 fixed = 0
             end
@@ -336,15 +346,18 @@ local function read_collider(entity, collider)
     if not write_id(entity) or not read_collider_fields(collider, out, 0) then
         return 0
     end
-    writeu32(out, ID_AT + 4, shape + fixed)
-    return write_levels(entity)
+    local levels = write_levels(entity)
+    if own then
+        owner, mounted = 0, 0
+    elseif type(owner) ~= "number" or owner % 1 ~= 0 or owner < 0 or owner > 0xffffffff then
+        return 0
+    end
+    writeu32(out, OWNER_AT, owner)
+    writeu32(out, ID_AT + 4, shape + fixed + mounted * 8)
+    return levels
 end
 
-local function set_resolver(value)
-    resolver = value
-end
-
-return read_body, write_body, read_contact, write_velocity, read_collider, set_resolver, code
+return read_body, write_body, write_motion, read_contact, write_velocity, read_collider, code
 "#;
 
 /// Position, rotation and scale of an entity within its parent. NaN when unset.
@@ -354,10 +367,10 @@ pub(crate) struct Level3D(pub [f32; 9]);
 pub(crate) struct PhysicsAccess3D {
     read_body: Function,
     write_body: Function,
+    write_motion: Function,
     read_contact: Function,
     write_velocity: Function,
     read_collider: Function,
-    set_resolver: Function,
     code: Function,
     out: Buffer,
 }
@@ -367,6 +380,10 @@ pub(crate) struct BodyRead {
     pub id: u64,
     /// The entity, its parent and so on.
     pub levels: Vec<Level3D>,
+    /// Whether it has a contact or trigger callback.
+    pub listens: bool,
+    /// Whether a parent has a body, too.
+    pub nested: bool,
 }
 
 /// What a step gives an entity and its body.
@@ -407,6 +424,12 @@ impl ColliderRead {
         word(&self.bytes, ID_AT + 4) & 4 != 0
     }
 
+    /// The parent whose body it is a part of, and how many levels are below it.
+    pub(crate) fn mount(&self) -> Option<(u64, usize)> {
+        let below = word(&self.bytes, ID_AT + 4) as usize >> 3;
+        (below > 0).then(|| (u64::from(word(&self.bytes, OWNER_AT)), below))
+    }
+
     pub(crate) fn levels(&self) -> Vec<Level3D> {
         levels(&self.bytes, self.levels)
     }
@@ -429,10 +452,10 @@ fn levels(bytes: &[u8], count: usize) -> Vec<Level3D> {
 impl PhysicsAccess3D {
     /// `bodies` holds the Rigidbody3D of each entity id.
     pub(crate) fn new(lua: &Lua, bodies: &Table) -> mlua::Result<Self> {
-        const { assert!(ColliderFields::BYTES <= ID_AT && ContactBody::BYTES <= BYTES) };
+        const { assert!(ColliderFields::BYTES <= OWNER_AT && ContactBody::BYTES <= BYTES) };
         let out = lua.create_buffer([0; BYTES])?;
         let source = format!(
-            "local LEVEL, MAX_LEVELS, ID_AT, LEVELS_AT, out, bodies, globals = ...\n\
+            "local LEVEL, MAX_LEVELS, ID_AT, LEVELS_AT, OWNER_AT, out, bodies, globals = ...\n\
              local codes = {{}}\nlocal function code() return 0 end\n\
              local writef32, writeu32 = buffer.writef32, buffer.writeu32\n{}{}{}{FUNCTIONS}",
             BodyFields::reader("read_body_fields"),
@@ -442,16 +465,17 @@ impl PhysicsAccess3D {
         let (
             read_body,
             write_body,
+            write_motion,
             read_contact,
             write_velocity,
             read_collider,
-            set_resolver,
             code,
         ) = load(lua, "=physics3d_fields", &source)?.call((
             LEVEL,
             MAX_LEVELS,
             ID_AT,
             LEVELS_AT,
+            OWNER_AT,
             &out,
             bodies,
             lua.globals(),
@@ -459,18 +483,13 @@ impl PhysicsAccess3D {
         Ok(Self {
             read_body,
             write_body,
+            write_motion,
             read_contact,
             write_velocity,
             read_collider,
-            set_resolver,
             code,
             out,
         })
-    }
-
-    /// Tell which `physics3d.resolveBody` is the engine's own.
-    pub(crate) fn set_resolver(&self, resolver: &Function) -> mlua::Result<()> {
-        self.set_resolver.call(resolver)
     }
 
     /// `None` if the body needs the general way.
@@ -484,6 +503,8 @@ impl PhysicsAccess3D {
             fields: BodyFields::from_bytes(&bytes[..BodyFields::BYTES]),
             id: u64::from(word(&bytes, ID_AT)),
             levels: levels(&bytes, count),
+            listens: word(&bytes, ID_AT + 4) & 1 != 0,
+            nested: word(&bytes, ID_AT + 4) & 2 != 0,
         }))
     }
 
@@ -492,8 +513,23 @@ impl PhysicsAccess3D {
         BodyFields::read(body, &self.code)
     }
 
-    /// Report a completed step without contacts found by continuous collision,
-    /// and clear the forces it used.
+    /// Report how a body moves and clear the forces that were used.
+    pub(crate) fn write_motion(
+        &self,
+        body: &Table,
+        velocity: Vec3,
+        angular_velocity: Vec3,
+    ) -> mlua::Result<()> {
+        let mut bytes = [0; 24];
+        let values = [velocity, angular_velocity].map(|value| [value.x, value.y, value.z]);
+        for (word, value) in bytes.chunks_exact_mut(4).zip(values.iter().flatten()) {
+            word.copy_from_slice(&value.to_le_bytes());
+        }
+        self.out.write_bytes(24, &bytes);
+        self.write_motion.call(body)
+    }
+
+    /// Report a completed step and clear the forces it used.
     pub(crate) fn write_body(
         &self,
         entity: &Table,
@@ -544,40 +580,8 @@ impl PhysicsAccess3D {
         Ok((levels > 0).then(|| {
             let mut bytes = self.out.read_bytes(0);
             // Other reads leave their bytes between the fields and the id.
-            bytes[ColliderFields::BYTES..ID_AT].fill(0);
+            bytes[ColliderFields::BYTES..OWNER_AT].fill(0);
             ColliderRead { bytes, levels }
         }))
-    }
-}
-
-impl BodyFields {
-    /// Whether contacts can't move the body.
-    pub(crate) fn immovable(&self) -> bool {
-        !self.enabled || self.is_static || self.is_kinematic
-    }
-
-    /// Where the body was after its last step.
-    pub(crate) fn last_place(&self) -> [Option<f32>; 3] {
-        [
-            self.__last_world_x,
-            self.__last_world_y,
-            self.__last_world_z,
-        ]
-        .map(|value| (value != NO_PLACE).then_some(value))
-    }
-
-    pub(crate) fn contact(&self, velocity: [f32; 3]) -> ContactBody {
-        ContactBody {
-            mass: self.mass,
-            velocity_x: velocity[0],
-            velocity_y: velocity[1],
-            velocity_z: velocity[2],
-            enabled: self.enabled,
-            is_static: self.is_static,
-            is_kinematic: self.is_kinematic,
-            freeze_x: self.freeze_x,
-            freeze_y: self.freeze_y,
-            freeze_z: self.freeze_z,
-        }
     }
 }

@@ -22,6 +22,30 @@ COMPONENT_QUERIES = {"getComponent", "getComponents", "getComponentInChildren", 
 RESERVED = set(keyword.kwlist) | {"self"}
 
 
+# What the type checker sees of the operators; the engine calls `add`, `mul`, ...
+OPERATORS = {
+    "Vec3": [
+        "    def __new__(cls, x: float = 0, y: float = 0, z: float = 0, /) -> Vec3Value: ...",
+    ],
+    "Vec3Value": [
+        "    def __add__(self, other: Vec3 | Vec3Dict, /) -> Vec3Value: ...",
+        "    def __sub__(self, other: Vec3 | Vec3Dict, /) -> Vec3Value: ...",
+        "    def __mul__(self, factor: float, /) -> Vec3Value: ...",
+        "    def __rmul__(self, factor: float, /) -> Vec3Value: ...",
+        "    def __truediv__(self, divisor: float, /) -> Vec3Value: ...",
+        "    def __neg__(self) -> Vec3Value: ...",
+    ],
+    "Pose": [
+        "    @overload",
+        "    def __mul__(self, other: Pose, /) -> Pose: ...",
+        "    @overload",
+        "    def __mul__(self, other: Vec3 | Vec3Dict, /) -> Vec3Value: ...",
+        "    def __add__(self, movement: Vec3 | Vec3Dict, /) -> Pose: ...",
+        "    def __sub__(self, movement: Vec3 | Vec3Dict, /) -> Pose: ...",
+    ],
+}
+
+
 class PythonEmitter:
     def __init__(self, api: Api):
         self.api = api
@@ -177,6 +201,8 @@ class PythonEmitter:
         base_list = list(bases)
         if decl.generics:
             base_list.append("Generic[" + ", ".join(f"_T{g}" for g in decl.generics) + "]")
+        if name == "Vec3Value":
+            base_list.append("Vec3")
         lines = [f"class {name}({', '.join(base_list)}):" if base_list else f"class {name}:"]
         lines += self.doc(decl.doc, "    ")
         body: list[str] = []
@@ -222,6 +248,15 @@ class PythonEmitter:
             else:
                 body.append(f"    {f.name}: {self.ty(node)}{ignore}")
                 body += self.doc(f.doc, "    ")
+        body += OPERATORS.get(name, [])
+        if name == "Pose":
+            for f in self.api.members("PoseModule")[1]:
+                if f.type[0] == "func":
+                    body += ["    @staticmethod", f"    def {f.name}{self.signature(f.type, owner_self=False)}:"]
+                    body += self.doc(f.doc, "        ") + ["        ..."]
+                else:
+                    body.append(f"    {f.name}: ClassVar[{self.ty(f.type)}]")
+                    body += self.doc(f.doc, "    ")
         if indexer:
             body.append("    def __getattr__(self, name: str) -> Any: ...")
             body.append("    def __setattr__(self, name: str, value: Any) -> None: ...")
@@ -246,7 +281,7 @@ class PythonEmitter:
             "Every engine object is typed; editors and type checkers (Pylance, pyright, mypy)",
             "complete members and check arguments. Engine sequences keep one-based indices.",
             '"""',
-            "from typing import Any, Callable, Generic, Iterable, Iterator, Literal, Mapping, NoReturn, Protocol, Sequence, TypeAlias, TypedDict, TypeVar, overload",
+            "from typing import Any, Callable, ClassVar, Generic, Iterable, Iterator, Literal, Mapping, NoReturn, Protocol, Sequence, TypeAlias, TypedDict, TypeVar, overload",
             "",
             '_T = TypeVar("_T")',
             '_T_co = TypeVar("_T_co", covariant=True)',
@@ -292,6 +327,8 @@ class PythonEmitter:
         for name, decl in api.types.items():
             node = decl.type
             self.generic_scope = {g: f"_T{g}" for g in decl.generics}
+            if name == "PoseModule":
+                continue
             if api.is_object(("ref", name, [])) and not (node[0] == "ref"):
                 out += self.object_class(name)
                 if self.is_record(name):
@@ -310,6 +347,8 @@ class PythonEmitter:
         for g in api.globals:
             node = g.type
             name = "async_" if g.name == "async" else g.name
+            if name in ("Vec3", "Pose"):  # Their classes say how to make them.
+                continue
             if node[0] == "func":
                 out.append(f"def {name}{self.signature(node, owner_self=False)}:")
                 out += self.doc(g.doc, "    ")

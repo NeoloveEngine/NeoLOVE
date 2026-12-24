@@ -875,7 +875,7 @@ fn scroll(
     );
 }
 
-fn open_url(url: &str) {
+pub(super) fn open_url(url: &str) {
     #[cfg(target_os = "macos")]
     let command = "open";
     #[cfg(target_os = "windows")]

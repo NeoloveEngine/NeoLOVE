@@ -1,4 +1,5 @@
 /target
+/launcher/target/
 .idea
 samples/**
 !samples/**/
@@ -8,6 +9,11 @@ samples/demo
 
 # Installed executables, staged updates and recovery logs.
 /bin/
+
+# On a Mac the engine is installed in the folder that has the editor's settings.
+/editor.json
+/recent_projects.json
+.DS_Store
 
 # Caches, build output and local state.
 __pycache__/

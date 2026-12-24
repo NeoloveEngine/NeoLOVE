@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Text;
 
 namespace NeoLOVE;
 
@@ -29,11 +30,37 @@ public static unsafe class NativeHost
             return path == null ? 0 : LoadUnmanagedDllFromPath(path);
         }
     }
-    sealed record Instance(GameLoadContext Context, Assembly Assembly, Action Cleanup, Func<uint, ulong, nint, nint, int> Dispatch);
+    sealed record Instance(GameLoadContext Context, Assembly Assembly, Action Cleanup, Action<string> Print, Func<uint, ulong, nint, nint, int> Dispatch);
     static readonly ConcurrentDictionary<ulong, Instance> Instances = new();
     sealed record UnloadedContext(ulong Id, WeakReference Reference);
     static readonly List<UnloadedContext> Unloaded = new();
     static long next;
+    /// The game whose code runs on this thread.
+    [ThreadStatic] static Instance current;
+
+    /// Console output of games shows in the engine's log. Output of other
+    /// threads, which can't call the engine, goes to the terminal.
+    sealed class EngineOutput : TextWriter
+    {
+        [ThreadStatic] static StringBuilder line;
+        readonly TextWriter terminal;
+        public EngineOutput(TextWriter terminal) { this.terminal = terminal; }
+        public override Encoding Encoding => Encoding.UTF8;
+        public override void Write(char value) => Write(value.ToString());
+        public override void Write(string value) {
+            if (current is not { } game) { terminal.Write(value); return; }
+            line ??= new();
+            foreach (char letter in value ?? "") {
+                if (letter == '\n') { string text = line.ToString().TrimEnd('\r'); line.Clear(); game.Print(text); }
+                else line.Append(letter);
+            }
+        }
+        public override void Flush() => terminal.Flush();
+    }
+    static NativeHost() {
+        Console.SetOut(new EngineOutput(Console.Out));
+        Console.SetError(new EngineOutput(Console.Error));
+    }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     public static void Open(byte* path, ulong engine, nint callback, Session* result) {
@@ -53,8 +80,9 @@ public static unsafe class NativeHost
                 ((delegate* unmanaged[Cdecl]<ulong,uint,ulong,nint,nint,nint,int>)callback)(ctx,op,target,key,input,output);
             var dispatch = (Func<uint, ulong, nint, nint, int>)exports.GetMethod("Open").Invoke(null, new object[] { engine, engineCall });
             var cleanup = (Action)exports.GetMethod("Close").CreateDelegate(typeof(Action));
+            var print = (Action<string>)exports.GetMethod("Print").CreateDelegate(typeof(Action<string>));
             ulong id = (ulong)Interlocked.Increment(ref next);
-            Instances[id] = new(context, assembly, cleanup, dispatch);
+            Instances[id] = new(context, assembly, cleanup, print, dispatch);
             *result = new Session { Id = id, Dispatch = (nint)(delegate* unmanaged[Cdecl]<ulong, uint, ulong, nint, nint, int>)&Dispatch };
         } catch (Exception error) {
             try { context?.Unload(); } catch (Exception) { }
@@ -68,8 +96,10 @@ public static unsafe class NativeHost
     // delegates use only primitive signature types across the host boundary.
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     static int Dispatch(ulong session, uint operation, ulong id, nint input, nint output) {
-        try { return Instances[session].Dispatch(operation, id, input, output); }
+        var previous = current;
+        try { current = Instances[session]; return current.Dispatch(operation, id, input, output); }
         catch (Exception) { return -1; }
+        finally { current = previous; }
     }
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]

@@ -880,9 +880,12 @@ the normal import cache for importable paths. Existing calls remain supported.
 filename must match one public component class (ignoring case), with a public
 `GameContext` constructor or a parameterless constructor. Scene loading creates a
 fresh class instance for every attachment, so private fields are independent.
-Legacy static `Behaviour` prototypes remain supported. Each project
-starts only its selected language backend; arbitrary mixed Python/C# projects
-are not supported. Luau scene components can still run alongside that backend.
+Legacy static `Behaviour` prototypes remain supported.
+Each project starts the runtime of its own language. Another one starts when it is
+first needed: a game in any language can call `requirePython`, `requireCSharp`,
+`requireJavaScript` and `requireNative`, and use [plugins](manual/plugins.md) in other languages.
+Values cross from one language to the other through the engine, so keep calls between
+languages few and large.
 
 ## Instance-based C# design
 
@@ -930,6 +933,15 @@ New projects, scene exports, and templates use instance abstractions. This does
 not change Luau or Python API names or behavior.
 :::
 
+## Output and errors
+
+`print`, `console.log`, `console.warn`, `console.error`, `Console.WriteLine`,
+`sys.stderr` and Python's `logging` all write to the editor's console and to the
+terminal. Other threads can only write to the terminal.
+
+An error in a running game shows the stack trace of its language. Click it in the
+console to open the line of your script in VS Code.
+
 ## Inspector and project explorer
 
 **New Script** uses the project language. Drag `.luau`, `.lua`, `.py`, `.js`, `.ts`, or `.cs`
@@ -938,17 +950,26 @@ in Luau/Python and `[ComponentPicker]` in C#. Export writes a matching entry poi
 that calls `ecs.loadScene`; the `.neoscene` and `.neoprefab` formats are shared.
 User-authored entry points are protected from editor export.
 
-Declare Python Inspector fields on the decorated `Behaviour` class or in the
-`Behaviour` dictionary.
+Declare Python Inspector fields on the `@component` class or in the `Behaviour`
+dictionary. The class can have any name if it is the only one in the file;
+otherwise call the one to attach `Behaviour`.
 The editor reads the AST without executing imports or gameplay code. Literal
 numbers, booleans, strings, lists/dictionaries, `Color4(...)`, and reference markers
 are supported; computed defaults and keyword arguments are not.
 
 C# Inspector discovery also avoids executing project code. Use
-`[Inspector] public TYPE Name => Field(literal);` on `ScriptComponent`, or
-`[Inspector] public TYPE name = literal;` for a default field. Supported types include `bool`, `string`, `int`, `long`,
-`float`, or `double`. C# Inspector reference, color, collection, and slider controls
-are not implemented yet. Such values remain usable through the shared runtime API.
+`[Inspector] public TYPE Name => Field(default);` on `ScriptComponent`, or
+`[Inspector] public TYPE name = default;` on `Component`:
+
+| Type | Default |
+| --- | --- |
+| `bool`, `string`, `int`, `long`, `float`, `double` | A literal. `[Inspector(0, 1)]` makes a number a slider. |
+| `Color4Value` | `new Color4Value(255, 120, 80, 255)` |
+| Arrays of these | `new[] { "sword", "key" }` |
+| `Entity`, and components such as `Rigidbody2D` | `null`, assigned in the Inspector |
+| `ImageHandle`, `SoundHandle`, `ShaderHandle`, `AnimationClip` | `null`, assigned in the Inspector |
+
+Dictionaries can't be edited in the Inspector.
 
 Click the grid icon in the Project panel header to switch between **list** and
 **grid** views. The choice is saved in the editor layout. Grid columns adapt to

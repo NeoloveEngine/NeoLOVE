@@ -48,6 +48,38 @@ def doc_lines(doc: str, indent: str) -> list[str]:
     return [f"{indent}/// {line}".rstrip() for line in doc.splitlines()] if doc else []
 
 
+VEC3 = """
+/// `vec3(1.0, 2.0, 3.0)`: a place or a direction.
+pub const fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+impl Vec3 {
+    pub const fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }
+    /// How long it is.
+    pub fn magnitude(self) -> f64 { self.dot(self).sqrt() }
+    /// The same direction with length 1.
+    pub fn unit(self) -> Self { let length = self.magnitude(); if length == 0.0 { self } else { self / length } }
+    /// 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+    pub fn dot(self, other: Self) -> f64 { self.x * other.x + self.y * other.y + self.z * other.z }
+    /// A direction at a right angle to both.
+    pub fn cross(self, other: Self) -> Self {
+        vec3(self.y * other.z - self.z * other.y, self.z * other.x - self.x * other.z, self.x * other.y - self.y * other.x)
+    }
+    /// From here (0) to the goal (1).
+    pub fn lerp(self, goal: Self, alpha: f64) -> Self { self + (goal - self) * alpha }
+    pub fn distance_to(self, other: Self) -> f64 { (self - other).magnitude() }
+    /// In degrees.
+    pub fn angle_to(self, other: Self) -> f64 { self.cross(other).magnitude().atan2(self.dot(other)).to_degrees() }
+}
+impl std::ops::Add for Vec3 { type Output = Self; fn add(self, other: Self) -> Self { vec3(self.x + other.x, self.y + other.y, self.z + other.z) } }
+impl std::ops::Sub for Vec3 { type Output = Self; fn sub(self, other: Self) -> Self { vec3(self.x - other.x, self.y - other.y, self.z - other.z) } }
+impl std::ops::Neg for Vec3 { type Output = Self; fn neg(self) -> Self { vec3(-self.x, -self.y, -self.z) } }
+impl std::ops::Mul<f64> for Vec3 { type Output = Self; fn mul(self, factor: f64) -> Self { vec3(self.x * factor, self.y * factor, self.z * factor) } }
+impl std::ops::Mul<Vec3> for f64 { type Output = Vec3; fn mul(self, vector: Vec3) -> Vec3 { vector * self } }
+impl std::ops::Div<f64> for Vec3 { type Output = Self; fn div(self, divisor: f64) -> Self { vec3(self.x / divisor, self.y / divisor, self.z / divisor) } }
+impl std::ops::AddAssign for Vec3 { fn add_assign(&mut self, other: Self) { *self = *self + other; } }
+impl std::ops::SubAssign for Vec3 { fn sub_assign(&mut self, other: Self) { *self = *self - other; } }
+"""
+
+
 class RustEmitter(api_ir.Model):
     skip_types: set[str] = set()
 
@@ -275,7 +307,7 @@ class RustEmitter(api_ir.Model):
                 ptype, conv = self.param("value", node)
                 out += doc_lines(f.doc, "    ")
                 out.append(f'    pub fn {getter}(&self) -> Result<{typ}> {{ FromValue::from_value(self.0.get("{f.name}")?) }}')
-                if not ptype.startswith("impl Fn"):
+                if not ptype.startswith("impl Fn") and name not in api_ir.READ_ONLY:
                     out.append(f'    pub fn {rident("set_" + base)}(&self, value: {ptype}) -> Result<()> {{ self.0.set("{f.name}", {conv}) }}')
         if name == "Entity":
             out += [
@@ -348,6 +380,8 @@ class RustEmitter(api_ir.Model):
             fields.append((rs, typ, f))
         out = doc_lines(decl.doc, "")
         derives = "Clone, Debug, Default" if all(self.is_default(typ) for _, typ, _ in fields) else "Clone, Debug"
+        if cls == "Vec3":
+            derives += ", Copy, PartialEq"
         out.append(f"#[derive({derives})]")
         out.append(f"pub struct {cls} {{")
         for rs, typ, f in fields:
@@ -522,11 +556,11 @@ macro_rules! handle {
     };
 }
 '''
-        return header + "\n" + "\n".join(traits) + "\n\n" + "\n".join(global_lines) + "\n\n" + "\n".join(body) + "\n"
+        return header + "\n" + "\n".join(traits) + "\n\n" + "\n".join(global_lines) + "\n\n" + "\n".join(body) + "\n" + VEC3
 
 
 def generate() -> str:
-    text = RustEmitter(api_ir.load()).emit()
+    text = RustEmitter(api_ir.load_plain()).emit()
     OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 

@@ -18,7 +18,7 @@ to the owner, and supporting child contacts set the owner's `grounded` field.
 `collision_enabled = false` on the owner also disables child shapes. A child with
 its own Rigidbody2D remains an independent body.
 
-Dynamic platforms now exchange momentum with passengers. Use a position-driven
+Dynamic platforms now exchange momentum with passengers. Use a
 kinematic Rigidbody2D for a powered platform that should ignore contact forces;
 a dynamic platform needs suitable mass and constraints or driving forces.
 
@@ -29,7 +29,7 @@ wake bodies. Constant gravity does not repeatedly wake them. `can_sleep = false`
 is useful for bodies that must keep integrating very slow movement.
 
 `continuous_collision` defaults to true. Dynamic CCD prevents fast bodies crossing
-thin solid obstacles. Position-driven kinematic targets interpolate through the
+thin solid obstacles. Kinematic targets interpolate through the
 same bounded steps. Trigger contacts observed during any substep are retained for
 that render frame, with one enter/stay callback and a later exit when absent.
 Narrow sensors crossed entirely within one substep still require appropriate
@@ -47,22 +47,30 @@ constraint updates that joint; disabling/removing it releases its bodies. Joint
 force diagnostics use the actual substep duration. Collision callbacks run after
 entity transforms and velocities are synchronized, so they see the completed step.
 
-3D Rigidbody gravity and damping now use the exact constant-acceleration/linear-drag
-solution for both velocity and distance. Angular damping uses the same integration.
-Travel is consistent across render rates, and damping no longer abruptly zeros
-velocity on a long frame. Invalid negative/non-finite frame durations are rejected.
-3D exact primitive contacts and CCD exchange linear impulses between dynamic
-bodies according to mass, restitution, and friction. Per-axis locks contribute
-to effective inverse mass. Kinematic bodies follow authored velocities and
-act as moving surfaces for dynamic bodies. Angular contact impulse and a full
-iterative constraint solver remain future work.
+3D uses Rapier, too. It advances in fixed steps of 1/60 second at every frame
+rate. A frame that ends between two steps shows the place in between, so motion
+stays even at 144 or 90 FPS. Contacts push and spin bodies, stacks stand still,
+and resting bodies sleep. Whatever a script changes on a Rigidbody3D, its
+Collider3D or its entity takes effect in the next frame.
+
+Mass is spread over the shape of the collider unless `angular_inertia` is above
+zero. Dynamic bodies with a mesh collide as its convex hull; static meshes keep
+their triangles. Damping takes away `1 - e^(-damping × seconds)` of the speed.
+Bodies with `auto_resolve = false` stay outside of the simulation, for scripts
+that call `physics3d.resolveBody`.
+
+Colliders of child entities are parts of the nearest parent's body that is
+simulated, unless the child has a Rigidbody3D of its own. Contacts name the
+body in `other_id` and the child in `collider_id`. Joint3D joins bodies as a
+ball, hinge, slider, fixed joint, rope or spring. CharacterController3D pushes
+bodies with up to `push_force`.
 
 Rigidbody3D exposes `addForce`, `addImpulse`, `addTorque`, and
 `addAngularImpulse`, each accepting a Vec3 record. Forces and torques
 accumulate until the next nonzero update and impulses update velocity
 immediately. Angular inputs are in radians-based physical units, angular
 velocities and entity Euler rotations remain degrees. `mass` and
-`angular_inertia` determine the response. `gravity_x/y/z` default to
+the shape, or `angular_inertia` if it is above zero, determine the response. `gravity_x/y/z` default to
 (0, -9.81, 0), scaled by `gravity_scale`. `max_linear_speed` and
 `max_angular_speed` default to 0 (unlimited). `is_kinematic` follows
 authored velocity without gravity, damping, or contact impulses.
@@ -75,9 +83,10 @@ body:addImpulse({x = 0, y = 10, z = 0})
 body:addTorque({x = 0, y = 0.3, z = 0})
 ```
 
-The 2D world still rebuilds for structural collider/body changes. This pass does
-not add a dedicated 2D character controller or change ECS raycasts into physics
-shape queries. See `src/physics2d_tests.rs` for runtime regression coverage.
+Edits change the 2D world in place: spawning, resizing or disabling something
+leaves the velocity, contacts and sleep of all other bodies alone. `physics2d`
+asks where shapes are. There is no dedicated 2D character controller. See
+`src/physics2d_tests.rs` for runtime regression coverage.
 
 Gameplay behaviour updates can read `grounded`, `touching`, and `last_hit_id` from
 the last completed physics step. Core component updates keep those outputs intact

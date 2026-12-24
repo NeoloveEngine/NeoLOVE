@@ -18,6 +18,7 @@ pub(crate) struct FragmentInput {
     pub(crate) uv: [f32; 2],
     pub(crate) coord: [f32; 2],
     pub(crate) front_facing: bool,
+    pub(crate) surface: Option<super::Surface>,
 }
 
 pub(crate) struct SoftwareShader<'a>(&'a Program);
@@ -34,6 +35,10 @@ impl<'a> SoftwareShader<'a> {
     }
 
     pub(crate) fn varies_across_primitive(&self) -> bool {
+        match *self.0 {}
+    }
+
+    pub(crate) fn reads_surface(&self) -> bool {
         match *self.0 {}
     }
 

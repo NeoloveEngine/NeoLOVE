@@ -45,6 +45,30 @@ def comment(doc: str, indent: str) -> list[str]:
     return [f"{indent}/// {line}".rstrip() for line in doc.splitlines()] if doc else []
 
 
+VEC3 = """    /// How long it is.
+    double magnitude() const { return std::sqrt(dot(*this)); }
+    /// The same direction with length 1.
+    Vec3 unit() const { double length = magnitude(); return length == 0 ? Vec3{} : Vec3{x / length, y / length, z / length}; }
+    /// 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+    double dot(const Vec3 &other) const { return x * other.x + y * other.y + z * other.z; }
+    /// A direction at a right angle to both.
+    Vec3 cross(const Vec3 &other) const { return {y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x}; }
+    /// From here (0) to the goal (1).
+    Vec3 lerp(const Vec3 &goal, double alpha) const { return {x + (goal.x - x) * alpha, y + (goal.y - y) * alpha, z + (goal.z - z) * alpha}; }
+    double distance_to(const Vec3 &other) const { return Vec3{x - other.x, y - other.y, z - other.z}.magnitude(); }
+    /// In degrees.
+    double angle_to(const Vec3 &other) const { return std::atan2(cross(other).magnitude(), dot(other)) * 57.29577951308232; }"""
+
+VEC3_OPERATORS = """inline Vec3 operator+(const Vec3 &a, const Vec3 &b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(const Vec3 &a, const Vec3 &b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator-(const Vec3 &a) { return {-a.x, -a.y, -a.z}; }
+inline Vec3 operator*(const Vec3 &a, double factor) { return {a.x * factor, a.y * factor, a.z * factor}; }
+inline Vec3 operator*(double factor, const Vec3 &a) { return a * factor; }
+inline Vec3 operator/(const Vec3 &a, double divisor) { return {a.x / divisor, a.y / divisor, a.z / divisor}; }
+inline Vec3 &operator+=(Vec3 &a, const Vec3 &b) { return a = a + b; }
+inline Vec3 &operator-=(Vec3 &a, const Vec3 &b) { return a = a - b; }"""
+
+
 class CppEmitter(api_ir.Model):
     skip_types: set[str] = set()
 
@@ -274,11 +298,15 @@ class CppEmitter(api_ir.Model):
                 out += comment(f.doc, "    ")
                 out.append(f"    {typ} {cpp}() const;")
                 self.definitions.append(f'inline {typ} {cls}::{cpp}() const {{ return detail::Convert<{typ}>::from(Value::get("{f.name}")); }}')
+                if name in api_ir.READ_ONLY:
+                    continue
                 setter = cident("set_" + snake(f.name))
                 out.append(f"    void {setter}({ptype} value) const;")
                 self.definitions.append(f'inline void {cls}::{setter}({ptype} value) const {{ Value::set("{f.name}", {self.conversion("value", node)}); }}')
         if name == "Entity":
             out += [
+                "    /// Face a point in the 3D world.",
+                "    void look_at(const Vec3 &target, const std::optional<Vec3> &up = {}) const;",
                 "    /// Attach an engine component (api::core().mesh_renderer_3d()) and get its typed live instance back.",
                 "    template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>",
                 '    C add_component(const C &component) const { return C(invoke("AddComponent", static_cast<const Value &>(component))); }',
@@ -293,6 +321,7 @@ class CppEmitter(api_ir.Model):
                     f"    {typed}",
                     f'    {found} {snake(method)}(const C &component) const {{ return detail::Convert<{found}>::from(invoke("{method}", static_cast<const Value &>(component))); }}',
                 ]
+            self.definitions.append('inline void Entity::look_at(const Vec3 &target, const std::optional<Vec3> &up) const { look_at(detail::Convert<Vec3>::to(target), up); }')
             self.definitions.append('inline ComponentInstance Entity::add_component_value(const Value &component) const { return ComponentInstance(invoke("AddComponent", component)); }')
         out.append("};")
         self.generic_scope = set()
@@ -323,7 +352,11 @@ class CppEmitter(api_ir.Model):
                 out.append(f"    /// `{cpp}`, also where <cstdio> defines that as a macro (Windows).")
                 out.append(f"    {typ} &{cpp}_() {{ return {cpp}; }}")
                 out.append(f"    const {typ} &{cpp}_() const {{ return {cpp}; }}")
+        if cls == "Vec3":
+            out += VEC3.splitlines()
         out.append("};")
+        if cls == "Vec3":
+            out += VEC3_OPERATORS.splitlines()
         reads = " ".join(f'out.{cpp} = Convert<{typ}>::from(value.get("{f.name}"));' for cpp, typ, f in fields)
         writes = ", ".join(f'{{"{f.name}", Convert<{typ}>::to(value.{cpp})}}' for cpp, typ, f in fields)
         self.converts.append(
@@ -507,6 +540,7 @@ class CppEmitter(api_ir.Model):
 
 #include "neolove.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -644,7 +678,7 @@ template <typename F> void on_destroy(F fn) {
 
 
 def generate() -> str:
-    text = CppEmitter(api_ir.load()).emit()
+    text = CppEmitter(api_ir.load_plain()).emit()
     OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 

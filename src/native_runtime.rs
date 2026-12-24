@@ -279,13 +279,7 @@ impl NativeRuntime {
                     _ => None,
                 })
                 .collect(),
-            methods: include_str!("project_template/neolove_engine_api.d.luau")
-                .lines()
-                .filter_map(|line| {
-                    let (name, signature) = line.trim().split_once(':')?;
-                    signature.trim_start().starts_with("(self:").then_some(name)
-                })
-                .collect(),
+            methods: crate::script_values::declared_methods(),
             released_callbacks: Rc::default(),
             data_calls: Cell::new(0),
         });

@@ -15,13 +15,13 @@ impl Program {
                     &naga::front::glsl::Options::from(naga::ShaderStage::Fragment),
                     source,
                 )
-                .map_err(|err| err.emit_to_string(source))?;
+                .map_err(|err| crate::shader::describe_parse_errors(source, &err))?;
             let info = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),
             )
             .validate(&module)
-            .map_err(|err| err.emit_to_string(source))?;
+            .map_err(|err| crate::shader::describe_validation_error(source, &err))?;
             let (main, _) = module
                 .functions
                 .iter()
@@ -43,6 +43,7 @@ impl Program {
                 coord: None,
                 color: 0,
                 front_facing: None,
+                surface: [None; 4],
                 output: 0,
                 uniforms: None,
             };
@@ -79,6 +80,18 @@ impl Program {
                     }
                     (AddressSpace::Private, _, "gl_FrontFacing") => {
                         program.front_facing = read.then_some(slot.at);
+                        true
+                    }
+                    (AddressSpace::Private, _, _)
+                        if super::super::SURFACE_VARYINGS
+                            .iter()
+                            .any(|(_, input)| *input == name) =>
+                    {
+                        let input = super::super::SURFACE_VARYINGS
+                            .iter()
+                            .position(|(_, input)| *input == name)
+                            .unwrap_or_default();
+                        program.surface[input] = Some(slot.at);
                         true
                     }
                     (AddressSpace::Private, _, _) => {
@@ -239,7 +252,20 @@ impl Compiler<'_> {
         for (handle, var) in source.local_variables.iter() {
             let slot = builder.vars[handle.index()];
             let init = match var.init {
-                Some(expr) => builder.value(expr)?,
+                Some(expr) => {
+                    let start = builder.function.code.len();
+                    let value = builder.value(expr)?;
+                    if builder.function.code.len() > start {
+                        // Locals are set before any code runs, which is too early
+                        // for a value that code builds, such as a vector.
+                        builder.emit(Instruction::Copy {
+                            dst: slot,
+                            src: value.at,
+                        });
+                        continue;
+                    }
+                    value
+                }
                 None => builder.compiler.zero(slot.len)?,
             };
             builder.function.locals.push((slot, init.at));

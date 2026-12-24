@@ -87,6 +87,9 @@ game is one 4.2 MB file on Linux and 3.7 MB on Windows.
 [Steam](docs/manual/servers.md#steam-transport) and [Discord](docs/manual/discord.md)
 support if you add their libraries.
 
+**Plugins.** Install functions, components and editor commands that others published, or
+[write and publish your own](docs/manual/plugins.md) in any of the languages.
+
 **Desktop apps, too.** A [Native project](docs/native-apps.md) uses the system's own
 buttons and windows, and has its own visual designer.
 
@@ -132,7 +135,8 @@ neolove run               # play it
 neolove build             # export it
 ```
 
-`neolove build` makes a game for the computer you're on. It can also export to:
+`neolove build` makes a game for the computer you're on, on a Mac also as an app. It can
+export to these, too:
 
 | Target | Command | Languages |
 | --- | --- | --- |

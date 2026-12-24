@@ -306,7 +306,7 @@ fn entity_id(value: &Json, scene: &Scene, aliases: &HashMap<String, u64>) -> Res
         .ok_or_else(|| format!("entity {id} does not exist"))?;
     Ok(id)
 }
-fn update_entity(entity: &mut Entity, fields: &Json) -> Result<(), String> {
+pub(crate) fn update_entity(entity: &mut Entity, fields: &Json) -> Result<(), String> {
     let fields = fields.as_object().ok_or("fields must be an object")?;
     let mut value = serde_json::to_value(&*entity).map_err(|e| e.to_string())?;
     for (name, field) in fields {
@@ -347,7 +347,7 @@ fn update_entity(entity: &mut Entity, fields: &Json) -> Result<(), String> {
     *entity = serde_json::from_value(value).map_err(|e| format!("invalid entity fields: {e}"))?;
     Ok(())
 }
-fn set_properties(component: &mut Component, properties: &Json) -> Result<(), String> {
+pub(crate) fn set_properties(component: &mut Component, properties: &Json) -> Result<(), String> {
     let properties = properties
         .as_object()
         .ok_or("properties must be an object")?;

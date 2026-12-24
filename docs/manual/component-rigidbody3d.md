@@ -2,7 +2,7 @@
 # Rigidbody3D
 
 Makes an entity a moving physics object: gravity pulls it, forces and impulses
-push it, and it bounces off and slides along other colliders. The shape comes
+push it, and it bounces, slides, rolls and tips over when it hits other colliders. The shape comes
 from a [Collider3D](component-collider3d.md) **on the same entity**; without one
 the body still falls but passes through everything.
 
@@ -310,8 +310,8 @@ extern "C" void game_start(void *) {
 | `is_static = true` | no | no | no |
 | `enabled = false` | no | no | no |
 
-Kinematic bodies suit moving platforms and doors: set `velocity_x/y/z` and the
-engine moves the entity and carries that velocity into collisions. Forces and
+Kinematic bodies suit moving platforms and doors. Set `velocity_x/y/z`, or move
+the entity a little every frame; both carry and push what the body touches. Forces and
 impulses on a static, kinematic or disabled body are ignored.
 
 ## Fields
@@ -322,12 +322,12 @@ impulses on a static, kinematic or disabled body are ignored.
 | --- | --- | --- | --- |
 | `mass` | `number` | `1` | Used by forces, impulses and collisions between bodies. Values ≤ 0 or not finite mean `1`. |
 | `velocity_x/y/z` | `number` | `0` | World-space units per second. Read or write at any time. |
-| `angular_velocity_x/y/z` | `number` | `0` | Degrees per second around the world axes; added to `rotation_x/y/z` each frame. |
+| `angular_velocity_x/y/z` | `number` | `0` | Degrees per second around the world axes. |
 | `gravity_x/y/z` | `number` | `0`, `-9.81`, `0` | This body's gravity, in units/s². There is no global 3D gravity setting. |
 | `gravity_scale` | `number` | `1` | Multiplies the gravity vector. `0` floats. |
 | `linear_damping` | `number` | `0` | Air drag; velocity decays by `e^(-damping × seconds)`. Negative values mean `0`. |
 | `angular_damping` | `number` | `0` | The same for spin. |
-| `angular_inertia` | `number` | `1` | Resistance to torque. Values ≤ 0 mean `1`. |
+| `angular_inertia` | `number` | `0` | Resistance to torque. `0` works it out from `mass` and the shape of the collider. |
 | `max_linear_speed` | `number` | `0` | Speed limit in units/s. `0` (or less) means no limit. |
 | `max_angular_speed` | `number` | `0` | Spin limit in degrees/s. `0` means no limit. |
 | `freeze_x/y/z` | `boolean` | `false` | Lock movement along a world axis. |
@@ -337,9 +337,9 @@ impulses on a static, kinematic or disabled body are ignored.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `auto_resolve` | `boolean` | `true` | Push the body out of colliders and apply bounce/friction each frame. With `false`, call `physics3d.resolveBody(entity, body)` yourself. |
-| `contact_slop` | `number` | `0.001` | Overlap allowed before pushing apart; stops jitter. A resting body sits this far into the floor. |
-| `continuous_collision` | `boolean` | `false` | Sweep the shape along its path so fast bodies cannot pass through thin colliders. |
+| `auto_resolve` | `boolean` | `true` | Simulate the body with all others. With `false` it only moves by its velocity, and you call `physics3d.resolveBody(entity, body)` yourself, which never spins it. |
+| `contact_slop` | `number` | `0.001` | Overlap that `physics3d.resolveBody` leaves. Only for `auto_resolve = false`. |
+| `continuous_collision` | `boolean` | `false` | Keep a fast body from passing through thin colliders. |
 
 Read-only results of the last sweep (only with `continuous_collision`):
 `ccd_hit`, `ccd_hit_count`, `ccd_entity_id`, `ccd_distance`,
@@ -351,7 +351,7 @@ Read-only results of the last sweep (only with `continuous_collision`):
 | --- | --- |
 | `addForce(force)` | Adds `force / mass` acceleration during the **next** physics update, then clears. Call it every frame for a continuous push. |
 | `addImpulse(impulse)` | Changes velocity **now** by `impulse / mass`. For jumps, hits and explosions. |
-| `addTorque(torque)` | Like `addForce`, for spin: `torque / angular_inertia`, in radians/s², converted to degrees. |
+| `addTorque(torque)` | Like `addForce`, for spin, in N·m. |
 | `addAngularImpulse(impulse)` | Like `addImpulse`, for spin. |
 | `setOnContact(callback)` | Called for every solid contact, every frame it lasts. |
 | `setOnTrigger(callback)` | Called for every trigger collider the body overlaps, every frame. |
@@ -363,7 +363,8 @@ values raise an error. Frozen axes ignore the matching component.
 
 | Field | Meaning |
 | --- | --- |
-| `self_id`, `other_id` | Entity ids of this body and the other collider. |
+| `self_id`, `other_id` | Entity ids of this body and the other body, or of the other collider if it has no body. |
+| `collider_id` | Entity id of the other collider. It differs from `other_id` when the collider is on a child of the body. |
 | `normal_x/y/z` | Unit vector **from this body toward the other**. Resting on a floor gives `normal_y = -1`. |
 | `penetration` | Overlap depth in units; `0` for swept hits. |
 | `x`, `y`, `z` | Contact point in world space. |
@@ -379,16 +380,23 @@ values raise an error. Frozen axes ignore the matching component.
 - **Two dynamic bodies** exchange momentum by mass: a body hitting an equal mass
   at rest with restitution `0` leaves both moving at half the speed.
 - **Static colliders** (no Rigidbody3D, or `is_static`) never move.
-- **Collisions never cause spin.** Contacts change only linear velocity, so a
-  sphere slides instead of rolling. Use `addTorque` or `angular_velocity_*` for
-  rotation.
-- **Rotation is simple Euler integration**: `rotation_x += angular_velocity_x × dt`,
-  and likewise for Y and Z. It is not a full rigid-body rotation model.
+- **Collisions spin bodies.** Balls roll and boxes tip over. To keep a body
+  upright, set `freeze_rotation_x`, `freeze_rotation_y` and `freeze_rotation_z`.
+- **Every property can change while the game runs**, on the body, its collider
+  and its entity. The next frame uses the new value.
+- **Meshes of dynamic bodies collide as their convex hull**, the shape of a cloth
+  pulled tight around them. Static meshes keep their exact triangles.
+- **Fixed steps.** The simulation runs 60 times a second at every frame rate, and
+  frames in between show the place in between.
 
 ## Edge cases
 
-- **No Collider3D on the entity:** no collisions and no contact callbacks.
-  A collider on a child entity is **not** part of the body.
+- **No Collider3D on the entity or its children:** no collisions and no contact
+  callbacks.
+- **Colliders of children are parts of the body**, at any depth, and their shapes
+  count for its weight and balance. A child with a Rigidbody3D of its own is a
+  separate body. Moving a child moves its shape on the body. A child's trigger
+  reports overlaps on its own.
 - **`onContact` runs every frame while touching**, once per touching collider.
   To run something once on impact, keep a flag and reset it when contacts stop,
   or compare with the previous frame's velocity.
@@ -398,13 +406,13 @@ values raise an error. Frozen axes ignore the matching component.
   launch bodies.
 - **Teleporting.** Setting `x`/`y`/`position_z` moves the body instantly; set
   `velocity_*` to `0` too if it should stop.
-- **Stacks.** There is no full constraint solver: tall stacks of dynamic bodies
-  can jitter or sink by `contact_slop`. Make the bottom pieces static, or use
-  `freeze_*`.
+- **Resting bodies sleep** after two seconds and cost almost nothing until
+  something touches or changes them.
 - **Fast thin objects** pass through walls between frames unless
   `continuous_collision = true`.
 - **Bodies and CharacterController3D.** A character controller is blocked by
-  bodies but does not push them.
+  bodies and pushes them with up to its `push_force`.
+- **To hold bodies together**, use [Joint3D](component-joint3d.md).
 
 ## Related pages
 

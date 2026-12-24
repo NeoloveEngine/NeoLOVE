@@ -157,6 +157,39 @@ impl Mat4 {
         rz.mul(ry).mul(rx)
     }
 
+    /// The angles that describe this rotation and are closest to `near`.
+    pub(crate) fn euler_degrees_near(&self, near: Vec3) -> Vec3 {
+        let m = self.values;
+        let level = m[2][1].hypot(m[2][2]);
+        let y = (-m[2][0]).atan2(level);
+        let (x, z) = if level > 1.0e-6 {
+            (m[2][1].atan2(m[2][2]), m[1][0].atan2(m[0][0]))
+        } else {
+            // X and Z turn around the same axis. Keep X.
+            let x = near.x.to_radians();
+            if y > 0.0 {
+                (x, x - m[0][1].atan2(m[1][1]))
+            } else {
+                (x, (-m[0][1]).atan2(m[1][1]) - x)
+            }
+        };
+        let closest = |angle: f32, near: f32| angle + ((near - angle) / 360.0).round() * 360.0;
+        let angles = |x: f32, y: f32, z: f32| {
+            Vec3::new(closest(x, near.x), closest(y, near.y), closest(z, near.z))
+        };
+        let distance = |angles: Vec3| {
+            (angles.x - near.x).abs() + (angles.y - near.y).abs() + (angles.z - near.z).abs()
+        };
+        let (x, y, z) = (x.to_degrees(), y.to_degrees(), z.to_degrees());
+        let first = angles(x, y, z);
+        let second = angles(x + 180.0, 180.0 - y, z + 180.0);
+        if distance(second) < distance(first) {
+            second
+        } else {
+            first
+        }
+    }
+
     pub(crate) fn trs(position: Vec3, euler: Vec3, scale: Vec3) -> Self {
         Self::translation(position)
             .mul(Self::rotation_euler_degrees(euler))
@@ -1565,6 +1598,27 @@ pub(crate) struct ProjectedTriangle {
     pub depth: f32,
     /// Index into the source mesh's material array.
     pub material: Option<usize>,
+    /// The tint and the material's colour, without light.
+    pub base_color: [f32; 4],
+}
+
+impl ProjectedTriangle {
+    /// What custom shaders can read at each corner.
+    #[cfg_attr(
+        not(any(feature = "vulkan", target_os = "emscripten")),
+        allow(dead_code)
+    )]
+    pub(crate) fn surface(&self, camera: Vec3) -> [crate::shader::Surface; 3] {
+        self.vertices.map(|vertex| {
+            let [x, y, z] = vertex.world_position;
+            crate::shader::Surface {
+                position: vertex.world_position,
+                normal: vertex.world_normal,
+                view: [camera.x - x, camera.y - y, camera.z - z],
+                base_color: self.base_color,
+            }
+        })
+    }
 }
 
 /// With a constant normal and no textures or scene lighting, the default
@@ -2622,6 +2676,7 @@ fn push_ready_triangle(
     projected: [ProjectedVertex; 3],
     double_sided: bool,
     material: Option<usize>,
+    base_color: [f32; 4],
     output: &mut Vec<ProjectedTriangle>,
 ) {
     let signed_area = (projected[1].ndc[0] - projected[0].ndc[0])
@@ -2634,6 +2689,7 @@ fn push_ready_triangle(
         vertices: projected,
         depth: (projected[0].ndc[2] + projected[1].ndc[2] + projected[2].ndc[2]) / 3.0,
         material,
+        base_color,
     });
 }
 
@@ -2641,6 +2697,7 @@ fn push_projected_triangle(
     clipped: [ClipVertex; 3],
     double_sided: bool,
     material: Option<usize>,
+    base_color: [f32; 4],
     output: &mut Vec<ProjectedTriangle>,
 ) {
     let projected = clipped.map(|vertex| {
@@ -2660,13 +2717,14 @@ fn push_projected_triangle(
             tangent_sign: vertex.tangent_sign,
         }
     });
-    push_ready_triangle(projected, double_sided, material, output);
+    push_ready_triangle(projected, double_sided, material, base_color, output);
 }
 
 fn push_clipped_triangle(
     original: [ClipVertex; 3],
     double_sided: bool,
     material: Option<usize>,
+    base_color: [f32; 4],
     output: &mut Vec<ProjectedTriangle>,
 ) {
     if original
@@ -2681,7 +2739,7 @@ fn push_clipped_triangle(
         return;
     }
     if any_outcode == 0 {
-        push_projected_triangle(original, double_sided, material, output);
+        push_projected_triangle(original, double_sided, material, base_color, output);
         return;
     }
 
@@ -2704,6 +2762,7 @@ fn push_clipped_triangle(
             [polygon_a[0], polygon_a[fan_index], polygon_a[fan_index + 1]],
             double_sided,
             material,
+            base_color,
             output,
         );
     }
@@ -2902,12 +2961,14 @@ pub(crate) fn project_particles(
             [vertices[0], vertices[1], vertices[2]],
             true,
             None,
+            [1.0; 4],
             &mut output,
         );
         push_clipped_triangle(
             [vertices[0], vertices[2], vertices[3]],
             true,
             None,
+            [1.0; 4],
             &mut output,
         );
     }
@@ -3078,6 +3139,9 @@ pub(crate) fn project_mesh(
         let double_sided =
             command.double_sided || material.map(|value| value.double_sided).unwrap_or(false);
 
+        let material_color = material.map_or([1.0; 4], |value| value.base_color);
+        let base_color = std::array::from_fn(|i| (tint[i] * material_color[i]).clamp(0.0, 1.0));
+
         for triangle in indices.chunks_exact(3) {
             let fetch = |index: u32| {
                 prepared
@@ -3108,6 +3172,7 @@ pub(crate) fn project_mesh(
                     [project(a), project(b), project(c)],
                     double_sided,
                     material_slot,
+                    base_color,
                     &mut output,
                 );
                 continue;
@@ -3146,6 +3211,7 @@ pub(crate) fn project_mesh(
                     [polygon_a[0], polygon_a[fan_index], polygon_a[fan_index + 1]],
                     double_sided,
                     material_slot,
+                    base_color,
                     &mut output,
                 );
             }

@@ -63,6 +63,7 @@ macro_rules! builtin_shaders {
 // `builtin_shaders.bin` has them in this order.
 builtin_shaders! {
     PlainVertex: Vertex = BUILTIN_VERTEX_SHADER,
+    SurfaceVertex: Vertex = SURFACE_VERTEX_SHADER,
     SpriteVertex: Vertex = SPRITE_VERTEX_SHADER,
     SpriteFragment: Fragment = BUILTIN_FRAGMENT_SHADER,
     LightComposite: Fragment = LIGHT_COMPOSITE_FRAGMENT_SHADER,
@@ -177,13 +178,18 @@ fn compile(stage: Stage, source: &str, label: &str) -> Result<Vec<u32>, String> 
     };
     let module = naga::front::glsl::Frontend::default()
         .parse(&naga::front::glsl::Options::from(stage), source)
-        .map_err(|e| format!("failed to parse {label}: {e}"))?;
+        .map_err(|e| {
+            format!("failed to parse {label}: {}", crate::shader::describe_parse_errors(source, &e))
+        })?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::all(),
     )
     .validate(&module)
-    .map_err(|e| format!("failed to validate {label}: {e}"))?;
+    .map_err(|e| {
+        let error = crate::shader::describe_validation_error(source, &e);
+        format!("failed to validate {label}: {error}")
+    })?;
     // Naga adds debug names in debug builds only. Without them every build
     // gives the same words.
     let mut options = spv::Options::default();
@@ -191,6 +197,11 @@ fn compile(stage: Stage, source: &str, label: &str) -> Result<Vec<u32>, String> 
     let pipeline = spv::PipelineOptions { shader_stage: stage, entry_point: "main".to_string() };
     spv::write_vec(&module, &info, &options, Some(&pipeline))
         .map_err(|e| format!("failed to generate SPIR-V for {label}: {e}"))
+}
+
+#[cfg(all(test, feature = "shader-compiler"))]
+pub(crate) fn check_fragment(source: &str) -> Result<(), String> {
+    compile(Stage::Fragment, source, "shader").map(|_| ())
 }
 
 #[cfg(all(test, feature = "shader-compiler"))]

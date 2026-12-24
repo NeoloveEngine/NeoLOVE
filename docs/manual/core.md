@@ -22,6 +22,7 @@ intend to configure only one entity.
 - [Environment3D (Skybox3D)](component-environment3d.md)
 - [Frame](component-frame.md)
 - [Image2D](component-image2d.md)
+- [Joint3D](component-joint3d.md)
 - [Layer](component-layer.md)
 - [LegacyBolt2D](component-legacybolt2d.md)
 - [Light2D](component-light2d.md)

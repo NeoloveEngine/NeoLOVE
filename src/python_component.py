@@ -4,15 +4,41 @@
 import types
 
 
+class Component(dict):
+    """The fields of a component, and the module whose class they are from."""
+    __slots__ = ("module",)
+
+
+def component_of(namespace, path):
+    """What a module gives entities: its Behaviour, or its only @component class."""
+    result = namespace.get("Behaviour")
+    if isinstance(result, dict):
+        return result
+    # Imported components belong to other scripts.
+    own = {id(value): value for value in namespace.values()
+           if isinstance(value, Component) and value.module == namespace.get("__name__")}
+    if len(own) == 1:
+        return next(iter(own.values()))
+    if own:
+        raise TypeError(f"{path}: name one of the @component classes Behaviour, or move the others to their own files")
+    # Scripts of plugins are not components.
+    if isinstance(namespace.get("exports"), dict):
+        return namespace["exports"]
+    if callable(namespace.get("run")):
+        return {"run": namespace["run"]}
+    raise TypeError(f"{path}: a component script needs a @component class or a Behaviour dictionary")
+
+
 def component(cls):
     """Expose class defaults and lifecycle methods as a live ECS component."""
     if not isinstance(cls, type):
         raise TypeError("@component expects a class")
     if "__init__" in vars(cls):
         raise TypeError("Use awake(self) to initialize a component")
-    fields = {name: value for name, value in vars(cls).items()
-              if not name.startswith("_")
-              and not isinstance(value, (types.FunctionType, property, classmethod, staticmethod))}
+    fields = Component({name: value for name, value in vars(cls).items()
+                        if not name.startswith("_")
+                        and not isinstance(value, (types.FunctionType, property, classmethod, staticmethod))})
+    fields.module = cls.__module__
     if "entity" in fields:
         raise TypeError("entity is supplied by NeoLOVE")
 

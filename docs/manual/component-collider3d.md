@@ -329,7 +329,7 @@ extern "C" void game_start(void *) {
 | `height` | `number` | `1` | Capsule only: length of the **straight middle part**, between the centres of the two rounded ends. Total height is `height + 2 × radius`. |
 | `mesh` | `MeshHandle?` | `nil` | `"mesh"` shape: exact triangles of this mesh. |
 | `mesh_path` | `string` | `""` | `"mesh"` shape: mesh file, used when `mesh` is `nil`. |
-| `convex` | `boolean` | `false` | Reserved; has no effect. Mesh shapes always use the exact triangles. |
+| `convex` | `boolean` | `false` | Bodies collide with the convex hull of a mesh instead of its triangles. Meshes of dynamic bodies always do. Raycasts and character controllers use the triangles. |
 | `offset_x`, `offset_y`, `offset_z` | `number` | `0` | Moves the shape from the entity's origin, in the entity's local units. |
 | `fit_to_mesh` | `boolean` | `true` in the editor | Editor only: keeps the size fields matched to the entity's MeshRenderer3D primitive while you edit. Ignored at runtime. |
 
@@ -544,8 +544,9 @@ finite and in `0..1`, and the name must not be empty, or the edit is rejected.
   straight part only. A MeshRenderer3D capsule with `primitive_height = 2` and
   `primitive_radius = 0.5` matches a Collider3D capsule with `height = 1`,
   `radius = 0.5`.
-- **A child collider is part of its own entity only.** Collider3D does not merge
-  into a parent's Rigidbody3D; put the collider on the same entity as the body.
+- **A child collider is part of its parent's body.** Give an entity a
+  Rigidbody3D and its children a Collider3D each to build a body from several
+  shapes. A child with a Rigidbody3D of its own stays separate.
 - **A collider on the same entity as a CharacterController3D, or on its
   children, blocks that controller.** The controller does not need one.
 - **Moving a collider without a Rigidbody3D** (setting `x`/`y`/`position_z` each

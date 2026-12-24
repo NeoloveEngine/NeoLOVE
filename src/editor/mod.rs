@@ -22,11 +22,12 @@ mod surface;
 use surface::EditorSurface;
 use std::sync::Arc;
 mod hub;
-mod inspector;
+pub(crate) mod inspector;
 mod language_icon;
 mod logger;
 mod native_designer;
 mod parity3d;
+mod shader_library;
 mod ui;
 pub(crate) mod visual_regression3d;
 
@@ -59,6 +60,13 @@ fn editor_window_builder() -> WindowBuilder {
     );
     let icon = image::load_from_memory(crate::desktop_icon::LOGO_PNG).expect("bundled NeoLOVE icon");
     crate::desktop_icon::with_window_icons(builder, &icon)
+}
+
+/// Asks before quitting with unsaved changes, and names the app in its menu.
+#[cfg(target_os = "macos")]
+fn prepare_mac_app(window: &Window) {
+    crate::macos::set_app_name("NeoLOVE");
+    crate::macos::quit_by_closing(window);
 }
 
 /// The program to start for running games and opening more editors.
@@ -359,6 +367,8 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
         .with_min_inner_size(LogicalSize::new(640.0, 420.0))
         .build(&event_loop)
         .map_err(|e| format!("failed to create editor window: {e}"))?;
+    #[cfg(target_os = "macos")]
+    prepare_mac_app(&window);
 
     let window=Arc::new(window);
     let mut surface=EditorSurface::new(&event_loop,window.clone());
@@ -376,6 +386,10 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(winit::event::StartCause::Init)) {
+            crate::macos::set_dock_icon(crate::desktop_icon::LOGO_PNG);
+        }
 
         if let Event::NewEvents(_) = event {
             if editor.poll_run() {

@@ -248,6 +248,22 @@ template <typename F> void on_start(F fn) {
 
 /// Component (behaviour script) builder used inside NEO_COMPONENT.
 inline void field(const char *key, const Value &value) { neo_module_field(key, value.raw()); }
+/// A slider from `first` (also the default) to `last`. It moves in whole steps
+/// unless an end is written with a decimal point: slider_field("opacity", 0.0, 1.0).
+inline void slider_field(const char *key, double first, double last) { neo_slider_field(key, first, last); }
+/// A color, with 0 to 255 per channel. It reads as a table with r, g, b and a.
+inline void color_field(const char *key, double r, double g, double b, double a = 255) {
+    neo_color_field(key, r, g, b, a);
+}
+/// References to pick in the Inspector. Each is nil until one is assigned.
+inline void entity_field(const char *key) { neo_entity_field(key); }
+inline void component_field(const char *key) { neo_component_field(key); }
+inline void image_field(const char *key) { neo_image_field(key); }
+inline void audio_field(const char *key) { neo_audio_field(key); }
+inline void shader_field(const char *key) { neo_shader_field(key); }
+inline void animation_field(const char *key) { neo_animation_field(key); }
+/// List this component under Add Component in the editor.
+inline void component_picker() { neo_component_picker(); }
 template <typename F> void method(const char *key, F fn) {
     neo_module_function(key, detail::trampoline, new Function(detail::wrap(std::move(fn))));
 }

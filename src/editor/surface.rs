@@ -53,10 +53,11 @@ impl EditorSurface {
         #[cfg(feature = "vulkan")]
         let gpu = EditorGpu {
             instance: (|| {
-                let library = vulkano::VulkanLibrary::new().map_err(|error| error.to_string())?;
+                let library = crate::gpu_renderer::vulkan_library()?;
                 vulkano::instance::Instance::new(
                     library,
                     vulkano::instance::InstanceCreateInfo {
+                        flags: crate::gpu_renderer::VULKAN_INSTANCE_FLAGS,
                         enabled_extensions: vulkano::swapchain::Surface::required_extensions(
                             event_loop,
                         ),

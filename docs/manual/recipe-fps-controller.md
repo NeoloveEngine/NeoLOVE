@@ -24,15 +24,12 @@ Each frame, `FirstPersonMovement.update`:
 
 1. Reads two axes from the keyboard, each `-1`, `0` or `1`:
    `forward = W - S` and `right = D - A`.
-2. Rotates them by the body's yaw. In NeoLOVE, at `rotation_y = 0` the camera
-   looks along **-Z** and its right is **+X**; increasing `rotation_y` turns
-   left (counter-clockwise seen from above). Rotation is in **degrees**. So, with
-   `yaw` in radians:
-   - forward direction = `(-sin yaw, 0, -cos yaw)`
-   - right direction = `(cos yaw, 0, -sin yaw)`
-   - `x = right·cos(yaw) - forward·sin(yaw)`, `z = -right·sin(yaw) - forward·cos(yaw)`
-3. Scales the vector to length 1 if it is longer (holding W and D together
-   would otherwise move √2 ≈ 1.41 times faster).
+2. Turns them into a direction: `getLookVector()` is where the body faces and
+   `getRightVector()` is its right, so
+   `look vector × forward + right vector × right` is where the player wants to go.
+   See [Pose and Vec3](pose.md).
+3. Takes its `unit`, which has length 1. Holding W and D together would otherwise
+   move √2 ≈ 1.41 times faster. Without a key it stays zero.
 4. Writes `velocity_x` and `velocity_z` in world units per second. The
    controller moves by `velocity × dt` itself, after scripts run, and slides
    along anything it hits.
@@ -413,13 +410,9 @@ function FirstPersonMovement.update(entity, self, dt)
     end
     local forward = (input.isKeyDown("w") and 1 or 0) - (input.isKeyDown("s") and 1 or 0)
     local right = (input.isKeyDown("d") and 1 or 0) - (input.isKeyDown("a") and 1 or 0)
-    local yaw = math.rad(entity.rotation_y)
-    local x = right * math.cos(yaw) - forward * math.sin(yaw)
-    local z = -right * math.sin(yaw) - forward * math.cos(yaw)
-    local length = math.sqrt(x * x + z * z)
-    if length > 1 then x, z = x / length, z / length end
+    local move = (entity:getLookVector() * forward + entity:getRightVector() * right).unit
     local speed = input.isKeyDown("leftshift") and self.sprint_speed or self.walk_speed
-    controller.velocity_x, controller.velocity_z = x * speed, z * speed
+    controller.velocity_x, controller.velocity_z = move.x * speed, move.z * speed
     if controller.grounded and input.isKeyPressed("space") then
         controller.velocity_y = self.jump_speed
     end
@@ -433,7 +426,6 @@ return FirstPersonMovement
 `first_person_movement.py`:
 
 ```python
-import math
 from neolove import CharacterController3D, Entity, IComponent, Inspector, component, input
 
 
@@ -454,15 +446,10 @@ class FirstPersonMovement:
             return
         forward = input.isKeyDown("w") - input.isKeyDown("s")
         right = input.isKeyDown("d") - input.isKeyDown("a")
-        yaw = math.radians(self.entity.rotation_y)
-        x = right * math.cos(yaw) - forward * math.sin(yaw)
-        z = -right * math.sin(yaw) - forward * math.cos(yaw)
-        length = math.hypot(x, z)
-        if length > 1:
-            x, z = x / length, z / length
+        move = (self.entity.getLookVector() * forward + self.entity.getRightVector() * right).unit
         speed = self.sprint_speed if input.isKeyDown("leftshift") else self.walk_speed
-        self.controller.velocity_x = x * speed
-        self.controller.velocity_z = z * speed
+        self.controller.velocity_x = move.x * speed
+        self.controller.velocity_z = move.z * speed
         if self.controller.grounded and input.isKeyPressed("space"):
             self.controller.velocity_y = self.jump_speed
 ```
@@ -472,7 +459,6 @@ class FirstPersonMovement:
 `FirstPersonMovement.cs`:
 
 ```csharp
-using System;
 using NeoLOVE;
 
 public class FirstPersonMovement : ScriptComponent
@@ -489,14 +475,10 @@ public class FirstPersonMovement : ScriptComponent
         InputModule input = Game.Input;
         double forward = (input.IsKeyDown("w") ? 1 : 0) - (input.IsKeyDown("s") ? 1 : 0);
         double right = (input.IsKeyDown("d") ? 1 : 0) - (input.IsKeyDown("a") ? 1 : 0);
-        double yaw = Entity.RotationY * Math.PI / 180;
-        double x = right * Math.Cos(yaw) - forward * Math.Sin(yaw);
-        double z = -right * Math.Sin(yaw) - forward * Math.Cos(yaw);
-        double length = Math.Sqrt(x * x + z * z);
-        if (length > 1) { x /= length; z /= length; }
+        Vec3 move = (Entity.GetLookVector() * forward + Entity.GetRightVector() * right).Unit;
         double speed = input.IsKeyDown("leftshift") ? SprintSpeed : WalkSpeed;
-        controller.VelocityX = x * speed;
-        controller.VelocityZ = z * speed;
+        controller.VelocityX = move.X * speed;
+        controller.VelocityZ = move.Z * speed;
         if (controller.Grounded && input.IsKeyPressed("space"))
             controller.VelocityY = JumpSpeed;
     }
@@ -523,14 +505,10 @@ module.exports = neolove.component({
         }
         const forward = Number(input.isKeyDown("w")) - Number(input.isKeyDown("s"));
         const right = Number(input.isKeyDown("d")) - Number(input.isKeyDown("a"));
-        const yaw = this.entity.rotation_y * Math.PI / 180;
-        let x = right * Math.cos(yaw) - forward * Math.sin(yaw);
-        let z = -right * Math.sin(yaw) - forward * Math.cos(yaw);
-        const length = Math.hypot(x, z);
-        if (length > 1) { x /= length; z /= length; }
+        const move = this.entity.getLookVector().mul(forward).add(this.entity.getRightVector().mul(right)).unit;
         const speed = input.isKeyDown("leftshift") ? this.sprint_speed : this.walk_speed;
-        this.controller.velocity_x = x * speed;
-        this.controller.velocity_z = z * speed;
+        this.controller.velocity_x = move.x * speed;
+        this.controller.velocity_z = move.z * speed;
         if (this.controller.grounded && input.isKeyPressed("space")) {
             this.controller.velocity_y = this.jump_speed;
         }
@@ -558,14 +536,10 @@ export default neolove.component({
         }
         const forward = Number(input.isKeyDown("w")) - Number(input.isKeyDown("s"));
         const right = Number(input.isKeyDown("d")) - Number(input.isKeyDown("a"));
-        const yaw = this.entity.rotation_y * Math.PI / 180;
-        let x = right * Math.cos(yaw) - forward * Math.sin(yaw);
-        let z = -right * Math.sin(yaw) - forward * Math.cos(yaw);
-        const length = Math.hypot(x, z);
-        if (length > 1) { x /= length; z /= length; }
+        const move = this.entity.getLookVector().mul(forward).add(this.entity.getRightVector().mul(right)).unit;
         const speed = input.isKeyDown("leftshift") ? this.sprint_speed : this.walk_speed;
-        this.controller.velocity_x = x * speed;
-        this.controller.velocity_z = z * speed;
+        this.controller.velocity_x = move.x * speed;
+        this.controller.velocity_z = move.z * speed;
         if (this.controller.grounded && input.isKeyPressed("space")) {
             this.controller.velocity_y = this.jump_speed;
         }
@@ -590,19 +564,12 @@ pub fn component(script: &mut Component) {
         let key = |name: &str| -> neolove::Result<f64> { Ok(if input.is_key_down(name)? { 1.0 } else { 0.0 }) };
         let forward = key("w")? - key("s")?;
         let right = key("d")? - key("a")?;
-        let yaw = entity.rotation_y()?.to_radians();
-        let mut x = right * yaw.cos() - forward * yaw.sin();
-        let mut z = -right * yaw.sin() - forward * yaw.cos();
-        let length = x.hypot(z);
-        if length > 1.0 {
-            x /= length;
-            z /= length;
-        }
+        let direction = (entity.get_look_vector()? * forward + entity.get_right_vector()? * right).unit();
         let speed_field = if input.is_key_down("leftshift")? { "sprint_speed" } else { "walk_speed" };
         let speed = state.get(speed_field)?.as_f64();
         let controller = CharacterController3D::from_value(state.get("controller")?)?;
-        controller.set_velocity_x(x * speed)?;
-        controller.set_velocity_z(z * speed)?;
+        controller.set_velocity_x(direction.x * speed)?;
+        controller.set_velocity_z(direction.z * speed)?;
         if controller.grounded()? && input.is_key_pressed("space")? {
             controller.set_velocity_y(state.get("jump_speed")?.as_f64())?;
         }
@@ -616,10 +583,7 @@ pub fn component(script: &mut Component) {
 `native/src/first_person_movement.c`:
 
 ```c
-#include <math.h>
 #include "neolove_api.h"
-
-#define DEGREES_TO_RADIANS 0.017453292519943295 /* M_PI is not part of C11 */
 
 static double key(NeoApiInputModule input, const char *name) {
     return neo_api_input_module_is_key_down(input, name) ? 1.0 : 0.0;
@@ -630,17 +594,15 @@ NEO_TYPED_UPDATE(update) {
     NeoApiInputModule input = neo_api_input();
     double forward = key(input, "w") - key(input, "s");
     double right = key(input, "d") - key(input, "a");
-    double yaw = neo_api_entity_get_rotation_y(entity) * DEGREES_TO_RADIANS;
-    double x = right * cos(yaw) - forward * sin(yaw);
-    double z = -right * sin(yaw) - forward * cos(yaw);
-    double length = sqrt(x * x + z * z);
-    if (length > 1.0) { x /= length; z /= length; }
+    NeoApiVec3 move = neo_api_vec3_unit(neo_api_vec3_add(
+        neo_api_vec3_mul(neo_api_entity_get_look_vector(entity), forward),
+        neo_api_vec3_mul(neo_api_entity_get_right_vector(entity), right)));
     double speed = neo_api_component_field_number(state,
         neo_api_input_module_is_key_down(input, "leftshift") ? "sprint_speed" : "walk_speed");
     NeoApiCharacterController3D controller =
         neo_api_character_controller_3d_from_value(neo_get(state.raw, "controller"));
-    neo_api_character_controller_3d_set_velocity_x(controller, x * speed);
-    neo_api_character_controller_3d_set_velocity_z(controller, z * speed);
+    neo_api_character_controller_3d_set_velocity_x(controller, move.x * speed);
+    neo_api_character_controller_3d_set_velocity_z(controller, move.z * speed);
     if (neo_api_character_controller_3d_get_grounded(controller)
         && neo_api_input_module_is_key_pressed(input, "space")) {
         neo_api_character_controller_3d_set_velocity_y(
@@ -661,7 +623,6 @@ NEO_COMPONENT(first_person_movement) {
 `native/src/first_person_movement.cpp`:
 
 ```cpp
-#include <cmath>
 #include "neolove_api.hpp"
 using namespace neo::api;
 
@@ -674,15 +635,11 @@ NEO_COMPONENT(first_person_movement) {
         auto key = [&](const char *name) { return keys.is_key_down(name) ? 1.0 : 0.0; };
         double forward = key("w") - key("s");
         double right = key("d") - key("a");
-        double yaw = entity.rotation_y() * 3.14159265358979323846 / 180.0;
-        double x = right * std::cos(yaw) - forward * std::sin(yaw);
-        double z = -right * std::sin(yaw) - forward * std::cos(yaw);
-        double length = std::hypot(x, z);
-        if (length > 1.0) { x /= length; z /= length; }
+        Vec3 move = (entity.get_look_vector() * forward + entity.get_right_vector() * right).unit();
         double speed = state[keys.is_key_down("leftshift") ? "sprint_speed" : "walk_speed"].number();
         CharacterController3D controller(state["controller"]);
-        controller.set_velocity_x(x * speed);
-        controller.set_velocity_z(z * speed);
+        controller.set_velocity_x(move.x * speed);
+        controller.set_velocity_z(move.z * speed);
         if (controller.grounded() && keys.is_key_pressed("space"))
             controller.set_velocity_y(state["jump_speed"].number());
     });

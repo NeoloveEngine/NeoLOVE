@@ -22,6 +22,57 @@ type Vec3 = {
     z: number;
 };
 
+type Vec3Value = {
+    x: number;
+    y: number;
+    z: number;
+    magnitude: number;
+    unit: Vec3Value;
+    add: (other: Vec3) => Vec3Value;
+    sub: (other: Vec3) => Vec3Value;
+    mul: (factor: number) => Vec3Value;
+    dot: (other: Vec3) => number;
+    cross: (other: Vec3) => Vec3Value;
+    lerp: (goal: Vec3, alpha: number) => Vec3Value;
+    distanceTo: (other: Vec3) => number;
+    angleTo: (other: Vec3) => number;
+};
+
+type Pose = {
+    x: number;
+    y: number;
+    z: number;
+    position: Vec3Value;
+    rotation: Vec3Value;
+    lookVector: Vec3Value;
+    rightVector: Vec3Value;
+    upVector: Vec3Value;
+    offset: (x: number, y: number, z: number) => Pose;
+    turn: (x: number, y: number, z: number) => Pose;
+    moveTo: (position: Vec3) => Pose;
+    moveBy: (movement: Vec3) => Pose;
+    face: (target: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+    lerp: (goal: Pose, alpha: number) => Pose;
+    mul: (other: Pose) => Pose;
+    toLocal: (other: Pose) => Pose;
+    inverse: () => Pose;
+    pointToWorld: (point: Vec3) => Vec3Value;
+    pointToLocal: (point: Vec3) => Vec3Value;
+    directionToWorld: (direction: Vec3) => Vec3Value;
+    directionToLocal: (direction: Vec3) => Vec3Value;
+    angleTo: (other: Pose) => number;
+};
+
+type PoseModule = {
+    identity: Pose;
+    new: (x?: (number | null | undefined), y?: (number | null | undefined), z?: (number | null | undefined)) => Pose;
+    at: (position: Vec3, rotation?: (Vec3 | null | undefined)) => Pose;
+    fromRotation: (x: number, y: number, z: number) => Pose;
+    fromAxisAngle: (axis: Vec3, degrees: number) => Pose;
+    lookAt: (from: Vec3, target: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+    lookAlong: (from: Vec3, direction: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+};
+
 type PositionPivot = "center" | "top_right";
 
 type EntityListenEvent = "leftClick" | "rightClick" | "middleClick" | "scrollUp" | "scrollDown" | "mouseEntered" | "mouseExited";
@@ -119,6 +170,22 @@ type Entity = {
     GetWorldPosition3D: () => [number, number, number];
     getWorldRotation3D: () => [number, number, number];
     GetWorldRotation3D: () => [number, number, number];
+    getPose: () => Pose;
+    GetPose: () => Pose;
+    setPose: (pose: Pose) => void;
+    SetPose: (pose: Pose) => void;
+    getLocalPose: () => Pose;
+    GetLocalPose: () => Pose;
+    setLocalPose: (pose: Pose) => void;
+    SetLocalPose: (pose: Pose) => void;
+    lookAt: (target: Entity | Vec3, up?: (Vec3 | null | undefined)) => void;
+    LookAt: (target: Entity | Vec3, up?: (Vec3 | null | undefined)) => void;
+    getLookVector: () => Vec3Value;
+    GetLookVector: () => Vec3Value;
+    getRightVector: () => Vec3Value;
+    GetRightVector: () => Vec3Value;
+    getUpVector: () => Vec3Value;
+    GetUpVector: () => Vec3Value;
     isInside: (world_x: number, world_y: number) => boolean;
     IsInside: (world_x: number, world_y: number) => boolean;
     [key: string]: any;
@@ -1023,6 +1090,91 @@ type ShadersModule = {
     supports3DShaders: () => boolean;
 };
 
+type GpuBuffer = {
+    count: () => number;
+    write: (values: EngineSequence<number>, first?: (number | null | undefined)) => void;
+    read: (first?: (number | null | undefined), count?: (number | null | undefined)) => EngineSequence<number>;
+    isReady: () => boolean;
+    copyToImage: (image: ImageHandle) => void;
+    unload: () => void;
+};
+
+type GpuProgram = {
+    run: (inputs: {
+    [key: string]: any;
+}, x: number, y?: (number | null | undefined), z?: (number | null | undefined)) => void;
+};
+
+type GpuModule = {
+    isAvailable: () => boolean;
+    deviceName: () => (string | null | undefined);
+    load: (path: string) => GpuProgram;
+    fromSource: (source: string) => GpuProgram;
+    newBuffer: (values: EngineSequence<number> | number, kind?: (("float" | "int" | "uint") | null | undefined)) => GpuBuffer;
+};
+
+type PluginInfo = {
+    name: string;
+    title: string;
+    version: string;
+    description: string;
+    author: string;
+    path: string;
+};
+
+type PluginsModule = {
+    list: () => EngineSequence<PluginInfo>;
+    has: (name: string) => boolean;
+    require: (name: string) => any;
+};
+
+type EditorComponent = {
+    name: string;
+    properties: {
+    [key: string]: any;
+};
+};
+
+type EditorEntity = {
+    id: number;
+    name: string;
+    parent?: (number | null | undefined);
+    x: number;
+    y: number;
+    position_z: number;
+    size_x: number;
+    size_y: number;
+    rotation: number;
+    enabled: boolean;
+    components: EngineSequence<EditorComponent>;
+};
+
+type EditorModule = {
+    option: (name: string) => any;
+    sceneKind: () => string;
+    selection: () => EngineSequence<number>;
+    select: (entities: EngineSequence<number>) => void;
+    entities: () => EngineSequence<EditorEntity>;
+    entity: (entity: number) => (EditorEntity | null | undefined);
+    find: (name: string) => (number | null | undefined);
+    create: (name: string, fields?: ({
+    [key: string]: any;
+} | null | undefined), parent?: (number | null | undefined)) => number;
+    change: (entity: number, fields: {
+    [key: string]: any;
+}) => void;
+    setParent: (entity: number, parent?: (number | null | undefined)) => void;
+    remove: (entity: number) => void;
+    addComponent: (entity: number, component: string, properties?: ({
+    [key: string]: any;
+} | null | undefined)) => number;
+    setComponent: (entity: number, index: number, properties: {
+    [key: string]: any;
+}) => void;
+    removeComponent: (entity: number, index: number) => void;
+    message: (text: string) => void;
+};
+
 type TransformModule = {
     getWorldPosition: (entity: Entity) => [number, number];
     getWorldRotation: (entity: Entity) => number;
@@ -1252,7 +1404,7 @@ type Camera3D = ComponentInstance & {
     IsActive: () => boolean;
     isActive: () => boolean;
     worldToScreen: (point: Vec3) => (ScreenPoint3D | null | undefined);
-    screenToWorld: (point: Vec3) => Vec3;
+    screenToWorld: (point: Vec3) => Vec3Value;
 };
 
 type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap";
@@ -1639,6 +1791,43 @@ type Trigger3D = ComponentInstance & {
     setOnExit: (callback?: (Trigger3DCallback | null | undefined)) => void;
 };
 
+type Joint3DKind = "ball" | "hinge" | "slider" | "fixed" | "rope" | "spring";
+
+type Joint3D = ComponentInstance & {
+    __neolove_component: "Joint3D";
+    enabled: boolean;
+    kind: Joint3DKind;
+    connected_entity?: (Entity | null | undefined);
+    connected_name: string;
+    anchor_x: number;
+    anchor_y: number;
+    anchor_z: number;
+    axis_x: number;
+    axis_y: number;
+    axis_z: number;
+    connected_anchor_x: number;
+    connected_anchor_y: number;
+    connected_anchor_z: number;
+    use_limits: boolean;
+    lower_limit: number;
+    upper_limit: number;
+    motor_speed: number;
+    max_motor_force: number;
+    use_spring: boolean;
+    target: number;
+    stiffness: number;
+    damping: number;
+    length: number;
+    break_force: number;
+    contacts_enabled: boolean;
+    broken: boolean;
+    position: number;
+    force: number;
+    onBreak?: (((joint: Joint3D) => void) | null | undefined);
+    connect: (entity?: (Entity | null | undefined)) => void;
+    setOnBreak: (callback?: (((joint: Joint3D) => void) | null | undefined)) => void;
+};
+
 type CharacterController3D = ComponentInstance & {
     __neolove_component: "CharacterController3D";
     enabled: boolean;
@@ -1652,6 +1841,7 @@ type CharacterController3D = ComponentInstance & {
     step_height: number;
     ground_snap_distance: number;
     max_iterations: number;
+    push_force: number;
     layer: number;
     mask: number;
     include_triggers: boolean;
@@ -2344,6 +2534,7 @@ type Collider2D = ComponentInstance & {
     collision_layer: number;
     collision_mask: number;
     non_physics: boolean;
+    one_way: boolean;
     offset_x: number;
     offset_y: number;
     size_x: number;
@@ -2464,6 +2655,33 @@ type Rope2D = ComponentInstance & {
     link: (entityA: Entity, entityB: Entity) => void;
 };
 
+type Physics2DQueryOptions = {
+    layer?: (number | null | undefined);
+    mask?: (number | null | undefined);
+    include_triggers?: (boolean | null | undefined);
+    exclude_entity_id?: (number | null | undefined);
+};
+
+type Physics2DHit = {
+    entity_id: number;
+    entity?: (Entity | null | undefined);
+    distance: number;
+    x: number;
+    y: number;
+    normal_x: number;
+    normal_y: number;
+    is_trigger: boolean;
+};
+
+type Physics2DModule = {
+    raycast: (x: number, y: number, dir_x: number, dir_y: number, max_distance?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => (Physics2DHit | null | undefined);
+    raycastAll: (x: number, y: number, dir_x: number, dir_y: number, max_distance?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Physics2DHit>;
+    circleCast: (x: number, y: number, radius: number, dx: number, dy: number, options?: (Physics2DQueryOptions | null | undefined)) => (Physics2DHit | null | undefined);
+    overlapCircle: (x: number, y: number, radius: number, options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
+    overlapBox: (x: number, y: number, width: number, height: number, rotation?: (number | null | undefined), options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
+    overlapPoint: (x: number, y: number, options?: (Physics2DQueryOptions | null | undefined)) => EngineSequence<Entity>;
+};
+
 type Physics3DRaycastOptions = {
     layer?: (number | null | undefined);
     mask?: (number | null | undefined);
@@ -2550,6 +2768,7 @@ type Physics3DContact = {
 type Physics3DBodyContact = {
     self_id: number;
     other_id: number;
+    collider_id: number;
     normal_x: number;
     normal_y: number;
     normal_z: number;
@@ -2763,6 +2982,7 @@ type CoreModule = {
     Rigidbody3D: Rigidbody3D;
     Collider3D: Collider3D;
     Trigger3D: Trigger3D;
+    Joint3D: Joint3D;
     CharacterController3D: CharacterController3D;
     Raycast3D: Raycast3D;
     Shape2D: Shape2D;
@@ -2825,6 +3045,10 @@ type RngModule = {
 
 declare function Color4(r: number, g: number, b: number, a?: (number | null | undefined)): Color4Value;
 
+declare function Vec3(x?: (number | null | undefined), y?: (number | null | undefined), z?: (number | null | undefined)): Vec3Value;
+
+declare const Pose: PoseModule;
+
 declare function Inspector<T>(defaultValue: T, max?: (number | null | undefined), fractional?: (boolean | null | undefined)): T;
 
 declare const IEntity: Entity;
@@ -2879,6 +3103,12 @@ declare const discord: DiscordModule;
 
 declare const shaders: ShadersModule;
 
+declare const gpu: GpuModule;
+
+declare const plugins: PluginsModule;
+
+declare const editor: EditorModule;
+
 declare const ecs: EcsModule;
 
 declare const prefabs: PrefabsModule;
@@ -2900,6 +3130,10 @@ declare const transforms: TransformModule;
 declare const core: CoreModule;
 
 declare const lighting: LightingModule;
+
+declare const physics2d: Physics2DModule;
+
+declare const physics2D: Physics2DModule;
 
 declare const physics3d: Physics3DModule;
 
@@ -3087,6 +3321,8 @@ declare function requireJavaScript(path: string): Component;
 
 declare const neolove: {
     readonly Color4: typeof Color4;
+    readonly Vec3: typeof Vec3;
+    readonly Pose: typeof Pose;
     readonly Inspector: typeof Inspector;
     readonly IEntity: typeof IEntity;
     readonly IComponent: typeof IComponent;
@@ -3113,6 +3349,9 @@ declare const neolove: {
     readonly servers: typeof servers;
     readonly discord: typeof discord;
     readonly shaders: typeof shaders;
+    readonly gpu: typeof gpu;
+    readonly plugins: typeof plugins;
+    readonly editor: typeof editor;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
     readonly prefab: typeof prefab;
@@ -3124,6 +3363,8 @@ declare const neolove: {
     readonly transforms: typeof transforms;
     readonly core: typeof core;
     readonly lighting: typeof lighting;
+    readonly physics2d: typeof physics2d;
+    readonly physics2D: typeof physics2D;
     readonly physics3d: typeof physics3d;
     readonly physics3D: typeof physics3D;
     readonly postprocess: typeof postprocess;

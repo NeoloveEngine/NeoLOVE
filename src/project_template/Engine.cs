@@ -31,6 +31,9 @@ public static partial class Engine
     public static dynamic @servers => Global("servers");
     public static dynamic @discord => Global("discord");
     public static dynamic @shaders => Global("shaders");
+    public static dynamic @gpu => Global("gpu");
+    public static dynamic @plugins => Global("plugins");
+    public static dynamic @editor => Global("editor");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
     public static dynamic @prefab => Global("prefab");
@@ -42,6 +45,8 @@ public static partial class Engine
     public static dynamic @transforms => Global("transforms");
     public static dynamic @core => Global("core");
     public static dynamic @lighting => Global("lighting");
+    public static dynamic @physics2d => Global("physics2d");
+    public static dynamic @physics2D => Global("physics2D");
     public static dynamic @physics3d => Global("physics3d");
     public static dynamic @physics3D => Global("physics3D");
     public static dynamic @postprocess => Global("postprocess");
@@ -87,6 +92,9 @@ public static partial class Engine
     public static ServersModule Servers => Engine.ReadGlobal<ServersModule>("servers");
     public static DiscordModule Discord => Engine.ReadGlobal<DiscordModule>("discord");
     public static ShadersModule Shaders => Engine.ReadGlobal<ShadersModule>("shaders");
+    public static GpuModule Gpu => Engine.ReadGlobal<GpuModule>("gpu");
+    public static PluginsModule Plugins => Engine.ReadGlobal<PluginsModule>("plugins");
+    public static EditorModule Editor => Engine.ReadGlobal<EditorModule>("editor");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
@@ -94,6 +102,7 @@ public static partial class Engine
     public static TransformModule Transform => Engine.ReadGlobal<TransformModule>("transform");
     public static CoreModule Core => Engine.ReadGlobal<CoreModule>("core");
     public static LightingModule Lighting => Engine.ReadGlobal<LightingModule>("lighting");
+    public static Physics2DModule Physics2D => Engine.ReadGlobal<Physics2DModule>("physics2d");
     public static Physics3DModule Physics3D => Engine.ReadGlobal<Physics3DModule>("physics3d");
     public static PostProcessModule Postprocess => Engine.ReadGlobal<PostProcessModule>("postprocess");
     public static Environment3DModule Environment3D => Engine.ReadGlobal<Environment3DModule>("environment3d");
@@ -135,6 +144,9 @@ public sealed partial class GameContext
     public dynamic @servers => Global("servers");
     public dynamic @discord => Global("discord");
     public dynamic @shaders => Global("shaders");
+    public dynamic @gpu => Global("gpu");
+    public dynamic @plugins => Global("plugins");
+    public dynamic @editor => Global("editor");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
     public dynamic @prefab => Global("prefab");
@@ -146,6 +158,8 @@ public sealed partial class GameContext
     public dynamic @transforms => Global("transforms");
     public dynamic @core => Global("core");
     public dynamic @lighting => Global("lighting");
+    public dynamic @physics2d => Global("physics2d");
+    public dynamic @physics2D => Global("physics2D");
     public dynamic @physics3d => Global("physics3d");
     public dynamic @physics3D => Global("physics3D");
     public dynamic @postprocess => Global("postprocess");
@@ -205,6 +219,12 @@ public sealed partial class GameContext
     public DiscordModule Discord => _discord ??= Engine.ReadGlobal<DiscordModule>("discord");
     private ShadersModule _shaders;
     public ShadersModule Shaders => _shaders ??= Engine.ReadGlobal<ShadersModule>("shaders");
+    private GpuModule _gpu;
+    public GpuModule Gpu => _gpu ??= Engine.ReadGlobal<GpuModule>("gpu");
+    private PluginsModule _plugins;
+    public PluginsModule Plugins => _plugins ??= Engine.ReadGlobal<PluginsModule>("plugins");
+    private EditorModule _editor;
+    public EditorModule Editor => _editor ??= Engine.ReadGlobal<EditorModule>("editor");
     private EcsModule _ecs;
     public EcsModule Ecs => _ecs ??= Engine.ReadGlobal<EcsModule>("ecs");
     private PrefabsModule _prefabs;
@@ -219,6 +239,8 @@ public sealed partial class GameContext
     public CoreModule Core => _core ??= Engine.ReadGlobal<CoreModule>("core");
     private LightingModule _lighting;
     public LightingModule Lighting => _lighting ??= Engine.ReadGlobal<LightingModule>("lighting");
+    private Physics2DModule _physics2d;
+    public Physics2DModule Physics2D => _physics2d ??= Engine.ReadGlobal<Physics2DModule>("physics2d");
     private Physics3DModule _physics3d;
     public Physics3DModule Physics3D => _physics3d ??= Engine.ReadGlobal<Physics3DModule>("physics3d");
     private PostProcessModule _postprocess;
@@ -264,9 +286,106 @@ public partial class Vec3 : IEngineRecord
 {
     public Vec3() { }
     public Vec3(double x, double y, double z) { X = x; Y = y; Z = z; }
+    /// <summary>How long it is.</summary>
+    public double Magnitude => Math.Sqrt(X * X + Y * Y + Z * Z);
+    /// <summary>The same direction with length 1.</summary>
+    public Vec3 Unit { get { double length = Magnitude; return length == 0 ? new Vec3() : this / length; } }
+    public static Vec3 operator +(Vec3 a, Vec3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static Vec3 operator -(Vec3 a, Vec3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static Vec3 operator -(Vec3 a) => new(-a.X, -a.Y, -a.Z);
+    public static Vec3 operator *(Vec3 a, double factor) => new(a.X * factor, a.Y * factor, a.Z * factor);
+    public static Vec3 operator *(double factor, Vec3 a) => a * factor;
+    public static Vec3 operator /(Vec3 a, double divisor) => new(a.X / divisor, a.Y / divisor, a.Z / divisor);
+    /// <summary>1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.</summary>
+    public double Dot(Vec3 other) => X * other.X + Y * other.Y + Z * other.Z;
+    /// <summary>A direction at a right angle to both.</summary>
+    public Vec3 Cross(Vec3 other) => new(Y * other.Z - Z * other.Y, Z * other.X - X * other.Z, X * other.Y - Y * other.X);
+    /// <summary>From here (0) to the goal (1).</summary>
+    public Vec3 Lerp(Vec3 goal, double alpha) => this + (goal - this) * alpha;
+    public double DistanceTo(Vec3 other) => (this - other).Magnitude;
+    /// <summary>In degrees.</summary>
+    public double AngleTo(Vec3 other) => Math.Atan2(Cross(other).Magnitude, Dot(other)) * 180 / Math.PI;
+    public override string ToString() => FormattableString.Invariant($"{X:g6}, {Y:g6}, {Z:g6}");
     [EngineField("x")] public double X { get; set; }
     [EngineField("y")] public double Y { get; set; }
     [EngineField("z")] public double Z { get; set; }
+}
+
+/// <summary>
+/// A place and a rotation in 3D. It never changes; its methods return a new one.
+/// `a * b` is b seen from a, `pose * point` brings a point into the world, and
+/// `pose + vector` moves it.
+/// </summary>
+public partial class Pose : EngineObject
+{
+    public Pose(EngineValue handle) : base(handle) { }
+    public double X => Get<double>("x");
+    public double Y => Get<double>("y");
+    public double Z => Get<double>("z");
+    public Vec3 Position => Get<Vec3>("position");
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public Vec3 Rotation => Get<Vec3>("rotation");
+    /// <summary>Where it faces, with length 1.</summary>
+    public Vec3 LookVector => Get<Vec3>("lookVector");
+    public Vec3 RightVector => Get<Vec3>("rightVector");
+    public Vec3 UpVector => Get<Vec3>("upVector");
+    /// <summary>Move along its own axes. Forward is -z.</summary>
+    public Pose Offset(double x, double y, double z) => Call<Pose>("offset", x, y, z);
+    /// <summary>Turn around its own axes, in degrees.</summary>
+    public Pose Turn(double x, double y, double z) => Call<Pose>("turn", x, y, z);
+    /// <summary>Go to a place, and keep the rotation.</summary>
+    public Pose MoveTo(Vec3 position) => Call<Pose>("moveTo", position);
+    /// <summary>Move along the world's axes.</summary>
+    public Pose MoveBy(Vec3 movement) => Call<Pose>("moveBy", movement);
+    /// <summary>Turn to face a place.</summary>
+    public Pose Face(Vec3 target, Vec3 up = null) => Call<Pose>("face", target, up);
+    /// <summary>From here (0) to the goal (1), turning the short way.</summary>
+    public Pose Lerp(Pose goal, double alpha) => Call<Pose>("lerp", goal, alpha);
+    /// <summary>The other pose, seen from this one, in the world.</summary>
+    public Pose Mul(Pose other) => Call<Pose>("mul", other);
+    /// <summary>The other pose in the world, seen from this one.</summary>
+    public Pose ToLocal(Pose other) => Call<Pose>("toLocal", other);
+    public Pose Inverse() => Call<Pose>("inverse");
+    public Vec3 PointToWorld(Vec3 point) => Call<Vec3>("pointToWorld", point);
+    public Vec3 PointToLocal(Vec3 point) => Call<Vec3>("pointToLocal", point);
+    public Vec3 DirectionToWorld(Vec3 direction) => Call<Vec3>("directionToWorld", direction);
+    public Vec3 DirectionToLocal(Vec3 direction) => Call<Vec3>("directionToLocal", direction);
+    /// <summary>How far the rotations are apart, in degrees.</summary>
+    public double AngleTo(Pose other) => Call<double>("angleTo", other);
+    static PoseModule Module => Engine.ReadGlobal<PoseModule>("Pose");
+    /// <summary>At the origin, not turned.</summary>
+    public static Pose Identity => Module.Identity;
+    public static Pose New(double x = 0, double y = 0, double z = 0) => Module.New(x, y, z);
+    /// <summary>A place, and a rotation in degrees.</summary>
+    public static Pose At(Vec3 position, Vec3 rotation = null) => Module.At(position, rotation);
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public static Pose FromRotation(double x, double y, double z) => Module.FromRotation(x, y, z);
+    public static Pose FromAxisAngle(Vec3 axis, double degrees) => Module.FromAxisAngle(axis, degrees);
+    /// <summary>At one place, facing another.</summary>
+    public static Pose LookAt(Vec3 from, Vec3 target, Vec3 up = null) => Module.LookAt(from, target, up);
+    /// <summary>At a place, facing a direction.</summary>
+    public static Pose LookAlong(Vec3 from, Vec3 direction, Vec3 up = null) => Module.LookAlong(from, direction, up);
+    public static Pose operator *(Pose a, Pose b) => a.Mul(b);
+    public static Vec3 operator *(Pose pose, Vec3 point) => pose.PointToWorld(point);
+    public static Pose operator +(Pose pose, Vec3 movement) => pose.MoveBy(movement);
+    public static Pose operator -(Pose pose, Vec3 movement) => pose.MoveBy(-movement);
+}
+
+public partial class PoseModule : EngineObject
+{
+    public PoseModule(EngineValue handle) : base(handle) { }
+    /// <summary>At the origin, not turned.</summary>
+    public Pose Identity => Get<Pose>("identity");
+    public Pose New(double? x = null, double? y = null, double? z = null) => Call<Pose>("new", x, y, z);
+    /// <summary>A place, and a rotation in degrees.</summary>
+    public Pose At(Vec3 position, Vec3 rotation = null) => Call<Pose>("at", position, rotation);
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public Pose FromRotation(double x, double y, double z) => Call<Pose>("fromRotation", x, y, z);
+    public Pose FromAxisAngle(Vec3 axis, double degrees) => Call<Pose>("fromAxisAngle", axis, degrees);
+    /// <summary>At one place, facing another.</summary>
+    public Pose LookAt(Vec3 from, Vec3 target, Vec3 up = null) => Call<Pose>("lookAt", from, target, up);
+    /// <summary>At a place, facing a direction.</summary>
+    public Pose LookAlong(Vec3 from, Vec3 direction, Vec3 up = null) => Call<Pose>("lookAlong", from, direction, up);
 }
 
 /// <summary>Accepted values for PositionPivot (pass them as strings).</summary>
@@ -377,6 +496,20 @@ public partial class Entity : EngineObject
     public double GetWorldRotation() => Call<double>("getWorldRotation");
     public (double, double, double) GetWorldPosition3D() => Call<(double, double, double)>("getWorldPosition3D");
     public (double, double, double) GetWorldRotation3D() => Call<(double, double, double)>("getWorldRotation3D");
+    /// <summary>Where the entity is and how it is turned in the 3D world.</summary>
+    public Pose GetPose() => Call<Pose>("getPose");
+    public void SetPose(Pose pose) => CallVoid("setPose", pose);
+    /// <summary>The same, seen from its parent.</summary>
+    public Pose GetLocalPose() => Call<Pose>("getLocalPose");
+    public void SetLocalPose(Pose pose) => CallVoid("setLocalPose", pose);
+    /// <summary>Face another entity or a place in the 3D world.</summary>
+    public void LookAt(Entity target, Vec3 up = null) => CallVoid("lookAt", target, up);
+    /// <summary>Face another entity or a place in the 3D world.</summary>
+    public void LookAt(Vec3 target, Vec3 up = null) => CallVoid("lookAt", target, up);
+    /// <summary>Where the entity faces in the 3D world, with length 1.</summary>
+    public Vec3 GetLookVector() => Call<Vec3>("getLookVector");
+    public Vec3 GetRightVector() => Call<Vec3>("getRightVector");
+    public Vec3 GetUpVector() => Call<Vec3>("getUpVector");
     public bool IsInside(double world_x, double world_y) => Call<bool>("isInside", world_x, world_y);
 }
 
@@ -1502,6 +1635,150 @@ public partial class ShadersModule : EngineObject
     public bool Supports3DShaders() => Call<bool>("supports3DShaders");
 }
 
+/// <summary>Numbers in the memory of the graphics card. Positions start at 1.</summary>
+public partial class GpuBuffer : EngineObject
+{
+    public GpuBuffer(EngineValue handle) : base(handle) { }
+    /// <summary>How many numbers it holds.</summary>
+    public double Count() => Call<double>("count");
+    /// <summary>Replaces numbers, from position `first` (1) on.</summary>
+    public void Write(double[] values, double? first = null) => CallVoid("write", values, first);
+    /// <summary>
+    /// Waits for the runs that use this buffer, then copies numbers back: all of
+    /// them, or `count` from position `first` on.
+    /// </summary>
+    public double[] Read(double? first = null, double? count = null) => Call<double[]>("read", first, count);
+    /// <summary>Whether `read` would return without waiting.</summary>
+    public bool IsReady() => Call<bool>("isReady");
+    /// <summary>
+    /// Fills an image from a "uint" buffer with one number per pixel, row by row:
+    /// red | green &lt;&lt; 8 | blue &lt;&lt; 16 | alpha &lt;&lt; 24.
+    /// </summary>
+    public void CopyToImage(ImageHandle image) => CallVoid("copyToImage", image);
+    /// <summary>Frees its memory now rather than when the garbage collector finds it.</summary>
+    public void Unload() => CallVoid("unload");
+}
+
+public partial class GpuProgram : EngineObject
+{
+    public GpuProgram(EngineValue handle) : base(handle) { }
+    /// <summary>
+    /// Runs main() once for every number below `x`, or every pair below `x` and `y`,
+    /// or every triple. `inputs` has the program's buffers and uniforms by name.
+    /// Returns at once; runs happen in order.
+    /// </summary>
+    public void Run(object inputs, double x, double? y = null, double? z = null) => CallVoid("run", inputs, x, y, z);
+}
+
+/// <summary>Runs large calculations on the graphics card.</summary>
+public partial class GpuModule : EngineObject
+{
+    public GpuModule(EngineValue handle) : base(handle) { }
+    /// <summary>False without a Vulkan graphics driver, on the web and on phones.</summary>
+    public bool IsAvailable() => Call<bool>("isAvailable");
+    public string DeviceName() => Call<string>("deviceName");
+    /// <summary>Compiles a GLSL compute shader from a file of the project.</summary>
+    public GpuProgram Load(string path) => Call<GpuProgram>("load", path);
+    public GpuProgram FromSource(string source) => Call<GpuProgram>("fromSource", source);
+    /// <summary>
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    /// </summary>
+    public GpuBuffer NewBuffer(double[] values, string kind = null) => Call<GpuBuffer>("newBuffer", values, kind);
+    /// <summary>
+    /// Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+    /// "float" (the default), "int" or "uint".
+    /// </summary>
+    public GpuBuffer NewBuffer(double values, string kind = null) => Call<GpuBuffer>("newBuffer", values, kind);
+}
+
+/// <summary>A plugin in the project's `plugins` folder.</summary>
+public partial class PluginInfo : IEngineRecord
+{
+    public PluginInfo() { }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("title")] public string Title { get; set; }
+    [EngineField("version")] public string Version { get; set; }
+    [EngineField("description")] public string Description { get; set; }
+    [EngineField("author")] public string Author { get; set; }
+    /// <summary>Its folder, such as `plugins/screen-shake`.</summary>
+    [EngineField("path")] public string Path { get; set; }
+}
+
+/// <summary>The plugins of this project. Their `main` scripts run before the game does.</summary>
+public partial class PluginsModule : EngineObject
+{
+    public PluginsModule(EngineValue handle) : base(handle) { }
+    /// <summary>Every plugin that is switched on.</summary>
+    public PluginInfo[] List() => Call<PluginInfo[]>("list");
+    public bool Has(string name) => Call<bool>("has", name);
+    /// <summary>What the plugin's `main` script returned. Starts the plugin if it has not started yet.</summary>
+    public dynamic Require(string name) => Call<dynamic>("require", name);
+}
+
+/// <summary>A component of an entity in the scene that is open in the editor.</summary>
+public partial class EditorComponent : IEngineRecord
+{
+    public EditorComponent() { }
+    public EditorComponent(string name, EngineValue properties) { Name = name; Properties = properties; }
+    /// <summary>Such as `Rect2D`, or the path of a script.</summary>
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("properties")] public EngineValue Properties { get; set; }
+}
+
+/// <summary>An entity of the scene that is open in the editor.</summary>
+public partial class EditorEntity : IEngineRecord
+{
+    public EditorEntity() { }
+    [EngineField("id")] public double Id { get; set; }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("parent")] public double? Parent { get; set; }
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    [EngineField("position_z")] public double PositionZ { get; set; }
+    [EngineField("size_x")] public double SizeX { get; set; }
+    [EngineField("size_y")] public double SizeY { get; set; }
+    [EngineField("rotation")] public double Rotation { get; set; }
+    [EngineField("enabled")] public bool Enabled { get; set; }
+    [EngineField("components")] public EditorComponent[] Components { get; set; }
+}
+
+/// <summary>
+/// Changes the scene that is open in the editor. Only commands of plugins have it.
+/// All changes of one command are undone together.
+/// </summary>
+public partial class EditorModule : EngineObject
+{
+    public EditorModule(EngineValue handle) : base(handle) { }
+    /// <summary>What the person chose for one of the command's options.</summary>
+    public dynamic Option(string name) => Call<dynamic>("option", name);
+    /// <summary>`2d` or `3d`.</summary>
+    public string SceneKind() => Call<string>("sceneKind");
+    /// <summary>The entities that were selected, by their ids.</summary>
+    public double[] Selection() => Call<double[]>("selection");
+    /// <summary>Selects entities once the command is done.</summary>
+    public void Select(double[] entities) => CallVoid("select", entities);
+    public EditorEntity[] Entities() => Call<EditorEntity[]>("entities");
+    public EditorEntity Entity(double entity) => Call<EditorEntity>("entity", entity);
+    /// <summary>The first entity with that name.</summary>
+    public double? Find(string name) => Call<double?>("find", name);
+    /// <summary>Creates an entity and returns its id. `fields` are like those of `editor.change`.</summary>
+    public double Create(string name, object fields = null, double? parent = null) => Call<double>("create", name, fields, parent);
+    /// <summary>Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.</summary>
+    public void Change(double entity, object fields) => CallVoid("change", entity, fields);
+    /// <summary>Puts the entity in another one, or in none.</summary>
+    public void SetParent(double entity, double? parent = null) => CallVoid("setParent", entity, parent);
+    /// <summary>Removes the entity and everything in it.</summary>
+    public void Remove(double entity) => CallVoid("remove", entity);
+    /// <summary>Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.</summary>
+    public double AddComponent(double entity, string component, object properties = null) => Call<double>("addComponent", entity, component, properties);
+    /// <summary>Changes properties of the component at a place in the entity, counted from 1.</summary>
+    public void SetComponent(double entity, double index, object properties) => CallVoid("setComponent", entity, index, properties);
+    public void RemoveComponent(double entity, double index) => CallVoid("removeComponent", entity, index);
+    /// <summary>Shows a line in the editor's status bar when the command is done.</summary>
+    public void Message(string text) => CallVoid("message", text);
+}
+
 public partial class TransformModule : EngineObject
 {
     public TransformModule(EngineValue handle) : base(handle) { }
@@ -2145,10 +2422,8 @@ public partial class ParticleSystem3D : ComponentInstance
 }
 
 /// <summary>
-/// Lightweight velocity/gravity integration with automatic positional and
-/// velocity response for exact primitive contacts. Translational CCD also
-/// resolves exact round-shape mesh hits and conservative bounds hits where an
-/// exact box/mesh or non-uniform-round sweep is unavailable.
+/// A body that gravity, forces and other colliders move and spin. Every field can
+/// change at any time. The simulation runs 60 fixed steps per second.
 /// </summary>
 public partial class Rigidbody3D : ComponentInstance
 {
@@ -2161,6 +2436,7 @@ public partial class Rigidbody3D : ComponentInstance
     public double GravityX { get => Get<double>("gravity_x"); set => Set<double>("gravity_x", value); }
     public double GravityY { get => Get<double>("gravity_y"); set => Set<double>("gravity_y", value); }
     public double GravityZ { get => Get<double>("gravity_z"); set => Set<double>("gravity_z", value); }
+    /// <summary>0 works it out from the mass and the shape.</summary>
     public double AngularInertia { get => Get<double>("angular_inertia"); set => Set<double>("angular_inertia", value); }
     public double MaxLinearSpeed { get => Get<double>("max_linear_speed"); set => Set<double>("max_linear_speed", value); }
     public double MaxAngularSpeed { get => Get<double>("max_angular_speed"); set => Set<double>("max_angular_speed", value); }
@@ -2182,9 +2458,10 @@ public partial class Rigidbody3D : ComponentInstance
     public bool FreezeRotationX { get => Get<bool>("freeze_rotation_x"); set => Set<bool>("freeze_rotation_x", value); }
     public bool FreezeRotationY { get => Get<bool>("freeze_rotation_y"); set => Set<bool>("freeze_rotation_y", value); }
     public bool FreezeRotationZ { get => Get<bool>("freeze_rotation_z"); set => Set<bool>("freeze_rotation_z", value); }
-    /// <summary>Sweep every attached response-enabled Collider3D before discrete contacts.</summary>
+    /// <summary>Keep a fast body from passing through thin colliders.</summary>
     public bool ContinuousCollision { get => Get<bool>("continuous_collision"); set => Set<bool>("continuous_collision", value); }
     public bool AutoResolve { get => Get<bool>("auto_resolve"); set => Set<bool>("auto_resolve", value); }
+    /// <summary>Overlap that physics3d.resolveBody leaves. Only without auto_resolve.</summary>
     public double ContactSlop { get => Get<double>("contact_slop"); set => Set<double>("contact_slop", value); }
     public bool CcdHit { get => Get<bool>("ccd_hit"); set => Set<bool>("ccd_hit", value); }
     public double CcdHitCount { get => Get<double>("ccd_hit_count"); set => Set<double>("ccd_hit_count", value); }
@@ -2285,6 +2562,61 @@ public partial class Trigger3D : ComponentInstance
     public void SetOnExit(Action<Trigger3DOverlap> callback = null) => CallVoid("setOnExit", callback);
 }
 
+/// <summary>Accepted values for Joint3DKind (pass them as strings).</summary>
+public static class Joint3DKind
+{
+    public const string Ball = "ball";
+    public const string Hinge = "hinge";
+    public const string Slider = "slider";
+    public const string Fixed = "fixed";
+    public const string Rope = "rope";
+    public const string Spring = "spring";
+}
+
+/// <summary>Holds the Rigidbody3D of its entity to another one, or to the world.</summary>
+public partial class Joint3D : ComponentInstance
+{
+    public Joint3D(EngineValue handle) : base(handle) { }
+    public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
+    public string Kind { get => Get<string>("kind"); set => Set<string>("kind", value); }
+    /// <summary>The entity it is joined to. Without one, it is joined to the world.</summary>
+    public Entity ConnectedEntity { get => Get<Entity>("connected_entity"); set => Set<Entity>("connected_entity", value); }
+    /// <summary>Finds connected_entity by its name when that isn't set.</summary>
+    public string ConnectedName { get => Get<string>("connected_name"); set => Set<string>("connected_name", value); }
+    /// <summary>Where the joint is, and its axis, seen from its entity.</summary>
+    public double AnchorX { get => Get<double>("anchor_x"); set => Set<double>("anchor_x", value); }
+    public double AnchorY { get => Get<double>("anchor_y"); set => Set<double>("anchor_y", value); }
+    public double AnchorZ { get => Get<double>("anchor_z"); set => Set<double>("anchor_z", value); }
+    public double AxisX { get => Get<double>("axis_x"); set => Set<double>("axis_x", value); }
+    public double AxisY { get => Get<double>("axis_y"); set => Set<double>("axis_y", value); }
+    public double AxisZ { get => Get<double>("axis_z"); set => Set<double>("axis_z", value); }
+    /// <summary>The far end of a rope or spring, seen from the other entity.</summary>
+    public double ConnectedAnchorX { get => Get<double>("connected_anchor_x"); set => Set<double>("connected_anchor_x", value); }
+    public double ConnectedAnchorY { get => Get<double>("connected_anchor_y"); set => Set<double>("connected_anchor_y", value); }
+    public double ConnectedAnchorZ { get => Get<double>("connected_anchor_z"); set => Set<double>("connected_anchor_z", value); }
+    /// <summary>Degrees for hinges and balls, units for sliders.</summary>
+    public bool UseLimits { get => Get<bool>("use_limits"); set => Set<bool>("use_limits", value); }
+    public double LowerLimit { get => Get<double>("lower_limit"); set => Set<double>("lower_limit", value); }
+    public double UpperLimit { get => Get<double>("upper_limit"); set => Set<double>("upper_limit", value); }
+    public double MotorSpeed { get => Get<double>("motor_speed"); set => Set<double>("motor_speed", value); }
+    public double MaxMotorForce { get => Get<double>("max_motor_force"); set => Set<double>("max_motor_force", value); }
+    public bool UseSpring { get => Get<bool>("use_spring"); set => Set<bool>("use_spring", value); }
+    public double Target { get => Get<double>("target"); set => Set<double>("target", value); }
+    public double Stiffness { get => Get<double>("stiffness"); set => Set<double>("stiffness", value); }
+    public double Damping { get => Get<double>("damping"); set => Set<double>("damping", value); }
+    /// <summary>Of a rope or spring. 0 keeps the distance it starts with.</summary>
+    public double Length { get => Get<double>("length"); set => Set<double>("length", value); }
+    /// <summary>0 never breaks.</summary>
+    public double BreakForce { get => Get<double>("break_force"); set => Set<double>("break_force", value); }
+    public bool ContactsEnabled { get => Get<bool>("contacts_enabled"); set => Set<bool>("contacts_enabled", value); }
+    public bool Broken { get => Get<bool>("broken"); set => Set<bool>("broken", value); }
+    public double Position { get => Get<double>("position"); set => Set<double>("position", value); }
+    public double Force { get => Get<double>("force"); set => Set<double>("force", value); }
+    public Action<Joint3D> OnBreak { set => Set("onBreak", value); }
+    public void Connect(Entity entity = null) => CallVoid("connect", entity);
+    public void SetOnBreak(Action<Joint3D> callback = null) => CallVoid("setOnBreak", callback);
+}
+
 public partial class CharacterController3D : ComponentInstance
 {
     public CharacterController3D(EngineValue handle) : base(handle) { }
@@ -2300,6 +2632,8 @@ public partial class CharacterController3D : ComponentInstance
     public double StepHeight { get => Get<double>("step_height"); set => Set<double>("step_height", value); }
     public double GroundSnapDistance { get => Get<double>("ground_snap_distance"); set => Set<double>("ground_snap_distance", value); }
     public double MaxIterations { get => Get<double>("max_iterations"); set => Set<double>("max_iterations", value); }
+    /// <summary>The most force it pushes a Rigidbody3D with. 0 pushes nothing.</summary>
+    public double PushForce { get => Get<double>("push_force"); set => Set<double>("push_force", value); }
     public double Layer { get => Get<double>("layer"); set => Set<double>("layer", value); }
     public double Mask { get => Get<double>("mask"); set => Set<double>("mask", value); }
     public bool IncludeTriggers { get => Get<bool>("include_triggers"); set => Set<bool>("include_triggers", value); }
@@ -3198,6 +3532,8 @@ public partial class Collider2D : ComponentInstance
     public double CollisionLayer { get => Get<double>("collision_layer"); set => Set<double>("collision_layer", value); }
     public double CollisionMask { get => Get<double>("collision_mask"); set => Set<double>("collision_mask", value); }
     public bool NonPhysics { get => Get<bool>("non_physics"); set => Set<bool>("non_physics", value); }
+    /// <summary>Bodies pass through from below and the sides, and stand on top.</summary>
+    public bool OneWay { get => Get<bool>("one_way"); set => Set<bool>("one_way", value); }
     public double OffsetX { get => Get<double>("offset_x"); set => Set<double>("offset_x", value); }
     public double OffsetY { get => Get<double>("offset_y"); set => Set<double>("offset_y", value); }
     public double SizeX { get => Get<double>("size_x"); set => Set<double>("size_x", value); }
@@ -3319,13 +3655,61 @@ public partial class Rope2D : ComponentInstance
     public Entity EntityB { get => Get<Entity>("entity_b"); set => Set<Entity>("entity_b", value); }
     public double MinLength { get => Get<double>("min_length"); set => Set<double>("min_length", value); }
     public double MaxLength { get => Get<double>("max_length"); set => Set<double>("max_length", value); }
+    /// <summary>1 doesn't stretch. Less is elastic.</summary>
     public double Stiffness { get => Get<double>("stiffness"); set => Set<double>("stiffness", value); }
+    /// <summary>Of an elastic rope. 1 doesn't swing.</summary>
     public double Damping { get => Get<double>("damping"); set => Set<double>("damping", value); }
     public double BreakForce { get => Get<double>("break_force"); set => Set<double>("break_force", value); }
     public double CurrentLength { get => Get<double>("current_length"); set => Set<double>("current_length", value); }
     public double Tension { get => Get<double>("tension"); set => Set<double>("tension", value); }
     public bool Snapped { get => Get<bool>("snapped"); set => Set<bool>("snapped", value); }
     public void Link(Entity entityA, Entity entityB) => CallVoid("link", entityA, entityB);
+}
+
+/// <summary>What a physics2d query looks at. Without options: every collider.</summary>
+public partial class Physics2DQueryOptions : IEngineRecord
+{
+    public Physics2DQueryOptions() { }
+    /// <summary>Collision layer of the query, 1 if only mask is set.</summary>
+    [EngineField("layer")] public double? Layer { get; set; }
+    /// <summary>Layers it finds. -1 is all.</summary>
+    [EngineField("mask")] public double? Mask { get; set; }
+    /// <summary>Default true.</summary>
+    [EngineField("include_triggers")] public bool? IncludeTriggers { get; set; }
+    /// <summary>Skips this entity, and colliders of children that are part of its body.</summary>
+    [EngineField("exclude_entity_id")] public double? ExcludeEntityId { get; set; }
+}
+
+public partial class Physics2DHit : IEngineRecord
+{
+    public Physics2DHit() { }
+    [EngineField("entity_id")] public double EntityId { get; set; }
+    [EngineField("entity")] public Entity Entity { get; set; }
+    /// <summary>In pixels, along the ray or the movement of the circle.</summary>
+    [EngineField("distance")] public double Distance { get; set; }
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    /// <summary>Away from the collider that was hit.</summary>
+    [EngineField("normal_x")] public double NormalX { get; set; }
+    [EngineField("normal_y")] public double NormalY { get; set; }
+    [EngineField("is_trigger")] public bool IsTrigger { get; set; }
+}
+
+/// <summary>Asks where Collider2D shapes are, as of the last physics step.</summary>
+public partial class Physics2DModule : EngineObject
+{
+    public Physics2DModule(EngineValue handle) : base(handle) { }
+    /// <summary>The nearest collider on a ray. The direction may have any length.</summary>
+    public Physics2DHit Raycast(double x, double y, double dir_x, double dir_y, double? max_distance = null, Physics2DQueryOptions options = null) => Call<Physics2DHit>("raycast", x, y, dir_x, dir_y, max_distance, options);
+    /// <summary>Every collider on a ray, nearest first.</summary>
+    public Physics2DHit[] RaycastAll(double x, double y, double dir_x, double dir_y, double? max_distance = null, Physics2DQueryOptions options = null) => Call<Physics2DHit[]>("raycastAll", x, y, dir_x, dir_y, max_distance, options);
+    /// <summary>The first collider that a circle meets when it moves by dx, dy.</summary>
+    public Physics2DHit CircleCast(double x, double y, double radius, double dx, double dy, Physics2DQueryOptions options = null) => Call<Physics2DHit>("circleCast", x, y, radius, dx, dy, options);
+    /// <summary>Entities whose colliders overlap a circle, by id.</summary>
+    public Entity[] OverlapCircle(double x, double y, double radius, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapCircle", x, y, radius, options);
+    /// <summary>The same for a box from its top left corner, turned around its middle.</summary>
+    public Entity[] OverlapBox(double x, double y, double width, double height, double? rotation = null, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapBox", x, y, width, height, rotation, options);
+    public Entity[] OverlapPoint(double x, double y, Physics2DQueryOptions options = null) => Call<Entity[]>("overlapPoint", x, y, options);
 }
 
 public partial class Physics3DRaycastOptions : IEngineRecord
@@ -3439,6 +3823,8 @@ public partial class Physics3DBodyContact : IEngineRecord
     public Physics3DBodyContact() { }
     [EngineField("self_id")] public double SelfId { get; set; }
     [EngineField("other_id")] public double OtherId { get; set; }
+    /// <summary>The entity that has the other collider. It can be a child of other_id.</summary>
+    [EngineField("collider_id")] public double ColliderId { get; set; }
     [EngineField("normal_x")] public double NormalX { get; set; }
     [EngineField("normal_y")] public double NormalY { get; set; }
     [EngineField("normal_z")] public double NormalZ { get; set; }
@@ -3500,7 +3886,7 @@ public partial class Physics3DModule : EngineObject
     public Physics3DContact[] Contacts(Physics3DContactOptions options = null) => Call<Physics3DContact[]>("contacts", options);
     /// <summary>
     /// Runs optional translational CCD, then resolves discrete exact primitive
-    /// contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+    /// contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
     /// </summary>
     public Physics3DResolveResult ResolveBody(Entity entity, Rigidbody3D body, Physics3DResolveOptions options = null) => Call<Physics3DResolveResult>("resolveBody", entity, body, options);
     public Physics3DBroadphasePair[] BroadphasePairs() => Call<Physics3DBroadphasePair[]>("broadphasePairs");
@@ -3771,6 +4157,7 @@ public partial class CoreModule : EngineObject
     public Rigidbody3D Rigidbody3D { get => Get<Rigidbody3D>("Rigidbody3D"); set => Set<Rigidbody3D>("Rigidbody3D", value); }
     public Collider3D Collider3D { get => Get<Collider3D>("Collider3D"); set => Set<Collider3D>("Collider3D", value); }
     public Trigger3D Trigger3D { get => Get<Trigger3D>("Trigger3D"); set => Set<Trigger3D>("Trigger3D", value); }
+    public Joint3D Joint3D { get => Get<Joint3D>("Joint3D"); set => Set<Joint3D>("Joint3D", value); }
     public CharacterController3D CharacterController3D { get => Get<CharacterController3D>("CharacterController3D"); set => Set<CharacterController3D>("CharacterController3D", value); }
     public Raycast3D Raycast3D { get => Get<Raycast3D>("Raycast3D"); set => Set<Raycast3D>("Raycast3D", value); }
     public Shape2D Shape2D { get => Get<Shape2D>("Shape2D"); set => Set<Shape2D>("Shape2D", value); }

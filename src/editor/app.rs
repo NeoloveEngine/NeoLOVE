@@ -43,12 +43,15 @@ use self::drag_card::DragCard;
 use self::selection_motion::{BoxMotion, OutlineEdge, OutlineMotion};
 use super::frame_pacer::FrameLimit;
 use super::inspector::{parse_inspector_variables, script_registers_component_picker};
+use super::shader_library;
 use super::parity3d::{ParityMismatch, ParityReport};
 use super::ui::{self, INSET_RADIUS, PANEL_RADIUS, Painter, Rect, Rgba, Theme, Ui, icon};
 use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, comparison_tolerance};
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "plugin_window.rs"]
+mod plugin_window;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
@@ -1257,6 +1260,9 @@ enum Action {
     OpenArrangeTools(f32, f32),
     OpenViewTools(f32, f32),
     OpenEditorSettings,
+    OpenPlugins,
+    /// A plugin's command, by its place in the plugin's list.
+    RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
     OpenMobileEmulator,
     BuildProject,
@@ -1806,6 +1812,7 @@ enum Pending {
     CloseDocument(usize),
     UpdateEngine,
     DownloadLanguage,
+    CreatePlugin,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2003,6 +2010,9 @@ struct ColorPickerPanelResponse {
     open: bool,
 }
 
+type ShaderParameterCacheEntry =
+    (Option<std::time::SystemTime>, Result<Rc<Vec<crate::shader::Parameter>>, String>);
+
 #[derive(Clone, Debug)]
 enum AssetTarget {
     /// An entity's Scene View icon image.
@@ -2098,6 +2108,24 @@ enum Popup {
         online: bool,
         query: String,
         scroll: f32,
+    },
+    /// Installed plugins, or those that others published.
+    Plugins {
+        browse: bool,
+        query: String,
+        scroll: f32,
+    },
+    /// What a plugin's command asks for before it runs.
+    PluginOptions {
+        plugin: String,
+        command: usize,
+        title: String,
+        description: String,
+        fields: Vec<plugin_window::OptionField>,
+        problem: String,
+    },
+    PluginRunning {
+        title: String,
     },
     /// Colour palette for the selected parts.
     PartColor { x: f32, y: f32, hue: f32 },
@@ -2210,6 +2238,7 @@ enum Popup {
 pub struct EditorApp {
     /// Studio-style 3D workflow state: ribbon pickers, ambientCG jobs, drags.
     studio: studio::StudioState,
+    plugins: plugin_window::PluginState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2394,6 +2423,12 @@ pub struct EditorApp {
     /// Lazily-loaded image assets for accurate viewport previews. `None` marks
     /// a path that failed to load so we don't retry it every frame.
     image_cache: RefCell<HashMap<String, EditorImageCacheEntry>>,
+    /// The uniforms of shader files, or their mistakes, by path.
+    shader_parameter_cache: RefCell<HashMap<String, ShaderParameterCacheEntry>>,
+    /// What each shader file said when its values were last synced.
+    shader_value_defaults: HashMap<String, Rc<Vec<crate::shader::Parameter>>>,
+    /// Sliders of the component being drawn, by uniform.
+    shader_value_ranges: HashMap<String, [f32; 2]>,
     /// Imported editor-preview meshes. Failures are cached too; a changed file
     /// stamp retries automatically and least-recently-used entries are evicted.
     mesh_cache: RefCell<HashMap<String, EditorMeshCacheEntry>>,
@@ -2409,6 +2444,8 @@ pub struct EditorApp {
     script_schema_cache: ScriptSchemaCache,
     /// Receiver for the outcome of a launched `Run` (None when finished).
     run_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// Whether the running preview compiles native code before its first frame.
+    run_native: bool,
     run_command_tx: Option<std::sync::mpsc::Sender<crate::editor_ipc::IpcCommand>>,
     run_paused: bool,
     restart_run_after_exit: bool,
@@ -2502,6 +2539,7 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
+            plugins: plugin_window::PluginState::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -2613,6 +2651,9 @@ impl EditorApp {
             displacement_brush: DisplacementBrush::default(),
             popup: None,
             image_cache: RefCell::new(HashMap::new()),
+            shader_parameter_cache: RefCell::default(),
+            shader_value_defaults: HashMap::new(),
+            shader_value_ranges: HashMap::new(),
             mesh_cache: RefCell::new(HashMap::new()),
             mesh_cache_clock: Cell::new(0),
             waveform_cache: RefCell::new(HashMap::new()),
@@ -2621,6 +2662,7 @@ impl EditorApp {
             world_model_3d_cache: RefCell::new(HashMap::new()),
             script_schema_cache: HashMap::new(),
             run_rx: None,
+            run_native: false,
             run_command_tx: None,
             run_paused: false,
             restart_run_after_exit: false,
@@ -5076,7 +5118,7 @@ impl EditorApp {
                 }
                 self.mark_dirty();
             }
-            if ui.input.delete {
+            if ui.input.delete_key() {
                 let ids = self.selection_ids_ordered();
                 if !ids.is_empty() {
                     for id in ids {
@@ -5121,6 +5163,7 @@ impl EditorApp {
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
         self.poll_studio_events(ui);
+        self.poll_plugins(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -6335,7 +6378,9 @@ impl EditorApp {
                     render_area.w - 48.0,
                     80.0,
                 ),
-                if self.run_pending() {
+                if self.run_pending() && self.run_native {
+                    "Compiling the project's native code and starting the game. The first time takes longest; later runs compile only what changed…"
+                } else if self.run_pending() {
                     "Starting the isolated runtime and waiting for its first rendered frame…"
                 } else {
                     "The runtime is stopped. Press Run to start this Game View."
@@ -8809,6 +8854,72 @@ impl EditorApp {
                             10.0 * chrome_scale,
                             body_color,
                         );
+                    }
+                }
+                "Joint3D" => {
+                    if !(selected || self.config.layout.show_rigid_bodies_3d)
+                        || !prop_bool(props, &["enabled"]).unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let place = |names: [&str; 3], default: [f32; 3]| {
+                        Vec3::new(
+                            prop_number(props, &names[..1]).unwrap_or(default[0]),
+                            prop_number(props, &names[1..2]).unwrap_or(default[1]),
+                            prop_number(props, &names[2..]).unwrap_or(default[2]),
+                        )
+                    };
+                    let kind = prop_string_like(props, &["kind"]).unwrap_or_else(|| "ball".to_string());
+                    let anchor =
+                        model.transform_point(place(["anchor_x", "anchor_y", "anchor_z"], [0.0; 3]));
+                    let joint_color = [255, 170, 70, 235];
+                    let center = model.transform_point(Vec3::ZERO);
+                    let mut lines = vec![(center, anchor)];
+                    if matches!(kind.as_str(), "hinge" | "slider") {
+                        let axis = normalized_vec3(model.transform_direction(place(
+                            ["axis_x", "axis_y", "axis_z"],
+                            [0.0, 1.0, 0.0],
+                        )));
+                        let half = scale_vec3(axis, 0.75);
+                        lines.push((sub_vec3(anchor, half), add_vec3(anchor, half)));
+                    }
+                    if matches!(kind.as_str(), "rope" | "spring")
+                        && prop_string_like(props, &["connected_name"])
+                            .is_none_or(|name| name.is_empty())
+                    {
+                        // Without another body, the far end is in the world.
+                        let far = place(
+                            [
+                                "connected_anchor_x",
+                                "connected_anchor_y",
+                                "connected_anchor_z",
+                            ],
+                            [0.0; 3],
+                        );
+                        lines.push((anchor, far));
+                    }
+                    for (start, end) in lines {
+                        if let Some((from, to)) =
+                            project_world_segment_clipped(view_projection, start, end, area)
+                        {
+                            stroke_line_hidpi(&mut ui.painter, from, to, joint_color, chrome_scale);
+                        }
+                    }
+                    let tip = add_vec3(anchor, Vec3::new(0.0, 1.0e-3, 0.0));
+                    if let Some((at, _)) =
+                        project_world_segment_clipped(view_projection, anchor, tip, area)
+                    {
+                        ui.painter
+                            .fill_circle(at.0, at.1, 4.0 * chrome_scale, joint_color);
+                        if selected {
+                            ui.painter.text(
+                                at.0 + 8.0 * chrome_scale,
+                                at.1 - 6.0 * chrome_scale,
+                                &format!("JOINT · {}", kind.to_uppercase()),
+                                10.0 * chrome_scale,
+                                joint_color,
+                            );
+                        }
                     }
                 }
                 "Raycast3D" => {
@@ -13500,6 +13611,7 @@ impl EditorApp {
         let mut dirty = false;
         match component {
             Component::Core { name, props } => {
+                dirty |= self.sync_shader_values(props);
                 // Basic props.
                 let mut advanced_present = false;
                 for pi in 0..props.len() {
@@ -13508,6 +13620,10 @@ impl EditorApp {
                     }
                     if props[pi].advanced {
                         advanced_present = true;
+                        continue;
+                    }
+                    if name == "MeshRenderer3D" && props[pi].name == "shader" {
+                        self.mesh_shader_row(ui, entity, comp, pi, props, x, width, y);
                         continue;
                     }
                     dirty |= self.prop_row(ui, entity, comp, pi, &mut props[pi], x, width, y);
@@ -13729,6 +13845,17 @@ impl EditorApp {
         }
         match &mut prop.value {
             PropValue::Number(n) => {
+                let mut fx = fx;
+                let mut fw = fw;
+                if let Some([low, high]) = self.shader_value_range(&prop.name) {
+                    let slider = Rect::new(fx, *y, (fw - 52.0).max(20.0), FIELD_H);
+                    if let Some(value) = ui.slider(slider, *n, low, high) {
+                        *n = (value * 100.0).round() / 100.0;
+                        dirty = true;
+                    }
+                    fx = slider.right() + 8.0;
+                    fw = 44.0;
+                }
                 let r = ui.text_field(&id, Rect::new(fx, *y, fw, FIELD_H), &format_num(*n));
                 if r.changed {
                     if let Ok(v) = r.text.trim().parse::<f32>() {
@@ -14149,6 +14276,142 @@ impl EditorApp {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// The shader of a mesh: one of the engine's looks, or a file.
+    fn mesh_shader_row(
+        &mut self,
+        ui: &mut Ui,
+        entity: u64,
+        component: usize,
+        prop: usize,
+        props: &[Prop],
+        x: f32,
+        width: f32,
+        y: &mut f32,
+    ) {
+        let label_width = Self::inspector_label_column(width);
+        self.inspector_label(ui, x, *y + 4.0, "Shader", label_width - 6.0);
+        let path = prop_string_like(props, &["shader"]).unwrap_or_default();
+        let look = prop_string_like(props, &["surface_shader"]).unwrap_or_default();
+        let current = if path.is_empty() {
+            shader_library::look_label(&look).to_string()
+        } else {
+            path.clone()
+        };
+        let edit = Rect::new(x + width - 24.0, *y, 24.0, FIELD_H);
+        let field = Rect::new(x + label_width, *y, (width - label_width - 28.0).max(30.0), FIELD_H);
+        let target = AssetTarget::Prop { entity, component, prop };
+        if ui.dropdown_button(field, &current) {
+            let mut files = self.asset_paths(AssetKind::Shader);
+            files.extend(shader_library::starters());
+            files.extend(shader_library::looks());
+            self.open_asset_picker(target.clone(), AssetKind::Shader, files);
+        }
+        if ui.icon_toggle(edit, icon::EDIT, false, self.config.theme.text_dim) {
+            if path.is_empty() {
+                // Editing a built-in look makes the project's own copy of it.
+                let starter = shader_library::starter_of_look(&look);
+                self.assign_asset(target, AssetKind::Shader, starter.to_string());
+            } else {
+                let path = self.project_root.join(&path);
+                self.open_path(&path);
+            }
+        }
+        ui.tooltip(
+            edit,
+            if path.is_empty() { "Make your own version of this look" } else { "Edit the shader" },
+        );
+        *y += FIELD_H + 6.0;
+        let error = (!path.is_empty()).then(|| self.shader_parameters(&path)).and_then(Result::err);
+        if let Some(error) = error {
+            let height = 34.0;
+            ui.painter.text_wrapped(
+                Rect::new(x + label_width, *y, (width - label_width).max(1.0), height),
+                &error,
+                12.0,
+                15.0,
+                self.config.theme.danger,
+            );
+            *y += height + 4.0;
+        }
+    }
+
+    /// What the file of a shader says about its uniforms.
+    fn shader_parameters(&self, path: &str) -> Result<Rc<Vec<crate::shader::Parameter>>, String> {
+        let full = self.project_root.join(path);
+        let modified = std::fs::metadata(&full).ok().and_then(|metadata| metadata.modified().ok());
+        if let Some((known, parameters)) = self.shader_parameter_cache.borrow().get(path)
+            && *known == modified
+        {
+            return parameters.clone();
+        }
+        let parameters = std::fs::read_to_string(&full)
+            .map_err(|error| format!("{path}: {error}"))
+            .and_then(|source| crate::shader::parameters(&source))
+            .map(Rc::new);
+        self.shader_parameter_cache
+            .borrow_mut()
+            .insert(path.to_string(), (modified, parameters.clone()));
+        parameters
+    }
+
+    /// The slider for a property of a shader, from the last sync.
+    fn shader_value_range(&self, name: &str) -> Option<[f32; 2]> {
+        let name = name.strip_prefix(crate::scene::SHADER_VALUE)?;
+        self.shader_value_ranges.get(name).copied()
+    }
+
+    /// Gives `props` one property for each uniform of the component's shader. New
+    /// ones start with the value in the file, and so do those nobody changed.
+    fn sync_shader_values(&mut self, props: &mut Vec<Prop>) -> bool {
+        use crate::scene::SHADER_VALUE;
+        self.shader_value_ranges.clear();
+        let Some(at) = props.iter().position(|prop| prop.name == "shader") else { return false };
+        let path = prop_string_like(props, &["shader"]).unwrap_or_default();
+        let parameters = if path.is_empty() {
+            Rc::default()
+        } else {
+            // While a file is missing or has a mistake, its values are kept.
+            let Ok(parameters) = self.shader_parameters(&path) else { return false };
+            parameters
+        };
+        let previous = self.shader_value_defaults.insert(path, parameters.clone());
+        for parameter in parameters.iter() {
+            self.shader_value_ranges
+                .extend(parameter.range.map(|range| (parameter.name.clone(), range)));
+        }
+        let old_defaults = previous.map(|previous| shader_library::props(&previous)).unwrap_or_default();
+        let mut wanted = shader_library::props(&parameters);
+        for prop in &mut wanted {
+            let stored = props.iter().find(|stored| {
+                stored.name == prop.name
+                    && std::mem::discriminant(&stored.value) == std::mem::discriminant(&prop.value)
+            });
+            if let Some(stored) = stored
+                && !old_defaults.iter().any(|old| old.name == stored.name && old.value == stored.value)
+            {
+                prop.value = stored.value.clone();
+            }
+        }
+        let start = at + 1;
+        let same = props.iter().filter(|prop| prop.name.starts_with(SHADER_VALUE)).eq(wanted.iter())
+            && props[start..].iter().zip(&wanted).all(|(prop, wanted)| prop == wanted);
+        if same {
+            return false;
+        }
+        props.retain(|prop| !prop.name.starts_with(SHADER_VALUE));
+        let start = props.iter().position(|prop| prop.name == "shader").map_or(props.len(), |at| at + 1);
+        props.splice(start..start, wanted);
+        true
+    }
+
+    fn open_asset_picker(&mut self, target: AssetTarget, kind: AssetKind, files: Vec<String>) {
+        self.focus = Some("asset_picker_search".to_string());
+        self.edit_buffer.clear();
+        self.edit_cursor = 0;
+        self.edit_selection_anchor = None;
+        self.popup = Some(Popup::Asset { target, kind, files, query: String::new(), scroll: 0.0 });
+    }
+
     fn asset_path_row(
         &mut self,
         ui: &mut Ui,
@@ -14166,17 +14429,7 @@ impl EditorApp {
         let button = Rect::new(x + field_width + 4.0, y, picker_width, FIELD_H);
         if ui.icon_toggle(button, kind.glyph(), false, self.config.theme.text_dim) {
             let files = self.asset_paths(kind);
-            self.focus = Some("asset_picker_search".to_string());
-            self.edit_buffer.clear();
-            self.edit_cursor = 0;
-            self.edit_selection_anchor = None;
-            self.popup = Some(Popup::Asset {
-                target,
-                kind,
-                files,
-                query: String::new(),
-                scroll: 0.0,
-            });
+            self.open_asset_picker(target, kind, files);
         }
         if result.changed {
             *value = result.text;
@@ -16148,6 +16401,7 @@ impl EditorApp {
                         || !matches!(
                             **name,
                             "Raycast3D"
+                                | "Joint3D"
                                 | "CharacterController3D"
                                 | "MouseLook3D"
                                 | "LODGroup3D"
@@ -16204,6 +16458,7 @@ impl EditorApp {
         collect_files_with_extension(&self.project_root, "cs", &mut files);
         collect_files_with_extension(&self.project_root, "js", &mut files);
         collect_files_with_extension(&self.project_root, "ts", &mut files);
+        files.extend(crate::native_module::component_sources(&self.project_root));
         let mut out = Vec::new();
         for path in files {
             // Skip `.d.luau` type-definition files (they only *declare*
@@ -16218,7 +16473,7 @@ impl EditorApp {
             let Ok(source) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !source.contains("IComponentPicker") && !source.contains("ComponentPicker") {
+            if !source.contains("ComponentPicker") && !source.contains("component_picker") {
                 continue;
             }
             let rel = path
@@ -16417,6 +16672,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenPlugins,
+                glyph: icon::EXTENSION,
+                label: "Plugins…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectWindowSettings,
                 glyph: icon::TUNE,
                 label: "Project Settings…".into(),
@@ -16472,7 +16733,7 @@ impl EditorApp {
     }
 
     fn open_tools_menu(&mut self, x: f32, y: f32) {
-        let items = vec![
+        let mut items = vec![
             MenuItem {
                 action: Action::OpenSelectionTools(x, y),
                 glyph: icon::SELECT_ALL,
@@ -16498,6 +16759,7 @@ impl EditorApp {
                 danger: false,
             },
         ];
+        items.extend(self.plugin_menu_items());
         self.popup = Some(Popup::Menu { x, y, items });
     }
 
@@ -17409,7 +17671,12 @@ impl EditorApp {
         .then(|| popup.clone());
         if interactive
             && ui.input.escape
-            && !matches!(&popup, Popup::EditorSettings { .. } | Popup::BuildProgress { .. })
+            && !matches!(
+                &popup,
+                Popup::EditorSettings { .. }
+                    | Popup::BuildProgress { .. }
+                    | Popup::PluginRunning { .. }
+            )
         {
             ui.clear_focus();
             self.popup_unroll = None;
@@ -17533,6 +17800,14 @@ impl EditorApp {
                 query,
                 scroll,
             } => self.draw_material_browser(ui, online, query, scroll, w, h, interactive),
+            Popup::Plugins { browse, query, scroll } => {
+                self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
+            }
+            Popup::PluginOptions { plugin, command, title, description, fields, problem } => self
+                .draw_plugin_options(
+                    ui, plugin, command, title, description, fields, problem, w, h, interactive,
+                ),
+            Popup::PluginRunning { title } => self.draw_plugin_running(ui, title, w, h, interactive),
             Popup::PartColor { x, y, hue } => self.draw_part_color(ui, x, y, hue, w, h, interactive),
             Popup::Menu { x, y, items } => self.draw_menu(ui, x, y, items, w, h, interactive),
             Popup::ComponentPicker {
@@ -18426,6 +18701,36 @@ impl EditorApp {
     }
 
     fn assign_asset(&mut self, target: AssetTarget, kind: AssetKind, path: String) {
+        let mut path = path;
+        if let AssetTarget::Prop { entity, component, .. } = target
+            && matches!(kind, AssetKind::Shader)
+        {
+            let look = shader_library::look(&path);
+            if let Some((name, source)) = shader_library::starter(&path) {
+                match self.add_shader_file(name, source) {
+                    Ok(created) => path = created,
+                    Err(error) => {
+                        self.status = format!("Create shader failed: {error}");
+                        return;
+                    }
+                }
+            } else if look.is_some() {
+                path.clear();
+            }
+            // Clearing the shader leaves a mesh with the engine's default look.
+            if path.is_empty()
+                && let Some(Component::Core { props, .. }) = self
+                    .scene
+                    .entity_mut(entity)
+                    .and_then(|entity| entity.components.get_mut(component))
+                && let Some(PropValue::Enum { value, .. }) = props
+                    .iter_mut()
+                    .find(|prop| prop.name == "surface_shader")
+                    .map(|prop| &mut prop.value)
+            {
+                *value = look.unwrap_or("pbr").to_string();
+            }
+        }
         let label = match target {
             AssetTarget::EntityIcon { entity } => {
                 if !matches!(kind, AssetKind::Image) {
@@ -19108,8 +19413,26 @@ impl EditorApp {
             targets.insert(1, (BuildTarget::WindowsDesktop, icon::VIEW_IN_AR));
             targets.insert(2, (BuildTarget::LinuxDesktop, icon::VIEW_IN_AR));
         }
+        let language = self.language;
+        let note = if language.is_native() {
+            targets.retain(|(target, _)| {
+                !matches!(target, BuildTarget::Android | BuildTarget::Ios)
+            });
+            "Android and iOS need a Luau project."
+        } else if language != crate::ProjectLanguage::Luau {
+            targets.retain(|(target, _)| {
+                !matches!(
+                    target,
+                    BuildTarget::Webasm | BuildTarget::Android | BuildTarget::Ios
+                )
+            });
+            "Web, Android and iOS need a Luau project."
+        } else {
+            ""
+        };
+        let note_height = if note.is_empty() { 0.0 } else { 22.0 };
         let width = (w - 32.0).min(430.0).max(340.0);
-        let height = (96.0 + targets.len() as f32 * 34.0)
+        let height = (96.0 + targets.len() as f32 * 34.0 + note_height)
             .min(h - 24.0)
             .max(210.0);
         let px = (w - width) * 0.5;
@@ -19143,6 +19466,8 @@ impl EditorApp {
             }
             y += 34.0;
         }
+        ui.painter
+            .text(px + 18.0, y, note, 12.0, self.config.theme.text_dim);
 
         let cancel = Rect::new(panel.right() - 106.0, panel.bottom() - 36.0, 90.0, 26.0);
         let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
@@ -21049,6 +21374,10 @@ impl EditorApp {
             Action::OpenArrangeTools(x, y) => self.open_arrange_tools(x, y),
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
+            Action::OpenPlugins => self.open_plugins(),
+            Action::RunPluginCommand(plugin, command) => {
+                self.start_plugin_command(&plugin, command)
+            }
             Action::OpenMobileEmulator => self.open_mobile_emulator(),
             Action::OpenProjectWindowSettings => {
                 let start_scene = self.project_window.start_scene.clone();
@@ -21416,6 +21745,7 @@ impl EditorApp {
             Pending::CreateShader => self.create_shader(&value),
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
+            Pending::CreatePlugin => self.create_plugin(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {
@@ -22287,7 +22617,9 @@ impl EditorApp {
             && !name.ends_with(".ts")
             && !name.ends_with(".rs")
             && !name.ends_with(".c")
+            && !name.ends_with(".cc")
             && !name.ends_with(".cpp")
+            && !name.ends_with(".cxx")
         {
             name.push_str(match language {
                 crate::ProjectLanguage::Python => ".py",
@@ -22300,11 +22632,19 @@ impl EditorApp {
                 _ => ".luau",
             });
         }
-        let native = [".rs", ".c", ".cpp"].iter().any(|extension| name.ends_with(extension));
+        let native = [".rs", ".c", ".cc", ".cpp", ".cxx"]
+            .iter()
+            .any(|extension| name.ends_with(extension));
         // Native components compile with the project's library, so they live
         // in native/src whatever folder the asset browser shows.
         let path = if native {
-            self.project_root.join("native").join("src").join(&name)
+            match crate::native_module::new_component_path(&self.project_root, &name) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
         } else {
             self.bin_dir.join(&name)
         };
@@ -22324,29 +22664,15 @@ impl EditorApp {
                 &csharp_template
             } else if native {
                 let module = path.file_stem().unwrap_or_default().to_string_lossy();
-                if module.is_empty()
-                    || !module.chars().enumerate().all(|(i, c)| {
-                        c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                    })
-                {
-                    self.status = "Native script names must be valid identifiers".into();
-                    return;
-                }
-                if path.exists() {
-                    self.status = format!("native/src/{name} already exists");
-                    return;
-                }
                 let language = if name.ends_with(".rs") {
                     crate::ProjectLanguage::Rust
-                } else if name.ends_with(".cpp") {
-                    crate::ProjectLanguage::Cpp
-                } else {
+                } else if name.ends_with(".c") {
                     crate::ProjectLanguage::C
+                } else {
+                    crate::ProjectLanguage::Cpp
                 };
                 native_template = crate::native_module::component_template(language, &module);
-                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&self.project_root))
-                    .and_then(|()| crate::native_module::write_sdk(&self.project_root))
-                {
+                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&self.project_root)) {
                     self.status = format!("Create script failed: {e}");
                     return;
                 }
@@ -22363,10 +22689,34 @@ impl EditorApp {
         match std::fs::write(&path, template) {
             Ok(()) => {
                 self.status = format!("Created script {name}");
+                // Code editors know a new Rust module once it is registered.
+                let registered = if native {
+                    crate::native_module::refresh(&self.project_root)
+                } else {
+                    Ok(())
+                };
                 self.open_path(&path);
+                if let Err(error) = registered {
+                    self.status = format!("Created script {name}, but {error}");
+                }
             }
             Err(e) => self.status = format!("Create script failed: {e}"),
         }
+    }
+
+    /// Creates `shaders/<name>.frag`, or one with a number if there is one already.
+    fn add_shader_file(&mut self, name: &str, source: &str) -> Result<String, String> {
+        let folder = self.project_root.join("shaders");
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let file = (1..)
+            .map(|number| match number {
+                1 => format!("{name}.frag"),
+                number => format!("{name}_{number}.frag"),
+            })
+            .find(|file| !folder.join(file).exists())
+            .unwrap_or_default();
+        std::fs::write(folder.join(&file), source).map_err(|error| error.to_string())?;
+        Ok(format!("shaders/{file}"))
     }
 
     fn create_shader(&mut self, name: &str) {
@@ -22378,8 +22728,7 @@ impl EditorApp {
             name.push_str(".frag");
         }
         let path = self.bin_dir.join(&name);
-        let template = "#version 450\n\nuniform sampler2D Texture;\n\nvoid main() {\n    gl_FragColor = texture2D(Texture, uv) * color;\n}\n";
-        match std::fs::write(&path, template) {
+        match std::fs::write(&path, shader_library::BLANK) {
             Ok(()) => {
                 self.status = format!("Created shader {name}");
                 self.open_path(&path);
@@ -22973,6 +23322,9 @@ impl EditorApp {
             self.open_physics_material_path(path.to_path_buf());
             return;
         }
+        if cfg!(test) {
+            return;
+        }
         #[cfg(target_os = "macos")]
         let cmd = "open";
         #[cfg(target_os = "windows")]
@@ -23361,6 +23713,7 @@ impl EditorApp {
             let _ = tx.send(outcome);
         });
         self.run_rx = Some(rx);
+        self.run_native = crate::native_module::has_sources(&self.project_root);
         self.run_paused = false;
         if embedded {
             self.game_view_active = true;
@@ -27126,6 +27479,7 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
             let imported = !value("mesh_path", "").trim().is_empty();
             let assigned_material = !value("material", "").trim().is_empty();
             match field {
+                "surface_shader" => false,
                 "primitive_size_x" | "primitive_size_z" => !imported && matches!(primitive, "cube" | "plane" | "quad"),
                 "primitive_size_y" => !imported && primitive == "cube",
                 "primitive_radius" => !imported && matches!(primitive, "sphere" | "capsule" | "cylinder" | "cone"),
@@ -27152,6 +27506,28 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
                 "radius" => matches!(shape.as_str(), "sphere" | "capsule"),
                 "height" => shape == "capsule",
                 "mesh_path" | "convex" => shape == "mesh",
+                _ => true,
+            }
+        }
+        "Joint3D" => {
+            let kind = value("kind", "ball");
+            let turns = matches!(kind.as_str(), "hinge" | "slider");
+            let hangs = matches!(kind.as_str(), "rope" | "spring");
+            let on = |name: &str| prop_bool(props, &[name]).unwrap_or(false);
+            match field {
+                "axis_x" | "axis_y" | "axis_z" => turns || kind == "ball",
+                "motor_speed" | "max_motor_force" | "use_spring" => turns,
+                "target" => turns && on("use_spring"),
+                "stiffness" | "damping" => {
+                    kind == "spring" || turns && on("use_spring")
+                }
+                "use_limits" => turns || kind == "ball",
+                "lower_limit" => turns && on("use_limits"),
+                "upper_limit" => {
+                    (turns || kind == "ball") && on("use_limits")
+                }
+                "length" => hangs,
+                field if field.starts_with("connected_anchor") => hangs,
                 _ => true,
             }
         }
@@ -31602,6 +31978,50 @@ mod tests {
     }
 
     #[test]
+    fn native_scripts_are_checked_registered_and_offered_in_the_picker() {
+        for (language, extension, marker) in [
+            (crate::ProjectLanguage::Rust, "rs", "script.component_picker();\n    script.field("),
+            (crate::ProjectLanguage::C, "c", "neo_component_picker();\n    neo_api_define_number_field("),
+            (crate::ProjectLanguage::Cpp, "cpp", "neo::component_picker();\n    neo::field("),
+        ] {
+            let mut h = Harness::new(Scene::default());
+            let root = h.app.project_root.clone();
+            crate::native_module::create_project(&root, language, "\"hello\"").expect("native project");
+            std::fs::write(root.join("neolove.toml"), format!("[project]\nlanguage = \"{}\"\n", language.as_str()))
+                .expect("project language");
+            h.app.create_script("enemies/slime");
+            let path = root.join(format!("native/src/enemies/slime.{extension}"));
+            let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{}", h.app.status));
+            assert!(h.app.custom_picker_scripts().is_empty(), "templates do not register themselves");
+            let plain = marker.split_once("\n    ").expect("marker").1;
+            assert!(source.contains(plain), "{source}");
+            std::fs::write(&path, source.replacen(plain, marker, 1)).expect("add the marker");
+            assert_eq!(
+                h.app.custom_picker_scripts(),
+                [("slime".to_owned(), format!("native/src/enemies/slime.{extension}"))]
+            );
+
+            h.app.create_script("Slime");
+            assert!(h.app.status.contains("already exists"), "{}", h.app.status);
+            h.app.create_script("target/ghost");
+            assert!(h.app.status.contains("not in a folder"), "{}", h.app.status);
+            h.app.create_script("match");
+            if language == crate::ProjectLanguage::Rust {
+                assert!(h.app.status.contains("reserved in Rust"), "{}", h.app.status);
+                let modules = std::fs::read_to_string(root.join("native/src/neolove_components.rs"))
+                    .expect("generated modules");
+                assert!(modules.contains("#[path = \"enemies/slime.rs\"]\npub mod slime;"), "{modules}");
+                h.app.create_script("ghost.c");
+                assert!(h.app.status.contains("Rust crate"), "{}", h.app.status);
+            } else {
+                assert_eq!(h.app.status, format!("Created script match.{extension}"));
+                h.app.create_script("ghost.rs");
+                assert!(h.app.status.contains("C or C++"), "{}", h.app.status);
+            }
+        }
+    }
+
+    #[test]
     fn component_picker_keeps_metadata_shared_and_visual_policy_3d_only() {
         let mut two_d = Harness::new(Scene::default());
         let two_d_id = two_d.app.scene.entities[0].id;
@@ -31611,6 +32031,7 @@ mod tests {
         };
         for name in [
             "Raycast3D",
+            "Joint3D",
             "CharacterController3D",
             "LODGroup3D",
             "Visibility3D",
@@ -31642,6 +32063,7 @@ mod tests {
         };
         for name in [
             "Raycast3D",
+            "Joint3D",
             "CharacterController3D",
             "LODGroup3D",
             "Visibility3D",
@@ -36179,6 +36601,137 @@ mod tests {
         let pixels = harness.app.viewport_3d_renderer.as_ref().unwrap().pixels();
         assert!(pixels.chunks_exact(4).any(|p| p[0] > 50 && p[0] < 200 && p[1] == 0 && p[2] == 255),
             "custom fragment should receive mesh UVs: {}", harness.app.status);
+    }
+
+    #[cfg(feature = "shader-compiler")]
+    #[test]
+    fn plugin_commands_are_undone_in_one_step_and_keep_later_changes() {
+        use crate::plugins::commands::Outcome;
+
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        let folder = harness.app.project_root.join("plugins/maker");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let manifest = r#"{"name": "maker", "version": "1.0.0", "commands": [
+            {"title": "Make many", "script": "make.luau", "options": {"count": 3, "loud": true}}]}"#;
+        std::fs::write(folder.join("plugin.json"), manifest).expect("a manifest");
+        assert!(harness.app.plugin_menu_items().iter().any(|item| item.label == "Make many"));
+
+        // Options are asked for first, and Cancel changes nothing.
+        harness.app.perform(Action::RunPluginCommand("maker".into(), 0));
+        assert!(matches!(&harness.app.popup, Some(Popup::PluginOptions { fields, .. }) if fields.len() == 2));
+        harness.frame(FrameInput::default());
+        harness.frame(FrameInput { escape: true, ..Default::default() });
+        assert!(harness.app.popup.is_none());
+
+        harness.frame(FrameInput::default());
+        let before = harness.app.scene.to_bytes().expect("a scene");
+        let mut changed = harness.app.scene.clone();
+        let made = changed.add_entity("Made", 1.0, 2.0).id;
+        changed.add_entity("Made too", 1.0, 2.0);
+        let outcome = |selection| Outcome { selection, message: Some("Made 2".into()), ..Default::default() };
+        harness.app.plugins_began(before.clone());
+        harness.app.plugin_command_ended("Make many", Ok((outcome(Some(vec![made, 999_999])), Some(changed.clone()))));
+        assert_eq!((harness.app.status.as_str(), harness.app.selected), ("Made 2", Some(made)));
+        for _ in 0..40 {
+            harness.frame(FrameInput::default());
+        }
+        harness.app.undo();
+        assert_eq!(harness.app.scene.to_bytes().expect("a scene"), before);
+
+        // A scene that changed meanwhile is not overwritten.
+        harness.app.plugins_began(before);
+        harness.app.scene.add_entity("By hand", 0.0, 0.0);
+        let now = harness.app.scene.to_bytes().expect("a scene");
+        harness.app.plugin_command_ended("Make many", Ok((outcome(None), Some(changed))));
+        assert_eq!(harness.app.scene.to_bytes().expect("a scene"), now);
+        assert!(harness.app.status.contains("changed nothing"));
+
+        harness.app.plugins_began(now);
+        harness.app.plugin_command_ended("Make many", Err("no such thing".into()));
+        assert!(matches!(&harness.app.popup, Some(Popup::Error { message, .. }) if message.contains("no such thing")));
+
+        harness.app.popup = None;
+        harness.app.open_plugins();
+        harness.frame(FrameInput::default());
+        assert!(matches!(harness.app.popup, Some(Popup::Plugins { browse: false, .. })));
+    }
+
+    #[test]
+    fn mesh_shaders_are_picked_created_and_tuned_in_the_inspector() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Mesh", 0.0, 0.0).id;
+        scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+        let mut harness = Harness::new(scene);
+        harness.app.select_only(id);
+        let prop = |harness: &Harness, name: &str| -> Option<Prop> {
+            let Component::Core { props, .. } = &harness.app.scene.entity(id).unwrap().components[0]
+            else { unreachable!() };
+            props.iter().find(|prop| prop.name == name).cloned()
+        };
+        let Component::Core { props, .. } = &harness.app.scene.entity(id).unwrap().components[0]
+        else { unreachable!() };
+        let target = AssetTarget::Prop {
+            entity: id, component: 0, prop: props.iter().position(|prop| prop.name == "shader").unwrap(),
+        };
+        let pixels = |harness: &mut Harness| {
+            harness.app.mark_dirty();
+            harness.frame(FrameInput::default());
+            harness.frame(FrameInput::default());
+            assert!(!harness.app.status.contains("rror"), "{}", harness.app.status);
+            harness.app.viewport_3d_renderer.as_ref().unwrap().pixels().to_vec()
+        };
+        let plain = pixels(&mut harness);
+        for label in shader_library::looks() {
+            harness.app.assign_asset(target.clone(), AssetKind::Shader, label.clone());
+            let look = prop(&harness, "surface_shader").unwrap().value;
+            assert!(matches!(&look, PropValue::Enum { value, .. } if shader_library::look_label(value) == label));
+            assert_eq!(prop(&harness, "shader").unwrap().value, PropValue::Shader(String::new()));
+        }
+        for label in shader_library::starters() {
+            harness.app.assign_asset(target.clone(), AssetKind::Shader, label.clone());
+            let PropValue::Shader(path) = prop(&harness, "shader").unwrap().value else { unreachable!() };
+            assert!(harness.app.project_root.join(&path).is_file(), "{path}");
+            harness.app.shader_parameters(&path).unwrap();
+            assert_ne!(pixels(&mut harness), plain, "{label} must draw something of its own");
+        }
+
+        harness.app.assign_asset(target.clone(), AssetKind::Shader, "New shader: Rim Light".into());
+        let first = pixels(&mut harness);
+        assert_eq!(prop(&harness, "shader").unwrap().value, PropValue::Shader("shaders/rim_2.frag".into()));
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().value, PropValue::Color([128, 204, 255, 255]));
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().label, "Rim Color");
+        assert_eq!(prop(&harness, "shader:Width").unwrap().value, PropValue::Number(3.0));
+        let set = |harness: &mut Harness, name: &str, value| {
+            let Component::Core { props, .. } =
+                &mut harness.app.scene.entity_mut(id).unwrap().components[0]
+            else { unreachable!() };
+            props.iter_mut().find(|prop| prop.name == name).unwrap().value = value;
+        };
+        set(&mut harness, "shader:RimColor", PropValue::Color([255, 0, 0, 255]));
+        assert_ne!(pixels(&mut harness), first, "a changed value must show in the Scene View");
+        let luau = harness.app.scene.to_luau_runtime();
+        assert!(luau.contains("[\"RimColor\"] = Color4(255, 0, 0)"), "{luau}");
+        assert!(luau.contains("[\"Width\"] = 3"), "{luau}");
+        assert!(!luau.contains("shader:Width"), "{luau}");
+
+        // Values nobody touched follow the file. The others stay, and those of
+        // removed uniforms go.
+        let path = harness.app.project_root.join("shaders/rim_2.frag");
+        std::fs::write(&path, "uniform vec3 RimColor; uniform float Width = 6.0; uniform vec2 Offset = vec2(1.0, 2.0);\n\
+            uniform sampler2D Noise;\n\
+            void main() { gl_FragColor = vec4(RimColor + vec3(Offset, Width) * 0.0 + texture2D(Noise, uv).rgb * 0.0, 1.0); }").unwrap();
+        harness.app.shader_parameter_cache.borrow_mut().clear();
+        pixels(&mut harness);
+        assert_eq!(prop(&harness, "shader:RimColor").unwrap().value, PropValue::Color([255, 0, 0, 255]));
+        assert_eq!(prop(&harness, "shader:Width").unwrap().value, PropValue::Number(6.0));
+        assert!(prop(&harness, "shader:Strength").is_none());
+        assert_eq!(prop(&harness, "shader:Offset.y").unwrap().value, PropValue::Number(2.0));
+        assert_eq!(prop(&harness, "shader:Noise").unwrap().value, PropValue::Image(String::new()));
+        assert!(harness.app.scene.to_luau_runtime().contains("[\"Offset\"] = { 1, 2 }"));
+
+        harness.app.assign_asset(target, AssetKind::Shader, String::new());
+        assert_eq!(pixels(&mut harness), plain);
+        assert!(prop(&harness, "shader:Width").is_none());
     }
 
     #[test]

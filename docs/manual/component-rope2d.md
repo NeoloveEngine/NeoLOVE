@@ -214,10 +214,12 @@ export type Rope2D = ComponentInstance & {
 }
 ```
 
-Defaults: enabled, no endpoints, minimum `0`, maximum `160`, stiffness `0.82`,
-damping `0.08`, no break threshold, and zero derived state. `link` assigns
-endpoints and clears `snapped`. The global physics step enforces the distance
-range. `break_force = 0` means unbreakable; exceeding a positive threshold
+Defaults: enabled, no endpoints, minimum `0`, maximum `160`, stiffness `1`,
+damping `0`, no break threshold, and zero derived state. `link` assigns
+endpoints and clears `snapped`. The physics step keeps the ends between
+`min_length` and `max_length` apart. With a `stiffness` below `1` the rope is
+elastic: it stretches beyond `max_length` and pulls back, and `damping` from `0`
+to `1` calms it. `break_force = 0` means unbreakable; exceeding a positive threshold
 disables and snaps the rope. `String2D` is the same prototype.
 
 ## `rope:link(entityA, entityB) -> ()`

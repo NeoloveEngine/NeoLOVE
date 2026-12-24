@@ -21,6 +21,8 @@ mod fs_module;
 #[cfg(target_os = "android")]
 mod generation_cache;
 #[cfg(target_os = "android")]
+mod gpu_compute;
+#[cfg(target_os = "android")]
 pub mod hierarchy;
 #[cfg(target_os = "android")]
 mod http;
@@ -50,6 +52,10 @@ mod physics3d;
 mod physics3d_fields;
 #[cfg(target_os = "android")]
 mod platform;
+#[cfg(target_os = "android")]
+mod plugins;
+#[cfg(target_os = "android")]
+mod pose;
 #[cfg(target_os = "android")]
 mod post_process;
 #[cfg(target_os = "android")]

@@ -246,9 +246,16 @@ impl Scanlines<'_> {
             });
         let needs_tangent = !unlit && pbr.is_some_and(|p| p.normal.is_some());
         let grid = pbr.is_some_and(|pbr| pbr.material.grid.is_some());
-        let needs_world_position =
-            (pbr.is_some() && !unlit) || grid || fog.is_some() || ambient_occlusion.is_some();
-        let needs_world_normal = (pbr.is_some() && !unlit) || grid || ambient_occlusion.is_some();
+        let shader_reads_surface = shader.as_ref().is_some_and(|shader| shader.reads_surface());
+        let needs_world_position = shader_reads_surface
+            || (pbr.is_some() && !unlit)
+            || grid
+            || fog.is_some()
+            || ambient_occlusion.is_some();
+        let needs_world_normal = shader_reads_surface
+            || (pbr.is_some() && !unlit)
+            || grid
+            || ambient_occlusion.is_some();
         // Mip chains for minified textures; flat 1-colour maps need none.
         let mipped = |texture: &SoftwarePbrTexture| {
             texture
@@ -479,6 +486,15 @@ impl Scanlines<'_> {
                         uv,
                         coord: [sample_x, self.height as f32 - sample_y],
                         front_facing: area > 0.0,
+                        surface: Some(crate::shader::Surface {
+                            position: world_position,
+                            normal: world_normal,
+                            view: std::array::from_fn(|i| {
+                                [camera_position.x, camera_position.y, camera_position.z][i]
+                                    - world_position[i]
+                            }),
+                            base_color: triangle.base_color,
+                        }),
                     })?
                     else {
                         continue;

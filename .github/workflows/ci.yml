@@ -94,3 +94,44 @@ jobs:
       - name: Check WebAssembly Bootstrap Build
         if: runner.os == 'Linux'
         run: cargo check --target wasm32-unknown-unknown
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install .NET for C# adapter tests
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Node.js for language adapter tests
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo registry + target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D clippy::dbg_macro -D clippy::todo -D clippy::unwrap_used
+
+      - name: Build
+        run: cargo build
+
+      - name: Export a game as an app
+        run: |
+          target/debug/neolove new mac-check
+          target/debug/neolove build mac-check
+          plutil -lint mac-check/dist/mac-check.app/Contents/Info.plist
+          test -x mac-check/dist/mac-check.app/Contents/MacOS/mac-check
+          rm -r mac-check
+
+      - name: Test
+        run: cargo test --all-targets

@@ -153,11 +153,12 @@ export type Collider2D = ComponentInstance & {
     enabled: boolean,
     is_trigger: boolean,
     non_physics: boolean,
+    one_way: boolean,
     offset_x: number,
     offset_y: number,
     size_x: number,
     size_y: number,
-    shape: "box" | "circle" | "triangle" | "right_triangle" | "righttriangle" | "rightangledtriangle" | string,
+    shape: "box" | "circle" | "capsule" | "triangle" | "right_triangle" | "righttriangle" | "rightangledtriangle" | string,
     triangle_corner: TriangleCorner,
     restitution: number,
     friction: number,
@@ -188,6 +189,14 @@ Defaults: enabled, non-trigger, physical, zero offset/size, box, bottom-left
 corner, restitution `-1`, friction `-1`, not touching, hit id `0`. A
 non-positive component dimension uses entity size. Circle uses half the smaller
 dimension. Unknown shapes fall back to box.
+
+Every field, and the size, scale and pivot of the entity, can change while the
+game runs. The next physics step uses the new value.
+
+`one_way = true` makes a platform that bodies jump through from below and stand
+on. Its top is the side that carries, also when the entity is rotated. Passing
+through calls no collision callbacks. To let a body drop through, set `enabled`
+to `false` until it is below.
 
 Restitution and friction of `-1` (any negative value) inherit the owning
 Rigidbody2D's value (defaults `0.25` and `0.45`). A collider with no Rigidbody2D

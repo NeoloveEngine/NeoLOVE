@@ -406,6 +406,7 @@ fn shade(
             uv,
             coord,
             front_facing,
+            surface: None,
         })?
         .map(|rgba| {
             let [r, g, b, a] = rgba.map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8);

@@ -51,6 +51,8 @@ const TRIANGLE_LEAF_SIZE: usize = 4;
 const MESH_BVH_STACK_SIZE: usize = usize::BITS as usize;
 
 mod registry;
+#[cfg(not(neolove_2d))]
+pub(crate) mod world;
 pub(crate) use registry::{ColliderRegistry, Reach};
 
 pub(crate) type Physics3dResult<T> = Result<T, Physics3dError>;
@@ -844,6 +846,13 @@ pub(crate) struct Collider3D {
     pub response_enabled: bool,
     /// Used to split positional correction for two dynamic bodies.
     pub body_is_static: bool,
+    /// From the entity's origin to the shape's, along the world's axes.
+    pub offset: Vec3,
+    /// Bodies collide with the convex hull of a mesh instead of its triangles.
+    pub convex: bool,
+    /// The parent whose body it is a part of, and where it is on that body.
+    #[cfg(not(neolove_2d))]
+    pub mount: Option<(u64, world::Pose)>,
 }
 
 /// Sphere and capsule colliders stay round under non-uniform scale: the radius
@@ -913,7 +922,17 @@ impl Collider3D {
             friction: 0.5,
             response_enabled: true,
             body_is_static: true,
+            offset: Vec3::ZERO,
+            convex: false,
+            #[cfg(not(neolove_2d))]
+            mount: None,
         }
+    }
+
+    /// The entity whose body it is a part of, if that entity has one.
+    #[cfg(not(neolove_2d))]
+    pub(crate) fn body(&self) -> u64 {
+        self.mount.map_or(self.id, |(body, _)| body)
     }
 
     pub(crate) fn refresh_mesh_if_changed(&mut self) -> Physics3dResult<bool> {

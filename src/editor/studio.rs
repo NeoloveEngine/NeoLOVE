@@ -611,7 +611,7 @@ impl EditorApp {
         // Add. Parts are inserted from the Scene View's right-click menu.
         for (glyph, tip, action) in [
             (icon::LIGHTBULB, "Add a sun (directional light)", 0),
-            (icon::CODE, "New Luau script", 1),
+            (icon::CODE, "New script", 1),
         ] {
             let rect = Rect::new(x, top, h, h);
             if ui.strip_pill(rect, glyph, "", false) {

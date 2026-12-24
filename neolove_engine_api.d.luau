@@ -18,6 +18,96 @@ export type Vec3 = {
 	z: number,
 }
 
+-- The Vec3 that the engine gives out. It can calculate: + - * / work, too.
+export type Vec3Value = typeof(setmetatable({} :: {
+	x: number,
+	y: number,
+	z: number,
+	-- How long it is.
+	magnitude: number,
+	-- The same direction with length 1.
+	unit: Vec3Value,
+	add: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	sub: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	-- `mul(-1)` turns it around.
+	mul: (self: Vec3Value, factor: number) -> Vec3Value,
+	-- 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+	dot: (self: Vec3Value, other: Vec3) -> number,
+	-- A direction at a right angle to both.
+	cross: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	-- From here (0) to the goal (1).
+	lerp: (self: Vec3Value, goal: Vec3, alpha: number) -> Vec3Value,
+	distanceTo: (self: Vec3Value, other: Vec3) -> number,
+	-- In degrees.
+	angleTo: (self: Vec3Value, other: Vec3) -> number,
+}, {} :: {
+	__add: (Vec3Value, Vec3) -> Vec3Value,
+	__sub: (Vec3Value, Vec3) -> Vec3Value,
+	__mul: ((Vec3Value, number) -> Vec3Value) & ((number, Vec3Value) -> Vec3Value) & ((Vec3Value, Vec3) -> Vec3Value),
+	__div: (Vec3Value, number) -> Vec3Value,
+	__unm: (Vec3Value) -> Vec3Value,
+	__eq: (Vec3Value, Vec3Value) -> boolean,
+}))
+
+-- A place and a rotation in 3D. It never changes; its methods return a new one.
+-- `a * b` is b seen from a, `pose * point` brings a point into the world, and
+-- `pose + vector` moves it.
+export type Pose = typeof(setmetatable({} :: {
+	x: number,
+	y: number,
+	z: number,
+	position: Vec3Value,
+	-- Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+	rotation: Vec3Value,
+	-- Where it faces, with length 1.
+	lookVector: Vec3Value,
+	rightVector: Vec3Value,
+	upVector: Vec3Value,
+	-- Move along its own axes. Forward is -z.
+	offset: (self: Pose, x: number, y: number, z: number) -> Pose,
+	-- Turn around its own axes, in degrees.
+	turn: (self: Pose, x: number, y: number, z: number) -> Pose,
+	-- Go to a place, and keep the rotation.
+	moveTo: (self: Pose, position: Vec3) -> Pose,
+	-- Move along the world's axes.
+	moveBy: (self: Pose, movement: Vec3) -> Pose,
+	-- Turn to face a place.
+	face: (self: Pose, target: Vec3, up: Vec3?) -> Pose,
+	-- From here (0) to the goal (1), turning the short way.
+	lerp: (self: Pose, goal: Pose, alpha: number) -> Pose,
+	-- The other pose, seen from this one, in the world.
+	mul: (self: Pose, other: Pose) -> Pose,
+	-- The other pose in the world, seen from this one.
+	toLocal: (self: Pose, other: Pose) -> Pose,
+	inverse: (self: Pose) -> Pose,
+	pointToWorld: (self: Pose, point: Vec3) -> Vec3Value,
+	pointToLocal: (self: Pose, point: Vec3) -> Vec3Value,
+	directionToWorld: (self: Pose, direction: Vec3) -> Vec3Value,
+	directionToLocal: (self: Pose, direction: Vec3) -> Vec3Value,
+	-- How far the rotations are apart, in degrees.
+	angleTo: (self: Pose, other: Pose) -> number,
+}, {} :: {
+	__mul: ((Pose, Pose) -> Pose) & ((Pose, Vec3Value) -> Vec3Value),
+	__add: (Pose, Vec3) -> Pose,
+	__sub: (Pose, Vec3) -> Pose,
+	__eq: (Pose, Pose) -> boolean,
+}))
+
+export type PoseModule = {
+	-- At the origin, not turned.
+	identity: Pose,
+	new: (x: number?, y: number?, z: number?) -> Pose,
+	-- A place, and a rotation in degrees.
+	at: (position: Vec3, rotation: Vec3?) -> Pose,
+	-- Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+	fromRotation: (x: number, y: number, z: number) -> Pose,
+	fromAxisAngle: (axis: Vec3, degrees: number) -> Pose,
+	-- At one place, facing another.
+	lookAt: (from: Vec3, target: Vec3, up: Vec3?) -> Pose,
+	-- At a place, facing a direction.
+	lookAlong: (from: Vec3, direction: Vec3, up: Vec3?) -> Pose,
+}
+
 export type PositionPivot = "center" | "top_right"
 
 export type EntityListenEvent = "leftClick" | "rightClick" | "middleClick" | "scrollUp" | "scrollDown" | "mouseEntered" | "mouseExited"
@@ -123,6 +213,26 @@ export type Entity = {
 	GetWorldPosition3D: (self: Entity) -> (number, number, number),
 	getWorldRotation3D: (self: Entity) -> (number, number, number),
 	GetWorldRotation3D: (self: Entity) -> (number, number, number),
+	-- Where the entity is and how it is turned in the 3D world.
+	getPose: (self: Entity) -> Pose,
+	GetPose: (self: Entity) -> Pose,
+	setPose: (self: Entity, pose: Pose) -> (),
+	SetPose: (self: Entity, pose: Pose) -> (),
+	-- The same, seen from its parent.
+	getLocalPose: (self: Entity) -> Pose,
+	GetLocalPose: (self: Entity) -> Pose,
+	setLocalPose: (self: Entity, pose: Pose) -> (),
+	SetLocalPose: (self: Entity, pose: Pose) -> (),
+	-- Face another entity or a place in the 3D world.
+	lookAt: (self: Entity, target: Entity | Vec3, up: Vec3?) -> (),
+	LookAt: (self: Entity, target: Entity | Vec3, up: Vec3?) -> (),
+	-- Where the entity faces in the 3D world, with length 1.
+	getLookVector: (self: Entity) -> Vec3Value,
+	GetLookVector: (self: Entity) -> Vec3Value,
+	getRightVector: (self: Entity) -> Vec3Value,
+	GetRightVector: (self: Entity) -> Vec3Value,
+	getUpVector: (self: Entity) -> Vec3Value,
+	GetUpVector: (self: Entity) -> Vec3Value,
 	isInside: (self: Entity, world_x: number, world_y: number) -> boolean,
 	IsInside: (self: Entity, world_x: number, world_y: number) -> boolean,
 	[string]: any,
@@ -1061,6 +1171,118 @@ export type ShadersModule = {
 	supports3DShaders: () -> boolean,
 }
 
+-- Numbers in the memory of the graphics card. Positions start at 1.
+export type GpuBuffer = {
+	-- How many numbers it holds.
+	count: (self: GpuBuffer) -> number,
+	-- Replaces numbers, from position `first` (1) on.
+	write: (self: GpuBuffer, values: { number }, first: number?) -> (),
+	-- Waits for the runs that use this buffer, then copies numbers back: all of
+	-- them, or `count` from position `first` on.
+	read: (self: GpuBuffer, first: number?, count: number?) -> { number },
+	-- Whether `read` would return without waiting.
+	isReady: (self: GpuBuffer) -> boolean,
+	-- Fills an image from a "uint" buffer with one number per pixel, row by row:
+	-- red | green << 8 | blue << 16 | alpha << 24.
+	copyToImage: (self: GpuBuffer, image: ImageHandle) -> (),
+	-- Frees its memory now rather than when the garbage collector finds it.
+	unload: (self: GpuBuffer) -> (),
+}
+
+export type GpuProgram = {
+	-- Runs main() once for every number below `x`, or every pair below `x` and `y`,
+	-- or every triple. `inputs` has the program's buffers and uniforms by name.
+	-- Returns at once; runs happen in order.
+	run: (self: GpuProgram, inputs: { [string]: any }, x: number, y: number?, z: number?) -> (),
+}
+
+-- Runs large calculations on the graphics card.
+export type GpuModule = {
+	-- False without a Vulkan graphics driver, on the web and on phones.
+	isAvailable: () -> boolean,
+	deviceName: () -> string?,
+	-- Compiles a GLSL compute shader from a file of the project.
+	load: (path: string) -> GpuProgram,
+	fromSource: (source: string) -> GpuProgram,
+	-- Makes a buffer from a list of numbers, or one with that many zeros. `kind` is
+	-- "float" (the default), "int" or "uint".
+	newBuffer: (values: { number } | number, kind: ("float" | "int" | "uint")?) -> GpuBuffer,
+}
+
+-- A plugin in the project's `plugins` folder.
+export type PluginInfo = {
+	name: string,
+	title: string,
+	version: string,
+	description: string,
+	author: string,
+	-- Its folder, such as `plugins/screen-shake`.
+	path: string,
+}
+
+-- The plugins of this project. Their `main` scripts run before the game does.
+export type PluginsModule = {
+	-- Every plugin that is switched on.
+	list: () -> { PluginInfo },
+	has: (name: string) -> boolean,
+	-- What the plugin's `main` script returned. Starts the plugin if it has not started yet.
+	require: (name: string) -> any,
+}
+
+-- A component of an entity in the scene that is open in the editor.
+export type EditorComponent = {
+	-- Such as `Rect2D`, or the path of a script.
+	name: string,
+	properties: { [string]: any },
+}
+
+-- An entity of the scene that is open in the editor.
+export type EditorEntity = {
+	id: number,
+	name: string,
+	parent: number?,
+	x: number,
+	y: number,
+	position_z: number,
+	size_x: number,
+	size_y: number,
+	rotation: number,
+	enabled: boolean,
+	components: { EditorComponent },
+}
+
+-- Changes the scene that is open in the editor. Only commands of plugins have it.
+-- All changes of one command are undone together.
+export type EditorModule = {
+	-- What the person chose for one of the command's options.
+	option: (name: string) -> any,
+	-- `2d` or `3d`.
+	sceneKind: () -> string,
+	-- The entities that were selected, by their ids.
+	selection: () -> { number },
+	-- Selects entities once the command is done.
+	select: (entities: { number }) -> (),
+	entities: () -> { EditorEntity },
+	entity: (entity: number) -> EditorEntity?,
+	-- The first entity with that name.
+	find: (name: string) -> number?,
+	-- Creates an entity and returns its id. `fields` are like those of `editor.change`.
+	create: (name: string, fields: { [string]: any }?, parent: number?) -> number,
+	-- Changes fields such as `name`, `x`, `y`, `position_z`, `size_x`, `rotation_y`, `scale` and `enabled`.
+	change: (entity: number, fields: { [string]: any }) -> (),
+	-- Puts the entity in another one, or in none.
+	setParent: (entity: number, parent: number?) -> (),
+	-- Removes the entity and everything in it.
+	remove: (entity: number) -> (),
+	-- Adds an engine component such as `Rect2D`, or a script by its path. Returns its place in the entity, counted from 1.
+	addComponent: (entity: number, component: string, properties: { [string]: any }?) -> number,
+	-- Changes properties of the component at a place in the entity, counted from 1.
+	setComponent: (entity: number, index: number, properties: { [string]: any }) -> (),
+	removeComponent: (entity: number, index: number) -> (),
+	-- Shows a line in the editor's status bar when the command is done.
+	message: (text: string) -> (),
+}
+
 export type TransformModule = {
 	getWorldPosition: (entity: Entity) -> (number, number),
 	getWorldRotation: (entity: Entity) -> number,
@@ -1324,7 +1546,7 @@ export type Camera3D = ComponentInstance & {
 	IsActive: (self: Camera3D) -> boolean,
 	isActive: (self: Camera3D) -> boolean,
 	worldToScreen: (self: Camera3D, point: Vec3) -> ScreenPoint3D?,
-	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3,
+	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3Value,
 }
 
 export type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap"
@@ -1637,10 +1859,8 @@ export type ParticleSystem3D = ComponentInstance & {
 	Emit: (self: ParticleSystem3D, count: number?) -> (),
 }
 
--- Lightweight velocity/gravity integration with automatic positional and
--- velocity response for exact primitive contacts. Translational CCD also
--- resolves exact round-shape mesh hits and conservative bounds hits where an
--- exact box/mesh or non-uniform-round sweep is unavailable.
+-- A body that gravity, forces and other colliders move and spin. Every field can
+-- change at any time. The simulation runs 60 fixed steps per second.
 export type Rigidbody3D = ComponentInstance & {
 	__neolove_component: "Rigidbody3D",
 	enabled: boolean,
@@ -1651,6 +1871,7 @@ export type Rigidbody3D = ComponentInstance & {
 	gravity_x: number,
 	gravity_y: number,
 	gravity_z: number,
+	-- 0 works it out from the mass and the shape.
 	angular_inertia: number,
 	max_linear_speed: number,
 	max_angular_speed: number,
@@ -1672,9 +1893,10 @@ export type Rigidbody3D = ComponentInstance & {
 	freeze_rotation_x: boolean,
 	freeze_rotation_y: boolean,
 	freeze_rotation_z: boolean,
-	-- Sweep every attached response-enabled Collider3D before discrete contacts.
+	-- Keep a fast body from passing through thin colliders.
 	continuous_collision: boolean,
 	auto_resolve: boolean,
+	-- Overlap that physics3d.resolveBody leaves. Only without auto_resolve.
 	contact_slop: number,
 	ccd_hit: boolean,
 	ccd_hit_count: number,
@@ -1762,6 +1984,51 @@ export type Trigger3D = ComponentInstance & {
 	setOnExit: (self: Trigger3D, callback: Trigger3DCallback?) -> (),
 }
 
+export type Joint3DKind = "ball" | "hinge" | "slider" | "fixed" | "rope" | "spring"
+
+-- Holds the Rigidbody3D of its entity to another one, or to the world.
+export type Joint3D = ComponentInstance & {
+	__neolove_component: "Joint3D",
+	enabled: boolean,
+	kind: Joint3DKind,
+	-- The entity it is joined to. Without one, it is joined to the world.
+	connected_entity: Entity?,
+	-- Finds connected_entity by its name when that isn't set.
+	connected_name: string,
+	-- Where the joint is, and its axis, seen from its entity.
+	anchor_x: number,
+	anchor_y: number,
+	anchor_z: number,
+	axis_x: number,
+	axis_y: number,
+	axis_z: number,
+	-- The far end of a rope or spring, seen from the other entity.
+	connected_anchor_x: number,
+	connected_anchor_y: number,
+	connected_anchor_z: number,
+	-- Degrees for hinges and balls, units for sliders.
+	use_limits: boolean,
+	lower_limit: number,
+	upper_limit: number,
+	motor_speed: number,
+	max_motor_force: number,
+	use_spring: boolean,
+	target: number,
+	stiffness: number,
+	damping: number,
+	-- Of a rope or spring. 0 keeps the distance it starts with.
+	length: number,
+	-- 0 never breaks.
+	break_force: number,
+	contacts_enabled: boolean,
+	broken: boolean,
+	position: number,
+	force: number,
+	onBreak: ((joint: Joint3D) -> ())?,
+	connect: (self: Joint3D, entity: Entity?) -> (),
+	setOnBreak: (self: Joint3D, callback: ((joint: Joint3D) -> ())?) -> (),
+}
+
 export type CharacterController3D = ComponentInstance & {
 	__neolove_component: "CharacterController3D",
 	enabled: boolean,
@@ -1776,6 +2043,8 @@ export type CharacterController3D = ComponentInstance & {
 	step_height: number,
 	ground_snap_distance: number,
 	max_iterations: number,
+	-- The most force it pushes a Rigidbody3D with. 0 pushes nothing.
+	push_force: number,
 	layer: number,
 	mask: number,
 	include_triggers: boolean,
@@ -2486,6 +2755,8 @@ export type Collider2D = ComponentInstance & {
 	collision_layer: number,
 	collision_mask: number,
 	non_physics: boolean,
+	-- Bodies pass through from below and the sides, and stand on top.
+	one_way: boolean,
 	offset_x: number,
 	offset_y: number,
 	size_x: number,
@@ -2597,13 +2868,83 @@ export type Rope2D = ComponentInstance & {
 	entity_b: Entity?,
 	min_length: number,
 	max_length: number,
+	-- 1 doesn't stretch. Less is elastic.
 	stiffness: number,
+	-- Of an elastic rope. 1 doesn't swing.
 	damping: number,
 	break_force: number,
 	current_length: number,
 	tension: number,
 	snapped: boolean,
 	link: (self: Rope2D, entityA: Entity, entityB: Entity) -> (),
+}
+
+-- What a physics2d query looks at. Without options: every collider.
+export type Physics2DQueryOptions = {
+	-- Collision layer of the query, 1 if only mask is set.
+	layer: number?,
+	-- Layers it finds. -1 is all.
+	mask: number?,
+	-- Default true.
+	include_triggers: boolean?,
+	-- Skips this entity, and colliders of children that are part of its body.
+	exclude_entity_id: number?,
+}
+
+export type Physics2DHit = {
+	entity_id: number,
+	entity: Entity?,
+	-- In pixels, along the ray or the movement of the circle.
+	distance: number,
+	x: number,
+	y: number,
+	-- Away from the collider that was hit.
+	normal_x: number,
+	normal_y: number,
+	is_trigger: boolean,
+}
+
+-- Asks where Collider2D shapes are, as of the last physics step.
+export type Physics2DModule = {
+	-- The nearest collider on a ray. The direction may have any length.
+	raycast: (
+		x: number,
+		y: number,
+		dir_x: number,
+		dir_y: number,
+		max_distance: number?,
+		options: Physics2DQueryOptions?
+	) -> Physics2DHit?,
+	-- Every collider on a ray, nearest first.
+	raycastAll: (
+		x: number,
+		y: number,
+		dir_x: number,
+		dir_y: number,
+		max_distance: number?,
+		options: Physics2DQueryOptions?
+	) -> { Physics2DHit },
+	-- The first collider that a circle meets when it moves by dx, dy.
+	circleCast: (
+		x: number,
+		y: number,
+		radius: number,
+		dx: number,
+		dy: number,
+		options: Physics2DQueryOptions?
+	) -> Physics2DHit?,
+	-- Entities whose colliders overlap a circle, by id.
+	overlapCircle: (x: number, y: number, radius: number, options: Physics2DQueryOptions?) -> { Entity },
+	-- The same for a box from its top left corner, turned around its middle.
+	overlapBox: (
+		x: number,
+		y: number,
+		width: number,
+		height: number,
+		rotation: number?,
+		options: Physics2DQueryOptions?
+	) -> { Entity },
+	overlapPoint: (x: number, y: number, options: Physics2DQueryOptions?) -> { Entity },
 }
 
 export type Physics3DRaycastOptions = {
@@ -2693,6 +3034,8 @@ export type Physics3DContact = {
 export type Physics3DBodyContact = {
 	self_id: number,
 	other_id: number,
+	-- The entity that has the other collider. It can be a child of other_id.
+	collider_id: number,
 	normal_x: number,
 	normal_y: number,
 	normal_z: number,
@@ -2775,7 +3118,7 @@ export type Physics3DModule = {
 	-- are conservative candidates, not exact mesh/ellipsoid manifolds.
 	contacts: (options: Physics3DContactOptions?) -> { Physics3DContact },
 	-- Runs optional translational CCD, then resolves discrete exact primitive
-	-- contacts. Called automatically when Rigidbody3D.auto_resolve is true.
+	-- contacts. For bodies with auto_resolve = false, which the simulation leaves alone.
 	resolveBody: (
 		entity: Entity,
 		body: Rigidbody3D,
@@ -3027,6 +3370,7 @@ export type CoreModule = {
 	Rigidbody3D: Rigidbody3D,
 	Collider3D: Collider3D,
 	Trigger3D: Trigger3D,
+	Joint3D: Joint3D,
 	CharacterController3D: CharacterController3D,
 	Raycast3D: Raycast3D,
 	Shape2D: Shape2D,
@@ -3094,6 +3438,8 @@ export type RngModule = {
 } & ((seed: number?) -> RngInstance)
 
 declare function Color4(r: number, g: number, b: number, a: number?): Color4Value
+declare function Vec3(x: number?, y: number?, z: number?): Vec3Value
+declare Pose: PoseModule
 declare function Inspector<T>(defaultValue: T, max: number?, fractional: boolean?): T
 -- Inspector reference placeholders. The visual editor replaces these with a
 -- selected scene entity/component when it generates the scene.
@@ -3126,6 +3472,9 @@ declare command: CommandsModule
 declare servers: ServersModule
 declare discord: DiscordModule
 declare shaders: ShadersModule
+declare gpu: GpuModule
+declare plugins: PluginsModule
+declare editor: EditorModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
 declare prefab: PrefabsModule
@@ -3137,6 +3486,8 @@ declare transform: TransformModule
 declare transforms: TransformModule
 declare core: CoreModule
 declare lighting: LightingModule
+declare physics2d: Physics2DModule
+declare physics2D: Physics2DModule
 declare physics3d: Physics3DModule
 declare physics3D: Physics3DModule
 declare postprocess: PostProcessModule

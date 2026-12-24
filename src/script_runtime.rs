@@ -152,6 +152,40 @@ impl ProjectRuntime {
         }
         .map(Self::Worker)
     }
+    /// Defines `requirePython` and its siblings for the languages the project
+    /// itself is not written in. A runtime starts when its first script loads,
+    /// which also replaces these functions with its own.
+    pub(crate) fn install_loaders(
+        lua: &Lua,
+        root: &Path,
+        project: crate::ProjectLanguage,
+        started: &Rc<RefCell<Vec<Rc<Self>>>>,
+    ) -> mlua::Result<()> {
+        use crate::ProjectLanguage;
+        for (language, loader) in [
+            (ProjectLanguage::Python, "requirePython"),
+            (ProjectLanguage::CSharp, "requireCSharp"),
+            (ProjectLanguage::JavaScript, "requireJavaScript"),
+        ] {
+            let own = language == project
+                || (language, project) == (ProjectLanguage::JavaScript, ProjectLanguage::TypeScript);
+            if own {
+                continue;
+            }
+            let root = root.to_path_buf();
+            let started = Rc::downgrade(started);
+            let start = lua.create_function(move |lua, path: String| {
+                let started = started
+                    .upgrade()
+                    .ok_or_else(|| mlua::Error::external("Script runtime has stopped"))?;
+                let runtime = Self::start(lua, &root, language)?;
+                started.borrow_mut().push(Rc::new(runtime));
+                lua.globals().get::<mlua::Function>(loader)?.call::<Value>(path)
+            })?;
+            lua.globals().set(loader, start)?;
+        }
+        Ok(())
+    }
     pub(crate) fn run(&self, lua: &Lua, path: &Path) -> mlua::Result<()> {
         match self {
             Self::Worker(runtime) => runtime.run(lua, path),
@@ -370,13 +404,7 @@ impl ScriptRuntime {
             object_ids: RefCell::new(HashMap::new()),
             namespaces,
             shapes: RefCell::new(shapes),
-            methods: include_str!("project_template/neolove_engine_api.d.luau")
-                .lines()
-                .filter_map(|line| {
-                    let (name, signature) = line.trim().split_once(':')?;
-                    signature.trim_start().starts_with("(self:").then_some(name)
-                })
-                .collect(),
+            methods: crate::script_values::declared_methods(),
             next_id: Cell::new(1),
             stable_proxies: language.starts_with("JavaScript"),
             released_callbacks: Rc::new(RefCell::new(Vec::new())),
@@ -2585,6 +2613,120 @@ if (returned.length !== 256 || returned[255] !== 255 || returned[1] !== 1) throw
 
         std::fs::remove_dir_all(root).map_err(mlua::Error::external)?;
         Ok(())
+    }
+
+    /// Runs in the backend that a project of the language gets.
+    fn check_component(
+        language: crate::ProjectLanguage,
+        file: &str,
+        source: &str,
+        load: &str,
+        lines: &[&str],
+    ) -> mlua::Result<()> {
+        let root = std::env::temp_dir().join(format!("neolove_component_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        std::fs::write(root.join(file), source).map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        lua.load(
+            r#"
+            printed = {}
+            function print(line) table.insert(printed, tostring(line)) end
+            function Inspector(value) return value end
+            function Color4(r, g, b, a) return { r = r, g = g, b = b, a = a or 255 } end
+            "#,
+        )
+        .exec()?;
+        let runtime = super::ProjectRuntime::start(&lua, &root, language)?;
+        lua.load(format!(
+            r#"
+            local component = {load}("./{file}")
+            local state = {{}}
+            for name, value in component do state[name] = value end
+            local entity = {{ id = 7 }}
+            if component.awake then component.awake(entity, state) end
+            component.update(entity, state, 0.5)
+            "#
+        ))
+        .exec()?;
+        let printed: Vec<String> = lua.globals().get("printed")?;
+        assert_eq!(printed, lines, "{file}");
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    fn python_components_can_have_any_class_name_and_log() -> mlua::Result<()> {
+        check_component(
+            crate::ProjectLanguage::Python,
+            "ledge_walker.py",
+            r#"
+import sys
+from neolove import Inspector, component
+
+@component
+class LedgeWalker:
+    speed = Inspector(80.0)
+
+    def update(self, dt):
+        print(f"speed {self.speed:g}")
+        sys.stderr.write("careful\n")
+"#,
+            "requirePython",
+            &["speed 80", "careful"],
+        )
+    }
+
+    #[test]
+    fn javascript_components_log_with_every_console_function() -> mlua::Result<()> {
+        check_component(
+            crate::ProjectLanguage::JavaScript,
+            "logger.js",
+            r#"
+export default neolove.component({
+    speed: Inspector(80),
+    update(dt) {
+        console.log("speed", this.speed);
+        console.warn("careful");
+        console.error("bad");
+    },
+});
+"#,
+            "requireJavaScript",
+            &["speed 80", "careful", "bad"],
+        )
+    }
+
+    #[test]
+    fn csharp_components_have_typed_inspector_fields_and_log() -> mlua::Result<()> {
+        check_component(
+            crate::ProjectLanguage::CSharp,
+            "Turret.cs",
+            r#"
+using System;
+using NeoLOVE;
+public class Turret : ScriptComponent
+{
+    public Turret(GameContext game) : base(game) { }
+    [Inspector(1, 10)] public int Lives => Field(3);
+    [Inspector] public Color4Value Tint => Field(new Color4Value(255, 120, 80, 255));
+    [Inspector] public string[] Items => Field(new[] { "sword", "key" });
+    [Inspector] public Entity Target => Field<Entity>(null);
+    [Inspector] public Rigidbody2D Body => Field<Rigidbody2D>(null);
+    [Inspector] public ImageHandle Sprite => Field<ImageHandle>(null);
+    protected override void OnUpdate(double dt)
+    {
+        Console.WriteLine($"lives {Lives}, green {Tint.G}, {Items[1]}");
+        Console.Write("target ");
+        Console.WriteLine(Target == null && Body == null && Sprite == null ? "none" : "some");
+        Console.Error.WriteLine("careful");
+        State.Set("Target", Entity);
+        Console.WriteLine($"target {Target.Id}");
+    }
+}
+"#,
+            "requireCSharp",
+            &["lives 3, green 120, key", "target none", "careful", "target 7"],
+        )
     }
 
     #[test]
