@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage, Subbuffer};
 use vulkano::command_buffer::allocator::StandardCommandBufferAllocator;
 use vulkano::command_buffer::{
@@ -13,7 +13,7 @@ use vulkano::command_buffer::{
 };
 use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
 use vulkano::descriptor_set::{PersistentDescriptorSet, WriteDescriptorSet};
-use vulkano::device::physical::PhysicalDeviceType;
+use vulkano::device::physical::{PhysicalDevice, PhysicalDeviceType};
 use vulkano::device::{Device, DeviceCreateInfo, Queue, QueueCreateInfo, QueueFlags};
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator};
 use vulkano::pipeline::compute::ComputePipelineCreateInfo;
@@ -48,36 +48,49 @@ struct Gpu {
     finished: u64,
 }
 
+/// The graphics card for GPU scripts, and which of its queues they use. Every game in
+/// the process shares it, and with it one Vulkan instance: the Vulkan loader can crash
+/// when instances come and go on several threads at once.
+fn graphics_card() -> Result<(Arc<PhysicalDevice>, u32), String> {
+    static CARD: Mutex<Option<(Arc<PhysicalDevice>, u32)>> = Mutex::new(None);
+    let mut card = CARD.lock().map_err(text)?;
+    if let Some(card) = &*card {
+        return Ok(card.clone());
+    }
+    let instance = vulkano::instance::Instance::new(
+        crate::gpu_renderer::vulkan_library()?,
+        vulkano::instance::InstanceCreateInfo {
+            flags: crate::gpu_renderer::VULKAN_INSTANCE_FLAGS,
+            max_api_version: Some(vulkano::Version::V1_1),
+            ..Default::default()
+        },
+    )
+    .map_err(text)?;
+    let found = instance
+        .enumerate_physical_devices()
+        .map_err(text)?
+        .filter_map(|physical| {
+            let family = physical
+                .queue_family_properties()
+                .iter()
+                .position(|family| family.queue_flags.intersects(QueueFlags::COMPUTE))?;
+            Some((physical, family as u32))
+        })
+        .min_by_key(|(physical, _)| match physical.properties().device_type {
+            PhysicalDeviceType::DiscreteGpu => 0,
+            PhysicalDeviceType::IntegratedGpu => 1,
+            PhysicalDeviceType::VirtualGpu => 2,
+            PhysicalDeviceType::Cpu => 3,
+            _ => 4,
+        })
+        .ok_or("no graphics card with Vulkan was found")?;
+    *card = Some(found.clone());
+    Ok(found)
+}
+
 impl Gpu {
     fn new() -> Result<Self, String> {
-        let library = crate::gpu_renderer::vulkan_library()?;
-        let instance = vulkano::instance::Instance::new(
-            library,
-            vulkano::instance::InstanceCreateInfo {
-                flags: crate::gpu_renderer::VULKAN_INSTANCE_FLAGS,
-                max_api_version: Some(vulkano::Version::V1_1),
-                ..Default::default()
-            },
-        )
-        .map_err(text)?;
-        let (physical, queue_family_index) = instance
-            .enumerate_physical_devices()
-            .map_err(text)?
-            .filter_map(|physical| {
-                let family = physical
-                    .queue_family_properties()
-                    .iter()
-                    .position(|family| family.queue_flags.intersects(QueueFlags::COMPUTE))?;
-                Some((physical, family as u32))
-            })
-            .min_by_key(|(physical, _)| match physical.properties().device_type {
-                PhysicalDeviceType::DiscreteGpu => 0,
-                PhysicalDeviceType::IntegratedGpu => 1,
-                PhysicalDeviceType::VirtualGpu => 2,
-                PhysicalDeviceType::Cpu => 3,
-                _ => 4,
-            })
-            .ok_or("no graphics card with Vulkan was found")?;
+        let (physical, queue_family_index) = graphics_card()?;
         let (device, mut queues) = Device::new(
             physical,
             DeviceCreateInfo {

@@ -877,9 +877,15 @@ mod downloads {
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
                     let mut stream = stream.unwrap();
-                    let mut request = [0; 4096];
-                    let read = stream.read(&mut request).unwrap();
-                    let request = String::from_utf8_lossy(&request[..read]).to_lowercase();
+                    // The request can arrive in pieces.
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let mut piece = [0; 4096];
+                        let read = stream.read(&mut piece).unwrap();
+                        assert!(read > 0, "the request ended early");
+                        request.extend_from_slice(&piece[..read]);
+                    }
+                    let request = String::from_utf8_lossy(&request).to_lowercase();
                     let start: usize = request
                         .split_once("range: bytes=")
                         .map_or(0, |(_, rest)| rest.split('-').next().unwrap().parse().unwrap());

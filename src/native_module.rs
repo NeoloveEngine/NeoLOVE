@@ -382,6 +382,8 @@ pub(crate) fn compile_objects(
         if !object.is_file() {
             command.arg("-c").arg(source).arg("-o").arg(&object);
             let shown = source.strip_prefix(root).unwrap_or(source).display().to_string();
+            // Written the same on every system, as in the manual.
+            let shown = if cfg!(windows) { shown.replace('\\', "/") } else { shown };
             missing.push((command, format!("compiling {shown}")));
         }
         objects.push(object);
