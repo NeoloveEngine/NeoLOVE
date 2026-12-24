@@ -124,7 +124,15 @@ pub(crate) fn check_for_update() -> Result<Option<AvailableUpdate>, String> {
     )?;
     let latest_revision = parse_ls_remote(&output, &remote_ref)
         .ok_or_else(|| format!("upstream ref '{remote_ref}' was not found on '{remote}'"))?;
-    if BUILD_REVISION == "unknown" || latest_revision == BUILD_REVISION {
+    // A checkout with commits of its own is ahead of its remote, not behind.
+    let included = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["merge-base", "--is-ancestor", &latest_revision, BUILD_REVISION])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if BUILD_REVISION == "unknown" || latest_revision == BUILD_REVISION || included {
         return Ok(None);
     }
     Ok(Some(AvailableUpdate {
@@ -245,7 +253,7 @@ fn schedule_executable_replacement(
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map(|_| ())
