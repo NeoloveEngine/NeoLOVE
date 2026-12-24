@@ -98,7 +98,7 @@ cargo test --locked --release --bin neolove benchmark_sprite_pixels -- --ignored
 
 ## Build settings
 
-Web exports are compiled for size (`opt-level = "z"`). Builds with `opt-level` 2 or 3 used to crash on their first frame. Emscripten left `main` by throwing a JavaScript exception through it, which the compiler may assume never happens, and the game's state was freed while still in use. That is fixed, and `opt-level = 3` now draws the same frames:
+Web exports are compiled for speed (`opt-level = 3`, with the C++ code and the linked file at `-O2`). Builds with `opt-level` 2 or 3 used to crash on their first frame. Emscripten left `main` by throwing a JavaScript exception through it, which the compiler may assume never happens, and the game's state was freed while still in use. Until that was fixed, exports were compiled for size (`z`). Both draw the same frames:
 
 | | `z` | `3` |
 | --- | ---: | ---: |
@@ -110,6 +110,6 @@ Web exports are compiled for size (`opt-level = "z"`). Builds with `opt-level` 2
 | Small platform game | 0.40 ms | 0.30 ms |
 | The game with four 2D lights | 7.30 ms | 5.60 ms |
 
-The `3` build also compiled its C++ code and optimized the linked file at `-O2` instead of `-Oz`. The default is still `z`, because every player downloads the larger file.
+The measurements above this section were made with `z`, before and after.
 
 The stack is 1 MB. With Emscripten's default of 64 KB, a script that recursed about 80 levels deep through `pcall` and `string.gsub` overwrote other memory and stopped the game. Now Luau reports "C stack overflow" to the script instead.

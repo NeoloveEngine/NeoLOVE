@@ -2826,9 +2826,9 @@ fn build_web_native(
         ));
         let mut cargo = std::process::Command::new("cargo");
         apply_emsdk_env(&mut cargo, emsdk)?;
-        apply_size_optimized_release_env(&mut cargo);
-        // Native code exists for speed: optimise it for speed, not size, and
-        // keep LLVM bitcode for the engine's link-time optimisation.
+        apply_export_release_env(&mut cargo);
+        // Native code exists for speed, also if its own profile says otherwise.
+        // Keep LLVM bitcode for the engine's link-time optimisation.
         cargo
             .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3")
             .env("CARGO_ENCODED_RUSTFLAGS", "-Cembed-bitcode=yes")
@@ -2980,8 +2980,9 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
     println!("Building NeoLOVE webasm runtime...");
     let mut cargo = std::process::Command::new("cargo");
     apply_emsdk_env(&mut cargo, &emsdk)?;
-    apply_size_optimized_release_env(&mut cargo);
-    cargo.env("CXXFLAGS", "-Oz -fwasm-exceptions");
+    // For speed, not size: see "Build settings" in docs/2d-wasm-performance.md.
+    apply_export_release_env(&mut cargo);
+    cargo.env("CXXFLAGS", "-O2 -fwasm-exceptions");
     cargo.env("CARGO_TARGET_DIR", &cargo_target_dir);
     if native_module::has_sources(project_root) {
         report_build_progress(0.3, "Compiling native code for WebAssembly");
@@ -2997,7 +2998,7 @@ fn build_webasm(project_root: &Path) -> Result<(PathBuf, PathBuf), String> {
         .args(export_feature_args(project_root, &[])?)
         .arg("--")
         .arg("-C")
-        .arg("link-arg=-Oz")
+        .arg("link-arg=-O2")
         .arg("-C")
         .arg("link-arg=--strip-debug")
         .arg("-C")
