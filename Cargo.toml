@@ -207,3 +207,7 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.parry3d]
 opt-level = 3
+
+# A fixed copy, for the macOS camera and window libraries. See its Cargo.toml.
+[patch.crates-io]
+block = { path = "vendor/block" }

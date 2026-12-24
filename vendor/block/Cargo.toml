@@ -1,0 +1,10 @@
+# block 0.1.6 (https://crates.io/crates/block), with one fix: future versions of
+# Rust reject a static whose type can have no values. There is no newer release.
+[package]
+name = "block"
+version = "0.1.6"
+authors = ["Steven Sheldon"]
+description = "Rust interface for Apple's C language extension of blocks."
+license = "MIT"
+edition = "2015"
+publish = false

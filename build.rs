@@ -313,7 +313,7 @@ fn emit_git_revision(exported: bool) {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
     if exported {
-        let sources = ["src", "Cargo.toml", "Cargo.lock"];
+        let sources = ["src", "vendor", "Cargo.toml", "Cargo.lock"];
         for source in sources {
             println!("cargo:rerun-if-changed={source}");
         }
