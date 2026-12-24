@@ -133,6 +133,7 @@ install scripts honor `NEOLOVE_VULKAN` as documented under Installation.
 ## Refresh language declarations
 
 Run `neolove api [project-dir]` after updating the engine to refresh a project’s
-Python and TypeScript/JavaScript declarations. Native SDK files are refreshed on
-build. Old declaration files can retain outdated callback signatures even when
+Python and TypeScript/JavaScript declarations. If the project has native code, it
+also refreshes `native/sdk/` and registers new Rust components; every build does
+the same. Old declaration files can retain outdated callback signatures even when
 the new runtime supports the corrected setters.

@@ -26,7 +26,8 @@ You can use native code two ways:
 
 Native code runs on desktop (Linux, macOS, Windows) and in WebAssembly exports,
 where it is compiled into the game (see [Exporting games](#exporting-games)).
-Android and iOS exports do not support native code yet.
+Android exports do not support native code yet and stop with an error if the project has
+any. Rust, C, and C++ projects cannot be exported for iOS yet either.
 
 ## Project layout
 
@@ -46,7 +47,9 @@ my-game/
 
 `native/sdk/` is rewritten by NeoLOVE; keep your own code in `native/src/`.
 For editor completion, Rust projects point rust-analyzer at `native/Cargo.toml`,
-and C/C++ projects include `native/compile_flags.txt` for clangd.
+and C/C++ projects set the include paths of Microsoft's C/C++ extension and of clangd
+(`native/compile_flags.txt`). New Script and `neolove api` register new Rust files, so
+completion works in them before the first run.
 
 ## Building
 
@@ -269,10 +272,14 @@ documented under [Inspector and Behaviour Scripts](#inspector-and-behaviour-scri
 **New Script** in the editor creates one from a template, and scripts load it
 with `requireNative("native/src/player.rs")`.
 
-- **Rust:** any `native/src/*.rs` file that defines `pub fn component(...)` is
+- **Rust:** any `.rs` file in `native/src/` that defines `pub fn component(...)` is
   registered automatically under its file name.
 - **C and C++:** `NEO_COMPONENT(name)` registers the component when the library
   loads. Use the file name as `name`.
+
+Files can be in folders inside `native/src/` (New Script accepts `enemies/slime`), but
+a component is found by its file name alone, so give each a different one. Rust keywords
+such as `match` cannot be component names.
 
 ::: tabs
 == Rust
@@ -323,7 +330,10 @@ NEO_COMPONENT(mover) {
 
 Fields declared with a literal number, boolean, or string (`field("speed", 100.0)`,
 `neo_api_define_number_field("speed", 100)`, `neo::field("speed", 100)`) appear in
-the Inspector as editable values.
+the Inspector as editable values. Sliders, colors, and references to entities and
+assets have [their own calls](manual/inspector.md#native-fields). `script.component_picker()`,
+`neo_component_picker()`, or `neo::component_picker()` lists the component under
+[Add Component](manual/inspector.md#custom-component-picker).
 
 ## Working with engine values
 

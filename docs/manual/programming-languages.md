@@ -901,7 +901,8 @@ not change Luau or Python API names or behavior.
 
 **New Script** uses the project language. Drag `.luau`, `.lua`, `.py`, or `.cs`
 components onto entities. The component picker uses `IComponentPicker(Behaviour)`
-in Luau/Python and `[ComponentPicker]` in C#. Export writes a matching entry point
+in Luau/Python, `[ComponentPicker]` in C#, and `component_picker()` in
+[Rust, C, and C++](inspector.md#custom-component-picker). Export writes a matching entry point
 that calls `ecs.loadScene`; the `.neoscene` and `.neoprefab` formats are shared.
 User-authored entry points are protected from editor export.
 

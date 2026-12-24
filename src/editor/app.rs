@@ -2409,6 +2409,8 @@ pub struct EditorApp {
     script_schema_cache: ScriptSchemaCache,
     /// Receiver for the outcome of a launched `Run` (None when finished).
     run_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// Whether the running preview compiles native code before its first frame.
+    run_native: bool,
     run_command_tx: Option<std::sync::mpsc::Sender<crate::editor_ipc::IpcCommand>>,
     run_paused: bool,
     restart_run_after_exit: bool,
@@ -2621,6 +2623,7 @@ impl EditorApp {
             world_model_3d_cache: RefCell::new(HashMap::new()),
             script_schema_cache: HashMap::new(),
             run_rx: None,
+            run_native: false,
             run_command_tx: None,
             run_paused: false,
             restart_run_after_exit: false,
@@ -6335,7 +6338,9 @@ impl EditorApp {
                     render_area.w - 48.0,
                     80.0,
                 ),
-                if self.run_pending() {
+                if self.run_pending() && self.run_native {
+                    "Compiling the project's native code and starting the game. The first time takes longest; later runs compile only what changed…"
+                } else if self.run_pending() {
                     "Starting the isolated runtime and waiting for its first rendered frame…"
                 } else {
                     "The runtime is stopped. Press Run to start this Game View."
@@ -16204,6 +16209,7 @@ impl EditorApp {
         collect_files_with_extension(&self.project_root, "cs", &mut files);
         collect_files_with_extension(&self.project_root, "js", &mut files);
         collect_files_with_extension(&self.project_root, "ts", &mut files);
+        files.extend(crate::native_module::component_sources(&self.project_root));
         let mut out = Vec::new();
         for path in files {
             // Skip `.d.luau` type-definition files (they only *declare*
@@ -16218,7 +16224,7 @@ impl EditorApp {
             let Ok(source) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            if !source.contains("IComponentPicker") && !source.contains("ComponentPicker") {
+            if !source.contains("ComponentPicker") && !source.contains("component_picker") {
                 continue;
             }
             let rel = path
@@ -22287,7 +22293,9 @@ impl EditorApp {
             && !name.ends_with(".ts")
             && !name.ends_with(".rs")
             && !name.ends_with(".c")
+            && !name.ends_with(".cc")
             && !name.ends_with(".cpp")
+            && !name.ends_with(".cxx")
         {
             name.push_str(match language {
                 crate::ProjectLanguage::Python => ".py",
@@ -22300,11 +22308,19 @@ impl EditorApp {
                 _ => ".luau",
             });
         }
-        let native = [".rs", ".c", ".cpp"].iter().any(|extension| name.ends_with(extension));
+        let native = [".rs", ".c", ".cc", ".cpp", ".cxx"]
+            .iter()
+            .any(|extension| name.ends_with(extension));
         // Native components compile with the project's library, so they live
         // in native/src whatever folder the asset browser shows.
         let path = if native {
-            self.project_root.join("native").join("src").join(&name)
+            match crate::native_module::new_component_path(&self.project_root, &name) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.status = error;
+                    return;
+                }
+            }
         } else {
             self.bin_dir.join(&name)
         };
@@ -22324,29 +22340,15 @@ impl EditorApp {
                 &csharp_template
             } else if native {
                 let module = path.file_stem().unwrap_or_default().to_string_lossy();
-                if module.is_empty()
-                    || !module.chars().enumerate().all(|(i, c)| {
-                        c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit())
-                    })
-                {
-                    self.status = "Native script names must be valid identifiers".into();
-                    return;
-                }
-                if path.exists() {
-                    self.status = format!("native/src/{name} already exists");
-                    return;
-                }
                 let language = if name.ends_with(".rs") {
                     crate::ProjectLanguage::Rust
-                } else if name.ends_with(".cpp") {
-                    crate::ProjectLanguage::Cpp
-                } else {
+                } else if name.ends_with(".c") {
                     crate::ProjectLanguage::C
+                } else {
+                    crate::ProjectLanguage::Cpp
                 };
                 native_template = crate::native_module::component_template(language, &module);
-                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&self.project_root))
-                    .and_then(|()| crate::native_module::write_sdk(&self.project_root))
-                {
+                if let Err(e) = std::fs::create_dir_all(path.parent().unwrap_or(&self.project_root)) {
                     self.status = format!("Create script failed: {e}");
                     return;
                 }
@@ -22363,7 +22365,16 @@ impl EditorApp {
         match std::fs::write(&path, template) {
             Ok(()) => {
                 self.status = format!("Created script {name}");
+                // Code editors know a new Rust module once it is registered.
+                let registered = if native {
+                    crate::native_module::refresh(&self.project_root)
+                } else {
+                    Ok(())
+                };
                 self.open_path(&path);
+                if let Err(error) = registered {
+                    self.status = format!("Created script {name}, but {error}");
+                }
             }
             Err(e) => self.status = format!("Create script failed: {e}"),
         }
@@ -22973,6 +22984,9 @@ impl EditorApp {
             self.open_physics_material_path(path.to_path_buf());
             return;
         }
+        if cfg!(test) {
+            return;
+        }
         #[cfg(target_os = "macos")]
         let cmd = "open";
         #[cfg(target_os = "windows")]
@@ -23361,6 +23375,7 @@ impl EditorApp {
             let _ = tx.send(outcome);
         });
         self.run_rx = Some(rx);
+        self.run_native = crate::native_module::has_sources(&self.project_root);
         self.run_paused = false;
         if embedded {
             self.game_view_active = true;
@@ -31599,6 +31614,50 @@ mod tests {
         };
         assert!(entries.iter().any(|entry| entry.label == "Health"));
         assert_eq!(h.app.focus.as_deref(), Some("component_picker_search"));
+    }
+
+    #[test]
+    fn native_scripts_are_checked_registered_and_offered_in_the_picker() {
+        for (language, extension, marker) in [
+            (crate::ProjectLanguage::Rust, "rs", "script.component_picker();\n    script.field("),
+            (crate::ProjectLanguage::C, "c", "neo_component_picker();\n    neo_api_define_number_field("),
+            (crate::ProjectLanguage::Cpp, "cpp", "neo::component_picker();\n    neo::field("),
+        ] {
+            let mut h = Harness::new(Scene::default());
+            let root = h.app.project_root.clone();
+            crate::native_module::create_project(&root, language, "\"hello\"").expect("native project");
+            std::fs::write(root.join("neolove.toml"), format!("[project]\nlanguage = \"{}\"\n", language.as_str()))
+                .expect("project language");
+            h.app.create_script("enemies/slime");
+            let path = root.join(format!("native/src/enemies/slime.{extension}"));
+            let source = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{}", h.app.status));
+            assert!(h.app.custom_picker_scripts().is_empty(), "templates do not register themselves");
+            let plain = marker.split_once("\n    ").expect("marker").1;
+            assert!(source.contains(plain), "{source}");
+            std::fs::write(&path, source.replacen(plain, marker, 1)).expect("add the marker");
+            assert_eq!(
+                h.app.custom_picker_scripts(),
+                [("slime".to_owned(), format!("native/src/enemies/slime.{extension}"))]
+            );
+
+            h.app.create_script("Slime");
+            assert!(h.app.status.contains("already exists"), "{}", h.app.status);
+            h.app.create_script("target/ghost");
+            assert!(h.app.status.contains("not in a folder"), "{}", h.app.status);
+            h.app.create_script("match");
+            if language == crate::ProjectLanguage::Rust {
+                assert!(h.app.status.contains("reserved in Rust"), "{}", h.app.status);
+                let modules = std::fs::read_to_string(root.join("native/src/neolove_components.rs"))
+                    .expect("generated modules");
+                assert!(modules.contains("#[path = \"enemies/slime.rs\"]\npub mod slime;"), "{modules}");
+                h.app.create_script("ghost.c");
+                assert!(h.app.status.contains("Rust crate"), "{}", h.app.status);
+            } else {
+                assert_eq!(h.app.status, format!("Created script match.{extension}"));
+                h.app.create_script("ghost.rs");
+                assert!(h.app.status.contains("C or C++"), "{}", h.app.status);
+            }
+        }
     }
 
     #[test]
