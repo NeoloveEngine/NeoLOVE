@@ -32,7 +32,7 @@ The replacement uses [.NET File.Replace](https://learn.microsoft.com/en-us/dotne
 
 ## Samples
 
-Under `/home/khakixd/Documents/apps/samples`:
+These games are kept outside this repository:
 
 - `lantern-post`: a 60-second signal-matching arcade game with a fixed entity pool.
 - `tidal-locks`: a cross-toggle puzzle scrambled using legal moves from a solved board.
