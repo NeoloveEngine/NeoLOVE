@@ -20,7 +20,7 @@ Desktop capture requires an available input device. Browser capture requires HTT
 
 Desktop fatal errors and Rust panic hooks write individual reports under the system temporary directory's `neolove-logs` folder. Set `NEOLOVE_LOG_DIR` to choose a persistent location. Reports include the engine version and Git revision, OS, architecture, whether Vulkan was compiled in, executable and working directory, and the diagnostic. Panic reports additionally include source location, thread, and a captured backtrace. Stripped release binaries may have limited backtrace symbols. A compiled Vulkan feature does not prove that a particular frame used Vulkan.
 
-Lua external errors preserve their causal chain as well as callback context and traceback. Report writing is best effort; stderr and Windows error dialogs remain available. Reports can contain project paths and script-provided error text; review them before sharing. No upload occurs.
+Lua external errors preserve their causal chain as well as callback context and traceback. Report writing is best effort; stderr and the error dialogs of Windows and Mac apps remain available. Reports can contain project paths and script-provided error text; review them before sharing. No upload occurs.
 
 ## Installation and updates
 

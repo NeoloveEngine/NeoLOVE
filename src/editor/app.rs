@@ -5076,7 +5076,7 @@ impl EditorApp {
                 }
                 self.mark_dirty();
             }
-            if ui.input.delete {
+            if ui.input.delete_key() {
                 let ids = self.selection_ids_ordered();
                 if !ids.is_empty() {
                     for id in ids {

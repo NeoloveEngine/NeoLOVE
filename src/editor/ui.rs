@@ -2012,6 +2012,14 @@ pub struct FrameInput {
     pub display_scale: f32,
 }
 
+impl FrameInput {
+    /// The key that deletes the selection. A Mac's keyboard says "delete" on
+    /// the key that is Backspace elsewhere.
+    pub fn delete_key(&self) -> bool {
+        self.delete || (cfg!(target_os = "macos") && self.backspace)
+    }
+}
+
 /// The result of running an editable text field for one frame.
 pub struct TextFieldResponse {
     /// The field's text after this frame's edits.

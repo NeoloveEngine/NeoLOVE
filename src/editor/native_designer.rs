@@ -55,6 +55,8 @@ pub(super) fn run(project_root: PathBuf) -> Result<(), String> {
         .with_min_inner_size(LogicalSize::new(820.0, 520.0))
         .build(&event_loop)
         .map_err(|error| format!("failed to create designer window: {error}"))?;
+    #[cfg(target_os = "macos")]
+    super::prepare_mac_app(&window);
     let window = Arc::new(window);
     let mut surface = EditorSurface::new(&event_loop, window.clone());
     let mut frame_buffer = EditorFrameBuffer::default();
@@ -66,6 +68,10 @@ pub(super) fn run(project_root: PathBuf) -> Result<(), String> {
 
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(winit::event::StartCause::Init)) {
+            crate::macos::set_dock_icon(crate::desktop_icon::LOGO_PNG);
+        }
         match event {
             Event::WindowEvent { event, .. } => {
                 pacer.wake(Instant::now());
@@ -1271,7 +1277,7 @@ impl Designer {
             self.tool = None;
             self.selected = None;
         }
-        if ui.input.delete {
+        if ui.input.delete_key() {
             self.delete_selected();
         }
         if ui.input.duplicate

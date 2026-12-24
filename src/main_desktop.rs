@@ -61,6 +61,9 @@ mod websocket;
 mod self_update;
 mod lighting;
 mod lua_error;
+mod mac_app;
+#[cfg(target_os = "macos")]
+mod macos;
 mod media;
 mod mesh;
 mod mobile_emulation;
@@ -133,6 +136,7 @@ const TEMPLATE_LUAURC: &str = include_str!("project_template/.luaurc");
 const TEMPLATE_VSCODE_SETTINGS: &str = include_str!("project_template/vscode_settings.json");
 const TEMPLATE_NEOLOVE_ENGINE_API: &str =
     include_str!("project_template/neolove_engine_api.d.luau");
+#[cfg(all(unix, not(target_os = "macos")))]
 const NEOLOVE_DESKTOP_ID: &str = "neolove-hub";
 const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 720.0;
@@ -702,6 +706,7 @@ fn setup_path_for_neolove() -> Result<bool, String> {
     ensure_path_contains_self_dir(binary_dir)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
 fn write_text_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
     let existing = fs::read_to_string(path).ok();
     if existing.as_deref() == Some(contents) {
@@ -773,73 +778,22 @@ fn shell_quote(value: &str) -> String {
 #[cfg(target_os = "macos")]
 fn ensure_start_menu_entry(exe: &Path) -> Result<bool, String> {
     let home = user_home_dir().ok_or_else(|| "could not resolve home directory".to_string())?;
-    let app_root = home
-        .join("Applications")
-        .join("NeoLOVE Hub.app")
-        .join("Contents");
-    let macos_dir = app_root.join("MacOS");
-    let script_path = macos_dir.join("NeoLOVE Hub");
-    let plist_path = app_root.join("Info.plist");
-
     let script = format!(
         "#!/bin/sh\nexec {} hub \"$@\"\n",
         shell_quote(&exe.to_string_lossy())
     );
-    let plist = r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>NeoLOVE Hub</string>
-  <key>CFBundleIdentifier</key>
-  <string>org.neolove.hub</string>
-  <key>CFBundleName</key>
-  <string>NeoLOVE Hub</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>10.13</string>
-  <key>NSCameraUsageDescription</key>
-  <string>NeoLOVE games can request camera access for developer-defined gameplay features.</string>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>NeoLOVE games can request microphone access for developer-defined gameplay features.</string>
-</dict>
-</plist>
-"#;
-
-    let mut changed = write_text_if_changed(&script_path, &script).map_err(|e| {
-        format!(
-            "failed to write launcher script {}: {e}",
-            script_path.display()
-        )
-    })?;
-    changed |= write_text_if_changed(&plist_path, plist).map_err(|e| {
-        format!(
-            "failed to write launcher plist {}: {e}",
-            plist_path.display()
-        )
-    })?;
-
-    let metadata = fs::metadata(&script_path).map_err(|e| {
-        format!(
-            "failed to stat launcher script {}: {e}",
-            script_path.display()
-        )
-    })?;
-    let mut perms = metadata.permissions();
-    let mode = perms.mode();
-    if mode & 0o111 == 0 {
-        perms.set_mode(mode | 0o755);
-        fs::set_permissions(&script_path, perms).map_err(|e| {
-            format!(
-                "failed to make launcher script executable {}: {e}",
-                script_path.display()
-            )
-        })?;
-        changed = true;
+    let icon = image::load_from_memory(desktop_icon::LOGO_PNG)
+        .map_err(|error| format!("failed to read the NeoLOVE icon: {error}"))?;
+    mac_app::App {
+        name: "NeoLOVE Hub",
+        program: "NeoLOVE Hub",
+        identifier: "org.neolove.hub",
     }
-
-    Ok(changed)
+    .write(
+        &home.join("Applications").join("NeoLOVE Hub.app"),
+        script.as_bytes(),
+        &icon,
+    )
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1990,6 +1944,8 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
         )
     })?;
     let output_path = output_dir.join(output_name);
+    // macOS kills a program that ran before if its file is written to.
+    let _ = fs::remove_file(&output_path);
 
     report_build_progress(0.75, "Compressing desktop runtime");
     let compressed_folder =
@@ -2051,9 +2007,38 @@ fn build_executable(project_root: &Path, target: DesktopPackageTarget) -> Result
             .map_err(|e| format!("failed to set executable permissions: {e}"))?;
     }
 
+    drop(out_file);
+
+    if target == DesktopPackageTarget::Host && cfg!(target_os = "macos") {
+        let app = export_mac_app(project_root, &settings, &output_path)?;
+        progress_bar(3, total_steps, "Build complete", 0.75, 0.98);
+        println!("Built executable: {}", output_path.display());
+        return Ok(app);
+    }
     progress_bar(3, total_steps, "Build complete", 0.75, 0.98);
 
     Ok(output_path)
+}
+
+/// Puts a copy of the exported game in an app, because Finder opens a bare
+/// program in the Terminal and shows no icon for it.
+fn export_mac_app(
+    project_root: &Path,
+    settings: &ProjectSettings,
+    executable: &Path,
+) -> Result<PathBuf, String> {
+    let (title, icon, ..) = window_options_for_project(project_root, settings);
+    let program = project_output_stem(project_root);
+    let app = executable.with_file_name(format!("{program}.app"));
+    let contents = fs::read(executable)
+        .map_err(|error| format!("failed to read {}: {error}", executable.display()))?;
+    mac_app::App {
+        name: &title,
+        program: &program,
+        identifier: &android_package_name(project_root),
+    }
+    .write(&app, &contents, &icon)?;
+    Ok(app)
 }
 
 fn engine_source_root() -> Result<PathBuf, String> {
@@ -4284,16 +4269,30 @@ fn mouse_button_name(button: MouseButton) -> &'static str {
     }
 }
 
-fn normalize_mouse_wheel_delta(delta: MouseScrollDelta) -> (f32, f32) {
-    const PIXELS_PER_LINE: f32 = 40.0;
+/// Lines scrolled. Pixels are those of the display, so a touchpad reports twice
+/// as many of them at a scale of 2.
+fn normalize_mouse_wheel_delta(delta: MouseScrollDelta, scale_factor: f64) -> (f32, f32) {
+    let pixels_per_line = 40.0 * scale_factor.max(1.0) as f32;
 
     match delta {
         MouseScrollDelta::LineDelta(x, y) => (x, y),
         MouseScrollDelta::PixelDelta(pos) => (
-            pos.x as f32 / PIXELS_PER_LINE,
-            pos.y as f32 / PIXELS_PER_LINE,
+            pos.x as f32 / pixels_per_line,
+            pos.y as f32 / pixels_per_line,
         ),
     }
+}
+
+/// Keys that are let go while another window has the keyboard. On a Mac that
+/// includes Command after every Command+Tab, and winit doesn't report it.
+fn release_keys(input: &mut crate::platform::InputState) {
+    let held = std::mem::take(&mut input.keys_down);
+    input.keys_released.extend(held);
+}
+
+/// Command+V arrives with the text "v" on macOS, unlike Ctrl+V elsewhere.
+fn command_key_down(keys_down: &std::collections::BTreeSet<String>) -> bool {
+    keys_down.contains("leftsuper") || keys_down.contains("rightsuper")
 }
 
 fn frame_deadline(frame_started: Instant, now: Instant, max_fps: Option<f32>) -> Option<Instant> {
@@ -4314,30 +4313,30 @@ fn with_platform_state<R>(
 
 /// Set once we launch a game compiled with `neolove build`. Such games run
 /// without an attached terminal on Windows (the executable is linked against the
-/// GUI subsystem), so fatal errors have to surface through a native dialog
-/// instead of stderr.
-#[cfg(windows)]
+/// GUI subsystem) and as a Mac app, so fatal errors have to surface through a
+/// native dialog instead of stderr.
+#[cfg(any(windows, target_os = "macos"))]
 static GAME_ERROR_DIALOGS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 fn enable_native_error_dialogs() {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     GAME_ERROR_DIALOGS.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn native_error_dialogs_enabled() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         GAME_ERROR_DIALOGS.load(std::sync::atomic::Ordering::Relaxed)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }
 }
 
-/// Show `message` in a native OS error dialog. Only does anything on Windows,
-/// where a compiled game has no console to print to.
+/// Show `message` in a native OS error dialog. Only does anything on Windows and
+/// macOS, where a compiled game has no console to print to.
 #[cfg(windows)]
 fn show_native_error(title: &str, message: &str) {
     #[link(name = "user32")]
@@ -4378,7 +4377,22 @@ fn show_native_error(title: &str, message: &str) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn show_native_error(title: &str, message: &str) {
+    // The texts are arguments, so nothing in them can be taken for a command.
+    // Another program shows the dialog, because this one may be failing in the
+    // middle of an AppKit callback.
+    const SCRIPT: &str = "on run argv
+display alert (item 1 of argv) message (item 2 of argv) as critical
+end run";
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", SCRIPT, "--", title.trim_end_matches(':'), message])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn show_native_error(_title: &str, _message: &str) {}
 
 fn persist_diagnostic(title: &str, message: &str) -> Option<PathBuf> {
@@ -4784,7 +4798,7 @@ fn apply_editor_runtime_input(
     }
     platform.input_mut().wheel_x += snapshot.wheel_x;
     platform.input_mut().wheel_y += snapshot.wheel_y;
-    if !snapshot.text.is_empty() {
+    if !snapshot.text.is_empty() && !command_key_down(&platform.input_mut().keys_down) {
         platform.input_mut().char_pressed = Some(snapshot.text);
     }
 }
@@ -4999,8 +5013,15 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
         });
     }
 
-    let event_loop =
-        catch_desktop_panic("failed to initialize the window event loop", EventLoop::new)?;
+    let event_loop = catch_desktop_panic("failed to initialize the window event loop", || {
+        #[cfg(target_os = "macos")]
+        if editor_embedded {
+            return macos::background_event_loop();
+        }
+        EventLoop::new()
+    })?;
+    #[cfg(target_os = "macos")]
+    macos::set_app_name(&title);
     let title = if mobile_profile.enabled {
         format!(
             "{} - Mobile Emulator ({})",
@@ -5093,6 +5114,10 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
     #[cfg(not(neolove_packaged))]
     let mut editor_paused = false;
     event_loop.run(move |event, _target, control_flow| {
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(winit::event::StartCause::Init)) && !editor_embedded {
+            macos::set_dock_icon(&desktop_icon::png(&icon));
+        }
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let now = Instant::now();
             *control_flow = next_update_deadline
@@ -5194,7 +5219,7 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
                             &platform_state,
                             "updating mouse wheel state",
                             |platform| {
-                                let (x, y) = normalize_mouse_wheel_delta(delta);
+                                let (x, y) = normalize_mouse_wheel_delta(delta, window.scale_factor());
                                 platform.input_mut().wheel_x += x;
                                 platform.input_mut().wheel_y += y;
                             },
@@ -5202,13 +5227,18 @@ fn run_project_window(project_root: PathBuf, data_root: Option<PathBuf>, perf: b
                             exit_runtime_failure(control_flow, "Fatal Runtime Error:", &error);
                         }
                     }
+                    WindowEvent::Focused(false) if !editor_embedded => {
+                        release_keys(lock_platform_state(&platform_state).input_mut());
+                    }
                     WindowEvent::ReceivedCharacter(ch) => {
                         if !mobile_profile.enabled && !ch.is_control() {
                             if let Err(error) = with_platform_state(
                                 &platform_state,
                                 "recording text input",
                                 |platform| {
-                                    platform.input_mut().char_pressed = Some(ch.to_string());
+                                    if !command_key_down(&platform.input_mut().keys_down) {
+                                        platform.input_mut().char_pressed = Some(ch.to_string());
+                                    }
                                 },
                             ) {
                                 exit_runtime_failure(control_flow, "Fatal Runtime Error:", &error);
@@ -5899,6 +5929,13 @@ fn embedded_data_root(executable: &Path) -> Result<PathBuf, String> {
         .and_then(|value| value.to_str())
         .map(sanitize_executable_name)
         .unwrap_or_else(|| "game".to_string());
+    // Nothing may be written into a Mac app: it would be lost with the next
+    // version, and macOS can run a downloaded app from a read-only copy.
+    if mac_app::containing(executable).is_some()
+        && let Some(home) = user_home_dir()
+    {
+        return Ok(home.join("Library/Application Support").join(format!("{stem}_data")));
+    }
     Ok(parent.join(format!("{stem}_data")))
 }
 
@@ -6362,6 +6399,20 @@ fn should_register_editor_launch(command: Option<&str>, graphical_desktop: bool)
     }
 }
 
+/// `path` with those of `folders` that exist and are missing from it. Apps that
+/// Finder starts get a PATH without the user's own programs, such as Cargo and
+/// what Homebrew installed.
+#[cfg(all(any(target_os = "macos", test), not(neolove_packaged)))]
+fn path_with_folders(path: &OsStr, folders: &[PathBuf]) -> Option<std::ffi::OsString> {
+    let mut all = env::split_paths(path).collect::<Vec<_>>();
+    for folder in folders {
+        if folder.is_dir() && !all.contains(folder) {
+            all.push(folder.clone());
+        }
+    }
+    env::join_paths(all).ok()
+}
+
 fn run_cli() -> Result<(), String> {
     let args: Vec<String> = env::args().collect();
 
@@ -6377,8 +6428,8 @@ fn run_cli() -> Result<(), String> {
 
     if let Some(payload) = embedded_payload {
         if args.len() == 1 {
-            // A compiled game runs without a console on Windows, so route fatal
-            // errors to a native dialog instead of stderr.
+            // A compiled game runs without a console on Windows and as a Mac app,
+            // so route fatal errors to a native dialog instead of stderr.
             enable_native_error_dialogs();
             let project_root = extract_embedded_project(&payload)
                 .map_err(|error| format!("failed to extract embedded project: {error}"))?;
@@ -6398,6 +6449,20 @@ fn run_cli() -> Result<(), String> {
             args.get(1).map(String::as_str),
             graphical_desktop_available(),
         ) {
+            #[cfg(target_os = "macos")]
+            {
+                let folders = user_home_dir()
+                    .map(|home| home.join(".cargo/bin"))
+                    .into_iter()
+                    .chain(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from))
+                    .collect::<Vec<_>>();
+                let path = env::var_os("PATH").unwrap_or_default();
+                if let Some(path) = path_with_folders(&path, &folders) {
+                    // SAFETY: the program has only one thread at this point.
+                    unsafe { env::set_var("PATH", path) };
+                }
+            }
+
             match setup_path_for_neolove() {
                 Ok(true) => {
                     eprintln!("Added Neolove to PATH. Open a new terminal to use `neolove` globally.");
@@ -6651,7 +6716,7 @@ fn run_cli() -> Result<(), String> {
                     let output = build_executable(&project_root, desktop_target)
                         .map_err(|error| format!("build failed: {error}"))?;
                     emit_build_update(BuildUpdate::Artifact(output.clone()));
-                    println!("Built executable: {}", output.display());
+                    println!("Built {}: {}", if output.is_dir() { "app" } else { "executable" }, output.display());
                 }
             }
             "api" => {
@@ -6807,6 +6872,54 @@ mod build_compression_tests {
         assert_eq!(linear[3], 0x0000ff00);
         assert_ne!(linear[1], linear[0]);
         assert_ne!(linear[2], linear[3]);
+    }
+
+    #[test]
+    fn losing_the_keyboard_releases_held_keys() {
+        let mut input = crate::platform::InputState::default();
+        input.keys_down.extend(["leftsuper".to_string(), "w".to_string()]);
+        assert!(command_key_down(&input.keys_down));
+        release_keys(&mut input);
+        assert!(input.keys_down.is_empty() && !command_key_down(&input.keys_down));
+        assert!(input.keys_released.contains("w") && input.keys_released.contains("leftsuper"));
+    }
+
+    #[test]
+    fn wheel_pixels_do_not_depend_on_the_display_scale() {
+        let pixels = |amount| MouseScrollDelta::PixelDelta(winit::dpi::PhysicalPosition::new(0.0, amount));
+        assert_eq!(normalize_mouse_wheel_delta(pixels(40.0), 1.0), (0.0, 1.0));
+        assert_eq!(normalize_mouse_wheel_delta(pixels(80.0), 2.0), (0.0, 1.0));
+        assert_eq!(normalize_mouse_wheel_delta(MouseScrollDelta::LineDelta(0.0, 1.0), 2.0), (0.0, 1.0));
+    }
+
+    #[cfg(not(neolove_packaged))]
+    #[test]
+    fn missing_program_folders_are_added_to_path() {
+        let present = env::temp_dir();
+        let path = env::join_paths([Path::new("/usr/bin")]).unwrap();
+        let folders = [present.clone(), present.clone(), present.join("neolove-no-such-folder")];
+        let extended = path_with_folders(&path, &folders).unwrap();
+        assert_eq!(
+            env::split_paths(&extended).collect::<Vec<_>>(),
+            [PathBuf::from("/usr/bin"), present]
+        );
+    }
+
+    #[test]
+    fn exported_mac_apps_keep_their_saves_outside() {
+        // Other tests read the environment, so leave NEOLOVE_LAUNCHER_PATH alone.
+        if env::var_os("NEOLOVE_LAUNCHER_PATH").is_some() {
+            return;
+        }
+        let home = user_home_dir().unwrap();
+        assert_eq!(
+            embedded_data_root(Path::new("/Applications/cats.app/Contents/MacOS/cats")).unwrap(),
+            home.join("Library/Application Support/cats_data")
+        );
+        assert_eq!(
+            embedded_data_root(Path::new("/games/cats")).unwrap(),
+            Path::new("/games/cats_data")
+        );
     }
 
     #[test]

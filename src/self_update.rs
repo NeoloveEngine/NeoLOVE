@@ -8,7 +8,8 @@
 //! end
 //! ```
 //! The ZIP holds one top-level folder (such as `linux/`) whose files are laid
-//! over the folder that holds the game executable. Files the ZIP does not name
+//! over the folder that holds the game executable. On a Mac the folder is the
+//! `.app` itself, so a ZIP of the new app will do. Files the ZIP does not name
 //! are kept, so saves and mods survive. Replaced files are renamed `*.old`
 //! first, which works on Windows while they are in use, and removed on the next
 //! start.
@@ -30,8 +31,10 @@ fn game_executable() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// The folder that updates are laid over: the app itself for a Mac app.
 fn game_folder() -> Option<PathBuf> {
-    game_executable()?.parent().map(Path::to_path_buf)
+    let executable = game_executable()?;
+    crate::mac_app::containing(&executable).or(executable.parent()).map(Path::to_path_buf)
 }
 
 fn remove_leftovers(folder: &Path) {
