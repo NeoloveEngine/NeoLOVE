@@ -508,7 +508,7 @@ impl<'a> Painter<'a> {
         }
     }
 
-    #[cfg(all(test, feature = "vulkan"))]
+    #[cfg(all(test, feature = "vulkan", target_os = "linux"))]
     pub fn uses_game_renderer(&self) -> bool {
         self.canvas.is_some()
     }

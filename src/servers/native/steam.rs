@@ -209,6 +209,7 @@ const CODE_KEY: &CStr = c"schach-join-code-v1";
 const ADDRESS_KEY: &CStr = c"schach-address-v1";
 const LOBBY_LIST: i32 = 510;
 const LOBBY_CREATED: i32 = 513;
+#[cfg(target_os = "linux")]
 const OVERLAY_ACTIVATED: i32 = 331;
 // GetTicketForWebApiResponse_t: handle, result and length, then the ticket itself.
 const WEB_TICKET: i32 = 168;
@@ -276,6 +277,7 @@ pub(super) struct Steam {
     incoming: HashMap<u32, ServerPeer>,
     outgoing: HashMap<u32, Outgoing>,
     join_requests: VecDeque<String>,
+    #[cfg(target_os = "linux")]
     overlay_active: bool,
     code_lobby: Option<u64>,
     code_requests: HashMap<u64, CodeRequest>,
@@ -340,6 +342,7 @@ impl Steam {
             incoming: HashMap::new(),
             outgoing: HashMap::new(),
             join_requests: VecDeque::new(),
+            #[cfg(target_os = "linux")]
             overlay_active: false,
             code_lobby: None,
             code_requests: HashMap::new(),
@@ -384,7 +387,10 @@ impl Steam {
         // assertion. Keep the failed session inert for the rest of this run.
         const REASON: &str = "Steam disconnected. Restart the game after Steam is running again.";
         self.pipe = 0;
-        self.overlay_active = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.overlay_active = false;
+        }
         self.join_requests.clear();
         self.code_lobby = None;
         self.code_requests.clear();
@@ -403,6 +409,7 @@ impl Steam {
         eprintln!("{REASON}");
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn overlay_active(&self) -> bool {
         self.overlay_active
     }
@@ -744,6 +751,7 @@ impl Steam {
             } else {
                 None
             };
+            #[cfg(target_os = "linux")]
             if callback.id == OVERLAY_ACTIVATED && callback.len >= 1 && !callback.data.is_null() {
                 self.overlay_active = unsafe { *callback.data != 0 };
             }

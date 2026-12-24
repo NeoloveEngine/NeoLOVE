@@ -112,7 +112,7 @@ pub(crate) fn dotnet() -> OsString {
 /// Cargo, with the downloaded compiler and linker where those are used.
 pub(crate) fn cargo() -> Command {
     let chosen = from_environment("NEOLOVE_CARGO").or_else(|| from_environment("CARGO"));
-    let mut command = match (chosen, downloaded(Tool::Rust)) {
+    let command = match (chosen, downloaded(Tool::Rust)) {
         (Some(cargo), _) => Command::new(cargo),
         (None, None) => Command::new("cargo"),
         (None, Some(cargo)) => {
@@ -130,6 +130,12 @@ pub(crate) fn cargo() -> Command {
     };
     // Rust on Windows brings its own linker; elsewhere it uses the C compiler's.
     #[cfg(unix)]
+    let command = with_downloaded_linker(command);
+    command
+}
+
+#[cfg(unix)]
+fn with_downloaded_linker(mut command: Command) -> Command {
     if let Some(folder) = downloaded(Tool::C).as_deref().and_then(Path::parent) {
         let host = format!("{}_{}", std::env::consts::ARCH, rust_system()).to_uppercase();
         command
