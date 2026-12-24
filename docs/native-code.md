@@ -41,7 +41,8 @@ my-game/
       game.rs | game.c | game.cpp    the entry point: start()
       player.rs ...                  components (one file each)
     sdk/                generated SDK; refreshed by `neolove api` and every build
-    compile_flags.txt   C/C++ only: include paths for clangd
+    compile_flags.txt   C/C++ only: compiler flags, for builds and clangd
+    link_flags.txt      C/C++ only, optional: libraries to link
   .neolove/native/      build output (ignored by Git)
 ```
 
@@ -66,6 +67,23 @@ call), NeoLOVE:
 Builds are incremental: unchanged C/C++ files reuse cached objects, and Cargo
 does its own caching. Compiler errors are reported with file and line numbers,
 just like script errors.
+
+### Compiler and linker flags
+
+C and C++ builds pass the flags in `native/compile_flags.txt` to the compiler, after
+NeoLOVE's own. Write one flag per line; relative paths start in `native/`. A `-std=` flag
+applies only to files of its language. The same flags are used for WebAssembly exports.
+
+To link a library, create `native/link_flags.txt` in the same form. It is for desktop
+builds only:
+
+```text
+-L../vendor/lib
+-lchipmunk
+```
+
+Prefer static libraries. An export has only the game's own library in it, so players
+need any shared library that it uses. Rust projects use Cargo dependencies and `build.rs` instead.
 
 `native.rebuild()` compiles again on request. A running game keeps the library
 it already loaded; restart the game to use the new one.

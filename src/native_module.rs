@@ -310,10 +310,22 @@ fn hash_file(hasher: &mut DefaultHasher, path: &Path) {
     std::fs::read(path).unwrap_or_default().hash(hasher);
 }
 
+/// The compiler arguments in `native/<file>`, one per line, which is how clangd
+/// reads compile_flags.txt. Relative paths in them start in `native/`.
+fn flags(root: &Path, file: &str) -> Vec<String> {
+    std::fs::read_to_string(root.join("native").join(file))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Compile the project's C/C++ files and the SDK's into `objects_dir`, several at
-/// a time. An object is named after everything that went into it, so what was
-/// compiled before is reused. `command` returns the compiler, with its flags, for
-/// C++ (true) or C.
+/// a time. The project's files also get the flags in compile_flags.txt. An object is
+/// named after everything that went into it, so what was compiled before is reused.
+/// `command` returns the compiler, with its flags, for C++ (true) or C.
 pub(crate) fn compile_objects(
     root: &Path,
     objects_dir: &Path,
@@ -335,18 +347,25 @@ pub(crate) fn compile_objects(
     ABI_VERSION.hash(&mut headers);
     let headers = headers.finish();
     std::fs::create_dir_all(objects_dir).map_err(|error| error.to_string())?;
+    let flags = flags(root, "compile_flags.txt");
     let mut objects = Vec::new();
     let mut missing = Vec::new();
     for source in c_sources(root).iter().chain([&sdk.join("neolove_sdk.c")]) {
         let plus = is_c_source(source) == Some(true);
         let mut command = command(plus)?;
         command
-            .current_dir(root)
+            .current_dir(root.join("native"))
             .arg(if plus { "-std=c++17" } else { "-std=c11" })
             .arg("-I")
             .arg(&sdk)
             .arg("-I")
             .arg(root.join("native").join("src"));
+        if !source.starts_with(&sdk) {
+            // A project can mix both languages; a standard is for one of them.
+            command.args(flags.iter().filter(|flag| {
+                flag.strip_prefix("-std=").is_none_or(|standard| standard.contains("++") == plus)
+            }));
+        }
         let mut hasher = DefaultHasher::new();
         headers.hash(&mut hasher);
         command.get_program().hash(&mut hasher);
@@ -412,12 +431,16 @@ fn build_c(root: &Path, out: &Path) -> Result<PathBuf, String> {
         command.args(["-O2", "-g", "-fPIC", "-fvisibility=hidden"]);
         Ok(command)
     })?;
+    let link_flags = flags(root, "link_flags.txt");
     let mut hasher = DefaultHasher::new();
     objects.hash(&mut hasher);
+    link_flags.hash(&mut hasher);
     let library = out.join(format!("game-{:016x}.{}", hasher.finish(), library_extension()));
     if !library.is_file() {
         let mut command = compile_with(if cpp { &cxx } else { &cc });
-        command.arg("-shared").args(&objects).arg("-o").arg(&library);
+        command.current_dir(root.join("native"));
+        // Libraries come after the objects that use them.
+        command.arg("-shared").args(&objects).arg("-o").arg(&library).args(&link_flags);
         if cfg!(target_os = "macos") {
             command.args(["-undefined", "dynamic_lookup"]);
         }
@@ -1299,6 +1322,40 @@ NEO_COMPONENT(slime) {
         write("enemies/match.rs");
         let error = write_rust_components(&root).unwrap_err();
         assert!(error.contains("reserved in Rust"), "{error}");
+        remove_project(root);
+    }
+
+    #[test]
+    fn flag_files_reach_the_compiler_and_linker() {
+        if !tool("c++") {
+            eprintln!("skipped: no C++ compiler");
+            return;
+        }
+        let root = project(ProjectLanguage::Cpp);
+        let native = root.join("native");
+        std::fs::create_dir_all(root.join("vendor")).unwrap();
+        std::fs::write(root.join("vendor/bonus.h"), "static const double bonus = BONUS;\n").unwrap();
+        // A C file next to C++ ones: the C++ standard is not for it.
+        std::fs::write(
+            native.join("src/bonus.c"),
+            "#include \"neolove.h\"\n#include <bonus.h>\nNEO_COMPONENT(bonus) { neo_module_field(\"value\", neo_number(bonus)); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            native.join("compile_flags.txt"),
+            "-std=c++17\n-Isdk\n-Isrc\n\n-I../vendor\n-DBONUS=5\n",
+        )
+        .unwrap();
+        let first = build(&root).unwrap();
+        let lua = lua();
+        let modules = NativeModules::install(&lua, &root).unwrap();
+        lua.load("assert(requireNative('bonus').value == 5)").exec().unwrap();
+        std::fs::write(native.join("link_flags.txt"), "-L../vendor\n").unwrap();
+        assert_ne!(build(&root).unwrap(), first, "new link flags link again");
+        std::fs::write(native.join("link_flags.txt"), "-lneolove_no_such_library\n").unwrap();
+        let error = build(&root).unwrap_err();
+        assert!(error.contains("neolove_no_such_library"), "{error}");
+        drop(modules);
         remove_project(root);
     }
 
