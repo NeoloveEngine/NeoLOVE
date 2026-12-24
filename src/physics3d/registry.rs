@@ -301,15 +301,35 @@ impl ColliderRegistry {
         Ok(gone)
     }
 
-    pub(crate) fn keys_of(&mut self, id: u64) -> Vec<usize> {
+    #[cfg(not(neolove_2d))]
+    /// The colliders of some bodies, those of child entities included.
+    pub(crate) fn keys_of_bodies(&mut self, bodies: &[u64]) -> Vec<usize> {
+        if bodies.is_empty() {
+            return Vec::new();
+        }
         self.order();
-        self.keys[self.places_of(id)].to_vec()
+        let bodies: std::collections::HashSet<_> = bodies.iter().copied().collect();
+        let colliders = self.keys.iter().zip(&self.colliders);
+        colliders
+            .filter(|(_, collider)| bodies.contains(&collider.body()))
+            .map(|(key, _)| *key)
+            .collect()
     }
 
     /// Bring the colliders of an entity where the simulation moved it.
     pub(crate) fn place_entity(&mut self, id: u64, mut change: impl FnMut(&mut Collider3D)) {
         self.order();
         for place in self.places_of(id) {
+            change(&mut self.colliders[place]);
+            self.moved(place);
+            self.sources[place] = None;
+        }
+    }
+
+    #[cfg(not(neolove_2d))]
+    /// Bring a collider of a child entity where the simulation moved its body.
+    pub(crate) fn place(&mut self, key: usize, change: impl FnOnce(&mut Collider3D)) {
+        if let Some(&place) = self.places.get(&key) {
             change(&mut self.colliders[place]);
             self.moved(place);
             self.sources[place] = None;

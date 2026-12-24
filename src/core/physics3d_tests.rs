@@ -31,7 +31,15 @@ fn play(script: &str) {
         end
         function detach(entity, component)
             table.remove(entity.components, table.find(entity.components, component))
-            component.destroy(entity, component)
+            if component.destroy then component.destroy(entity, component) end
+        end
+        function clear()
+            for _, entity in entities do
+                for _, component in table.clone(entity.components) do
+                    detach(entity, component)
+                end
+            end
+            table.clear(entities)
         end
         function frame(dt)
             for _, entity in entities do
@@ -77,7 +85,7 @@ fn falling_is_the_same_at_every_frame_rate() {
         r#"
         local expected
         for _, rate in { 60, 30, 144, 240, 75, 20 } do
-            table.clear(entities)
+            clear()
             local ball, body, collider = box(0, 100, 0, { velocity_x = 3 })
             run(1, 1 / rate)
             expected = expected or ball.y
@@ -471,7 +479,7 @@ fn body_step_time() {
     play(
         r#"
         for _, kind in { "falling", "touching", "heaped", "asleep" } do
-            table.clear(entities)
+            clear()
             ground()
             for index = 0, 499 do
                 local height = if kind == "falling" then 1000 else 0.5
@@ -488,6 +496,260 @@ fn body_step_time() {
             end
             frame(1 / 60)
         end
+        "#,
+    );
+}
+
+#[test]
+fn colliders_of_children_are_parts_of_their_body() {
+    play(
+        r#"
+        ground()
+        -- A table: its top and legs are children of the body.
+        local entity = add(0, 3, 0)
+        entity.rotation_y = 30
+        local touched = {}
+        local body = attach(entity, "Rigidbody3D", { mass = 10 })
+        body.onContact = function(contact) touched[contact.other_id] = contact.collider_id end
+        local top = add(0, 1, 0, entity)
+        attach(top, "Collider3D", { size_x = 4, size_y = 0.2, size_z = 4 })
+        for _, place in { { -1.8, -1.8 }, { 1.8, -1.8 }, { -1.8, 1.8 }, { 1.8, 1.8 } } do
+            local leg = add(place[1], 0, place[2], entity)
+            attach(leg, "Collider3D", { size_x = 0.2, size_y = 2, size_z = 0.2 })
+        end
+        local ball = add(0, 6, 0)
+        attach(ball, "Collider3D", { shape = "sphere" })
+        attach(ball, "Rigidbody3D")
+        run(4)
+        near(entity.y, 1, 0.03, "table height")
+        near(entity.rotation_x, 0, 0.5, "tilt")
+        near(entity.rotation_y, 30, 0.5, "turn")
+        near(ball.y, 2.6, 0.05, "ball on the table")
+        assert(touched[1] == 1, "the floor was touched")
+        assert(touched[ball.id] == ball.id, "the ball was touched")
+        for id in touched do assert(id == 1 or id == ball.id, "touched itself") end
+        -- Queries find the child where the body took it.
+        local hit = physics3d.raycast(1, 5, 0, 0, -1, 0)
+        assert(hit and hit.entity_id == top.id, "the ray hits the top")
+        near(hit.distance, 2.9, 0.03, "distance to the top")
+
+        -- A child that moves takes its shape along, and one that leaves is no part.
+        top.y, ball.y = 2, 5
+        run(2)
+        near(ball.y, 3.6, 0.1, "ball on the raised top")
+        body.velocity_y = 5
+        run(2)
+        near(entity.y, 1, 0.05, "landed")
+        top.parent = root
+        top.x, top.y, top.position_z = 20, 5, 0
+        run(1)
+        near(top.y, 5, 0, "a collider alone stays")
+        assert(entity.y > 0.9, "the legs still stand")
+        "#,
+    );
+}
+
+#[test]
+fn a_heavy_side_tips_a_body_over() {
+    play(
+        r#"
+        ground()
+        local entity = add(0, 0.5, 0)
+        attach(entity, "Collider3D")
+        attach(entity, "Rigidbody3D")
+        local side = add(3, 2, 0, entity)
+        side.rotation_z = 20
+        side.scale_x = 2
+        attach(side, "Collider3D")
+        run(3)
+        assert(math.abs(entity.rotation_z) > 20, "it fell over: " .. entity.rotation_z)
+        "#,
+    );
+}
+
+#[test]
+fn joints_hold_swing_slide_and_turn() {
+    play(
+        r#"
+        -- Ball: a pendulum keeps its distance.
+        local ball = box(2, 0, 0)
+        attach(ball, "Joint3D", { anchor_x = -2 })
+        local lowest = 0
+        run(3, nil, function()
+            near(math.sqrt(ball.x ^ 2 + ball.y ^ 2 + ball.position_z ^ 2), 2, 0.03, "arm")
+            lowest = math.min(lowest, ball.y)
+        end)
+        near(lowest, -2, 0.05, "lowest")
+
+        -- Hinge with limits, then a motor.
+        clear()
+        local door, body = box(1, 0, 0, { gravity_scale = 0 })
+        local hinge = attach(door, "Joint3D", { kind = "hinge", anchor_x = -1, use_limits = true, lower_limit = -10, upper_limit = 90 })
+        body.angular_velocity_y = 200
+        run(4)
+        near(hinge.position, 90, 3, "open door")
+        near(door.position_z, -1, 0.05, "door z")
+        near(door.y, 0, 0.01, "door y")
+        hinge.use_limits = false
+        hinge.motor_speed = 90
+        hinge.max_motor_force = 100
+        run(1)
+        near(body.angular_velocity_y, 90, 1, "motor")
+
+        -- A spring brings it back.
+        hinge.max_motor_force = 0
+        hinge.use_spring = true
+        hinge.target = 45
+        body.angular_velocity_y = 0
+        run(6)
+        near(hinge.position, 45, 1, "sprung door")
+
+        -- Slider.
+        clear()
+        local cart, cartBody = box(0, 0, 0, { velocity_x = 5, velocity_y = 3 })
+        local slider = attach(cart, "Joint3D", { kind = "slider", axis_x = 1, axis_y = 0, use_limits = true, lower_limit = -1, upper_limit = 2 })
+        run(2)
+        near(cart.y, 0, 0.02, "rail")
+        near(cart.x, 2, 0.05, "end of the rail")
+        near(slider.position, 2, 0.05, "slider position")
+
+        -- Fixed to another body: they fall and turn as one.
+        clear()
+        local a, bodyA = box(0, 0, 0, { angular_velocity_z = 50 })
+        local b = box(1.5, 0, 0)
+        attach(b, "Joint3D", { kind = "fixed", connected_entity = a })
+        run(1)
+        near(math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2), 1.5, 0.02, "distance")
+        near(a.rotation_z, b.rotation_z, 1, "rotation")
+        assert(a.y < -4, "they fall")
+
+        -- Cone of a ball joint.
+        clear()
+        local rod, rodBody = box(0, -1, 0, { gravity_scale = 0, angular_velocity_x = 300 })
+        attach(rod, "Joint3D", { anchor_y = 1, use_limits = true, upper_limit = 30 })
+        local most = 0
+        run(2, nil, function() most = math.max(most, math.deg(math.atan2(math.abs(rod.position_z), -rod.y))) end)
+        assert(most > 25 and most < 34, "cone: " .. most)
+        "#,
+    );
+}
+
+#[test]
+fn ropes_springs_and_breaking_joints() {
+    play(
+        r#"
+        local weight = box(0, 0, 0, { mass = 3 })
+        local rope = attach(weight, "Joint3D", { kind = "rope", connected_anchor_y = 4, length = 5 })
+        run(4)
+        near(weight.y, -1, 0.05, "rope")
+        near(rope.position, 5, 0.05, "rope length")
+        near(rope.force, 3 * 9.81, 1, "rope force")
+
+        clear()
+        weight = box(0, 0, 0, { mass = 2 })
+        local spring = attach(weight, "Joint3D", { kind = "spring", connected_anchor_y = 3, stiffness = 100, damping = 10 })
+        run(6)
+        near(weight.y, -2 * 9.81 / 100, 0.02, "spring stretch")
+        near(spring.force, 2 * 9.81, 1, "spring force")
+
+        clear()
+        weight = box(0, 0, 0)
+        local broke = 0
+        local joint = attach(weight, "Joint3D", { kind = "fixed", break_force = 30, onBreak = function() broke += 1 end })
+        run(1)
+        near(weight.y, 0, 0.01, "held")
+        near(joint.force, 9.81, 0.5, "force")
+        assert(not joint.broken)
+        weight.components[2].gravity_y = -40
+        run(1)
+        assert(joint.broken and broke == 1, "broke once")
+        assert(weight.y < -5, "falls")
+        joint:connect(nil)
+        weight.components[2].gravity_y = -5
+        weight.components[2].velocity_y = 0
+        run(0.5)
+        assert(not joint.broken)
+        detach(weight, joint)
+        local before = weight.y
+        run(1)
+        assert(weight.y < before - 1, "a removed joint lets go")
+        "#,
+    );
+}
+
+#[test]
+fn chains_hang_together_and_find_their_parts_by_name() {
+    play(
+        r#"
+        local links = {}
+        for index = 1, 8 do
+            local link = add(index, 0, 0)
+            link.name = "Link " .. index
+            attach(link, "Collider3D", { size_x = 0.9, size_y = 0.2, size_z = 0.2 })
+            attach(link, "Rigidbody3D", { linear_damping = 2 })
+            attach(link, "Joint3D", { anchor_x = -0.5, connected_name = if index > 1 then "Link " .. index - 1 else "" })
+            links[index] = link
+        end
+        root.children = links
+        run(15)
+        for index, link in links do
+            near(link.x, 0.5, 0.35, "link x " .. index)
+        end
+        near(links[8].y, -7.5, 0.4, "chain length")
+        assert(links[8].components[3].connected_entity == nil, "the name stays in charge")
+        -- A deleted link lets go of what hung on it.
+        links[4].__neolove_deleting = true
+        for _, component in table.clone(links[4].components) do detach(links[4], component) end
+        run(1)
+        near(links[3].y, -2.5, 0.2, "above the gap")
+        assert(links[5].y < -7, "the rest falls")
+        local ok, problem = pcall(function()
+            links[8].components[3].connected_name = "Nobody"
+            run(0.1)
+        end)
+        assert(not ok and tostring(problem):find("Nobody"), "a wrong name is reported")
+        "#,
+    );
+}
+
+#[test]
+fn characters_push_what_they_walk_into() {
+    play(
+        r#"
+        ground()
+        local function walk(mass, force)
+            local actor = add(0, 1.02, 0)
+            local controller = attach(actor, "CharacterController3D", { velocity_x = 3, push_force = force })
+            local crate, body = box(2, 0.5, 0, { mass = mass })
+            run(2)
+            local x, turn = crate.x, crate.rotation_y
+            assert(actor.x < crate.x - 0.9, "not inside it")
+            clear()
+            ground()
+            return x, turn
+        end
+        local light = walk(5, 100)
+        assert(light > 5.5 and light < 7.6, "light crate went to " .. light)
+        near((walk(500, 100)), 2, 0.02, "a heavy crate stays")
+        near((walk(5, 0)), 2, 0.02, "without force it stays")
+        assert(walk(5, 400) >= light - 0.3)
+
+        -- Off the middle, it turns.
+        local actor = add(0, 1.02, 0.7)
+        attach(actor, "CharacterController3D", { velocity_x = 3 })
+        local crate = box(2, 0.5, 0, { mass = 5 })
+        run(1.2)
+        assert(crate.rotation_y > 5, "turned " .. crate.rotation_y)
+
+        -- Standing on a crate doesn't push it.
+        clear()
+        ground()
+        local below = box(0, 0.5, 0)
+        actor = add(0, 2.02, 0)
+        attach(actor, "CharacterController3D")
+        run(1)
+        near(below.x, 0, 0.01, "crate below")
+        near(actor.y, 2.02, 0.03, "stands")
         "#,
     );
 }

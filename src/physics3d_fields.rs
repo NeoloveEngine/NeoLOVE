@@ -14,6 +14,8 @@ const LEVEL: usize = 9 * 4;
 /// one more word.
 const ID_AT: usize = BodyFields::BYTES;
 const LEVELS_AT: usize = ID_AT + 8;
+/// The parent whose body a collider is a part of.
+const OWNER_AT: usize = ID_AT - 4;
 const BYTES: usize = LEVELS_AT + MAX_LEVELS * LEVEL;
 /// How many numbers `write_body` takes.
 const WRITTEN: usize = 15;
@@ -166,12 +168,19 @@ local lower, writef32, readf32 = string.lower, buffer.writef32, buffer.readf32
 local NONE = 0/0
 -- Whether a parent of the entity that `write_levels` last wrote has a body.
 local nested
+-- The first parent with a body that moves, and how many levels are below it.
+local owner, mounted
+
+local function is_simulated(body)
+    return body.enabled and not body.is_static and body.auto_resolve
+end
 
 -- Write where an entity and its parents are: how many, or 0 if one needs the
 -- general way.
 local function write_levels(entity)
     local levels, at = 0, LEVELS_AT
     nested = false
+    owner, mounted = 0, 0
     repeat
         if type(entity) ~= "table" or getmetatable(entity) ~= nil or levels == MAX_LEVELS then
             return 0
@@ -200,7 +209,16 @@ local function write_levels(entity)
         at += LEVEL
         levels += 1
         entity = entity.parent
-        nested = nested or type(entity) == "table" and bodies[rawget(entity, "id")] ~= nil
+        if mounted == 0 and type(entity) == "table" then
+            local id = rawget(entity, "id")
+            local body = bodies[id]
+            if body ~= nil then
+                nested = true
+                if is_simulated(body) then
+                    owner, mounted = id, levels
+                end
+            end
+        end
     until entity == nil
     return levels
 end
@@ -308,6 +326,7 @@ local function read_collider(entity, collider)
     end
     -- Whether the first body of the entity never moves by itself.
     local fixed = 4
+    local own = false
     local index = 1
     local component = components[1]
     while component ~= nil do
@@ -315,6 +334,7 @@ local function read_collider(entity, collider)
             return 0
         end
         if component.__neolove_component == "Rigidbody3D" then
+            own = true
             if component.enabled and not component.is_static and not component.is_kinematic then
                 fixed = 0
             end
@@ -326,8 +346,15 @@ local function read_collider(entity, collider)
     if not write_id(entity) or not read_collider_fields(collider, out, 0) then
         return 0
     end
-    writeu32(out, ID_AT + 4, shape + fixed)
-    return write_levels(entity)
+    local levels = write_levels(entity)
+    if own then
+        owner, mounted = 0, 0
+    elseif type(owner) ~= "number" or owner % 1 ~= 0 or owner < 0 or owner > 0xffffffff then
+        return 0
+    end
+    writeu32(out, OWNER_AT, owner)
+    writeu32(out, ID_AT + 4, shape + fixed + mounted * 8)
+    return levels
 end
 
 return read_body, write_body, write_motion, read_contact, write_velocity, read_collider, code
@@ -397,6 +424,12 @@ impl ColliderRead {
         word(&self.bytes, ID_AT + 4) & 4 != 0
     }
 
+    /// The parent whose body it is a part of, and how many levels are below it.
+    pub(crate) fn mount(&self) -> Option<(u64, usize)> {
+        let below = word(&self.bytes, ID_AT + 4) as usize >> 3;
+        (below > 0).then(|| (u64::from(word(&self.bytes, OWNER_AT)), below))
+    }
+
     pub(crate) fn levels(&self) -> Vec<Level3D> {
         levels(&self.bytes, self.levels)
     }
@@ -419,10 +452,10 @@ fn levels(bytes: &[u8], count: usize) -> Vec<Level3D> {
 impl PhysicsAccess3D {
     /// `bodies` holds the Rigidbody3D of each entity id.
     pub(crate) fn new(lua: &Lua, bodies: &Table) -> mlua::Result<Self> {
-        const { assert!(ColliderFields::BYTES <= ID_AT && ContactBody::BYTES <= BYTES) };
+        const { assert!(ColliderFields::BYTES <= OWNER_AT && ContactBody::BYTES <= BYTES) };
         let out = lua.create_buffer([0; BYTES])?;
         let source = format!(
-            "local LEVEL, MAX_LEVELS, ID_AT, LEVELS_AT, out, bodies, globals = ...\n\
+            "local LEVEL, MAX_LEVELS, ID_AT, LEVELS_AT, OWNER_AT, out, bodies, globals = ...\n\
              local codes = {{}}\nlocal function code() return 0 end\n\
              local writef32, writeu32 = buffer.writef32, buffer.writeu32\n{}{}{}{FUNCTIONS}",
             BodyFields::reader("read_body_fields"),
@@ -442,6 +475,7 @@ impl PhysicsAccess3D {
             MAX_LEVELS,
             ID_AT,
             LEVELS_AT,
+            OWNER_AT,
             &out,
             bodies,
             lua.globals(),
@@ -546,7 +580,7 @@ impl PhysicsAccess3D {
         Ok((levels > 0).then(|| {
             let mut bytes = self.out.read_bytes(0);
             // Other reads leave their bytes between the fields and the id.
-            bytes[ColliderFields::BYTES..ID_AT].fill(0);
+            bytes[ColliderFields::BYTES..OWNER_AT].fill(0);
             ColliderRead { bytes, levels }
         }))
     }

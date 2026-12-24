@@ -2,6 +2,7 @@
 //! fields and [`World3D`].
 
 use super::{ColliderRegistry3D, colliders_near_body_3d, world_to_local_translation_3d};
+use crate::physics3d::world::joints::{JointFrame, JointKind, JointPlace, JointSettings};
 use crate::physics3d::world::{
     BodyInput, BodySettings, Pose, Touch, World3D, euler_near, rotation, vec3, vector,
 };
@@ -18,9 +19,17 @@ use std::rc::Rc;
 pub(super) struct Physics3D {
     access: Rc<PhysicsAccess3D>,
     registry: ColliderRegistry3D,
+    /// The Rigidbody3D of each entity id.
+    bodies: Table,
     world: RefCell<Option<World3D>>,
     /// The entities and bodies whose component updated this frame.
     active: RefCell<Vec<(Table, Table)>>,
+    /// The entities and joints whose component updated this frame.
+    joints: RefCell<Vec<(Table, Table)>>,
+    /// The entities that joints found by name.
+    named: RefCell<HashMap<usize, (String, Table)>>,
+    /// How long the last frame was.
+    frame: Cell<f32>,
     /// Character controllers that wait for what they stand on to move.
     characters: RefCell<Vec<(Table, Table, f32)>>,
     moving_characters: Cell<bool>,
@@ -130,10 +139,18 @@ fn above_zero(value: f32, default: f32) -> f32 {
 }
 
 impl Physics3D {
-    pub(super) fn new(access: Rc<PhysicsAccess3D>, registry: ColliderRegistry3D) -> Rc<Self> {
+    pub(super) fn new(
+        access: Rc<PhysicsAccess3D>,
+        registry: ColliderRegistry3D,
+        bodies: Table,
+    ) -> Rc<Self> {
         Rc::new(Self {
             access,
             registry,
+            bodies,
+            joints: RefCell::default(),
+            named: RefCell::default(),
+            frame: Cell::new(1.0 / 60.0),
             world: RefCell::default(),
             active: RefCell::default(),
             characters: RefCell::default(),
@@ -147,6 +164,13 @@ impl Physics3D {
     /// Have the world move a body at the end of this frame.
     pub(super) fn activate(&self, entity: &Table, component: &Table) {
         self.active
+            .borrow_mut()
+            .push((entity.clone(), component.clone()));
+    }
+
+    /// Have a joint hold its bodies this frame.
+    pub(super) fn activate_joint(&self, entity: &Table, component: &Table) {
+        self.joints
             .borrow_mut()
             .push((entity.clone(), component.clone()));
     }
@@ -182,6 +206,7 @@ impl Physics3D {
 
     pub(super) fn step(&self, lua: &Lua, dt: f32) -> mlua::Result<()> {
         let active = std::mem::take(&mut *self.active.borrow_mut());
+        let joints = std::mem::take(&mut *self.joints.borrow_mut());
         let characters = std::mem::take(&mut *self.characters.borrow_mut());
         if !dt.is_finite() || dt < 0.0 {
             return Err(mlua::Error::external(
@@ -194,7 +219,10 @@ impl Physics3D {
                 self.written.borrow_mut().clear();
             }
         } else if dt > 0.0 {
-            self.step_bodies(lua, active, dt.min(0.25))?;
+            self.step_bodies(lua, active, joints, dt.min(0.25))?;
+        }
+        if dt > 0.0 {
+            self.frame.set(dt);
         }
         self.moving_characters.set(true);
         let moved = characters
@@ -360,13 +388,15 @@ impl Physics3D {
         if body.travel <= 1.0e-8 {
             return Ok(());
         }
-        let colliders = colliders_near_body_3d(
+        let mut colliders = colliders_near_body_3d(
             &self.registry,
             body.id,
             movement,
             body.transform.euler,
             body.transform.scale,
         )?;
+        // Its own children are not in the way.
+        colliders.retain(|other| other.id == body.id || other.body() != body.id);
         for own in colliders
             .iter()
             .filter(|own| own.id == body.id && own.enabled && own.response_enabled)
@@ -382,6 +412,11 @@ impl Physics3D {
                 .then_with(|| left.collider_id.cmp(&right.collider_id))
                 .then_with(|| left.is_trigger.cmp(&right.is_trigger))
         });
+        for hit in body.swept.iter_mut().filter(|hit| !hit.is_trigger) {
+            if let Some(other) = colliders.iter().find(|other| other.id == hit.collider_id) {
+                hit.collider_id = other.body();
+            }
+        }
         let mut seen = HashSet::new();
         body.swept
             .retain(|hit| seen.insert((hit.collider_id, hit.is_trigger)));
@@ -391,7 +426,13 @@ impl Physics3D {
         Ok(())
     }
 
-    fn step_bodies(&self, lua: &Lua, active: Vec<(Table, Table)>, dt: f32) -> mlua::Result<()> {
+    fn step_bodies(
+        &self,
+        lua: &Lua,
+        active: Vec<(Table, Table)>,
+        joints: Vec<(Table, Table)>,
+        dt: f32,
+    ) -> mlua::Result<()> {
         let known = self.world.borrow_mut().take();
         let mut world = match known {
             Some(world) => world,
@@ -428,6 +469,15 @@ impl Physics3D {
         world
             .sync_colliders(&mut *self.registry.lock().map_err(locked)?, &remade)
             .map_err(mlua::Error::external)?;
+        for (entity, component) in &joints {
+            self.sync_joint(&mut world, entity, component)?;
+        }
+        world.finish_joints();
+        let live: HashSet<usize> = joints
+            .iter()
+            .map(|(_, joint)| joint.to_pointer() as usize)
+            .collect();
+        self.named.borrow_mut().retain(|key, _| live.contains(key));
         world.step(dt);
 
         // Parents first: the place of a child depends on where they went.
@@ -436,6 +486,12 @@ impl Physics3D {
             self.write(&mut world, body)?;
         }
         let touches: Vec<Touch> = world.touches().copied().collect();
+        let mut broken = Vec::new();
+        for (_, component) in &joints {
+            if self.write_joint(&world, component)? {
+                broken.push(component);
+            }
+        }
         *self.world.borrow_mut() = Some(world);
 
         // Scripts run from here on, and can use physics themselves.
@@ -446,6 +502,221 @@ impl Physics3D {
                 .iter()
                 .take_while(|touch| touch.body == body.id);
             body.report(lua, own)?;
+        }
+        for joint in broken {
+            if let Ok(Value::Function(callback)) = joint.get::<Value>("onBreak") {
+                callback.call::<()>(joint)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The nearest entity from `entity` upwards whose body is simulated.
+    fn holder(&self, world: &World3D, entity: Option<Table>) -> mlua::Result<Option<(u64, Table)>> {
+        let mut next = entity;
+        while let Some(entity) = next {
+            if let Ok(id) = entity.get::<u64>("id")
+                && world.shown(id).is_some()
+                && self.bodies.raw_get::<Option<Table>>(id)?.is_some()
+            {
+                return Ok(Some((id, entity)));
+            }
+            next = entity.get::<Option<Table>>("parent").ok().flatten();
+        }
+        Ok(None)
+    }
+
+    /// The entity a joint is connected to, which it can give by name.
+    fn connected_entity(&self, entity: &Table, joint: &Table) -> mlua::Result<Option<Table>> {
+        if let Ok(Some(connected)) = joint.get::<Option<Table>>("connected_entity") {
+            return Ok(Some(connected));
+        }
+        let name = joint.get::<String>("connected_name").unwrap_or_default();
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let key = joint.to_pointer() as usize;
+        if let Some((known, found)) = self.named.borrow().get(&key)
+            && *known == name
+        {
+            return Ok(Some(found.clone()));
+        }
+        // Look nearby first, so that copies of a prefab find their own parts.
+        let mut above = Some(entity.clone());
+        while let Some(next) = above {
+            if let Some(found) = find_below(&next, &name)? {
+                let known = (name, found.clone());
+                self.named.borrow_mut().insert(key, known);
+                return Ok(Some(found));
+            }
+            above = next.get::<Option<Table>>("parent").ok().flatten();
+        }
+        Err(mlua::Error::external(format!(
+            "Joint3D: there is no entity named {name:?} to connect to"
+        )))
+    }
+
+    fn sync_joint(&self, world: &mut World3D, entity: &Table, joint: &Table) -> mlua::Result<()> {
+        if !joint.get::<bool>("enabled").unwrap_or(true)
+            || joint.get::<bool>("broken").unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let kind = joint.get::<String>("kind").unwrap_or_default();
+        let kind = JointKind::parse(&kind).ok_or_else(|| {
+            mlua::Error::external(format!(
+                "Joint3D kind must be ball, hinge, slider, fixed, rope or spring, not {kind:?}"
+            ))
+        })?;
+        let Some((body, holder)) = self.holder(world, Some(entity.clone()))? else {
+            return Ok(());
+        };
+        let connected = self.connected_entity(entity, joint)?;
+        if connected.as_ref().is_some_and(|connected| {
+            connected
+                .raw_get::<bool>("__neolove_deleting")
+                .unwrap_or(false)
+        }) {
+            return Ok(());
+        }
+        // A body can't be joined to itself.
+        let other = match &connected {
+            Some(connected) => self.holder(world, Some(connected.clone()))?,
+            None => self.holder(world, holder.get::<Option<Table>>("parent").ok().flatten())?,
+        };
+        let other = other.map(|(id, _)| id).filter(|other| *other != body);
+        let fields = [
+            "anchor_x",
+            "anchor_y",
+            "anchor_z",
+            "axis_x",
+            "axis_y",
+            "axis_z",
+            "connected_anchor_x",
+            "connected_anchor_y",
+            "connected_anchor_z",
+        ]
+        .map(|field| number(joint, field));
+        let at_least_zero = |field: &str| above_zero(number(joint, field), 0.0);
+        let force = at_least_zero("max_motor_force");
+        let use_spring = joint.get::<bool>("use_spring").unwrap_or(false);
+        let settings = JointSettings {
+            limits: joint
+                .get::<bool>("use_limits")
+                .unwrap_or(false)
+                .then(|| [number(joint, "lower_limit"), number(joint, "upper_limit")]),
+            motor: (force > 0.0).then(|| [number(joint, "motor_speed"), force]),
+            spring: (use_spring || kind == JointKind::Spring).then(|| {
+                [
+                    number(joint, "target"),
+                    at_least_zero("stiffness"),
+                    at_least_zero("damping"),
+                ]
+            }),
+            length: at_least_zero("length"),
+            contacts: joint.get::<bool>("contacts_enabled").unwrap_or(false),
+        };
+        let key = joint.to_pointer() as usize;
+        let place = JointPlace {
+            body,
+            other,
+            kind,
+            fields,
+        };
+        if !world.joint_is_new(key, &place) {
+            world.update_joint(key, settings);
+            return Ok(());
+        }
+        let transform = get_global_transform_3d(entity)?;
+        let at = |transform: &GlobalTransform3D, [x, y, z]: [f32; 3]| {
+            let offset = transform.model.transform_direction(Vec3::new(x, y, z));
+            transform.position.add(offset)
+        };
+        let [ax, ay, az, dx, dy, dz, cx, cy, cz] = fields;
+        let far = match &connected {
+            Some(connected) => at(&get_global_transform_3d(connected)?, [cx, cy, cz]),
+            None => match other.and_then(|other| world.shown(other)) {
+                Some(pose) => vec3(&(pose * rapier3d::na::Point3::new(cx, cy, cz)).coords),
+                None => Vec3::new(cx, cy, cz),
+            },
+        };
+        let turned = rotation(world_euler(&transform, own_euler(entity)));
+        let frame = JointFrame {
+            anchor: at(&transform, [ax, ay, az]),
+            axis: vec3(&(turned * vector(Vec3::new(dx, dy, dz)))),
+            other_anchor: far,
+        };
+        world.add_joint(key, place, settings, &frame);
+        Ok(())
+    }
+
+    /// Report how a joint is doing. Returns whether it just broke.
+    fn write_joint(&self, world: &World3D, joint: &Table) -> mlua::Result<bool> {
+        let Some(state) = world.joint_state(joint.to_pointer() as usize) else {
+            return Ok(false);
+        };
+        joint.set("position", state.position)?;
+        joint.set("force", state.force)?;
+        let strength = above_zero(number(joint, "break_force"), 0.0);
+        let broken = strength > 0.0 && state.force > strength;
+        if broken {
+            joint.set("broken", true)?;
+        }
+        Ok(broken)
+    }
+
+    /// Push a body that a character walked into. The push has at most `force`,
+    /// and stops when the body is as fast as the character.
+    pub(super) fn push(
+        &self,
+        lua: &Lua,
+        hit: &crate::physics3d::CapsuleSweepHit3D,
+        id: u64,
+        wanted: Vec3,
+        force: f32,
+    ) -> mlua::Result<()> {
+        let Some(body) = self.bodies.raw_get::<Option<Table>>(id)? else {
+            return Ok(());
+        };
+        if super::body_immovable(&body) || !super::body_simulated_3d(&body) {
+            return Ok(());
+        }
+        let seconds = self.frame.get();
+        let level = Vec3::new(-hit.normal.x, 0.0, -hit.normal.z);
+        let length = level.length_squared().sqrt();
+        // Something underfoot isn't pushed.
+        if length < 0.7 || seconds <= 0.0 {
+            return Ok(());
+        }
+        let toward = level.scale(1.0 / length);
+        let dot = |left: Vec3, right: Vec3| left.x * right.x + left.y * right.y + left.z * right.z;
+        let speed = dot(wanted, toward) / seconds;
+        let velocity = Vec3::new(
+            number(&body, "velocity_x"),
+            number(&body, "velocity_y"),
+            number(&body, "velocity_z"),
+        );
+        let missing = speed - dot(velocity, toward);
+        if missing <= 0.0 {
+            return Ok(());
+        }
+        let mass = above_zero(number(&body, "mass"), 1.0);
+        let impulse = toward.scale((missing * mass).min(force * seconds));
+        let table =
+            |value: Vec3| lua.create_table_from([("x", value.x), ("y", value.y), ("z", value.z)]);
+        body.get::<Function>("addImpulse")?
+            .call::<()>((&body, table(impulse)?))?;
+        // Off the middle, it turns as well.
+        let pose = self
+            .world
+            .borrow()
+            .as_ref()
+            .and_then(|world| world.shown(id));
+        if let Some(pose) = pose {
+            let arm = hit.position.sub(vec3(&pose.translation.vector));
+            let turn = Vec3::new(0.0, arm.z * impulse.x - arm.x * impulse.z, 0.0);
+            body.get::<Function>("addAngularImpulse")?
+                .call::<()>((&body, table(turn)?))?;
         }
         Ok(())
     }
@@ -579,17 +850,40 @@ impl Physics3D {
             body.id,
             Pose::from_parts(vector(transform.position).into(), turned),
         );
-        self.registry
-            .lock()
-            .map_err(locked)?
-            .place_entity(body.id, |collider| {
-                let local = rotation(collider.transform.euler).inverse() * vector(collider.offset);
-                collider.offset = vec3(&(turned * local));
-                collider.transform.position = transform.position.add(collider.offset);
-                collider.transform.euler = euler;
+        let mut registry = self.registry.lock().map_err(locked)?;
+        registry.place_entity(body.id, |collider| {
+            let local = rotation(collider.transform.euler).inverse() * vector(collider.offset);
+            collider.offset = vec3(&(turned * local));
+            collider.transform.position = transform.position.add(collider.offset);
+            collider.transform.euler = euler;
+        });
+        let place = Pose::from_parts(vector(transform.position).into(), turned);
+        for (key, mount) in world.mounted(body.id) {
+            registry.place(key, |collider| {
+                let pose = place * mount;
+                let old = collider.transform.euler;
+                let local = rotation(old).inverse() * vector(collider.offset);
+                let [x, y, z] = euler_near(&pose.rotation, [old.x, old.y, old.z]);
+                collider.offset = vec3(&(pose.rotation * local));
+                collider.transform.position = vec3(&pose.translation.vector);
+                collider.transform.euler = Vec3::new(x, y, z);
             });
+        }
         Ok(())
     }
+}
+
+fn find_below(entity: &Table, name: &str) -> mlua::Result<Option<Table>> {
+    let mut left = vec![entity.clone()];
+    while let Some(next) = left.pop() {
+        if next.get::<String>("name").is_ok_and(|own| own == name) {
+            return Ok(Some(next));
+        }
+        if let Ok(children) = next.get::<Table>("children") {
+            left.extend(children.sequence_values::<Table>().filter_map(Result::ok));
+        }
+    }
+    Ok(None)
 }
 
 impl Moving {
@@ -630,6 +924,7 @@ impl Moving {
             let touch = Touch {
                 body: self.id,
                 other: hit.collider_id,
+                collider: hit.collider_id,
                 normal: hit.normal.scale(-1.0),
                 penetration: 0.0,
                 point: hit.position,
@@ -659,6 +954,7 @@ impl Moving {
         let value = lua.create_table()?;
         value.set("self_id", self.id)?;
         value.set("other_id", touch.other)?;
+        value.set("collider_id", touch.collider)?;
         value.set("normal_x", touch.normal.x)?;
         value.set("normal_y", touch.normal.y)?;
         value.set("normal_z", touch.normal.z)?;

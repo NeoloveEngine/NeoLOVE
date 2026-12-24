@@ -1724,6 +1724,43 @@ type Trigger3D = ComponentInstance & {
     setOnExit: (callback?: (Trigger3DCallback | null | undefined)) => void;
 };
 
+type Joint3DKind = "ball" | "hinge" | "slider" | "fixed" | "rope" | "spring";
+
+type Joint3D = ComponentInstance & {
+    __neolove_component: "Joint3D";
+    enabled: boolean;
+    kind: Joint3DKind;
+    connected_entity?: (Entity | null | undefined);
+    connected_name: string;
+    anchor_x: number;
+    anchor_y: number;
+    anchor_z: number;
+    axis_x: number;
+    axis_y: number;
+    axis_z: number;
+    connected_anchor_x: number;
+    connected_anchor_y: number;
+    connected_anchor_z: number;
+    use_limits: boolean;
+    lower_limit: number;
+    upper_limit: number;
+    motor_speed: number;
+    max_motor_force: number;
+    use_spring: boolean;
+    target: number;
+    stiffness: number;
+    damping: number;
+    length: number;
+    break_force: number;
+    contacts_enabled: boolean;
+    broken: boolean;
+    position: number;
+    force: number;
+    onBreak?: (((joint: Joint3D) => void) | null | undefined);
+    connect: (entity?: (Entity | null | undefined)) => void;
+    setOnBreak: (callback?: (((joint: Joint3D) => void) | null | undefined)) => void;
+};
+
 type CharacterController3D = ComponentInstance & {
     __neolove_component: "CharacterController3D";
     enabled: boolean;
@@ -1737,6 +1774,7 @@ type CharacterController3D = ComponentInstance & {
     step_height: number;
     ground_snap_distance: number;
     max_iterations: number;
+    push_force: number;
     layer: number;
     mask: number;
     include_triggers: boolean;
@@ -2663,6 +2701,7 @@ type Physics3DContact = {
 type Physics3DBodyContact = {
     self_id: number;
     other_id: number;
+    collider_id: number;
     normal_x: number;
     normal_y: number;
     normal_z: number;
@@ -2876,6 +2915,7 @@ type CoreModule = {
     Rigidbody3D: Rigidbody3D;
     Collider3D: Collider3D;
     Trigger3D: Trigger3D;
+    Joint3D: Joint3D;
     CharacterController3D: CharacterController3D;
     Raycast3D: Raycast3D;
     Shape2D: Shape2D;

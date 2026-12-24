@@ -277,6 +277,15 @@ inline constexpr const char *sphere = "sphere";
 inline constexpr const char *capsule = "capsule";
 inline constexpr const char *mesh = "mesh";
 }
+/// Accepted values for Joint3DKind (pass them as strings).
+namespace joint_3d_kind {
+inline constexpr const char *ball = "ball";
+inline constexpr const char *hinge = "hinge";
+inline constexpr const char *slider = "slider";
+inline constexpr const char *fixed = "fixed";
+inline constexpr const char *rope = "rope";
+inline constexpr const char *spring = "spring";
+}
 /// Accepted values for Shape2DShape (pass them as strings).
 namespace shape_2d_shape {
 inline constexpr const char *box = "box";
@@ -516,6 +525,7 @@ class ParticleSystem3D;
 class Rigidbody3D;
 class Collider3D;
 class Trigger3D;
+class Joint3D;
 class CharacterController3D;
 class Raycast3D;
 class Shape2D;
@@ -2617,6 +2627,77 @@ public:
     void set_on_exit(std::function<void(Trigger3DOverlap)> callback) const;
 };
 
+/// Holds the Rigidbody3D of its entity to another one, or to the world.
+class Joint3D : public ComponentInstance {
+public:
+    Joint3D() = default;
+    explicit Joint3D(const Value &value) : ComponentInstance(value) {}
+    std::string neolove_component() const;
+    void set_neolove_component(std::string_view value) const;
+    bool enabled() const;
+    void set_enabled(bool value) const;
+    std::string kind() const;
+    void set_kind(std::string_view value) const;
+    /// The entity it is joined to. Without one, it is joined to the world.
+    std::optional<Entity> connected_entity() const;
+    void set_connected_entity(const std::optional<Entity> & value) const;
+    /// Finds connected_entity by its name when that isn't set.
+    std::string connected_name() const;
+    void set_connected_name(std::string_view value) const;
+    /// Where the joint is, and its axis, seen from its entity.
+    double anchor_x() const;
+    void set_anchor_x(double value) const;
+    double anchor_y() const;
+    void set_anchor_y(double value) const;
+    double anchor_z() const;
+    void set_anchor_z(double value) const;
+    double axis_x() const;
+    void set_axis_x(double value) const;
+    double axis_y() const;
+    void set_axis_y(double value) const;
+    double axis_z() const;
+    void set_axis_z(double value) const;
+    /// The far end of a rope or spring, seen from the other entity.
+    double connected_anchor_x() const;
+    void set_connected_anchor_x(double value) const;
+    double connected_anchor_y() const;
+    void set_connected_anchor_y(double value) const;
+    double connected_anchor_z() const;
+    void set_connected_anchor_z(double value) const;
+    /// Degrees for hinges and balls, units for sliders.
+    bool use_limits() const;
+    void set_use_limits(bool value) const;
+    double lower_limit() const;
+    void set_lower_limit(double value) const;
+    double upper_limit() const;
+    void set_upper_limit(double value) const;
+    double motor_speed() const;
+    void set_motor_speed(double value) const;
+    double max_motor_force() const;
+    void set_max_motor_force(double value) const;
+    bool use_spring() const;
+    void set_use_spring(bool value) const;
+    double target() const;
+    void set_target(double value) const;
+    double stiffness() const;
+    void set_stiffness(double value) const;
+    double damping() const;
+    void set_damping(double value) const;
+    /// 0 never breaks.
+    double break_force() const;
+    void set_break_force(double value) const;
+    bool contacts_enabled() const;
+    void set_contacts_enabled(bool value) const;
+    bool broken() const;
+    void set_broken(bool value) const;
+    double position() const;
+    void set_position(double value) const;
+    double force() const;
+    void set_force(double value) const;
+    void set_on_break(std::function<void(Joint3D)> callback) const;
+    void connect(const std::optional<Entity> & entity = {}) const;
+};
+
 class CharacterController3D : public ComponentInstance {
 public:
     CharacterController3D() = default;
@@ -2646,6 +2727,9 @@ public:
     void set_ground_snap_distance(double value) const;
     double max_iterations() const;
     void set_max_iterations(double value) const;
+    /// The most force it pushes a Rigidbody3D with. 0 pushes nothing.
+    double push_force() const;
+    void set_push_force(double value) const;
     double layer() const;
     void set_layer(double value) const;
     double mask() const;
@@ -4385,6 +4469,8 @@ public:
     void set_collider_3d(const Collider3D & value) const;
     Trigger3D trigger_3d() const;
     void set_trigger_3d(const Trigger3D & value) const;
+    Joint3D joint_3d() const;
+    void set_joint_3d(const Joint3D & value) const;
     CharacterController3D character_controller_3d() const;
     void set_character_controller_3d(const CharacterController3D & value) const;
     Raycast3D raycast_3d() const;
@@ -5130,6 +5216,8 @@ struct Physics3DContact {
 struct Physics3DBodyContact {
     double self_id{};
     double other_id{};
+    /// The entity that has the other collider. It can be a child of other_id.
+    double collider_id{};
     double normal_x{};
     double normal_y{};
     double normal_z{};
@@ -5509,8 +5597,8 @@ namespace detail { template <> struct Convert<Physics3DContact> {
     static Value to(const Physics3DContact &value) { return record_of({{"first_id", Convert<double>::to(value.first_id)}, {"second_id", Convert<double>::to(value.second_id)}, {"normal_x", Convert<double>::to(value.normal_x)}, {"normal_y", Convert<double>::to(value.normal_y)}, {"normal_z", Convert<double>::to(value.normal_z)}, {"penetration", Convert<double>::to(value.penetration)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"z", Convert<double>::to(value.z)}, {"is_trigger", Convert<bool>::to(value.is_trigger)}, {"quality", Convert<std::string>::to(value.quality)}, {"exact", Convert<bool>::to(value.exact)}, {"can_resolve", Convert<bool>::to(value.can_resolve)}}); }
 }; }
 namespace detail { template <> struct Convert<Physics3DBodyContact> {
-    static Physics3DBodyContact from(const Value &value) { Physics3DBodyContact out; if (value.is_nil()) return out; out.self_id = Convert<double>::from(value.get("self_id")); out.other_id = Convert<double>::from(value.get("other_id")); out.normal_x = Convert<double>::from(value.get("normal_x")); out.normal_y = Convert<double>::from(value.get("normal_y")); out.normal_z = Convert<double>::from(value.get("normal_z")); out.penetration = Convert<double>::from(value.get("penetration")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.z = Convert<double>::from(value.get("z")); out.is_trigger = Convert<bool>::from(value.get("is_trigger")); out.quality = Convert<std::string>::from(value.get("quality")); out.exact = Convert<bool>::from(value.get("exact")); out.can_resolve = Convert<bool>::from(value.get("can_resolve")); out.continuous = Convert<bool>::from(value.get("continuous")); out.distance = Convert<std::optional<double>>::from(value.get("distance")); out.time_fraction = Convert<std::optional<double>>::from(value.get("time_fraction")); return out; }
-    static Value to(const Physics3DBodyContact &value) { return record_of({{"self_id", Convert<double>::to(value.self_id)}, {"other_id", Convert<double>::to(value.other_id)}, {"normal_x", Convert<double>::to(value.normal_x)}, {"normal_y", Convert<double>::to(value.normal_y)}, {"normal_z", Convert<double>::to(value.normal_z)}, {"penetration", Convert<double>::to(value.penetration)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"z", Convert<double>::to(value.z)}, {"is_trigger", Convert<bool>::to(value.is_trigger)}, {"quality", Convert<std::string>::to(value.quality)}, {"exact", Convert<bool>::to(value.exact)}, {"can_resolve", Convert<bool>::to(value.can_resolve)}, {"continuous", Convert<bool>::to(value.continuous)}, {"distance", Convert<std::optional<double>>::to(value.distance)}, {"time_fraction", Convert<std::optional<double>>::to(value.time_fraction)}}); }
+    static Physics3DBodyContact from(const Value &value) { Physics3DBodyContact out; if (value.is_nil()) return out; out.self_id = Convert<double>::from(value.get("self_id")); out.other_id = Convert<double>::from(value.get("other_id")); out.collider_id = Convert<double>::from(value.get("collider_id")); out.normal_x = Convert<double>::from(value.get("normal_x")); out.normal_y = Convert<double>::from(value.get("normal_y")); out.normal_z = Convert<double>::from(value.get("normal_z")); out.penetration = Convert<double>::from(value.get("penetration")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.z = Convert<double>::from(value.get("z")); out.is_trigger = Convert<bool>::from(value.get("is_trigger")); out.quality = Convert<std::string>::from(value.get("quality")); out.exact = Convert<bool>::from(value.get("exact")); out.can_resolve = Convert<bool>::from(value.get("can_resolve")); out.continuous = Convert<bool>::from(value.get("continuous")); out.distance = Convert<std::optional<double>>::from(value.get("distance")); out.time_fraction = Convert<std::optional<double>>::from(value.get("time_fraction")); return out; }
+    static Value to(const Physics3DBodyContact &value) { return record_of({{"self_id", Convert<double>::to(value.self_id)}, {"other_id", Convert<double>::to(value.other_id)}, {"collider_id", Convert<double>::to(value.collider_id)}, {"normal_x", Convert<double>::to(value.normal_x)}, {"normal_y", Convert<double>::to(value.normal_y)}, {"normal_z", Convert<double>::to(value.normal_z)}, {"penetration", Convert<double>::to(value.penetration)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"z", Convert<double>::to(value.z)}, {"is_trigger", Convert<bool>::to(value.is_trigger)}, {"quality", Convert<std::string>::to(value.quality)}, {"exact", Convert<bool>::to(value.exact)}, {"can_resolve", Convert<bool>::to(value.can_resolve)}, {"continuous", Convert<bool>::to(value.continuous)}, {"distance", Convert<std::optional<double>>::to(value.distance)}, {"time_fraction", Convert<std::optional<double>>::to(value.time_fraction)}}); }
 }; }
 namespace detail { template <> struct Convert<Physics3DResolveResult> {
     static Physics3DResolveResult from(const Value &value) { Physics3DResolveResult out; if (value.is_nil()) return out; out.contacts = Convert<std::vector<Physics3DBodyContact>>::from(value.get("contacts")); out.contact_count = Convert<double>::from(value.get("contact_count")); out.trigger_count = Convert<double>::from(value.get("trigger_count")); out.exact_count = Convert<double>::from(value.get("exact_count")); out.bounds_count = Convert<double>::from(value.get("bounds_count")); out.resolved_count = Convert<double>::from(value.get("resolved_count")); out.grounded = Convert<bool>::from(value.get("grounded")); out.correction_x = Convert<double>::from(value.get("correction_x")); out.correction_y = Convert<double>::from(value.get("correction_y")); out.correction_z = Convert<double>::from(value.get("correction_z")); out.ccd_hit = Convert<bool>::from(value.get("ccd_hit")); out.ccd_hit_count = Convert<double>::from(value.get("ccd_hit_count")); out.ccd_time_fraction = Convert<double>::from(value.get("ccd_time_fraction")); out.ccd_adjustment_x = Convert<double>::from(value.get("ccd_adjustment_x")); out.ccd_adjustment_y = Convert<double>::from(value.get("ccd_adjustment_y")); out.ccd_adjustment_z = Convert<double>::from(value.get("ccd_adjustment_z")); return out; }
@@ -6826,6 +6914,64 @@ inline void Trigger3D::set_overlapping_entity_ids(const std::vector<double> & va
 inline void Trigger3D::set_on_enter(std::function<void(Trigger3DOverlap)> callback) const { Value::set("onEnter", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Trigger3DOverlap>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
 inline void Trigger3D::set_on_stay(std::function<void(Trigger3DOverlap)> callback) const { Value::set("onStay", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Trigger3DOverlap>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
 inline void Trigger3D::set_on_exit(std::function<void(Trigger3DOverlap)> callback) const { Value::set("onExit", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Trigger3DOverlap>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
+inline std::string Joint3D::neolove_component() const { return detail::Convert<std::string>::from(Value::get("__neolove_component")); }
+inline void Joint3D::set_neolove_component(std::string_view value) const { Value::set("__neolove_component", Value(value)); }
+inline bool Joint3D::enabled() const { return detail::Convert<bool>::from(Value::get("enabled")); }
+inline void Joint3D::set_enabled(bool value) const { Value::set("enabled", Value(value)); }
+inline std::string Joint3D::kind() const { return detail::Convert<std::string>::from(Value::get("kind")); }
+inline void Joint3D::set_kind(std::string_view value) const { Value::set("kind", Value(value)); }
+inline std::optional<Entity> Joint3D::connected_entity() const { return detail::Convert<std::optional<Entity>>::from(Value::get("connected_entity")); }
+inline void Joint3D::set_connected_entity(const std::optional<Entity> & value) const { Value::set("connected_entity", detail::Convert<std::optional<Entity>>::to(value)); }
+inline std::string Joint3D::connected_name() const { return detail::Convert<std::string>::from(Value::get("connected_name")); }
+inline void Joint3D::set_connected_name(std::string_view value) const { Value::set("connected_name", Value(value)); }
+inline double Joint3D::anchor_x() const { return detail::Convert<double>::from(Value::get("anchor_x")); }
+inline void Joint3D::set_anchor_x(double value) const { Value::set("anchor_x", Value(value)); }
+inline double Joint3D::anchor_y() const { return detail::Convert<double>::from(Value::get("anchor_y")); }
+inline void Joint3D::set_anchor_y(double value) const { Value::set("anchor_y", Value(value)); }
+inline double Joint3D::anchor_z() const { return detail::Convert<double>::from(Value::get("anchor_z")); }
+inline void Joint3D::set_anchor_z(double value) const { Value::set("anchor_z", Value(value)); }
+inline double Joint3D::axis_x() const { return detail::Convert<double>::from(Value::get("axis_x")); }
+inline void Joint3D::set_axis_x(double value) const { Value::set("axis_x", Value(value)); }
+inline double Joint3D::axis_y() const { return detail::Convert<double>::from(Value::get("axis_y")); }
+inline void Joint3D::set_axis_y(double value) const { Value::set("axis_y", Value(value)); }
+inline double Joint3D::axis_z() const { return detail::Convert<double>::from(Value::get("axis_z")); }
+inline void Joint3D::set_axis_z(double value) const { Value::set("axis_z", Value(value)); }
+inline double Joint3D::connected_anchor_x() const { return detail::Convert<double>::from(Value::get("connected_anchor_x")); }
+inline void Joint3D::set_connected_anchor_x(double value) const { Value::set("connected_anchor_x", Value(value)); }
+inline double Joint3D::connected_anchor_y() const { return detail::Convert<double>::from(Value::get("connected_anchor_y")); }
+inline void Joint3D::set_connected_anchor_y(double value) const { Value::set("connected_anchor_y", Value(value)); }
+inline double Joint3D::connected_anchor_z() const { return detail::Convert<double>::from(Value::get("connected_anchor_z")); }
+inline void Joint3D::set_connected_anchor_z(double value) const { Value::set("connected_anchor_z", Value(value)); }
+inline bool Joint3D::use_limits() const { return detail::Convert<bool>::from(Value::get("use_limits")); }
+inline void Joint3D::set_use_limits(bool value) const { Value::set("use_limits", Value(value)); }
+inline double Joint3D::lower_limit() const { return detail::Convert<double>::from(Value::get("lower_limit")); }
+inline void Joint3D::set_lower_limit(double value) const { Value::set("lower_limit", Value(value)); }
+inline double Joint3D::upper_limit() const { return detail::Convert<double>::from(Value::get("upper_limit")); }
+inline void Joint3D::set_upper_limit(double value) const { Value::set("upper_limit", Value(value)); }
+inline double Joint3D::motor_speed() const { return detail::Convert<double>::from(Value::get("motor_speed")); }
+inline void Joint3D::set_motor_speed(double value) const { Value::set("motor_speed", Value(value)); }
+inline double Joint3D::max_motor_force() const { return detail::Convert<double>::from(Value::get("max_motor_force")); }
+inline void Joint3D::set_max_motor_force(double value) const { Value::set("max_motor_force", Value(value)); }
+inline bool Joint3D::use_spring() const { return detail::Convert<bool>::from(Value::get("use_spring")); }
+inline void Joint3D::set_use_spring(bool value) const { Value::set("use_spring", Value(value)); }
+inline double Joint3D::target() const { return detail::Convert<double>::from(Value::get("target")); }
+inline void Joint3D::set_target(double value) const { Value::set("target", Value(value)); }
+inline double Joint3D::stiffness() const { return detail::Convert<double>::from(Value::get("stiffness")); }
+inline void Joint3D::set_stiffness(double value) const { Value::set("stiffness", Value(value)); }
+inline double Joint3D::damping() const { return detail::Convert<double>::from(Value::get("damping")); }
+inline void Joint3D::set_damping(double value) const { Value::set("damping", Value(value)); }
+inline double Joint3D::break_force() const { return detail::Convert<double>::from(Value::get("break_force")); }
+inline void Joint3D::set_break_force(double value) const { Value::set("break_force", Value(value)); }
+inline bool Joint3D::contacts_enabled() const { return detail::Convert<bool>::from(Value::get("contacts_enabled")); }
+inline void Joint3D::set_contacts_enabled(bool value) const { Value::set("contacts_enabled", Value(value)); }
+inline bool Joint3D::broken() const { return detail::Convert<bool>::from(Value::get("broken")); }
+inline void Joint3D::set_broken(bool value) const { Value::set("broken", Value(value)); }
+inline double Joint3D::position() const { return detail::Convert<double>::from(Value::get("position")); }
+inline void Joint3D::set_position(double value) const { Value::set("position", Value(value)); }
+inline double Joint3D::force() const { return detail::Convert<double>::from(Value::get("force")); }
+inline void Joint3D::set_force(double value) const { Value::set("force", Value(value)); }
+inline void Joint3D::set_on_break(std::function<void(Joint3D)> callback) const { Value::set("onBreak", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<Joint3D>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
+inline void Joint3D::connect(const std::optional<Entity> & entity) const { detail::invoke(*this, "connect", {detail::Convert<std::optional<Entity>>::to(entity)}); }
 inline std::string CharacterController3D::neolove_component() const { return detail::Convert<std::string>::from(Value::get("__neolove_component")); }
 inline void CharacterController3D::set_neolove_component(std::string_view value) const { Value::set("__neolove_component", Value(value)); }
 inline bool CharacterController3D::enabled() const { return detail::Convert<bool>::from(Value::get("enabled")); }
@@ -6850,6 +6996,8 @@ inline double CharacterController3D::ground_snap_distance() const { return detai
 inline void CharacterController3D::set_ground_snap_distance(double value) const { Value::set("ground_snap_distance", Value(value)); }
 inline double CharacterController3D::max_iterations() const { return detail::Convert<double>::from(Value::get("max_iterations")); }
 inline void CharacterController3D::set_max_iterations(double value) const { Value::set("max_iterations", Value(value)); }
+inline double CharacterController3D::push_force() const { return detail::Convert<double>::from(Value::get("push_force")); }
+inline void CharacterController3D::set_push_force(double value) const { Value::set("push_force", Value(value)); }
 inline double CharacterController3D::layer() const { return detail::Convert<double>::from(Value::get("layer")); }
 inline void CharacterController3D::set_layer(double value) const { Value::set("layer", Value(value)); }
 inline double CharacterController3D::mask() const { return detail::Convert<double>::from(Value::get("mask")); }
@@ -8172,6 +8320,8 @@ inline Collider3D CoreModule::collider_3d() const { return detail::Convert<Colli
 inline void CoreModule::set_collider_3d(const Collider3D & value) const { Value::set("Collider3D", detail::Convert<Collider3D>::to(value)); }
 inline Trigger3D CoreModule::trigger_3d() const { return detail::Convert<Trigger3D>::from(Value::get("Trigger3D")); }
 inline void CoreModule::set_trigger_3d(const Trigger3D & value) const { Value::set("Trigger3D", detail::Convert<Trigger3D>::to(value)); }
+inline Joint3D CoreModule::joint_3d() const { return detail::Convert<Joint3D>::from(Value::get("Joint3D")); }
+inline void CoreModule::set_joint_3d(const Joint3D & value) const { Value::set("Joint3D", detail::Convert<Joint3D>::to(value)); }
 inline CharacterController3D CoreModule::character_controller_3d() const { return detail::Convert<CharacterController3D>::from(Value::get("CharacterController3D")); }
 inline void CoreModule::set_character_controller_3d(const CharacterController3D & value) const { Value::set("CharacterController3D", detail::Convert<CharacterController3D>::to(value)); }
 inline Raycast3D CoreModule::raycast_3d() const { return detail::Convert<Raycast3D>::from(Value::get("Raycast3D")); }

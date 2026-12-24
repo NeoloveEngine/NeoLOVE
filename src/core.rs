@@ -742,7 +742,8 @@ fn collider_from_fields_3d(
         fields.offset_y,
         fields.offset_z,
     ));
-    let own = &read.levels()[0].0;
+    let levels = read.levels();
+    let own = &levels[0].0;
     let own = Vec3::new(
         own[3].filter_finite(),
         own[4].filter_finite(),
@@ -762,7 +763,100 @@ fn collider_from_fields_3d(
     collider.restitution = fields.restitution.clamp(0.0, 1.0);
     collider.response_enabled = !fields.non_physics;
     collider.body_is_static = read.body_is_static();
+    collider.mount = read.mount().and_then(|(body, below)| {
+        let local_offset = Vec3::new(fields.offset_x, fields.offset_y, fields.offset_z);
+        mount_3d(body, &levels, below, own, local_offset)
+    });
     Some(collider)
+}
+
+/// Where a child entity's collider is on the body of a parent, which is `below`
+/// levels above it. It stays the same while the body moves.
+#[cfg(not(neolove_2d))]
+fn mount_3d(
+    body: u64,
+    levels: &[crate::physics3d_fields::Level3D],
+    below: usize,
+    own_euler: crate::render3d::Vec3,
+    offset: crate::render3d::Vec3,
+) -> Option<(u64, crate::physics3d::world::Pose)> {
+    use crate::physics3d::world::{Pose, rotation, vector};
+    let compose = |levels: &[crate::physics3d_fields::Level3D]| {
+        crate::window::compose_levels_3d(levels.iter().rev().map(|level| level.0))
+    };
+    let relative = compose(&levels[..below])?;
+    let scale = compose(&levels[below..])?.scale;
+    let place = relative
+        .position
+        .add(relative.model.transform_direction(offset));
+    let place = crate::render3d::Vec3::new(place.x * scale.x, place.y * scale.y, place.z * scale.z);
+    let turn = rotation(physics3d_step::world_euler(&relative, own_euler));
+    Some((body, Pose::from_parts(vector(place).into(), turn)))
+}
+
+/// `mount_3d` for any entity: its nearest parent with a body that is simulated.
+#[cfg(not(neolove_2d))]
+fn find_mount_3d(
+    entity: &Table,
+    bodies: &Table,
+    own_euler: crate::render3d::Vec3,
+    offset: crate::render3d::Vec3,
+) -> mlua::Result<Option<(u64, crate::physics3d::world::Pose)>> {
+    use crate::physics3d_fields::Level3D;
+    let level = |entity: &Table| {
+        Level3D(
+            [
+                "x",
+                "y",
+                "position_z",
+                "rotation_x",
+                "rotation_y",
+                "rotation_z",
+                "scale_x",
+                "scale_y",
+                "scale_z",
+            ]
+            .map(|field| entity.get::<f32>(field).unwrap_or(f32::NAN)),
+        )
+    };
+    if has_body_3d(entity) {
+        return Ok(None);
+    }
+    let mut levels = vec![level(entity)];
+    let mut owner = None;
+    let mut parent = entity.get::<Option<Table>>("parent").ok().flatten();
+    while let Some(next) = parent {
+        if owner.is_none()
+            && let Ok(id) = next.get::<u64>("id")
+            && let Some(body) = bodies.raw_get::<Option<Table>>(id)?
+            && body_simulated_3d(&body)
+        {
+            owner = Some((id, levels.len()));
+        }
+        levels.push(level(&next));
+        parent = next.get::<Option<Table>>("parent").ok().flatten();
+    }
+    Ok(owner.and_then(|(body, below)| mount_3d(body, &levels, below, own_euler, offset)))
+}
+
+#[cfg(not(neolove_2d))]
+fn has_body_3d(entity: &Table) -> bool {
+    entity.get::<Table>("components").is_ok_and(|components| {
+        components.sequence_values::<Table>().any(|component| {
+            component.is_ok_and(|component| {
+                component
+                    .get::<String>("__neolove_component")
+                    .is_ok_and(|kind| kind == "Rigidbody3D")
+            })
+        })
+    })
+}
+
+/// Whether the simulation moves a Rigidbody3D.
+#[cfg(not(neolove_2d))]
+fn body_simulated_3d(body: &Table) -> bool {
+    let flag = |name: &str| body.get::<bool>(name).unwrap_or(false);
+    flag("enabled") && !flag("is_static") && flag("auto_resolve")
 }
 
 /// The colliders a body may meet while it moves, and its own, in order.
@@ -800,8 +894,10 @@ fn colliders_near_body_3d(
     Ok(near.into_iter().map(|(_, collider)| collider).collect())
 }
 
+#[cfg(not(neolove_2d))]
 fn move_character_controller_3d(
     lua: &Lua,
+    simulation: &physics3d_step::Physics3D,
     registry: &ColliderRegistry3D,
     component: Table,
     carried: Option<(u64, crate::render3d::Vec3)>,
@@ -945,6 +1041,23 @@ fn move_character_controller_3d(
         component.set("__ground_x", Value::Nil)?;
         component.set("__ground_y", Value::Nil)?;
         component.set("__ground_z", Value::Nil)?;
+    }
+
+    let push = component
+        .get::<f32>("push_force")
+        .unwrap_or(0.0)
+        .filter_finite();
+    if push > 0.0 {
+        let mut pushed = std::collections::HashSet::new();
+        for hit in movement.collisions.iter().filter(|hit| !hit.is_trigger) {
+            let body = colliders
+                .iter()
+                .find(|collider| collider.id == hit.collider_id)
+                .map_or(hit.collider_id, |collider| collider.body());
+            if Some(body) != entity_id && pushed.insert(body) {
+                simulation.push(lua, hit, body, displacement, push)?;
+            }
+        }
     }
 
     let collision_values = lua.create_table_with_capacity(movement.collisions.len(), 0)?;
@@ -6693,7 +6806,8 @@ pub fn add_core_components(
             lua,
             &body_registry,
         )?);
-        let simulation = physics3d_step::Physics3D::new(access.clone(), registry.clone());
+        let simulation =
+            physics3d_step::Physics3D::new(access.clone(), registry.clone(), body_registry.clone());
         lua.set_app_data(simulation.clone());
 
         let rigidbody = lua.create_table()?;
@@ -6982,6 +7096,72 @@ pub fn add_core_components(
         )?;
         core_components.set("Rigidbody3D", rigidbody)?;
 
+        let joint = lua.create_table()?;
+        joint.set("__neolove_component", "Joint3D")?;
+        joint.set(
+            "awake",
+            lua.create_function(|_, (_entity, component): (Table, Table)| {
+                component.set("__neolove_component", "Joint3D")?;
+                component.set("enabled", true)?;
+                component.set("kind", "ball")?;
+                component.set("connected_entity", Value::Nil)?;
+                component.set("connected_name", "")?;
+                for field in [
+                    "anchor_x",
+                    "anchor_y",
+                    "anchor_z",
+                    "axis_x",
+                    "axis_z",
+                    "connected_anchor_x",
+                    "connected_anchor_y",
+                    "connected_anchor_z",
+                    "lower_limit",
+                    "upper_limit",
+                    "motor_speed",
+                    "max_motor_force",
+                    "target",
+                    "length",
+                    "break_force",
+                    "position",
+                    "force",
+                ] {
+                    component.set(field, 0.0)?;
+                }
+                component.set("axis_y", 1.0)?;
+                component.set("use_limits", false)?;
+                component.set("use_spring", false)?;
+                component.set("stiffness", 50.0)?;
+                component.set("damping", 5.0)?;
+                component.set("contacts_enabled", false)?;
+                component.set("broken", false)?;
+                component.set("onBreak", Value::Nil)?;
+                Ok(())
+            })?,
+        )?;
+        let joint_simulation = simulation.clone();
+        joint.set(
+            "update",
+            lua.create_function(move |_, (entity, component, _dt): (Table, Table, f32)| {
+                joint_simulation.activate_joint(&entity, &component);
+                Ok(())
+            })?,
+        )?;
+        joint.set(
+            "connect",
+            lua.create_function(|_, (component, entity): (Table, Option<Table>)| {
+                component.set("connected_entity", entity)?;
+                component.set("connected_name", "")?;
+                component.set("broken", false)
+            })?,
+        )?;
+        joint.set(
+            "setOnBreak",
+            lua.create_function(|_, (component, callback): (Table, Value)| {
+                component.set("onBreak", callback)
+            })?,
+        )?;
+        core_components.set("Joint3D", joint)?;
+
         let collider = lua.create_table()?;
         collider.set("__neolove_component", "Collider3D")?;
         collider.set(
@@ -7013,6 +7193,7 @@ pub fn add_core_components(
         )?;
         let update_registry = registry.clone();
         let collider_access = access.clone();
+        let collider_bodies = body_registry.clone();
         collider.set(
             "update",
             lua.create_function(move |lua, (entity, component, _dt): (Table, Table, f32)| {
@@ -7043,18 +7224,17 @@ pub fn add_core_components(
                     component.get::<f32>("offset_y").unwrap_or(0.0),
                     component.get::<f32>("offset_z").unwrap_or(0.0),
                 );
+                let [x, y, z] = ["rotation_x", "rotation_y", "rotation_z"]
+                    .map(|field| entity.get::<f32>(field).unwrap_or(0.0).filter_finite());
+                let own_euler = crate::render3d::Vec3::new(x, y, z);
+                let mount = find_mount_3d(&entity, &collider_bodies, own_euler, offset)?;
                 let offset = transform.model.transform_direction(offset);
                 let position = crate::render3d::Vec3::new(
                     transform.position.x + offset.x,
                     transform.position.y + offset.y,
                     transform.position.z + offset.z,
                 );
-                let own_euler = ["rotation_x", "rotation_y", "rotation_z"]
-                    .map(|field| entity.get::<f32>(field).unwrap_or(0.0).filter_finite());
-                let euler = physics3d_step::world_euler(
-                    &transform,
-                    crate::render3d::Vec3::new(own_euler[0], own_euler[1], own_euler[2]),
-                );
+                let euler = physics3d_step::world_euler(&transform, own_euler);
                 let convex = component.get::<bool>("convex").unwrap_or(false);
                 let shape_name = component
                     .get::<String>("shape")
@@ -7135,6 +7315,7 @@ pub fn add_core_components(
                         collider.response_enabled =
                             !component.get::<bool>("non_physics").unwrap_or(false);
                         collider.body_is_static = is_static;
+                        collider.mount = mount;
                     });
                     refreshed.map_err(mlua::Error::external)?;
                     return Ok(());
@@ -7188,6 +7369,7 @@ pub fn add_core_components(
                         })
                     })
                     .unwrap_or(true);
+                native.mount = mount;
                 component.set("__mesh_identity", mesh_identity)?;
                 registry.insert(key, native);
                 Ok(())
@@ -7373,6 +7555,7 @@ pub fn add_core_components(
                 component.set("step_height", 0.3)?;
                 component.set("ground_snap_distance", 0.2)?;
                 component.set("max_iterations", 6)?;
+                component.set("push_force", 100.0)?;
                 component.set("layer", 1u32)?;
                 component.set("mask", u32::MAX)?;
                 component.set("include_triggers", false)?;
@@ -7396,10 +7579,12 @@ pub fn add_core_components(
             })?,
         )?;
         let move_registry = registry.clone();
+        let move_simulation = simulation.clone();
         let move_character =
             lua.create_function(move |lua, (component, x, y, z): (Table, f32, f32, f32)| {
                 move_character_controller_3d(
                     lua,
+                    &move_simulation,
                     &move_registry,
                     component,
                     None,
@@ -7487,6 +7672,7 @@ pub fn add_core_components(
                 );
                 let result = move_character_controller_3d(
                     _lua,
+                    &character_simulation,
                     &update_character_registry,
                     component.clone(),
                     carried,
@@ -15293,7 +15479,7 @@ mod tests {
             r#"
                 for _, name in ipairs({
                     "Camera3D", "MeshRenderer3D", "Light3D", "ReflectionProbe3D", "Rigidbody3D", "Collider3D",
-                    "Trigger3D", "CharacterController3D", "Raycast3D", "LODGroup3D"
+                    "Trigger3D", "CharacterController3D", "Raycast3D", "LODGroup3D", "Joint3D"
                 }) do
                     local component = core[name]
                     assert(type(component) == "table", name .. " missing")

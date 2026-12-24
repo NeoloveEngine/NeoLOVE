@@ -951,6 +951,7 @@ fn normalize_core_component(component: &mut Component) {
             | "Trigger3D"
             | "CharacterController3D"
             | "Raycast3D"
+            | "Joint3D"
             | "LODGroup3D"
             | "Visibility3D"
             | "RenderLayer3D"
@@ -1041,6 +1042,7 @@ pub const CORE_COMPONENTS: &[&str] = &[
     "Rigidbody3D",
     "Collider3D",
     "Trigger3D",
+    "Joint3D",
     "CharacterController3D",
     "Raycast3D",
     "LODGroup3D",
@@ -1421,6 +1423,7 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num("step_height", "Step Height", 0.3),
             Prop::num("ground_snap_distance", "Ground Snap", 0.2),
             Prop::int("max_iterations", "Max Iterations", 6),
+            Prop::num("push_force", "Push Force", 100.0),
             Prop::int("layer", "Collision Layer", 1),
             Prop::int("mask", "Collision Mask", i32::MAX),
             Prop::boolean("include_triggers", "Include Triggers", false),
@@ -1429,6 +1432,38 @@ fn own_component_props(name: &str) -> Vec<Prop> {
             Prop::num("velocity_x", "Velocity X", 0.0),
             Prop::num("velocity_y", "Velocity Y", 0.0),
             Prop::num("velocity_z", "Velocity Z", 0.0),
+        ],
+        "Joint3D" => vec![
+            Prop::boolean("enabled", "Enabled", true),
+            Prop::enumv(
+                "kind",
+                "Kind",
+                "ball",
+                &["ball", "hinge", "slider", "fixed", "rope", "spring"],
+                false,
+            ),
+            Prop::text("connected_name", "Connected To", ""),
+            Prop::num("anchor_x", "Anchor X", 0.0),
+            Prop::num("anchor_y", "Anchor Y", 0.0),
+            Prop::num("anchor_z", "Anchor Z", 0.0),
+            Prop::num("axis_x", "Axis X", 0.0),
+            Prop::num("axis_y", "Axis Y", 1.0),
+            Prop::num("axis_z", "Axis Z", 0.0),
+            Prop::num_adv("connected_anchor_x", "Other Anchor X", 0.0),
+            Prop::num_adv("connected_anchor_y", "Other Anchor Y", 0.0),
+            Prop::num_adv("connected_anchor_z", "Other Anchor Z", 0.0),
+            Prop::boolean("use_limits", "Limits", false),
+            Prop::num("lower_limit", "Lower Limit", 0.0),
+            Prop::num("upper_limit", "Upper Limit", 0.0),
+            Prop::num("motor_speed", "Motor Speed", 0.0),
+            Prop::num("max_motor_force", "Motor Force", 0.0),
+            Prop::boolean("use_spring", "Spring", false),
+            Prop::num("target", "Spring Target", 0.0),
+            Prop::num("stiffness", "Stiffness", 50.0),
+            Prop::num("damping", "Damping", 5.0),
+            Prop::num("length", "Length", 0.0),
+            Prop::num("break_force", "Break Force", 0.0),
+            Prop::boolean_adv("contacts_enabled", "Contacts", false),
         ],
         "Raycast3D" => vec![
             Prop::boolean("enabled", "Enabled", true),

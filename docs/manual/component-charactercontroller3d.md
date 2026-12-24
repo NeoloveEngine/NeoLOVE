@@ -3,7 +3,8 @@
 
 An upright capsule that walks: it moves by a velocity you set, falls under
 gravity, slides along walls, climbs steps and walkable slopes, and rides moving
-platforms. It is kinematic. Nothing pushes it; it only stops against colliders.
+platforms. It is kinematic. Nothing pushes it. It stops against colliders,
+and pushes bodies that are light enough.
 
 Use it for players and walking NPCs. For objects that tumble, bounce, or get
 pushed, use [Rigidbody3D](component-rigidbody3d.md) with a
@@ -299,6 +300,7 @@ All lengths are world units, angles are degrees, velocities are units per second
 | `step_height` | `number` | `0.3` | Tallest ledge climbed without jumping. `0` disables stepping. |
 | `ground_snap_distance` | `number` | `0.2` | The most the capsule moves down in one move to follow a slope it walks down, and never more than a slope of `max_slope_degrees` would drop. `0` turns it off, so it hops down slopes. Not used in the air. |
 | `max_iterations` | `number` | `6` | Slide iterations per move. Clamped to `1..16`. |
+| `push_force` | `number` | `100` | The most force it pushes a [Rigidbody3D](component-rigidbody3d.md) with. `0` pushes nothing. |
 | `layer` | `number` | `1` | Bitmask of the layers this capsule is on. |
 | `mask` | `number` | `4294967295` (editor: `2147483647`) | Bitmask of layers it collides with. A collider blocks it only if `mask & other.layer ≠ 0` **and** `other.mask & layer ≠ 0`. |
 | `include_triggers` | `boolean` | `false` | `true` makes [Trigger3D](component-trigger3d.md) volumes block movement. |
@@ -382,9 +384,10 @@ keyword); `controller.move(x, y, z)` in C++;
   starts from there. Also set `velocity_y = 0` to drop leftover fall speed.
 - **Layers are bitmasks**, not indexes: layer `1` is bit 0, layer `2` is bit 1,
   layer `4` is bit 2. Use `1 << n` (or `2^n`) to build them.
-- **Rigidbody3D objects are not pushed.** The capsule stops against them like
-  against a wall. To push one, apply a velocity or impulse to the body yourself
-  from `onCollision`.
+- **Bodies are pushed sideways only**, up to the character's own speed. A body
+  that is too heavy, or has too much friction, for `push_force` stays where it is.
+  A force of `100` moves about 20 kg over a floor with the default friction. What
+  the character stands on isn't pushed.
 
 ## Related pages
 

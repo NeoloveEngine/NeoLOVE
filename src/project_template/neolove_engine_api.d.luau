@@ -1874,6 +1874,51 @@ export type Trigger3D = ComponentInstance & {
 	setOnExit: (self: Trigger3D, callback: Trigger3DCallback?) -> (),
 }
 
+export type Joint3DKind = "ball" | "hinge" | "slider" | "fixed" | "rope" | "spring"
+
+-- Holds the Rigidbody3D of its entity to another one, or to the world.
+export type Joint3D = ComponentInstance & {
+	__neolove_component: "Joint3D",
+	enabled: boolean,
+	kind: Joint3DKind,
+	-- The entity it is joined to. Without one, it is joined to the world.
+	connected_entity: Entity?,
+	-- Finds connected_entity by its name when that isn't set.
+	connected_name: string,
+	-- Where the joint is, and its axis, seen from its entity.
+	anchor_x: number,
+	anchor_y: number,
+	anchor_z: number,
+	axis_x: number,
+	axis_y: number,
+	axis_z: number,
+	-- The far end of a rope or spring, seen from the other entity.
+	connected_anchor_x: number,
+	connected_anchor_y: number,
+	connected_anchor_z: number,
+	-- Degrees for hinges and balls, units for sliders.
+	use_limits: boolean,
+	lower_limit: number,
+	upper_limit: number,
+	motor_speed: number,
+	max_motor_force: number,
+	use_spring: boolean,
+	target: number,
+	stiffness: number,
+	damping: number,
+	-- Of a rope or spring. 0 keeps the distance it starts with.
+	length: number,
+	-- 0 never breaks.
+	break_force: number,
+	contacts_enabled: boolean,
+	broken: boolean,
+	position: number,
+	force: number,
+	onBreak: ((joint: Joint3D) -> ())?,
+	connect: (self: Joint3D, entity: Entity?) -> (),
+	setOnBreak: (self: Joint3D, callback: ((joint: Joint3D) -> ())?) -> (),
+}
+
 export type CharacterController3D = ComponentInstance & {
 	__neolove_component: "CharacterController3D",
 	enabled: boolean,
@@ -1888,6 +1933,8 @@ export type CharacterController3D = ComponentInstance & {
 	step_height: number,
 	ground_snap_distance: number,
 	max_iterations: number,
+	-- The most force it pushes a Rigidbody3D with. 0 pushes nothing.
+	push_force: number,
 	layer: number,
 	mask: number,
 	include_triggers: boolean,
@@ -2877,6 +2924,8 @@ export type Physics3DContact = {
 export type Physics3DBodyContact = {
 	self_id: number,
 	other_id: number,
+	-- The entity that has the other collider. It can be a child of other_id.
+	collider_id: number,
 	normal_x: number,
 	normal_y: number,
 	normal_z: number,
@@ -3211,6 +3260,7 @@ export type CoreModule = {
 	Rigidbody3D: Rigidbody3D,
 	Collider3D: Collider3D,
 	Trigger3D: Trigger3D,
+	Joint3D: Joint3D,
 	CharacterController3D: CharacterController3D,
 	Raycast3D: Raycast3D,
 	Shape2D: Shape2D,

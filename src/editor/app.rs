@@ -8856,6 +8856,72 @@ impl EditorApp {
                         );
                     }
                 }
+                "Joint3D" => {
+                    if !(selected || self.config.layout.show_rigid_bodies_3d)
+                        || !prop_bool(props, &["enabled"]).unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let place = |names: [&str; 3], default: [f32; 3]| {
+                        Vec3::new(
+                            prop_number(props, &names[..1]).unwrap_or(default[0]),
+                            prop_number(props, &names[1..2]).unwrap_or(default[1]),
+                            prop_number(props, &names[2..]).unwrap_or(default[2]),
+                        )
+                    };
+                    let kind = prop_string_like(props, &["kind"]).unwrap_or_else(|| "ball".to_string());
+                    let anchor =
+                        model.transform_point(place(["anchor_x", "anchor_y", "anchor_z"], [0.0; 3]));
+                    let joint_color = [255, 170, 70, 235];
+                    let center = model.transform_point(Vec3::ZERO);
+                    let mut lines = vec![(center, anchor)];
+                    if matches!(kind.as_str(), "hinge" | "slider") {
+                        let axis = normalized_vec3(model.transform_direction(place(
+                            ["axis_x", "axis_y", "axis_z"],
+                            [0.0, 1.0, 0.0],
+                        )));
+                        let half = scale_vec3(axis, 0.75);
+                        lines.push((sub_vec3(anchor, half), add_vec3(anchor, half)));
+                    }
+                    if matches!(kind.as_str(), "rope" | "spring")
+                        && prop_string_like(props, &["connected_name"])
+                            .is_none_or(|name| name.is_empty())
+                    {
+                        // Without another body, the far end is in the world.
+                        let far = place(
+                            [
+                                "connected_anchor_x",
+                                "connected_anchor_y",
+                                "connected_anchor_z",
+                            ],
+                            [0.0; 3],
+                        );
+                        lines.push((anchor, far));
+                    }
+                    for (start, end) in lines {
+                        if let Some((from, to)) =
+                            project_world_segment_clipped(view_projection, start, end, area)
+                        {
+                            stroke_line_hidpi(&mut ui.painter, from, to, joint_color, chrome_scale);
+                        }
+                    }
+                    let tip = add_vec3(anchor, Vec3::new(0.0, 1.0e-3, 0.0));
+                    if let Some((at, _)) =
+                        project_world_segment_clipped(view_projection, anchor, tip, area)
+                    {
+                        ui.painter
+                            .fill_circle(at.0, at.1, 4.0 * chrome_scale, joint_color);
+                        if selected {
+                            ui.painter.text(
+                                at.0 + 8.0 * chrome_scale,
+                                at.1 - 6.0 * chrome_scale,
+                                &format!("JOINT · {}", kind.to_uppercase()),
+                                10.0 * chrome_scale,
+                                joint_color,
+                            );
+                        }
+                    }
+                }
                 "Raycast3D" => {
                     if !self.config.layout.show_raycasts_3d
                         || !prop_bool(props, &["enabled"]).unwrap_or(true)
@@ -16335,6 +16401,7 @@ impl EditorApp {
                         || !matches!(
                             **name,
                             "Raycast3D"
+                                | "Joint3D"
                                 | "CharacterController3D"
                                 | "MouseLook3D"
                                 | "LODGroup3D"
@@ -27442,6 +27509,28 @@ fn component_prop_visible(component: &str, props: &[Prop], field: &str) -> bool 
                 _ => true,
             }
         }
+        "Joint3D" => {
+            let kind = value("kind", "ball");
+            let turns = matches!(kind.as_str(), "hinge" | "slider");
+            let hangs = matches!(kind.as_str(), "rope" | "spring");
+            let on = |name: &str| prop_bool(props, &[name]).unwrap_or(false);
+            match field {
+                "axis_x" | "axis_y" | "axis_z" => turns || kind == "ball",
+                "motor_speed" | "max_motor_force" | "use_spring" => turns,
+                "target" => turns && on("use_spring"),
+                "stiffness" | "damping" => {
+                    kind == "spring" || turns && on("use_spring")
+                }
+                "use_limits" => turns || kind == "ball",
+                "lower_limit" => turns && on("use_limits"),
+                "upper_limit" => {
+                    (turns || kind == "ball") && on("use_limits")
+                }
+                "length" => hangs,
+                field if field.starts_with("connected_anchor") => hangs,
+                _ => true,
+            }
+        }
         "ParticleSystem3D" => {
             let shape = value("shape", "point");
             match field {
@@ -31942,6 +32031,7 @@ mod tests {
         };
         for name in [
             "Raycast3D",
+            "Joint3D",
             "CharacterController3D",
             "LODGroup3D",
             "Visibility3D",
@@ -31973,6 +32063,7 @@ mod tests {
         };
         for name in [
             "Raycast3D",
+            "Joint3D",
             "CharacterController3D",
             "LODGroup3D",
             "Visibility3D",

@@ -57,8 +57,13 @@ Mass is spread over the shape of the collider unless `angular_inertia` is above
 zero. Dynamic bodies with a mesh collide as its convex hull; static meshes keep
 their triangles. Damping takes away `1 - e^(-damping × seconds)` of the speed.
 Bodies with `auto_resolve = false` stay outside of the simulation, for scripts
-that call `physics3d.resolveBody`. 3D has no joints yet, and colliders of child
-entities don't join their parent's body.
+that call `physics3d.resolveBody`.
+
+Colliders of child entities are parts of the nearest parent's body that is
+simulated, unless the child has a Rigidbody3D of its own. Contacts name the
+body in `other_id` and the child in `collider_id`. Joint3D joins bodies as a
+ball, hinge, slider, fixed joint, rope or spring. CharacterController3D pushes
+bodies with up to `push_force`.
 
 Rigidbody3D exposes `addForce`, `addImpulse`, `addTorque`, and
 `addAngularImpulse`, each accepting a Vec3 record. Forces and torques

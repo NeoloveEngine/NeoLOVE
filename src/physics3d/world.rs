@@ -14,6 +14,8 @@ use rapier3d::parry::shape::TriMeshFlags;
 use rapier3d::prelude as rapier;
 use std::collections::{BTreeMap, HashMap};
 
+pub(crate) mod joints;
+
 /// Seconds that one step takes.
 pub(crate) const STEP: f32 = 1.0 / 60.0;
 /// A kinematic body that a script moves faster than this, in units per second,
@@ -22,6 +24,7 @@ const JUMP_SPEED: f32 = 100.0;
 /// Bodies slower than this for two seconds rest until something disturbs them.
 const REST_SPEED: f32 = 0.02;
 const REST_TURN: f32 = 0.02;
+const SOLVER_ITERATIONS: usize = 6;
 
 pub(crate) type Pose = Isometry3<f32>;
 
@@ -122,7 +125,10 @@ pub(crate) struct BodyOutput {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Touch {
     pub body: u64,
+    /// The other body, or the entity of a collider without one or a trigger.
     pub other: u64,
+    /// The entity that has the other collider.
+    pub collider: u64,
     /// From the body to the other.
     pub normal: Vec3,
     pub penetration: f32,
@@ -167,6 +173,9 @@ pub(crate) struct World3D {
     impulse_joints: rapier::ImpulseJointSet,
     multibody_joints: rapier::MultibodyJointSet,
     ccd: rapier::CCDSolver,
+    /// What joints without a second body hold on to.
+    fixed: rapier::RigidBodyHandle,
+    joints: BTreeMap<usize, joints::Joint>,
     bodies: BTreeMap<u64, Body>,
     colliders: HashMap<usize, Placed>,
     /// How far the simulation is ahead of the game, in seconds.
@@ -326,8 +335,12 @@ fn world_pose(collider: &Collider3D) -> Pose {
     )
 }
 
-/// Where a collider is on its body. They always share a rotation.
+/// Where a collider is on its body, whose rotation it shares unless it belongs
+/// to a child entity.
 fn local_pose(collider: &Collider3D) -> Pose {
+    if let Some((_, place)) = collider.mount {
+        return place;
+    }
     let offset = rotation(collider.transform.euler).inverse() * vector(collider.offset);
     Isometry3::from_parts(offset.into(), UnitQuaternion::identity())
 }
@@ -401,12 +414,16 @@ fn between(from: &Pose, to: &Pose, amount: f32) -> Pose {
 
 impl World3D {
     pub(crate) fn new() -> Self {
+        let mut rapier_bodies = rapier::RigidBodySet::new();
+        let fixed = rapier_bodies.insert(rapier::RigidBodyBuilder::fixed());
         Self {
             pipeline: rapier::PhysicsPipeline::new(),
             islands: rapier::IslandManager::new(),
             broad_phase: rapier::DefaultBroadPhase::new(),
             narrow_phase: rapier::NarrowPhase::new(),
-            rapier_bodies: rapier::RigidBodySet::new(),
+            rapier_bodies,
+            fixed,
+            joints: BTreeMap::new(),
             rapier_colliders: rapier::ColliderSet::new(),
             impulse_joints: rapier::ImpulseJointSet::new(),
             multibody_joints: rapier::MultibodyJointSet::new(),
@@ -442,7 +459,7 @@ impl World3D {
             } else {
                 rapier::RigidBodyBuilder::dynamic()
             };
-            let mut native = builder.position(input.pose).build();
+            let mut native = builder.position(input.pose).user_data(id.into()).build();
             native.set_gravity_scale(0.0, false);
             let activation = native.activation_mut();
             activation.normalized_linear_threshold = REST_SPEED;
@@ -595,7 +612,7 @@ impl World3D {
 
     fn remove_collider(&mut self, key: usize) {
         if let Some(placed) = self.colliders.remove(&key) {
-            if let Some(body) = self.bodies.get_mut(&placed.source.id) {
+            if let Some(body) = self.bodies.get_mut(&placed.source.body()) {
                 body.weigh = true;
             }
             self.rapier_colliders.remove(
@@ -615,11 +632,9 @@ impl World3D {
         entities: &[u64],
     ) -> Physics3dResult<()> {
         let mut changed = registry.take_changes()?;
-        for id in entities {
-            for key in registry.keys_of(*id) {
-                self.remove_collider(key);
-                changed.push(key);
-            }
+        for key in registry.keys_of_bodies(entities) {
+            self.remove_collider(key);
+            changed.push(key);
         }
         for key in changed {
             let Some(source) = registry.get(key).filter(|source| source.enabled) else {
@@ -636,6 +651,7 @@ impl World3D {
         source.transform.matrix()?;
         if let Some(placed) = self.colliders.get_mut(&key)
             && placed.source.id == source.id
+            && placed.source.body() == source.body()
             && same_shape(&placed.source, source)
         {
             let handle = placed.handle;
@@ -649,7 +665,8 @@ impl World3D {
                 let place = local_pose(source);
                 let old = native.position_wrt_parent().copied().unwrap_or_default();
                 let reach = 1.0 + place.translation.vector.norm();
-                if (place.translation.vector - old.translation.vector).norm() > 1.0e-5 * reach {
+                let moved = (place.translation.vector - old.translation.vector).norm();
+                if moved > 1.0e-5 * reach || old.rotation.angle_to(&place.rotation) > 1.0e-3 {
                     native.set_position_wrt_parent(place);
                     weigh = true;
                 }
@@ -658,7 +675,7 @@ impl World3D {
                 disturbed = true;
             }
             placed.source = source.clone();
-            if weigh && let Some(body) = self.bodies.get_mut(&source.id) {
+            if weigh && let Some(body) = self.bodies.get_mut(&source.body()) {
                 body.weigh = true;
             }
             if disturbed {
@@ -669,13 +686,13 @@ impl World3D {
 
         let moving = self
             .bodies
-            .get(&source.id)
+            .get(&source.body())
             .is_some_and(|body| !body.settings.kinematic);
         let shape = shape_of(source, moving)?;
         self.remove_collider(key);
         let mut native = rapier::ColliderBuilder::new(shape).density(0.0).build();
         apply_surface(&mut native, source, key);
-        let handle = match self.bodies.get_mut(&source.id) {
+        let handle = match self.bodies.get_mut(&source.body()) {
             Some(body) => {
                 body.weigh = true;
                 native.set_position(local_pose(source));
@@ -840,7 +857,7 @@ impl World3D {
             // little and fall asleep. The defaults let them creep apart.
             contact_natural_frequency: 60.0,
             contact_damping_ratio: 4.0,
-            num_solver_iterations: std::num::NonZeroUsize::new(6)
+            num_solver_iterations: std::num::NonZeroUsize::new(SOLVER_ITERATIONS)
                 .unwrap_or(std::num::NonZeroUsize::MIN),
             num_internal_stabilization_iterations: 2,
             ..Default::default()
@@ -913,6 +930,13 @@ impl World3D {
 
     fn collect_touches(&mut self) {
         let colliders = &self.rapier_colliders;
+        // Handles of bodies carry the id of their entity.
+        let whole = |collider: &rapier::Collider| {
+            let trigger = collider.user_data as u64 & TRIGGER != 0;
+            let body = collider.parent().filter(|_| !trigger);
+            body.and_then(|body| self.rapier_bodies.get(body))
+                .map_or_else(|| owner(collider), |body| body.user_data as u64)
+        };
         for (id, body) in self.bodies.iter().filter(|(_, body)| body.listens) {
             let native = &self.rapier_bodies[body.handle];
             for own in native.colliders() {
@@ -944,7 +968,8 @@ impl World3D {
                     let normal = manifold.data.normal * if first { 1.0 } else { -1.0 };
                     let touch = Touch {
                         body: *id,
-                        other: owner(other),
+                        other: whole(other),
+                        collider: owner(other),
                         normal: vec3(&normal),
                         penetration: (-contact.dist).max(0.0),
                         point: vec3(&(place * contact.local_p1).coords),
@@ -961,7 +986,12 @@ impl World3D {
                     else {
                         continue;
                     };
-                    let id = (*id, owner(other));
+                    let collider = owner(other);
+                    // A child's trigger speaks for itself.
+                    if owner(own) != *id && own.user_data as u64 & TRIGGER != 0 {
+                        continue;
+                    }
+                    let id = (*id, whole(other));
                     if id.0 == id.1 {
                         continue;
                     }
@@ -978,6 +1008,7 @@ impl World3D {
                         Ok(Some(contact)) => Touch {
                             body: id.0,
                             other: id.1,
+                            collider,
                             normal: vec3(&contact.normal1),
                             penetration: (-contact.dist).max(0.0),
                             point: vec3(&contact.point1.coords),
@@ -988,6 +1019,7 @@ impl World3D {
                         _ => Touch {
                             body: id.0,
                             other: id.1,
+                            collider,
                             normal: vec3(
                                 &toward
                                     .try_normalize(1.0e-6)
@@ -1048,6 +1080,22 @@ impl World3D {
             velocity: body.velocity,
             angular_velocity: body.angular_velocity,
         })
+    }
+
+    /// The colliders that child entities add to a body, and where they are on it.
+    pub(crate) fn mounted(&self, id: u64) -> Vec<(usize, Pose)> {
+        let body = self
+            .bodies
+            .get(&id)
+            .and_then(|body| self.rapier_bodies.get(body.handle));
+        body.into_iter()
+            .flat_map(|body| body.colliders())
+            .filter_map(|handle| {
+                let key = key_of(self.rapier_colliders.get(*handle)?);
+                let (_, place) = self.colliders.get(&key)?.source.mount?;
+                Some((key, place))
+            })
+            .collect()
     }
 
     /// Where the simulation believes the entity of a body to be.

@@ -3583,6 +3583,104 @@ impl Trigger3D {
     pub fn set_on_exit(&self, callback: impl FnMut(Trigger3DOverlap) -> Result<()> + 'static) -> Result<()> { self.0.set("onExit", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Trigger3DOverlap = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
 }
 
+/// Accepted values for `Joint3DKind` (pass them as `&str`).
+#[allow(non_upper_case_globals)]
+pub mod joint_3d_kind {
+    pub const BALL: &str = "ball";
+    pub const HINGE: &str = "hinge";
+    pub const SLIDER: &str = "slider";
+    pub const FIXED: &str = "fixed";
+    pub const ROPE: &str = "rope";
+    pub const SPRING: &str = "spring";
+}
+
+handle!(#[doc = "Holds the Rigidbody3D of its entity to another one, or to the world."] Joint3D);
+impl IsComponentType for Joint3D {}
+impl IsComponentInstance for Joint3D {}
+impl From<Joint3D> for ComponentType { fn from(value: Joint3D) -> Self { Self(value.0) } }
+impl From<Joint3D> for ComponentInstance { fn from(value: Joint3D) -> Self { Self(value.0) } }
+impl Joint3D {
+    pub fn name(&self) -> Result<Option<String>> { FromValue::from_value(self.0.get("name")?) }
+    pub fn set_name(&self, value: Option<&str>) -> Result<()> { self.0.set("name", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn neolove_component(&self) -> Result<String> { FromValue::from_value(self.0.get("__neolove_component")?) }
+    pub fn set_neolove_component(&self, value: &str) -> Result<()> { self.0.set("__neolove_component", Value::from(value)) }
+    pub fn enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("enabled")?) }
+    pub fn set_enabled(&self, value: bool) -> Result<()> { self.0.set("enabled", Value::from(value)) }
+    pub fn set_awake(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("awake", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn set_update(&self, callback: impl FnMut(Entity, ComponentInstance, f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }) }
+    pub fn set_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("destroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn set_on_destroy(&self, callback: impl FnMut(Entity, ComponentInstance) -> Result<()> + 'static) -> Result<()> { self.0.set("onDestroy", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Entity = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: ComponentInstance = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1)?)) }) }) }
+    pub fn neolove_rendering(&self) -> Result<Option<bool>> { FromValue::from_value(self.0.get("NEOLOVE_RENDERING")?) }
+    pub fn set_neolove_rendering(&self, value: Option<bool>) -> Result<()> { self.0.set("NEOLOVE_RENDERING", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("entity")?) }
+    pub fn set_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    pub fn remove(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("remove", trim(vec![]))?) }
+    pub fn get_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.invoke("getEntity", trim(vec![]))?) }
+    pub fn kind(&self) -> Result<String> { FromValue::from_value(self.0.get("kind")?) }
+    pub fn set_kind(&self, value: &str) -> Result<()> { self.0.set("kind", Value::from(value)) }
+    /// The entity it is joined to. Without one, it is joined to the world.
+    pub fn connected_entity(&self) -> Result<Option<Entity>> { FromValue::from_value(self.0.get("connected_entity")?) }
+    pub fn set_connected_entity(&self, value: Option<&Entity>) -> Result<()> { self.0.set("connected_entity", value.map(|v| Value::from(v)).unwrap_or_default()) }
+    /// Finds connected_entity by its name when that isn't set.
+    pub fn connected_name(&self) -> Result<String> { FromValue::from_value(self.0.get("connected_name")?) }
+    pub fn set_connected_name(&self, value: &str) -> Result<()> { self.0.set("connected_name", Value::from(value)) }
+    /// Where the joint is, and its axis, seen from its entity.
+    pub fn anchor_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_x")?) }
+    pub fn set_anchor_x(&self, value: f64) -> Result<()> { self.0.set("anchor_x", Value::from(value)) }
+    pub fn anchor_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_y")?) }
+    pub fn set_anchor_y(&self, value: f64) -> Result<()> { self.0.set("anchor_y", Value::from(value)) }
+    pub fn anchor_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("anchor_z")?) }
+    pub fn set_anchor_z(&self, value: f64) -> Result<()> { self.0.set("anchor_z", Value::from(value)) }
+    pub fn axis_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_x")?) }
+    pub fn set_axis_x(&self, value: f64) -> Result<()> { self.0.set("axis_x", Value::from(value)) }
+    pub fn axis_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_y")?) }
+    pub fn set_axis_y(&self, value: f64) -> Result<()> { self.0.set("axis_y", Value::from(value)) }
+    pub fn axis_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("axis_z")?) }
+    pub fn set_axis_z(&self, value: f64) -> Result<()> { self.0.set("axis_z", Value::from(value)) }
+    /// The far end of a rope or spring, seen from the other entity.
+    pub fn connected_anchor_x(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_x")?) }
+    pub fn set_connected_anchor_x(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_x", Value::from(value)) }
+    pub fn connected_anchor_y(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_y")?) }
+    pub fn set_connected_anchor_y(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_y", Value::from(value)) }
+    pub fn connected_anchor_z(&self) -> Result<f64> { FromValue::from_value(self.0.get("connected_anchor_z")?) }
+    pub fn set_connected_anchor_z(&self, value: f64) -> Result<()> { self.0.set("connected_anchor_z", Value::from(value)) }
+    /// Degrees for hinges and balls, units for sliders.
+    pub fn use_limits(&self) -> Result<bool> { FromValue::from_value(self.0.get("use_limits")?) }
+    pub fn set_use_limits(&self, value: bool) -> Result<()> { self.0.set("use_limits", Value::from(value)) }
+    pub fn lower_limit(&self) -> Result<f64> { FromValue::from_value(self.0.get("lower_limit")?) }
+    pub fn set_lower_limit(&self, value: f64) -> Result<()> { self.0.set("lower_limit", Value::from(value)) }
+    pub fn upper_limit(&self) -> Result<f64> { FromValue::from_value(self.0.get("upper_limit")?) }
+    pub fn set_upper_limit(&self, value: f64) -> Result<()> { self.0.set("upper_limit", Value::from(value)) }
+    pub fn motor_speed(&self) -> Result<f64> { FromValue::from_value(self.0.get("motor_speed")?) }
+    pub fn set_motor_speed(&self, value: f64) -> Result<()> { self.0.set("motor_speed", Value::from(value)) }
+    pub fn max_motor_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_motor_force")?) }
+    pub fn set_max_motor_force(&self, value: f64) -> Result<()> { self.0.set("max_motor_force", Value::from(value)) }
+    pub fn use_spring(&self) -> Result<bool> { FromValue::from_value(self.0.get("use_spring")?) }
+    pub fn set_use_spring(&self, value: bool) -> Result<()> { self.0.set("use_spring", Value::from(value)) }
+    pub fn target(&self) -> Result<f64> { FromValue::from_value(self.0.get("target")?) }
+    pub fn set_target(&self, value: f64) -> Result<()> { self.0.set("target", Value::from(value)) }
+    pub fn stiffness(&self) -> Result<f64> { FromValue::from_value(self.0.get("stiffness")?) }
+    pub fn set_stiffness(&self, value: f64) -> Result<()> { self.0.set("stiffness", Value::from(value)) }
+    pub fn damping(&self) -> Result<f64> { FromValue::from_value(self.0.get("damping")?) }
+    pub fn set_damping(&self, value: f64) -> Result<()> { self.0.set("damping", Value::from(value)) }
+    /// Of a rope or spring. 0 keeps the distance it starts with.
+    pub fn length(&self) -> Result<f64> { FromValue::from_value(self.0.get("length")?) }
+    pub fn set_length(&self, value: f64) -> Result<()> { self.0.set("length", Value::from(value)) }
+    /// 0 never breaks.
+    pub fn break_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("break_force")?) }
+    pub fn set_break_force(&self, value: f64) -> Result<()> { self.0.set("break_force", Value::from(value)) }
+    pub fn contacts_enabled(&self) -> Result<bool> { FromValue::from_value(self.0.get("contacts_enabled")?) }
+    pub fn set_contacts_enabled(&self, value: bool) -> Result<()> { self.0.set("contacts_enabled", Value::from(value)) }
+    pub fn broken(&self) -> Result<bool> { FromValue::from_value(self.0.get("broken")?) }
+    pub fn set_broken(&self, value: bool) -> Result<()> { self.0.set("broken", Value::from(value)) }
+    pub fn position(&self) -> Result<f64> { FromValue::from_value(self.0.get("position")?) }
+    pub fn set_position(&self, value: f64) -> Result<()> { self.0.set("position", Value::from(value)) }
+    pub fn force(&self) -> Result<f64> { FromValue::from_value(self.0.get("force")?) }
+    pub fn set_force(&self, value: f64) -> Result<()> { self.0.set("force", Value::from(value)) }
+    pub fn set_on_break(&self, callback: impl FnMut(Joint3D) -> Result<()> + 'static) -> Result<()> { self.0.set("onBreak", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: Joint3D = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
+    pub fn connect(&self, entity: Option<&Entity>) -> Result<()> { FromValue::from_value(self.0.invoke("connect", trim(vec![entity.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
+
 handle!(CharacterController3D);
 impl IsComponentType for CharacterController3D {}
 impl IsComponentInstance for CharacterController3D {}
@@ -3626,6 +3724,9 @@ impl CharacterController3D {
     pub fn set_ground_snap_distance(&self, value: f64) -> Result<()> { self.0.set("ground_snap_distance", Value::from(value)) }
     pub fn max_iterations(&self) -> Result<f64> { FromValue::from_value(self.0.get("max_iterations")?) }
     pub fn set_max_iterations(&self, value: f64) -> Result<()> { self.0.set("max_iterations", Value::from(value)) }
+    /// The most force it pushes a Rigidbody3D with. 0 pushes nothing.
+    pub fn push_force(&self) -> Result<f64> { FromValue::from_value(self.0.get("push_force")?) }
+    pub fn set_push_force(&self, value: f64) -> Result<()> { self.0.set("push_force", Value::from(value)) }
     pub fn layer(&self) -> Result<f64> { FromValue::from_value(self.0.get("layer")?) }
     pub fn set_layer(&self, value: f64) -> Result<()> { self.0.set("layer", Value::from(value)) }
     pub fn mask(&self) -> Result<f64> { FromValue::from_value(self.0.get("mask")?) }
@@ -6375,6 +6476,8 @@ impl ToValue for Physics3DContact { fn to_value(&self) -> Value { Value::from(se
 pub struct Physics3DBodyContact {
     pub self_id: f64,
     pub other_id: f64,
+    /// The entity that has the other collider. It can be a child of other_id.
+    pub collider_id: f64,
     pub normal_x: f64,
     pub normal_y: f64,
     pub normal_z: f64,
@@ -6393,11 +6496,11 @@ pub struct Physics3DBodyContact {
 impl FromValue for Physics3DBodyContact {
     fn from_value(value: Value) -> Result<Self> {
         if value.is_nil() { return Err(Error("expected Physics3DBodyContact, got nil".into())); }
-        Ok(Self { self_id: FromValue::from_value(value.get("self_id")?)?, other_id: FromValue::from_value(value.get("other_id")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, normal_z: FromValue::from_value(value.get("normal_z")?)?, penetration: FromValue::from_value(value.get("penetration")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, z: FromValue::from_value(value.get("z")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, quality: FromValue::from_value(value.get("quality")?)?, exact: FromValue::from_value(value.get("exact")?)?, can_resolve: FromValue::from_value(value.get("can_resolve")?)?, continuous: FromValue::from_value(value.get("continuous")?)?, distance: FromValue::from_value(value.get("distance")?)?, time_fraction: FromValue::from_value(value.get("time_fraction")?)?, })
+        Ok(Self { self_id: FromValue::from_value(value.get("self_id")?)?, other_id: FromValue::from_value(value.get("other_id")?)?, collider_id: FromValue::from_value(value.get("collider_id")?)?, normal_x: FromValue::from_value(value.get("normal_x")?)?, normal_y: FromValue::from_value(value.get("normal_y")?)?, normal_z: FromValue::from_value(value.get("normal_z")?)?, penetration: FromValue::from_value(value.get("penetration")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, z: FromValue::from_value(value.get("z")?)?, is_trigger: FromValue::from_value(value.get("is_trigger")?)?, quality: FromValue::from_value(value.get("quality")?)?, exact: FromValue::from_value(value.get("exact")?)?, can_resolve: FromValue::from_value(value.get("can_resolve")?)?, continuous: FromValue::from_value(value.get("continuous")?)?, distance: FromValue::from_value(value.get("distance")?)?, time_fraction: FromValue::from_value(value.get("time_fraction")?)?, })
     }
 }
 impl From<&Physics3DBodyContact> for Value {
-    fn from(value: &Physics3DBodyContact) -> Value { let mut fields = Vec::new(); push(&mut fields, "self_id", value.self_id.to_value()); push(&mut fields, "other_id", value.other_id.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "normal_z", value.normal_z.to_value()); push(&mut fields, "penetration", value.penetration.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "z", value.z.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); push(&mut fields, "quality", value.quality.to_value()); push(&mut fields, "exact", value.exact.to_value()); push(&mut fields, "can_resolve", value.can_resolve.to_value()); push(&mut fields, "continuous", value.continuous.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "time_fraction", value.time_fraction.to_value()); Value::Record(fields) }
+    fn from(value: &Physics3DBodyContact) -> Value { let mut fields = Vec::new(); push(&mut fields, "self_id", value.self_id.to_value()); push(&mut fields, "other_id", value.other_id.to_value()); push(&mut fields, "collider_id", value.collider_id.to_value()); push(&mut fields, "normal_x", value.normal_x.to_value()); push(&mut fields, "normal_y", value.normal_y.to_value()); push(&mut fields, "normal_z", value.normal_z.to_value()); push(&mut fields, "penetration", value.penetration.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "z", value.z.to_value()); push(&mut fields, "is_trigger", value.is_trigger.to_value()); push(&mut fields, "quality", value.quality.to_value()); push(&mut fields, "exact", value.exact.to_value()); push(&mut fields, "can_resolve", value.can_resolve.to_value()); push(&mut fields, "continuous", value.continuous.to_value()); push(&mut fields, "distance", value.distance.to_value()); push(&mut fields, "time_fraction", value.time_fraction.to_value()); Value::Record(fields) }
 }
 impl From<Physics3DBodyContact> for Value { fn from(value: Physics3DBodyContact) -> Value { Value::from(&value) } }
 impl ToValue for Physics3DBodyContact { fn to_value(&self) -> Value { Value::from(self) } }
@@ -6775,6 +6878,8 @@ impl CoreModule {
     pub fn set_collider_3d(&self, value: &Collider3D) -> Result<()> { self.0.set("Collider3D", Value::from(value)) }
     pub fn trigger_3d(&self) -> Result<Trigger3D> { FromValue::from_value(self.0.get("Trigger3D")?) }
     pub fn set_trigger_3d(&self, value: &Trigger3D) -> Result<()> { self.0.set("Trigger3D", Value::from(value)) }
+    pub fn joint_3d(&self) -> Result<Joint3D> { FromValue::from_value(self.0.get("Joint3D")?) }
+    pub fn set_joint_3d(&self, value: &Joint3D) -> Result<()> { self.0.set("Joint3D", Value::from(value)) }
     pub fn character_controller_3d(&self) -> Result<CharacterController3D> { FromValue::from_value(self.0.get("CharacterController3D")?) }
     pub fn set_character_controller_3d(&self, value: &CharacterController3D) -> Result<()> { self.0.set("CharacterController3D", Value::from(value)) }
     pub fn raycast_3d(&self) -> Result<Raycast3D> { FromValue::from_value(self.0.get("Raycast3D")?) }

@@ -2451,6 +2451,61 @@ public partial class Trigger3D : ComponentInstance
     public void SetOnExit(Action<Trigger3DOverlap> callback = null) => CallVoid("setOnExit", callback);
 }
 
+/// <summary>Accepted values for Joint3DKind (pass them as strings).</summary>
+public static class Joint3DKind
+{
+    public const string Ball = "ball";
+    public const string Hinge = "hinge";
+    public const string Slider = "slider";
+    public const string Fixed = "fixed";
+    public const string Rope = "rope";
+    public const string Spring = "spring";
+}
+
+/// <summary>Holds the Rigidbody3D of its entity to another one, or to the world.</summary>
+public partial class Joint3D : ComponentInstance
+{
+    public Joint3D(EngineValue handle) : base(handle) { }
+    public new string NeoloveComponent { get => Get<string>("__neolove_component"); set => Set<string>("__neolove_component", value); }
+    public string Kind { get => Get<string>("kind"); set => Set<string>("kind", value); }
+    /// <summary>The entity it is joined to. Without one, it is joined to the world.</summary>
+    public Entity ConnectedEntity { get => Get<Entity>("connected_entity"); set => Set<Entity>("connected_entity", value); }
+    /// <summary>Finds connected_entity by its name when that isn't set.</summary>
+    public string ConnectedName { get => Get<string>("connected_name"); set => Set<string>("connected_name", value); }
+    /// <summary>Where the joint is, and its axis, seen from its entity.</summary>
+    public double AnchorX { get => Get<double>("anchor_x"); set => Set<double>("anchor_x", value); }
+    public double AnchorY { get => Get<double>("anchor_y"); set => Set<double>("anchor_y", value); }
+    public double AnchorZ { get => Get<double>("anchor_z"); set => Set<double>("anchor_z", value); }
+    public double AxisX { get => Get<double>("axis_x"); set => Set<double>("axis_x", value); }
+    public double AxisY { get => Get<double>("axis_y"); set => Set<double>("axis_y", value); }
+    public double AxisZ { get => Get<double>("axis_z"); set => Set<double>("axis_z", value); }
+    /// <summary>The far end of a rope or spring, seen from the other entity.</summary>
+    public double ConnectedAnchorX { get => Get<double>("connected_anchor_x"); set => Set<double>("connected_anchor_x", value); }
+    public double ConnectedAnchorY { get => Get<double>("connected_anchor_y"); set => Set<double>("connected_anchor_y", value); }
+    public double ConnectedAnchorZ { get => Get<double>("connected_anchor_z"); set => Set<double>("connected_anchor_z", value); }
+    /// <summary>Degrees for hinges and balls, units for sliders.</summary>
+    public bool UseLimits { get => Get<bool>("use_limits"); set => Set<bool>("use_limits", value); }
+    public double LowerLimit { get => Get<double>("lower_limit"); set => Set<double>("lower_limit", value); }
+    public double UpperLimit { get => Get<double>("upper_limit"); set => Set<double>("upper_limit", value); }
+    public double MotorSpeed { get => Get<double>("motor_speed"); set => Set<double>("motor_speed", value); }
+    public double MaxMotorForce { get => Get<double>("max_motor_force"); set => Set<double>("max_motor_force", value); }
+    public bool UseSpring { get => Get<bool>("use_spring"); set => Set<bool>("use_spring", value); }
+    public double Target { get => Get<double>("target"); set => Set<double>("target", value); }
+    public double Stiffness { get => Get<double>("stiffness"); set => Set<double>("stiffness", value); }
+    public double Damping { get => Get<double>("damping"); set => Set<double>("damping", value); }
+    /// <summary>Of a rope or spring. 0 keeps the distance it starts with.</summary>
+    public double Length { get => Get<double>("length"); set => Set<double>("length", value); }
+    /// <summary>0 never breaks.</summary>
+    public double BreakForce { get => Get<double>("break_force"); set => Set<double>("break_force", value); }
+    public bool ContactsEnabled { get => Get<bool>("contacts_enabled"); set => Set<bool>("contacts_enabled", value); }
+    public bool Broken { get => Get<bool>("broken"); set => Set<bool>("broken", value); }
+    public double Position { get => Get<double>("position"); set => Set<double>("position", value); }
+    public double Force { get => Get<double>("force"); set => Set<double>("force", value); }
+    public Action<Joint3D> OnBreak { set => Set("onBreak", value); }
+    public void Connect(Entity entity = null) => CallVoid("connect", entity);
+    public void SetOnBreak(Action<Joint3D> callback = null) => CallVoid("setOnBreak", callback);
+}
+
 public partial class CharacterController3D : ComponentInstance
 {
     public CharacterController3D(EngineValue handle) : base(handle) { }
@@ -2466,6 +2521,8 @@ public partial class CharacterController3D : ComponentInstance
     public double StepHeight { get => Get<double>("step_height"); set => Set<double>("step_height", value); }
     public double GroundSnapDistance { get => Get<double>("ground_snap_distance"); set => Set<double>("ground_snap_distance", value); }
     public double MaxIterations { get => Get<double>("max_iterations"); set => Set<double>("max_iterations", value); }
+    /// <summary>The most force it pushes a Rigidbody3D with. 0 pushes nothing.</summary>
+    public double PushForce { get => Get<double>("push_force"); set => Set<double>("push_force", value); }
     public double Layer { get => Get<double>("layer"); set => Set<double>("layer", value); }
     public double Mask { get => Get<double>("mask"); set => Set<double>("mask", value); }
     public bool IncludeTriggers { get => Get<bool>("include_triggers"); set => Set<bool>("include_triggers", value); }
@@ -3655,6 +3712,8 @@ public partial class Physics3DBodyContact : IEngineRecord
     public Physics3DBodyContact() { }
     [EngineField("self_id")] public double SelfId { get; set; }
     [EngineField("other_id")] public double OtherId { get; set; }
+    /// <summary>The entity that has the other collider. It can be a child of other_id.</summary>
+    [EngineField("collider_id")] public double ColliderId { get; set; }
     [EngineField("normal_x")] public double NormalX { get; set; }
     [EngineField("normal_y")] public double NormalY { get; set; }
     [EngineField("normal_z")] public double NormalZ { get; set; }
@@ -3987,6 +4046,7 @@ public partial class CoreModule : EngineObject
     public Rigidbody3D Rigidbody3D { get => Get<Rigidbody3D>("Rigidbody3D"); set => Set<Rigidbody3D>("Rigidbody3D", value); }
     public Collider3D Collider3D { get => Get<Collider3D>("Collider3D"); set => Set<Collider3D>("Collider3D", value); }
     public Trigger3D Trigger3D { get => Get<Trigger3D>("Trigger3D"); set => Set<Trigger3D>("Trigger3D", value); }
+    public Joint3D Joint3D { get => Get<Joint3D>("Joint3D"); set => Set<Joint3D>("Joint3D", value); }
     public CharacterController3D CharacterController3D { get => Get<CharacterController3D>("CharacterController3D"); set => Set<CharacterController3D>("CharacterController3D", value); }
     public Raycast3D Raycast3D { get => Get<Raycast3D>("Raycast3D"); set => Set<Raycast3D>("Raycast3D", value); }
     public Shape2D Shape2D { get => Get<Shape2D>("Shape2D"); set => Set<Shape2D>("Shape2D", value); }

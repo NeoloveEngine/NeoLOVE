@@ -2795,6 +2795,52 @@ class Trigger3D(ComponentInstance):
     def setOnExit(self, callback: Trigger3DCallback | None = ..., /) -> None:
         ...
 
+Joint3DKind: TypeAlias = Literal['ball', 'hinge', 'slider', 'fixed', 'rope', 'spring']
+
+class Joint3D(ComponentInstance):
+    """Holds the Rigidbody3D of its entity to another one, or to the world."""
+    __neolove_component: Literal['Joint3D']  # type: ignore[override]
+    enabled: bool
+    kind: Joint3DKind
+    connected_entity: Entity | None
+    """The entity it is joined to. Without one, it is joined to the world."""
+    connected_name: str
+    """Finds connected_entity by its name when that isn't set."""
+    anchor_x: float
+    """Where the joint is, and its axis, seen from its entity."""
+    anchor_y: float
+    anchor_z: float
+    axis_x: float
+    axis_y: float
+    axis_z: float
+    connected_anchor_x: float
+    """The far end of a rope or spring, seen from the other entity."""
+    connected_anchor_y: float
+    connected_anchor_z: float
+    use_limits: bool
+    """Degrees for hinges and balls, units for sliders."""
+    lower_limit: float
+    upper_limit: float
+    motor_speed: float
+    max_motor_force: float
+    use_spring: bool
+    target: float
+    stiffness: float
+    damping: float
+    length: float
+    """Of a rope or spring. 0 keeps the distance it starts with."""
+    break_force: float
+    """0 never breaks."""
+    contacts_enabled: bool
+    broken: bool
+    position: float
+    force: float
+    onBreak: Callable[[Joint3D], None] | None
+    def connect(self, entity: Entity | Mapping[str, Any] | None = ..., /) -> None:
+        ...
+    def setOnBreak(self, callback: Callable[[Joint3D], None] | None = ..., /) -> None:
+        ...
+
 class CharacterController3D(ComponentInstance):
     __neolove_component: Literal['CharacterController3D']  # type: ignore[override]
     enabled: bool
@@ -2809,6 +2855,8 @@ class CharacterController3D(ComponentInstance):
     step_height: float
     ground_snap_distance: float
     max_iterations: float
+    push_force: float
+    """The most force it pushes a Rigidbody3D with. 0 pushes nothing."""
     layer: float
     mask: float
     include_triggers: bool
@@ -3999,6 +4047,8 @@ Physics3DContactDict = TypedDict('Physics3DContactDict', {
 class Physics3DBodyContact:
     self_id: float
     other_id: float
+    collider_id: float
+    """The entity that has the other collider. It can be a child of other_id."""
     normal_x: float
     normal_y: float
     normal_z: float
@@ -4016,6 +4066,7 @@ class Physics3DBodyContact:
 Physics3DBodyContactDict = TypedDict('Physics3DBodyContactDict', {
     'self_id': float,
     'other_id': float,
+    'collider_id': float,
     'normal_x': float,
     'normal_y': float,
     'normal_z': float,
@@ -4373,6 +4424,7 @@ class CoreModule:
     Rigidbody3D: Rigidbody3D
     Collider3D: Collider3D
     Trigger3D: Trigger3D
+    Joint3D: Joint3D
     CharacterController3D: CharacterController3D
     Raycast3D: Raycast3D
     Shape2D: Shape2D
@@ -4430,6 +4482,7 @@ CoreModuleDict = TypedDict('CoreModuleDict', {
     'Rigidbody3D': Rigidbody3D | Mapping[str, Any],
     'Collider3D': Collider3D | Mapping[str, Any],
     'Trigger3D': Trigger3D | Mapping[str, Any],
+    'Joint3D': Joint3D | Mapping[str, Any],
     'CharacterController3D': CharacterController3D | Mapping[str, Any],
     'Raycast3D': Raycast3D | Mapping[str, Any],
     'Shape2D': Shape2D | Mapping[str, Any],

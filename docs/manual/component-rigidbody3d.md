@@ -363,7 +363,8 @@ values raise an error. Frozen axes ignore the matching component.
 
 | Field | Meaning |
 | --- | --- |
-| `self_id`, `other_id` | Entity ids of this body and the other collider. |
+| `self_id`, `other_id` | Entity ids of this body and the other body, or of the other collider if it has no body. |
+| `collider_id` | Entity id of the other collider. It differs from `other_id` when the collider is on a child of the body. |
 | `normal_x/y/z` | Unit vector **from this body toward the other**. Resting on a floor gives `normal_y = -1`. |
 | `penetration` | Overlap depth in units; `0` for swept hits. |
 | `x`, `y`, `z` | Contact point in world space. |
@@ -390,8 +391,12 @@ values raise an error. Frozen axes ignore the matching component.
 
 ## Edge cases
 
-- **No Collider3D on the entity:** no collisions and no contact callbacks.
-  A collider on a child entity is **not** part of the body.
+- **No Collider3D on the entity or its children:** no collisions and no contact
+  callbacks.
+- **Colliders of children are parts of the body**, at any depth, and their shapes
+  count for its weight and balance. A child with a Rigidbody3D of its own is a
+  separate body. Moving a child moves its shape on the body. A child's trigger
+  reports overlaps on its own.
 - **`onContact` runs every frame while touching**, once per touching collider.
   To run something once on impact, keep a flag and reset it when contacts stop,
   or compare with the previous frame's velocity.
@@ -406,7 +411,8 @@ values raise an error. Frozen axes ignore the matching component.
 - **Fast thin objects** pass through walls between frames unless
   `continuous_collision = true`.
 - **Bodies and CharacterController3D.** A character controller is blocked by
-  bodies but does not push them.
+  bodies and pushes them with up to its `push_force`.
+- **To hold bodies together**, use [Joint3D](component-joint3d.md).
 
 ## Related pages
 

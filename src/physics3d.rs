@@ -850,6 +850,9 @@ pub(crate) struct Collider3D {
     pub offset: Vec3,
     /// Bodies collide with the convex hull of a mesh instead of its triangles.
     pub convex: bool,
+    /// The parent whose body it is a part of, and where it is on that body.
+    #[cfg(not(neolove_2d))]
+    pub mount: Option<(u64, world::Pose)>,
 }
 
 /// Sphere and capsule colliders stay round under non-uniform scale: the radius
@@ -921,7 +924,15 @@ impl Collider3D {
             body_is_static: true,
             offset: Vec3::ZERO,
             convex: false,
+            #[cfg(not(neolove_2d))]
+            mount: None,
         }
+    }
+
+    /// The entity whose body it is a part of, if that entity has one.
+    #[cfg(not(neolove_2d))]
+    pub(crate) fn body(&self) -> u64 {
+        self.mount.map_or(self.id, |(body, _)| body)
     }
 
     pub(crate) fn refresh_mesh_if_changed(&mut self) -> Physics3dResult<bool> {
