@@ -6,6 +6,8 @@
 - A current stable Rust toolchain for manual builds.
 - Linux: ALSA development files, `pkg-config`, Clang/libclang, and Linux V4L2
   headers. These cover native audio plus microphone/camera capture.
+- macOS: the Xcode Command Line Tools (`xcode-select --install`). A Mac draws with
+  the GPU through MoltenVK, which `brew install molten-vk` installs.
 - Vulkan is optional. Without a Vulkan driver, NeoLOVE uses its software renderer.
 
 On Debian or Ubuntu:

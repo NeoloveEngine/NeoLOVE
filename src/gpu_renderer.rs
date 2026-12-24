@@ -2138,6 +2138,45 @@ pub(crate) struct VulkanPresenter {
     next_cubemap_key: u64,
 }
 
+/// Vulkan on a Mac is MoltenVK, which leaves out a few features and is only
+/// listed for programs that ask for such drivers. vulkano ignores this where the
+/// loader doesn't know it.
+pub(crate) const VULKAN_INSTANCE_FLAGS: vulkano::instance::InstanceCreateFlags =
+    vulkano::instance::InstanceCreateFlags::ENUMERATE_PORTABILITY;
+
+/// The computer's Vulkan loader. A Mac has none of its own: this uses the
+/// MoltenVK that a game brings along, or else the one from the Vulkan SDK or
+/// Homebrew, whose folder macOS doesn't search on Apple silicon.
+pub(crate) fn vulkan_library() -> Result<Arc<VulkanLibrary>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let load = |path: std::path::PathBuf| {
+            // SAFETY: these files are the Khronos loader or MoltenVK.
+            let loader = unsafe { vulkano::library::DynamicLibraryLoader::new(path) }.ok()?;
+            VulkanLibrary::with_loader(loader).ok()
+        };
+        let game = std::env::var_os("NEOLOVE_LAUNCHER_PATH")
+            .map(std::path::PathBuf::from)
+            .and_then(|game| Some(game.parent()?.to_path_buf()));
+        if let Some(library) = game.and_then(|folder| {
+            ["../Frameworks/libMoltenVK.dylib", "vulkan/libMoltenVK.dylib"]
+                .into_iter()
+                .find_map(|name| load(folder.join(name)))
+        }) {
+            return Ok(library);
+        }
+        if let Ok(library) = VulkanLibrary::new() {
+            return Ok(library);
+        }
+        ["libvulkan.1.dylib", "libMoltenVK.dylib"]
+            .into_iter()
+            .find_map(|name| load(std::path::Path::new("/opt/homebrew/lib").join(name)))
+            .ok_or_else(|| "MoltenVK was not found; `brew install molten-vk` installs it".into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    VulkanLibrary::new().map_err(|error| error.to_string())
+}
+
 impl VulkanPresenter {
     #[cfg(not(neolove_packaged))]
     pub(crate) fn presentation_queue(&self) -> Arc<Queue> {
@@ -2167,8 +2206,7 @@ impl VulkanPresenter {
         window: Arc<Window>,
         transparent: bool,
     ) -> Result<(Self, Arc<Surface>), String> {
-        let library = VulkanLibrary::new().map_err(|e| e.to_string())?;
-        Self::with_library(library, event_loop, window, transparent)
+        Self::with_library(vulkan_library()?, event_loop, window, transparent)
     }
 
     /// A software Vulkan driver shipped beside the game, for computers without
@@ -2196,7 +2234,13 @@ impl VulkanPresenter {
             std::env::set_var("VK_DRIVER_FILES", &manifest);
             std::env::set_var("VK_ICD_FILENAMES", &manifest);
         }
-        let loader = folder.join(if cfg!(windows) { "vulkan-1.dll" } else { "libvulkan.so.1" });
+        let loader = folder.join(if cfg!(windows) {
+            "vulkan-1.dll"
+        } else if cfg!(target_os = "macos") {
+            "libvulkan.1.dylib"
+        } else {
+            "libvulkan.so.1"
+        });
         let library = if loader.is_file() {
             // SAFETY: the loader is the Khronos Vulkan loader shipped with the game.
             let loader = unsafe { vulkano::library::DynamicLibraryLoader::new(&loader) }
@@ -2217,6 +2261,7 @@ impl VulkanPresenter {
         let instance = vulkano::instance::Instance::new(
             library,
             vulkano::instance::InstanceCreateInfo {
+                flags: VULKAN_INSTANCE_FLAGS,
                 enabled_extensions: Surface::required_extensions(event_loop),
                 max_api_version: Some(Version::V1_1),
                 ..Default::default()

@@ -17,10 +17,24 @@ The output is `dist/<project-output-name>` on Unix-like targets and
 the GUI subsystem and do not open a separate console; fatal errors are shown in
 a native dialog.
 
+On a Mac, `dist/<project-output-name>.app` is written as well. It contains the same
+game with the project's icon, and is the one to open in Finder, which runs a bare
+executable in the Terminal. The app shows fatal errors in a dialog and keeps
+`<game>_data` in `~/Library/Application Support`, because macOS can run a downloaded
+app from a read-only copy. An app runs on Macs with the same kind of processor as
+the one that built it.
+
+Exported apps are not signed by a registered developer, so macOS blocks them once
+they were downloaded. A player can allow one with
+`xattr -dr com.apple.quarantine <name>.app`. A Mac without
+[MoltenVK](install.md#requirements) draws on the CPU, unless the app brings it along:
+copy `libMoltenVK.dylib` to `Contents/Frameworks` in the app, or to a folder `vulkan`
+next to a bare executable, and include MoltenVK's license.
+
 Cross-building Windows from Linux requires the
 `x86_64-pc-windows-gnu` Rust target and MinGW-w64. The MinGW C/C++ runtimes are
 linked statically. Cross-building Linux from Windows requires a Linux GNU cross
-linker.
+linker. The same applies on a Mac, where Homebrew has `mingw-w64`.
 
 ## Smaller games
 

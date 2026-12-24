@@ -132,7 +132,8 @@ neolove run               # play it
 neolove build             # export it
 ```
 
-`neolove build` makes a game for the computer you're on. It can also export to:
+`neolove build` makes a game for the computer you're on, on a Mac also as an app. It can
+export to these, too:
 
 | Target | Command | Languages |
 | --- | --- | --- |

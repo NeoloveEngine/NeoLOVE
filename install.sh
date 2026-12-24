@@ -214,6 +214,17 @@ vulkan_is_available() {
     command -v vulkaninfo >/dev/null 2>&1 && vulkaninfo --summary >/dev/null 2>&1
 }
 
+# The same places as in vulkan_library in src/gpu_renderer.rs.
+moltenvk_is_installed() {
+    local folder
+    for folder in /opt/homebrew/lib /usr/local/lib; do
+        if [[ -e "$folder/libMoltenVK.dylib" || -e "$folder/libvulkan.dylib" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 main() {
     # New directories and files are private to the current user by default.
     umask 077
@@ -226,6 +237,11 @@ main() {
             ;;
         Darwin)
             install_directory="$HOME/Library/Application Support/NeoLOVE"
+            # The editor keeps its settings there, too. If they came first, the
+            # folder can't become a clone, so put that inside it.
+            if [[ -d "$install_directory" && ! -e "$install_directory/.git" ]]; then
+                install_directory+="/Engine"
+            fi
             install_macos_dependencies
             ;;
         *)
@@ -247,7 +263,12 @@ main() {
             log "Vulkan disabled by NEOLOVE_VULKAN"
             ;;
         auto)
-            if vulkan_is_available; then
+            if [[ "$OS_NAME" == Darwin ]]; then
+                if ! moltenvk_is_installed; then
+                    log "MoltenVK is not installed, so games are drawn on the CPU"
+                    printf 'For much faster 3D, run "brew install molten-vk" and start NeoLOVE again.\n'
+                fi
+            elif vulkan_is_available; then
                 cargo_args+=(--features vulkan)
                 log "Compatible Vulkan runtime detected; enabling the Vulkan renderer"
             else

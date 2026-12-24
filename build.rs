@@ -278,6 +278,8 @@ fn embed_macos_privacy_plist() {
   <string>NeoLOVE</string>
   <key>NSCameraUsageDescription</key>
   <string>This game can request camera access for developer-defined gameplay features.</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>This game can request microphone access for developer-defined gameplay features.</string>
 </dict>

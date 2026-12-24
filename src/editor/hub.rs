@@ -56,6 +56,8 @@ pub fn run_hub() -> Result<(), String> {
     let window = window_builder
         .build(&event_loop)
         .map_err(|error| format!("failed to create Hub window: {error}"))?;
+    #[cfg(target_os = "macos")]
+    super::prepare_mac_app(&window);
 
     let window=std::sync::Arc::new(window);
     let mut surface=EditorSurface::new(&event_loop,window.clone());
@@ -68,6 +70,10 @@ pub fn run_hub() -> Result<(), String> {
 
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
+        #[cfg(target_os = "macos")]
+        if matches!(event, Event::NewEvents(winit::event::StartCause::Init)) {
+            crate::macos::set_dock_icon(crate::desktop_icon::LOGO_PNG);
+        }
 
         match event {
             Event::WindowEvent { event, .. } => {

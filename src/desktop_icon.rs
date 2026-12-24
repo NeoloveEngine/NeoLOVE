@@ -12,6 +12,17 @@ pub(crate) fn fit_square(image: &DynamicImage, size: u32) -> RgbaImage {
     square
 }
 
+/// `image` as a PNG file for the Dock, or NeoLOVE's icon if that fails.
+#[cfg(target_os = "macos")]
+pub(crate) fn png(image: &DynamicImage) -> Vec<u8> {
+    let mut png = Vec::new();
+    let square = DynamicImage::ImageRgba8(fit_square(image, 512));
+    match square.write_to(&mut std::io::Cursor::new(&mut png), image::ImageOutputFormat::Png) {
+        Ok(()) => png,
+        Err(_) => LOGO_PNG.to_vec(),
+    }
+}
+
 pub(crate) fn with_window_icons(
     builder: winit::window::WindowBuilder,
     image: &DynamicImage,
