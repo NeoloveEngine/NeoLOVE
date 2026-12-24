@@ -6,6 +6,9 @@
 `scale_x`, `scale_y`, and `scale_z`. These fields are independent from the
 legacy 2D `rotation`, uniform `scale`, and draw-order `z` fields.
 
+`entity:getLookVector()`, `entity:lookAt(target)` and `entity:getPose()` save
+you the trigonometry. See [Pose and Vec3](pose.md).
+
 ## Cameras, lights, and mesh renderers
 
 Each component has its own page: [Camera3D](component-camera3d.md),

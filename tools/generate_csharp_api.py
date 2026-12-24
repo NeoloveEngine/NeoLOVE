@@ -52,6 +52,46 @@ def ident(name: str) -> str:
     return "@" + name if name in KEYWORDS else name
 
 
+VEC3 = """    /// <summary>How long it is.</summary>
+    public double Magnitude => Math.Sqrt(X * X + Y * Y + Z * Z);
+    /// <summary>The same direction with length 1.</summary>
+    public Vec3 Unit { get { double length = Magnitude; return length == 0 ? new Vec3() : this / length; } }
+    public static Vec3 operator +(Vec3 a, Vec3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static Vec3 operator -(Vec3 a, Vec3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static Vec3 operator -(Vec3 a) => new(-a.X, -a.Y, -a.Z);
+    public static Vec3 operator *(Vec3 a, double factor) => new(a.X * factor, a.Y * factor, a.Z * factor);
+    public static Vec3 operator *(double factor, Vec3 a) => a * factor;
+    public static Vec3 operator /(Vec3 a, double divisor) => new(a.X / divisor, a.Y / divisor, a.Z / divisor);
+    /// <summary>1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.</summary>
+    public double Dot(Vec3 other) => X * other.X + Y * other.Y + Z * other.Z;
+    /// <summary>A direction at a right angle to both.</summary>
+    public Vec3 Cross(Vec3 other) => new(Y * other.Z - Z * other.Y, Z * other.X - X * other.Z, X * other.Y - Y * other.X);
+    /// <summary>From here (0) to the goal (1).</summary>
+    public Vec3 Lerp(Vec3 goal, double alpha) => this + (goal - this) * alpha;
+    public double DistanceTo(Vec3 other) => (this - other).Magnitude;
+    /// <summary>In degrees.</summary>
+    public double AngleTo(Vec3 other) => Math.Atan2(Cross(other).Magnitude, Dot(other)) * 180 / Math.PI;
+    public override string ToString() => FormattableString.Invariant($"{X:g6}, {Y:g6}, {Z:g6}");"""
+
+POSE = """    static PoseModule Module => Engine.ReadGlobal<PoseModule>("Pose");
+    /// <summary>At the origin, not turned.</summary>
+    public static Pose Identity => Module.Identity;
+    public static Pose New(double x = 0, double y = 0, double z = 0) => Module.New(x, y, z);
+    /// <summary>A place, and a rotation in degrees.</summary>
+    public static Pose At(Vec3 position, Vec3 rotation = null) => Module.At(position, rotation);
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public static Pose FromRotation(double x, double y, double z) => Module.FromRotation(x, y, z);
+    public static Pose FromAxisAngle(Vec3 axis, double degrees) => Module.FromAxisAngle(axis, degrees);
+    /// <summary>At one place, facing another.</summary>
+    public static Pose LookAt(Vec3 from, Vec3 target, Vec3 up = null) => Module.LookAt(from, target, up);
+    /// <summary>At a place, facing a direction.</summary>
+    public static Pose LookAlong(Vec3 from, Vec3 direction, Vec3 up = null) => Module.LookAlong(from, direction, up);
+    public static Pose operator *(Pose a, Pose b) => a.Mul(b);
+    public static Vec3 operator *(Pose pose, Vec3 point) => pose.PointToWorld(point);
+    public static Pose operator +(Pose pose, Vec3 movement) => pose.MoveBy(movement);
+    public static Pose operator -(Pose pose, Vec3 movement) => pose.MoveBy(-movement);"""
+
+
 class CSharpEmitter(api_ir.Model):
     def __init__(self, api: Api):
         super().__init__(api)
@@ -333,7 +373,12 @@ class CSharpEmitter(api_ir.Model):
                 if typ == "void":
                     continue
                 out += self.summary(f.doc, "    ")
+                if name in api_ir.READ_ONLY:
+                    out.append(f'    public {modifier}{typ} {cs_name} => Get<{typ}>("{f.name}");')
+                    continue
                 out.append(f'    public {modifier}{typ} {cs_name} {{ get => Get<{typ}>("{f.name}"); set => Set<{typ}>("{f.name}", value); }}')
+        if cls == "Pose":
+            out += POSE.splitlines()
         out.append("}")
         self.generic_scope = {}
         return out
@@ -383,6 +428,8 @@ class CSharpEmitter(api_ir.Model):
             params = ", ".join(f"{t} {ident(f.name)}" for _, t, f in props)
             assigns = " ".join(f"{n} = {ident(f.name)};" for n, _, f in props)
             out.append(f"    public {cls}({params}) {{ {assigns} }}")
+        if cls == "Vec3":
+            out += VEC3.splitlines()
         for cs_name, typ, f in props:
             out += self.summary(f.doc, "    ")
             out.append(f'    [EngineField("{f.name}")] public {typ} {cs_name} {{ get; set; }}')
@@ -414,6 +461,9 @@ class CSharpEmitter(api_ir.Model):
         names = [g.name for g in self.api.globals] + EXTRA_DYNAMIC
         typed: dict[str, list[str]] = {}
         for g in self.api.globals:
+            if g.name == "Pose":  # Its functions are static members of the class.
+                names.remove(g.name)
+                continue
             node = g.type
             cs_name = pascal(g.name)
             if node[0] == "func":
@@ -507,7 +557,7 @@ class CSharpEmitter(api_ir.Model):
 
 
 def generate() -> str:
-    text = CSharpEmitter(api_ir.load()).emit()
+    text = CSharpEmitter(api_ir.load_plain()).emit()
     OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 

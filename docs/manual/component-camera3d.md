@@ -295,6 +295,7 @@ C++; `(NeoApiVec3){x, y, z}` in C.
 
 ## Related pages
 
+- [Pose and Vec3](pose.md): find out where a camera looks, or make it look at something.
 - [MouseLook3D](component-mouselook3d.md): rotate a camera with the mouse.
 - [RenderLayer3D](component-renderlayer3d.md) and [Visibility3D](component-visibility3d.md): hide entities per camera.
 - [First-person controller](recipe-fps-controller.md).

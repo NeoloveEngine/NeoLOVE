@@ -404,13 +404,7 @@ impl ScriptRuntime {
             object_ids: RefCell::new(HashMap::new()),
             namespaces,
             shapes: RefCell::new(shapes),
-            methods: include_str!("project_template/neolove_engine_api.d.luau")
-                .lines()
-                .filter_map(|line| {
-                    let (name, signature) = line.trim().split_once(':')?;
-                    signature.trim_start().starts_with("(self:").then_some(name)
-                })
-                .collect(),
+            methods: crate::script_values::declared_methods(),
             next_id: Cell::new(1),
             stable_proxies: language.starts_with("JavaScript"),
             released_callbacks: Rc::new(RefCell::new(Vec::new())),

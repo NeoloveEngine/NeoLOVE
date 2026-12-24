@@ -22,6 +22,57 @@ type Vec3 = {
     z: number;
 };
 
+type Vec3Value = {
+    x: number;
+    y: number;
+    z: number;
+    magnitude: number;
+    unit: Vec3Value;
+    add: (other: Vec3) => Vec3Value;
+    sub: (other: Vec3) => Vec3Value;
+    mul: (factor: number) => Vec3Value;
+    dot: (other: Vec3) => number;
+    cross: (other: Vec3) => Vec3Value;
+    lerp: (goal: Vec3, alpha: number) => Vec3Value;
+    distanceTo: (other: Vec3) => number;
+    angleTo: (other: Vec3) => number;
+};
+
+type Pose = {
+    x: number;
+    y: number;
+    z: number;
+    position: Vec3Value;
+    rotation: Vec3Value;
+    lookVector: Vec3Value;
+    rightVector: Vec3Value;
+    upVector: Vec3Value;
+    offset: (x: number, y: number, z: number) => Pose;
+    turn: (x: number, y: number, z: number) => Pose;
+    moveTo: (position: Vec3) => Pose;
+    moveBy: (movement: Vec3) => Pose;
+    face: (target: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+    lerp: (goal: Pose, alpha: number) => Pose;
+    mul: (other: Pose) => Pose;
+    toLocal: (other: Pose) => Pose;
+    inverse: () => Pose;
+    pointToWorld: (point: Vec3) => Vec3Value;
+    pointToLocal: (point: Vec3) => Vec3Value;
+    directionToWorld: (direction: Vec3) => Vec3Value;
+    directionToLocal: (direction: Vec3) => Vec3Value;
+    angleTo: (other: Pose) => number;
+};
+
+type PoseModule = {
+    identity: Pose;
+    new: (x?: (number | null | undefined), y?: (number | null | undefined), z?: (number | null | undefined)) => Pose;
+    at: (position: Vec3, rotation?: (Vec3 | null | undefined)) => Pose;
+    fromRotation: (x: number, y: number, z: number) => Pose;
+    fromAxisAngle: (axis: Vec3, degrees: number) => Pose;
+    lookAt: (from: Vec3, target: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+    lookAlong: (from: Vec3, direction: Vec3, up?: (Vec3 | null | undefined)) => Pose;
+};
+
 type PositionPivot = "center" | "top_right";
 
 type EntityListenEvent = "leftClick" | "rightClick" | "middleClick" | "scrollUp" | "scrollDown" | "mouseEntered" | "mouseExited";
@@ -119,6 +170,22 @@ type Entity = {
     GetWorldPosition3D: () => [number, number, number];
     getWorldRotation3D: () => [number, number, number];
     GetWorldRotation3D: () => [number, number, number];
+    getPose: () => Pose;
+    GetPose: () => Pose;
+    setPose: (pose: Pose) => void;
+    SetPose: (pose: Pose) => void;
+    getLocalPose: () => Pose;
+    GetLocalPose: () => Pose;
+    setLocalPose: (pose: Pose) => void;
+    SetLocalPose: (pose: Pose) => void;
+    lookAt: (target: Entity | Vec3, up?: (Vec3 | null | undefined)) => void;
+    LookAt: (target: Entity | Vec3, up?: (Vec3 | null | undefined)) => void;
+    getLookVector: () => Vec3Value;
+    GetLookVector: () => Vec3Value;
+    getRightVector: () => Vec3Value;
+    GetRightVector: () => Vec3Value;
+    getUpVector: () => Vec3Value;
+    GetUpVector: () => Vec3Value;
     isInside: (world_x: number, world_y: number) => boolean;
     IsInside: (world_x: number, world_y: number) => boolean;
     [key: string]: any;
@@ -1337,7 +1404,7 @@ type Camera3D = ComponentInstance & {
     IsActive: () => boolean;
     isActive: () => boolean;
     worldToScreen: (point: Vec3) => (ScreenPoint3D | null | undefined);
-    screenToWorld: (point: Vec3) => Vec3;
+    screenToWorld: (point: Vec3) => Vec3Value;
 };
 
 type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap";
@@ -2978,6 +3045,10 @@ type RngModule = {
 
 declare function Color4(r: number, g: number, b: number, a?: (number | null | undefined)): Color4Value;
 
+declare function Vec3(x?: (number | null | undefined), y?: (number | null | undefined), z?: (number | null | undefined)): Vec3Value;
+
+declare const Pose: PoseModule;
+
 declare function Inspector<T>(defaultValue: T, max?: (number | null | undefined), fractional?: (boolean | null | undefined)): T;
 
 declare const IEntity: Entity;
@@ -3250,6 +3321,8 @@ declare function requireJavaScript(path: string): Component;
 
 declare const neolove: {
     readonly Color4: typeof Color4;
+    readonly Vec3: typeof Vec3;
+    readonly Pose: typeof Pose;
     readonly Inspector: typeof Inspector;
     readonly IEntity: typeof IEntity;
     readonly IComponent: typeof IComponent;

@@ -5,6 +5,7 @@
 #define NEOLOVE_TYPED_C_API_H
 
 #include "neolove.h"
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +55,8 @@ typedef struct NeoApiVec3 {
     double y;
     double z;
 } NeoApiVec3;
+typedef struct NeoApiPose { NeoValue raw; } NeoApiPose;
+typedef struct NeoApiPoseModule { NeoValue raw; } NeoApiPoseModule;
 typedef enum NeoApiPositionPivot {
     NEO_API_POSITION_PIVOT_UNKNOWN = 0,
     NEO_API_POSITION_PIVOT_CENTER,
@@ -1517,6 +1520,24 @@ static inline NeoValue neo_api_vec3_to_value(NeoApiVec3 value) {
     }
     return neo_record(pairs, count / 2);
 }
+
+static inline NeoApiPose neo_api_pose_from_value(NeoValue value) {
+    return (NeoApiPose){value};
+}
+static inline NeoValue neo_api_pose_to_value(NeoApiPose value) { return value.raw; }
+static inline NeoApiPose neo_api_pose_none(void) { return neo_api_pose_from_value(neo_nil()); }
+static inline bool neo_api_pose_is_nil(NeoApiPose value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPose neo_api_pose_keep(NeoApiPose value) { return neo_api_pose_from_value(neo_keep(value.raw)); }
+static inline void neo_api_pose_release(NeoApiPose value) { neo_release(value.raw); }
+
+static inline NeoApiPoseModule neo_api_pose_module_from_value(NeoValue value) {
+    return (NeoApiPoseModule){value};
+}
+static inline NeoValue neo_api_pose_module_to_value(NeoApiPoseModule value) { return value.raw; }
+static inline NeoApiPoseModule neo_api_pose_module_none(void) { return neo_api_pose_module_from_value(neo_nil()); }
+static inline bool neo_api_pose_module_is_nil(NeoApiPoseModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPoseModule neo_api_pose_module_keep(NeoApiPoseModule value) { return neo_api_pose_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_pose_module_release(NeoApiPoseModule value) { neo_release(value.raw); }
 
 static inline NeoValue neo_api_position_pivot_to_value(NeoApiPositionPivot value) {
     switch (value) {
@@ -7638,6 +7659,169 @@ static inline bool neo_api_vec2_set_x(NeoApiVec2 object, double value) { return 
 static inline double neo_api_vec2_get_y(NeoApiVec2 object) { return neo_api_number_from_value(neo_get(object.raw, "y")); }
 static inline bool neo_api_vec2_set_y(NeoApiVec2 object, double value) { return neo_set(object.raw, "y", neo_api_number_to_value(value)) != 0; }
 
+static inline double neo_api_pose_get_x(NeoApiPose object) { return neo_api_number_from_value(neo_get(object.raw, "x")); }
+
+static inline double neo_api_pose_get_y(NeoApiPose object) { return neo_api_number_from_value(neo_get(object.raw, "y")); }
+
+static inline double neo_api_pose_get_z(NeoApiPose object) { return neo_api_number_from_value(neo_get(object.raw, "z")); }
+
+static inline NeoApiVec3 neo_api_pose_get_position(NeoApiPose object) { return neo_api_vec3_from_value(neo_get(object.raw, "position")); }
+
+// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+static inline NeoApiVec3 neo_api_pose_get_rotation(NeoApiPose object) { return neo_api_vec3_from_value(neo_get(object.raw, "rotation")); }
+
+// Where it faces, with length 1.
+static inline NeoApiVec3 neo_api_pose_get_look_vector(NeoApiPose object) { return neo_api_vec3_from_value(neo_get(object.raw, "lookVector")); }
+
+static inline NeoApiVec3 neo_api_pose_get_right_vector(NeoApiPose object) { return neo_api_vec3_from_value(neo_get(object.raw, "rightVector")); }
+
+static inline NeoApiVec3 neo_api_pose_get_up_vector(NeoApiPose object) { return neo_api_vec3_from_value(neo_get(object.raw, "upVector")); }
+
+// Move along its own axes. Forward is -z.
+static inline NeoApiPose neo_api_pose_offset(NeoApiPose object, double arg_0_x, double arg_1_y, double arg_2_z) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_z) };
+    NeoValue result = neo_invoke(object.raw, "offset", fixed, 3);
+    return neo_api_pose_from_value(result);
+}
+
+// Turn around its own axes, in degrees.
+static inline NeoApiPose neo_api_pose_turn(NeoApiPose object, double arg_0_x, double arg_1_y, double arg_2_z) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_z) };
+    NeoValue result = neo_invoke(object.raw, "turn", fixed, 3);
+    return neo_api_pose_from_value(result);
+}
+
+// Go to a place, and keep the rotation.
+static inline NeoApiPose neo_api_pose_move_to(NeoApiPose object, NeoApiVec3 arg_0_position) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_position) };
+    NeoValue result = neo_invoke(object.raw, "moveTo", fixed, 1);
+    return neo_api_pose_from_value(result);
+}
+
+// Move along the world's axes.
+static inline NeoApiPose neo_api_pose_move_by(NeoApiPose object, NeoApiVec3 arg_0_movement) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_movement) };
+    NeoValue result = neo_invoke(object.raw, "moveBy", fixed, 1);
+    return neo_api_pose_from_value(result);
+}
+
+// Turn to face a place.
+static inline NeoApiPose neo_api_pose_face(NeoApiPose object, NeoApiVec3 arg_0_target, NeoApiOptionalVec3 arg_1_up) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_target), neo_api_optional_vec3_to_value(arg_1_up) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_invoke(object.raw, "face", fixed, count);
+    return neo_api_pose_from_value(result);
+}
+
+// From here (0) to the goal (1), turning the short way.
+static inline NeoApiPose neo_api_pose_lerp(NeoApiPose object, NeoApiPose arg_0_goal, double arg_1_alpha) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_goal), neo_api_number_to_value(arg_1_alpha) };
+    NeoValue result = neo_invoke(object.raw, "lerp", fixed, 2);
+    return neo_api_pose_from_value(result);
+}
+
+// The other pose, seen from this one, in the world.
+static inline NeoApiPose neo_api_pose_mul(NeoApiPose object, NeoApiPose arg_0_other) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_other) };
+    NeoValue result = neo_invoke(object.raw, "mul", fixed, 1);
+    return neo_api_pose_from_value(result);
+}
+
+// The other pose in the world, seen from this one.
+static inline NeoApiPose neo_api_pose_to_local(NeoApiPose object, NeoApiPose arg_0_other) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_other) };
+    NeoValue result = neo_invoke(object.raw, "toLocal", fixed, 1);
+    return neo_api_pose_from_value(result);
+}
+
+static inline NeoApiPose neo_api_pose_inverse(NeoApiPose object) {
+    NeoValue result = neo_invoke(object.raw, "inverse", NULL, 0);
+    return neo_api_pose_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_pose_point_to_world(NeoApiPose object, NeoApiVec3 arg_0_point) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_point) };
+    NeoValue result = neo_invoke(object.raw, "pointToWorld", fixed, 1);
+    return neo_api_vec3_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_pose_point_to_local(NeoApiPose object, NeoApiVec3 arg_0_point) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_point) };
+    NeoValue result = neo_invoke(object.raw, "pointToLocal", fixed, 1);
+    return neo_api_vec3_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_pose_direction_to_world(NeoApiPose object, NeoApiVec3 arg_0_direction) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_direction) };
+    NeoValue result = neo_invoke(object.raw, "directionToWorld", fixed, 1);
+    return neo_api_vec3_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_pose_direction_to_local(NeoApiPose object, NeoApiVec3 arg_0_direction) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_direction) };
+    NeoValue result = neo_invoke(object.raw, "directionToLocal", fixed, 1);
+    return neo_api_vec3_from_value(result);
+}
+
+// How far the rotations are apart, in degrees.
+static inline double neo_api_pose_angle_to(NeoApiPose object, NeoApiPose arg_0_other) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_other) };
+    NeoValue result = neo_invoke(object.raw, "angleTo", fixed, 1);
+    return neo_api_number_from_value(result);
+}
+
+// At the origin, not turned.
+static inline NeoApiPose neo_api_pose_module_get_identity(NeoApiPoseModule object) { return neo_api_pose_from_value(neo_get(object.raw, "identity")); }
+
+static inline NeoApiPose neo_api_pose_module_new(NeoApiPoseModule object, NeoApiOptionalNumber arg_0_x, NeoApiOptionalNumber arg_1_y, NeoApiOptionalNumber arg_2_z) {
+    NeoValue fixed[] = { neo_api_optional_number_to_value(arg_0_x), neo_api_optional_number_to_value(arg_1_y), neo_api_optional_number_to_value(arg_2_z) };
+    size_t count = 3;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "new"), fixed, count);
+    return neo_api_pose_from_value(result);
+}
+
+// A place, and a rotation in degrees.
+static inline NeoApiPose neo_api_pose_module_at(NeoApiPoseModule object, NeoApiVec3 arg_0_position, NeoApiOptionalVec3 arg_1_rotation) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_position), neo_api_optional_vec3_to_value(arg_1_rotation) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "at"), fixed, count);
+    return neo_api_pose_from_value(result);
+}
+
+// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+static inline NeoApiPose neo_api_pose_module_from_rotation(NeoApiPoseModule object, double arg_0_x, double arg_1_y, double arg_2_z) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_x), neo_api_number_to_value(arg_1_y), neo_api_number_to_value(arg_2_z) };
+    NeoValue result = neo_call(neo_get(object.raw, "fromRotation"), fixed, 3);
+    return neo_api_pose_from_value(result);
+}
+
+static inline NeoApiPose neo_api_pose_module_from_axis_angle(NeoApiPoseModule object, NeoApiVec3 arg_0_axis, double arg_1_degrees) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_axis), neo_api_number_to_value(arg_1_degrees) };
+    NeoValue result = neo_call(neo_get(object.raw, "fromAxisAngle"), fixed, 2);
+    return neo_api_pose_from_value(result);
+}
+
+// At one place, facing another.
+static inline NeoApiPose neo_api_pose_module_look_at(NeoApiPoseModule object, NeoApiVec3 arg_0_from, NeoApiVec3 arg_1_target, NeoApiOptionalVec3 arg_2_up) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_from), neo_api_vec3_to_value(arg_1_target), neo_api_optional_vec3_to_value(arg_2_up) };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "lookAt"), fixed, count);
+    return neo_api_pose_from_value(result);
+}
+
+// At a place, facing a direction.
+static inline NeoApiPose neo_api_pose_module_look_along(NeoApiPoseModule object, NeoApiVec3 arg_0_from, NeoApiVec3 arg_1_direction, NeoApiOptionalVec3 arg_2_up) {
+    NeoValue fixed[] = { neo_api_vec3_to_value(arg_0_from), neo_api_vec3_to_value(arg_1_direction), neo_api_optional_vec3_to_value(arg_2_up) };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "lookAlong"), fixed, count);
+    return neo_api_pose_from_value(result);
+}
+
 static inline bool neo_api_connection_disconnect(NeoApiConnection object) {
     NeoValue result = neo_invoke(object.raw, "Disconnect", NULL, 0);
     return neo_api_boolean_from_value(result);
@@ -7934,6 +8118,52 @@ static inline NeoApiResultNumberNumberNumber neo_api_entity_get_world_position_3
 static inline NeoApiResultNumberNumberNumber neo_api_entity_get_world_rotation_3d(NeoApiEntity object) {
     NeoValue result = neo_invoke(object.raw, "getWorldRotation3D", NULL, 0);
     return neo_api_result_number_number_number_from_value(result);
+}
+
+// Where the entity is and how it is turned in the 3D world.
+static inline NeoApiPose neo_api_entity_get_pose(NeoApiEntity object) {
+    NeoValue result = neo_invoke(object.raw, "getPose", NULL, 0);
+    return neo_api_pose_from_value(result);
+}
+
+static inline void neo_api_entity_set_pose(NeoApiEntity object, NeoApiPose arg_0_pose) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_pose) };
+    (void)neo_invoke(object.raw, "setPose", fixed, 1);
+}
+
+// The same, seen from its parent.
+static inline NeoApiPose neo_api_entity_get_local_pose(NeoApiEntity object) {
+    NeoValue result = neo_invoke(object.raw, "getLocalPose", NULL, 0);
+    return neo_api_pose_from_value(result);
+}
+
+static inline void neo_api_entity_set_local_pose(NeoApiEntity object, NeoApiPose arg_0_pose) {
+    NeoValue fixed[] = { neo_api_pose_to_value(arg_0_pose) };
+    (void)neo_invoke(object.raw, "setLocalPose", fixed, 1);
+}
+
+// Face another entity or a place in the 3D world.
+static inline void neo_api_entity_look_at(NeoApiEntity object, NeoValue arg_0_target, NeoApiOptionalVec3 arg_1_up) {
+    NeoValue fixed[] = { arg_0_target, neo_api_optional_vec3_to_value(arg_1_up) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_invoke(object.raw, "lookAt", fixed, count);
+}
+
+// Where the entity faces in the 3D world, with length 1.
+static inline NeoApiVec3 neo_api_entity_get_look_vector(NeoApiEntity object) {
+    NeoValue result = neo_invoke(object.raw, "getLookVector", NULL, 0);
+    return neo_api_vec3_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_entity_get_right_vector(NeoApiEntity object) {
+    NeoValue result = neo_invoke(object.raw, "getRightVector", NULL, 0);
+    return neo_api_vec3_from_value(result);
+}
+
+static inline NeoApiVec3 neo_api_entity_get_up_vector(NeoApiEntity object) {
+    NeoValue result = neo_invoke(object.raw, "getUpVector", NULL, 0);
+    return neo_api_vec3_from_value(result);
 }
 
 static inline bool neo_api_entity_is_inside(NeoApiEntity object, double arg_0_world_x, double arg_1_world_y) {
@@ -18183,6 +18413,7 @@ static inline NeoApiColor4Value neo_api_color4(double arg_0_r, double arg_1_g, d
     return neo_api_color4_value_from_value(result);
 }
 
+static inline NeoApiPoseModule neo_api_pose(void) { return neo_api_pose_module_from_value(neo_global("Pose")); }
 static inline NeoValue neo_api_inspector(NeoValue arg_0_default_value, NeoApiOptionalNumber arg_1_max, NeoApiOptionalBoolean arg_2_fractional) {
     NeoValue fixed[] = { arg_0_default_value, neo_api_optional_number_to_value(arg_1_max), neo_api_optional_boolean_to_value(arg_2_fractional) };
     size_t count = 3;
@@ -18613,6 +18844,19 @@ static inline NeoApiRope2D neo_api_entity_add_string_2d(NeoApiEntity entity) {
     NeoValue args[] = {entity.raw, neo_get(neo_global("core"), "String2D")};
     return neo_api_rope_2d_from_value(neo_call(neo_get(neo_global("ecs"), "addComponent"), args, 2));
 }
+/* Vector math. Angles are in degrees. */
+static inline NeoApiVec3 neo_api_vec3(double x, double y, double z) { return (NeoApiVec3){x, y, z}; }
+static inline NeoApiVec3 neo_api_vec3_add(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
+static inline NeoApiVec3 neo_api_vec3_sub(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
+static inline NeoApiVec3 neo_api_vec3_mul(NeoApiVec3 a, double factor) { return neo_api_vec3(a.x * factor, a.y * factor, a.z * factor); }
+static inline double neo_api_vec3_dot(NeoApiVec3 a, NeoApiVec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline NeoApiVec3 neo_api_vec3_cross(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+static inline double neo_api_vec3_magnitude(NeoApiVec3 a) { return sqrt(neo_api_vec3_dot(a, a)); }
+static inline NeoApiVec3 neo_api_vec3_unit(NeoApiVec3 a) { double length = neo_api_vec3_magnitude(a); return length == 0 ? a : neo_api_vec3(a.x / length, a.y / length, a.z / length); }
+static inline NeoApiVec3 neo_api_vec3_lerp(NeoApiVec3 a, NeoApiVec3 goal, double alpha) { return neo_api_vec3_add(a, neo_api_vec3_mul(neo_api_vec3_sub(goal, a), alpha)); }
+static inline double neo_api_vec3_distance_to(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3_magnitude(neo_api_vec3_sub(a, b)); }
+static inline double neo_api_vec3_angle_to(NeoApiVec3 a, NeoApiVec3 b) { return atan2(neo_api_vec3_magnitude(neo_api_vec3_cross(a, b)), neo_api_vec3_dot(a, b)) * 57.29577951308232; }
+
 
 /* Custom script fields have no canonical schema; choose their C type explicitly. */
 static inline double neo_api_component_field_number(NeoApiComponentInstance state, const char *name) {

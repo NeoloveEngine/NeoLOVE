@@ -137,13 +137,7 @@ impl EmbeddedPython {
                     })
                     .chain(std::iter::once(lua.globals().to_pointer() as usize))
                     .collect(),
-                methods: include_str!("project_template/neolove_engine_api.d.luau")
-                    .lines()
-                    .filter_map(|line| {
-                        let (name, signature) = line.trim().split_once(':')?;
-                        signature.trim_start().starts_with("(self:").then_some(name)
-                    })
-                    .collect(),
+                methods: crate::script_values::declared_methods(),
             });
             CONTEXTS.with(|contexts| {
                 contexts
@@ -681,6 +675,18 @@ impl Drop for EngineValue {
         self.released.push(self.id);
     }
 }
+impl EngineValue {
+    fn calculate(&self, py: Python<'_>, name: &str, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let runtime = context(self.runtime)?;
+        let object = runtime.value(self.id)?;
+        if !matches!(object, Value::Table(_)) || !matches!(runtime.member(&object, name)?.0, Value::Function(_)) {
+            return Ok(py.NotImplemented());
+        }
+        let arguments = MultiValue::from_iter([runtime.from_python(other)?]);
+        let values = runtime.invoke(object, Some(name), arguments)?;
+        runtime.python_results(py, values)
+    }
+}
 #[pymethods]
 impl EngineValue {
     fn __bool__(&self) -> bool {
@@ -747,6 +753,25 @@ impl EngineValue {
         } else {
             runtime.to_python(py, value)
         }
+    }
+    // Vec3 and Pose calculate; other engine values have no such method.
+    fn __add__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "add", other)
+    }
+    fn __sub__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "sub", other)
+    }
+    fn __mul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "mul", other)
+    }
+    fn __rmul__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "mul", other)
+    }
+    fn __truediv__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "div", other)
+    }
+    fn __neg__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.calculate(py, "mul", pyo3::types::PyFloat::new(py, -1.0).as_any())
     }
     fn __setattr__(&self, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let runtime = context(self.runtime)?;
@@ -928,6 +953,29 @@ neo.install(fail)
                 "{message}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_vectors_and_poses_calculate() -> mlua::Result<()> {
+        let lua = Lua::new();
+        crate::pose::install(&lua, &lua.globals())?;
+        lua.load("plain = {}").exec()?;
+        let runtime = EmbeddedPython::new(&lua).map_err(mlua::Error::external)?;
+        runtime.exec(
+            r#"
+from neolove import Pose, Vec3
+a = Vec3(1, 2, 3)
+assert (2 * a + a / 2 - {'x': 0.5, 'y': 1, 'z': 1.5}) == a * 2 and -a == a * -1
+assert a.dot(a) == 14 and Vec3(3, 4, 0).magnitude == 5
+pose = Pose.new(1, 2, 3).turn(0, 90, 0)
+assert pose.lookVector == Vec3(-1, 0, 0)
+assert (pose * Vec3(0, 0, -5)) == Vec3(-4, 2, 3) and (pose + a).position == a * 2
+try: neo.plain + 1
+except TypeError: pass
+else: raise AssertionError('a plain table was added')
+"#,
+        )?;
         Ok(())
     }
 

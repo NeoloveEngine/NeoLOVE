@@ -78,6 +78,7 @@ mod physics3d;
 #[cfg(not(neolove_2d))]
 mod physics3d_fields;
 mod platform;
+mod pose;
 mod post_process;
 mod prefabs;
 mod render3d;

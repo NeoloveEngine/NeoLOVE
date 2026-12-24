@@ -270,6 +270,29 @@ class EngineValue:
     def __eq__(self, other):
         return request("equal", id=self._id, other=encode(other))
 
+    # Vec3 and Pose calculate; other engine values have no such method.
+    def _calculate(self, name, other):
+        method = getattr(self, name)
+        return NotImplemented if method is None else method(other)
+
+    def __add__(self, other):
+        return self._calculate("add", other)
+
+    def __sub__(self, other):
+        return self._calculate("sub", other)
+
+    def __mul__(self, other):
+        return self._calculate("mul", other)
+
+    def __rmul__(self, other):
+        return self._calculate("mul", other)
+
+    def __truediv__(self, other):
+        return self._calculate("div", other)
+
+    def __neg__(self):
+        return self._calculate("mul", -1)
+
     def __repr__(self):
         return f"<NeoLOVE {self._kind} #{self._id}>"
 

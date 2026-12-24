@@ -17,6 +17,7 @@
 
 #include "neolove.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -452,6 +453,8 @@ inline constexpr const char *close = "close";
 }
 
 class Vec2;
+class Pose;
+class PoseModule;
 class Connection;
 class Entity;
 class SystemTable;
@@ -663,6 +666,93 @@ public:
     void set_y(double value) const;
 };
 
+struct Vec3 {
+    double x{};
+    double y{};
+    double z{};
+    /// How long it is.
+    double magnitude() const { return std::sqrt(dot(*this)); }
+    /// The same direction with length 1.
+    Vec3 unit() const { double length = magnitude(); return length == 0 ? Vec3{} : Vec3{x / length, y / length, z / length}; }
+    /// 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+    double dot(const Vec3 &other) const { return x * other.x + y * other.y + z * other.z; }
+    /// A direction at a right angle to both.
+    Vec3 cross(const Vec3 &other) const { return {y * other.z - z * other.y, z * other.x - x * other.z, x * other.y - y * other.x}; }
+    /// From here (0) to the goal (1).
+    Vec3 lerp(const Vec3 &goal, double alpha) const { return {x + (goal.x - x) * alpha, y + (goal.y - y) * alpha, z + (goal.z - z) * alpha}; }
+    double distance_to(const Vec3 &other) const { return Vec3{x - other.x, y - other.y, z - other.z}.magnitude(); }
+    /// In degrees.
+    double angle_to(const Vec3 &other) const { return std::atan2(cross(other).magnitude(), dot(other)) * 57.29577951308232; }
+};
+inline Vec3 operator+(const Vec3 &a, const Vec3 &b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 operator-(const Vec3 &a, const Vec3 &b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 operator-(const Vec3 &a) { return {-a.x, -a.y, -a.z}; }
+inline Vec3 operator*(const Vec3 &a, double factor) { return {a.x * factor, a.y * factor, a.z * factor}; }
+inline Vec3 operator*(double factor, const Vec3 &a) { return a * factor; }
+inline Vec3 operator/(const Vec3 &a, double divisor) { return {a.x / divisor, a.y / divisor, a.z / divisor}; }
+inline Vec3 &operator+=(Vec3 &a, const Vec3 &b) { return a = a + b; }
+inline Vec3 &operator-=(Vec3 &a, const Vec3 &b) { return a = a - b; }
+
+/// A place and a rotation in 3D. It never changes; its methods return a new one.
+/// `a * b` is b seen from a, `pose * point` brings a point into the world, and
+/// `pose + vector` moves it.
+class Pose : public Value {
+public:
+    Pose() = default;
+    explicit Pose(const Value &value) : Value(value) {}
+    double x() const;
+    double y() const;
+    double z() const;
+    Vec3 position() const;
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    Vec3 rotation() const;
+    /// Where it faces, with length 1.
+    Vec3 look_vector() const;
+    Vec3 right_vector() const;
+    Vec3 up_vector() const;
+    /// Move along its own axes. Forward is -z.
+    Pose offset(double x, double y, double z) const;
+    /// Turn around its own axes, in degrees.
+    Pose turn(double x, double y, double z) const;
+    /// Go to a place, and keep the rotation.
+    Pose move_to(const Vec3 & position) const;
+    /// Move along the world's axes.
+    Pose move_by(const Vec3 & movement) const;
+    /// Turn to face a place.
+    Pose face(const Vec3 & target, const std::optional<Vec3> & up = {}) const;
+    /// From here (0) to the goal (1), turning the short way.
+    Pose lerp(const Pose & goal, double alpha) const;
+    /// The other pose, seen from this one, in the world.
+    Pose mul(const Pose & other) const;
+    /// The other pose in the world, seen from this one.
+    Pose to_local(const Pose & other) const;
+    Pose inverse() const;
+    Vec3 point_to_world(const Vec3 & point) const;
+    Vec3 point_to_local(const Vec3 & point) const;
+    Vec3 direction_to_world(const Vec3 & direction) const;
+    Vec3 direction_to_local(const Vec3 & direction) const;
+    /// How far the rotations are apart, in degrees.
+    double angle_to(const Pose & other) const;
+};
+
+class PoseModule : public Value {
+public:
+    PoseModule() = default;
+    explicit PoseModule(const Value &value) : Value(value) {}
+    /// At the origin, not turned.
+    Pose identity() const;
+    Pose new_(std::optional<double> x = {}, std::optional<double> y = {}, std::optional<double> z = {}) const;
+    /// A place, and a rotation in degrees.
+    Pose at(const Vec3 & position, const std::optional<Vec3> & rotation = {}) const;
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    Pose from_rotation(double x, double y, double z) const;
+    Pose from_axis_angle(const Vec3 & axis, double degrees) const;
+    /// At one place, facing another.
+    Pose look_at(const Vec3 & from, const Vec3 & target, const std::optional<Vec3> & up = {}) const;
+    /// At a place, facing a direction.
+    Pose look_along(const Vec3 & from, const Vec3 & direction, const std::optional<Vec3> & up = {}) const;
+};
+
 class Connection : public Value {
 public:
     Connection() = default;
@@ -761,7 +851,21 @@ public:
     double get_world_rotation() const;
     std::tuple<double, double, double> get_world_position_3d() const;
     std::tuple<double, double, double> get_world_rotation_3d() const;
+    /// Where the entity is and how it is turned in the 3D world.
+    Pose get_pose() const;
+    void set_pose(const Pose & pose) const;
+    /// The same, seen from its parent.
+    Pose get_local_pose() const;
+    void set_local_pose(const Pose & pose) const;
+    /// Face another entity or a place in the 3D world.
+    void look_at(const Value & target, const std::optional<Vec3> & up = {}) const;
+    /// Where the entity faces in the 3D world, with length 1.
+    Vec3 get_look_vector() const;
+    Vec3 get_right_vector() const;
+    Vec3 get_up_vector() const;
     bool is_inside(double world_x, double world_y) const;
+    /// Face a point in the 3D world.
+    void look_at(const Vec3 &target, const std::optional<Vec3> &up = {}) const;
     /// Attach an engine component (api::core().mesh_renderer_3d()) and get its typed live instance back.
     template <typename C, typename std::enable_if<std::is_base_of<ComponentInstance, C>::value, int>::type = 0>
     C add_component(const C &component) const { return C(invoke("AddComponent", static_cast<const Value &>(component))); }
@@ -1003,12 +1107,6 @@ struct Color4Value {
     double g{};
     double b{};
     double a{};
-};
-
-struct Vec3 {
-    double x{};
-    double y{};
-    double z{};
 };
 
 struct CsgTransform {
@@ -5320,13 +5418,13 @@ struct MediaModulePermissionsResultTable {
     std::string camera;
 };
 
-namespace detail { template <> struct Convert<Color4Value> {
-    static Color4Value from(const Value &value) { Color4Value out; if (value.is_nil()) return out; out.r = Convert<double>::from(value.get("r")); out.g = Convert<double>::from(value.get("g")); out.b = Convert<double>::from(value.get("b")); out.a = Convert<double>::from(value.get("a")); return out; }
-    static Value to(const Color4Value &value) { return record_of({{"r", Convert<double>::to(value.r)}, {"g", Convert<double>::to(value.g)}, {"b", Convert<double>::to(value.b)}, {"a", Convert<double>::to(value.a)}}); }
-}; }
 namespace detail { template <> struct Convert<Vec3> {
     static Vec3 from(const Value &value) { Vec3 out; if (value.is_nil()) return out; out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.z = Convert<double>::from(value.get("z")); return out; }
     static Value to(const Vec3 &value) { return record_of({{"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"z", Convert<double>::to(value.z)}}); }
+}; }
+namespace detail { template <> struct Convert<Color4Value> {
+    static Color4Value from(const Value &value) { Color4Value out; if (value.is_nil()) return out; out.r = Convert<double>::from(value.get("r")); out.g = Convert<double>::from(value.get("g")); out.b = Convert<double>::from(value.get("b")); out.a = Convert<double>::from(value.get("a")); return out; }
+    static Value to(const Color4Value &value) { return record_of({{"r", Convert<double>::to(value.r)}, {"g", Convert<double>::to(value.g)}, {"b", Convert<double>::to(value.b)}, {"a", Convert<double>::to(value.a)}}); }
 }; }
 namespace detail { template <> struct Convert<CsgTransform> {
     static CsgTransform from(const Value &value) { CsgTransform out; if (value.is_nil()) return out; out.position = Convert<std::optional<Vec3>>::from(value.get("position")); out.rotation = Convert<std::optional<Vec3>>::from(value.get("rotation")); out.scale = Convert<std::optional<Vec3>>::from(value.get("scale")); return out; }
@@ -5633,6 +5731,35 @@ inline double Vec2::x() const { return detail::Convert<double>::from(Value::get(
 inline void Vec2::set_x(double value) const { Value::set("x", Value(value)); }
 inline double Vec2::y() const { return detail::Convert<double>::from(Value::get("y")); }
 inline void Vec2::set_y(double value) const { Value::set("y", Value(value)); }
+inline double Pose::x() const { return detail::Convert<double>::from(Value::get("x")); }
+inline double Pose::y() const { return detail::Convert<double>::from(Value::get("y")); }
+inline double Pose::z() const { return detail::Convert<double>::from(Value::get("z")); }
+inline Vec3 Pose::position() const { return detail::Convert<Vec3>::from(Value::get("position")); }
+inline Vec3 Pose::rotation() const { return detail::Convert<Vec3>::from(Value::get("rotation")); }
+inline Vec3 Pose::look_vector() const { return detail::Convert<Vec3>::from(Value::get("lookVector")); }
+inline Vec3 Pose::right_vector() const { return detail::Convert<Vec3>::from(Value::get("rightVector")); }
+inline Vec3 Pose::up_vector() const { return detail::Convert<Vec3>::from(Value::get("upVector")); }
+inline Pose Pose::offset(double x, double y, double z) const { return detail::Convert<Pose>::from(detail::invoke(*this, "offset", {Value(x), Value(y), Value(z)})); }
+inline Pose Pose::turn(double x, double y, double z) const { return detail::Convert<Pose>::from(detail::invoke(*this, "turn", {Value(x), Value(y), Value(z)})); }
+inline Pose Pose::move_to(const Vec3 & position) const { return detail::Convert<Pose>::from(detail::invoke(*this, "moveTo", {detail::Convert<Vec3>::to(position)})); }
+inline Pose Pose::move_by(const Vec3 & movement) const { return detail::Convert<Pose>::from(detail::invoke(*this, "moveBy", {detail::Convert<Vec3>::to(movement)})); }
+inline Pose Pose::face(const Vec3 & target, const std::optional<Vec3> & up) const { return detail::Convert<Pose>::from(detail::invoke(*this, "face", {detail::Convert<Vec3>::to(target), detail::Convert<std::optional<Vec3>>::to(up)})); }
+inline Pose Pose::lerp(const Pose & goal, double alpha) const { return detail::Convert<Pose>::from(detail::invoke(*this, "lerp", {detail::Convert<Pose>::to(goal), Value(alpha)})); }
+inline Pose Pose::mul(const Pose & other) const { return detail::Convert<Pose>::from(detail::invoke(*this, "mul", {detail::Convert<Pose>::to(other)})); }
+inline Pose Pose::to_local(const Pose & other) const { return detail::Convert<Pose>::from(detail::invoke(*this, "toLocal", {detail::Convert<Pose>::to(other)})); }
+inline Pose Pose::inverse() const { return detail::Convert<Pose>::from(detail::invoke(*this, "inverse", {})); }
+inline Vec3 Pose::point_to_world(const Vec3 & point) const { return detail::Convert<Vec3>::from(detail::invoke(*this, "pointToWorld", {detail::Convert<Vec3>::to(point)})); }
+inline Vec3 Pose::point_to_local(const Vec3 & point) const { return detail::Convert<Vec3>::from(detail::invoke(*this, "pointToLocal", {detail::Convert<Vec3>::to(point)})); }
+inline Vec3 Pose::direction_to_world(const Vec3 & direction) const { return detail::Convert<Vec3>::from(detail::invoke(*this, "directionToWorld", {detail::Convert<Vec3>::to(direction)})); }
+inline Vec3 Pose::direction_to_local(const Vec3 & direction) const { return detail::Convert<Vec3>::from(detail::invoke(*this, "directionToLocal", {detail::Convert<Vec3>::to(direction)})); }
+inline double Pose::angle_to(const Pose & other) const { return detail::Convert<double>::from(detail::invoke(*this, "angleTo", {detail::Convert<Pose>::to(other)})); }
+inline Pose PoseModule::identity() const { return detail::Convert<Pose>::from(Value::get("identity")); }
+inline Pose PoseModule::new_(std::optional<double> x, std::optional<double> y, std::optional<double> z) const { return detail::Convert<Pose>::from(detail::invoke(*this, "new", {detail::Convert<std::optional<double>>::to(x), detail::Convert<std::optional<double>>::to(y), detail::Convert<std::optional<double>>::to(z)})); }
+inline Pose PoseModule::at(const Vec3 & position, const std::optional<Vec3> & rotation) const { return detail::Convert<Pose>::from(detail::invoke(*this, "at", {detail::Convert<Vec3>::to(position), detail::Convert<std::optional<Vec3>>::to(rotation)})); }
+inline Pose PoseModule::from_rotation(double x, double y, double z) const { return detail::Convert<Pose>::from(detail::invoke(*this, "fromRotation", {Value(x), Value(y), Value(z)})); }
+inline Pose PoseModule::from_axis_angle(const Vec3 & axis, double degrees) const { return detail::Convert<Pose>::from(detail::invoke(*this, "fromAxisAngle", {detail::Convert<Vec3>::to(axis), Value(degrees)})); }
+inline Pose PoseModule::look_at(const Vec3 & from, const Vec3 & target, const std::optional<Vec3> & up) const { return detail::Convert<Pose>::from(detail::invoke(*this, "lookAt", {detail::Convert<Vec3>::to(from), detail::Convert<Vec3>::to(target), detail::Convert<std::optional<Vec3>>::to(up)})); }
+inline Pose PoseModule::look_along(const Vec3 & from, const Vec3 & direction, const std::optional<Vec3> & up) const { return detail::Convert<Pose>::from(detail::invoke(*this, "lookAlong", {detail::Convert<Vec3>::to(from), detail::Convert<Vec3>::to(direction), detail::Convert<std::optional<Vec3>>::to(up)})); }
 inline bool Connection::disconnect() const { return detail::Convert<bool>::from(detail::invoke(*this, "Disconnect", {})); }
 inline bool Connection::is_connected() const { return detail::Convert<bool>::from(detail::invoke(*this, "IsConnected", {})); }
 inline double Entity::id() const { return detail::Convert<double>::from(Value::get("id")); }
@@ -5713,7 +5840,16 @@ inline std::tuple<double, double> Entity::get_world_position() const { return de
 inline double Entity::get_world_rotation() const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {})); }
 inline std::tuple<double, double, double> Entity::get_world_position_3d() const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {})); }
 inline std::tuple<double, double, double> Entity::get_world_rotation_3d() const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldRotation3D", {})); }
+inline Pose Entity::get_pose() const { return detail::Convert<Pose>::from(detail::invoke(*this, "getPose", {})); }
+inline void Entity::set_pose(const Pose & pose) const { detail::invoke(*this, "setPose", {detail::Convert<Pose>::to(pose)}); }
+inline Pose Entity::get_local_pose() const { return detail::Convert<Pose>::from(detail::invoke(*this, "getLocalPose", {})); }
+inline void Entity::set_local_pose(const Pose & pose) const { detail::invoke(*this, "setLocalPose", {detail::Convert<Pose>::to(pose)}); }
+inline void Entity::look_at(const Value & target, const std::optional<Vec3> & up) const { detail::invoke(*this, "lookAt", {target, detail::Convert<std::optional<Vec3>>::to(up)}); }
+inline Vec3 Entity::get_look_vector() const { return detail::Convert<Vec3>::from(detail::invoke(*this, "getLookVector", {})); }
+inline Vec3 Entity::get_right_vector() const { return detail::Convert<Vec3>::from(detail::invoke(*this, "getRightVector", {})); }
+inline Vec3 Entity::get_up_vector() const { return detail::Convert<Vec3>::from(detail::invoke(*this, "getUpVector", {})); }
 inline bool Entity::is_inside(double world_x, double world_y) const { return detail::Convert<bool>::from(detail::invoke(*this, "isInside", {Value(world_x), Value(world_y)})); }
+inline void Entity::look_at(const Vec3 &target, const std::optional<Vec3> &up) const { look_at(detail::Convert<Vec3>::to(target), up); }
 inline ComponentInstance Entity::add_component_value(const Value &component) const { return ComponentInstance(invoke("AddComponent", component)); }
 inline void SystemTable::set_awake(std::function<void(SystemTable)> callback) const { Value::set("awake", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<SystemTable>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
 inline void SystemTable::set_update(std::function<void(SystemTable, double)> callback) const { Value::set("update", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<SystemTable>::from(args.size() > 0 ? args[0] : Value()), detail::Convert<double>::from(args.size() > 1 ? args[1] : Value())); return Value(); }) : Value())); }
@@ -8466,6 +8602,7 @@ inline Value NativeApi::require(std::optional<std::string_view> name, const std:
 inline void NativeApi::rebuild() const { detail::invoke(*this, "rebuild", {}); }
 
 inline Color4Value color4(double r, double g, double b, std::optional<double> a = {}) { return detail::Convert<Color4Value>::from(detail::call_global("Color4", {Value(r), Value(g), Value(b), detail::Convert<std::optional<double>>::to(a)})); }
+inline PoseModule pose() { return detail::Convert<PoseModule>::from(neo::global("Pose")); }
 inline Value inspector(const Value & default_value, std::optional<double> max = {}, std::optional<bool> fractional = {}) { return detail::Convert<Value>::from(detail::call_global("Inspector", {default_value, detail::Convert<std::optional<double>>::to(max), detail::Convert<std::optional<bool>>::to(fractional)})); }
 /// Inspector reference placeholders. The visual editor replaces these with a
 /// selected scene entity/component when it generates the scene.

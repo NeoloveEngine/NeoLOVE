@@ -664,6 +664,8 @@ pub(crate) fn parse_inspector_module(
         .raw_set("Color4", color4)
         .map_err(|error| error.to_string())?;
 
+    crate::pose::install(&lua, &environment).map_err(|error| error.to_string())?;
+
     // These globals are type-shaped defaults for scene references. At runtime
     // Inspector still returns its first argument; in the editor they become an
     // initially-unassigned entity/component picker.
@@ -1490,5 +1492,18 @@ IComponentPicker(Behaviour)
         assert!(matches!(variables[3].value, VarValue::Component(None)));
         assert!(matches!(variables[4].value, VarValue::Entity(None)));
         assert!(matches!(variables[5].value, VarValue::Component(None)));
+    }
+
+    #[test]
+    fn vectors_and_poses_work_at_module_scope() {
+        let source = r#"
+            local up = Vec3(0, 2, 0).unit
+            local start = Pose.lookAt(Vec3(0, 0, 0), Vec3(-1, 0, 0), up)
+            return { turned = Inspector(start.rotation.y), height = Inspector(up.y) }
+        "#;
+        let variables = parse_inspector_variables(source, "poses.luau").expect("parse");
+        assert_eq!(variables.len(), 2);
+        assert!(matches!(variables[0].value, VarValue::Number(value) if value == 90.0));
+        assert!(matches!(variables[1].value, VarValue::Number(value) if value == 1.0));
     }
 }

@@ -897,6 +897,9 @@ pub(crate) fn attach_entity_methods(lua: &Lua, entity: &Table) -> mlua::Result<(
         })?;
     entity.set("isInside", is_inside.clone())?;
     entity.set("IsInside", is_inside)?;
+    if crate::pose::finish_entity(lua, entity)? {
+        return Ok(());
+    }
     let methods = lua.create_table()?;
     for pair in entity.clone().pairs::<String, Value>() {
         let (key, value) = pair?;
@@ -1378,9 +1381,8 @@ pub(crate) struct GlobalTransform3D {
     pub model: crate::render3d::Mat4,
     pub position: crate::render3d::Vec3,
     pub scale: crate::render3d::Vec3,
-    /// Additive world Euler angles in degrees. The model matrix remains the
-    /// authoritative transform for geometry; this value is used for camera and
-    /// light directions, whose authored controls are Euler-based.
+    /// How it is turned in the world: Euler angles in degrees, near the sum of
+    /// its own and its parents'. Unlike the model matrix, without any scale.
     pub euler: crate::render3d::Vec3,
 }
 
@@ -1517,6 +1519,26 @@ pub(crate) fn get_global_transform_3d_cached(
     Ok(transform)
 }
 
+/// The angles of `child`, turned by `parent`.
+fn compose_euler_degrees(
+    parent: crate::render3d::Vec3,
+    child: crate::render3d::Vec3,
+) -> crate::render3d::Vec3 {
+    use crate::render3d::{Mat4, Vec3};
+
+    let sum = Vec3::new(parent.x + child.x, parent.y + child.y, parent.z + child.z);
+    // Z turns last and X first. Angles add up where the same axes meet.
+    if (parent.x == 0.0 && parent.y == 0.0)
+        || (child.y == 0.0 && child.z == 0.0)
+        || (parent.x == 0.0 && child.z == 0.0)
+    {
+        return sum;
+    }
+    Mat4::rotation_euler_degrees(parent)
+        .mul(Mat4::rotation_euler_degrees(child))
+        .euler_degrees_near(sum)
+}
+
 /// A world transform from an entity's own fields and its parent's transform.
 /// `local` is position, Euler rotation in degrees, then scale.
 pub(crate) fn compose_transform_3d(
@@ -1532,11 +1554,7 @@ pub(crate) fn compose_transform_3d(
     let (model, world_euler) = match parent {
         Some(parent) => (
             parent.model.mul(local_model),
-            Vec3::new(
-                parent.euler.x + euler.x,
-                parent.euler.y + euler.y,
-                parent.euler.z + euler.z,
-            ),
+            compose_euler_degrees(parent.euler, euler),
         ),
         None => (local_model, euler),
     };

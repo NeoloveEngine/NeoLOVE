@@ -18,6 +18,96 @@ export type Vec3 = {
 	z: number,
 }
 
+-- The Vec3 that the engine gives out. It can calculate: + - * / work, too.
+export type Vec3Value = typeof(setmetatable({} :: {
+	x: number,
+	y: number,
+	z: number,
+	-- How long it is.
+	magnitude: number,
+	-- The same direction with length 1.
+	unit: Vec3Value,
+	add: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	sub: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	-- `mul(-1)` turns it around.
+	mul: (self: Vec3Value, factor: number) -> Vec3Value,
+	-- 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+	dot: (self: Vec3Value, other: Vec3) -> number,
+	-- A direction at a right angle to both.
+	cross: (self: Vec3Value, other: Vec3) -> Vec3Value,
+	-- From here (0) to the goal (1).
+	lerp: (self: Vec3Value, goal: Vec3, alpha: number) -> Vec3Value,
+	distanceTo: (self: Vec3Value, other: Vec3) -> number,
+	-- In degrees.
+	angleTo: (self: Vec3Value, other: Vec3) -> number,
+}, {} :: {
+	__add: (Vec3Value, Vec3) -> Vec3Value,
+	__sub: (Vec3Value, Vec3) -> Vec3Value,
+	__mul: ((Vec3Value, number) -> Vec3Value) & ((number, Vec3Value) -> Vec3Value) & ((Vec3Value, Vec3) -> Vec3Value),
+	__div: (Vec3Value, number) -> Vec3Value,
+	__unm: (Vec3Value) -> Vec3Value,
+	__eq: (Vec3Value, Vec3Value) -> boolean,
+}))
+
+-- A place and a rotation in 3D. It never changes; its methods return a new one.
+-- `a * b` is b seen from a, `pose * point` brings a point into the world, and
+-- `pose + vector` moves it.
+export type Pose = typeof(setmetatable({} :: {
+	x: number,
+	y: number,
+	z: number,
+	position: Vec3Value,
+	-- Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+	rotation: Vec3Value,
+	-- Where it faces, with length 1.
+	lookVector: Vec3Value,
+	rightVector: Vec3Value,
+	upVector: Vec3Value,
+	-- Move along its own axes. Forward is -z.
+	offset: (self: Pose, x: number, y: number, z: number) -> Pose,
+	-- Turn around its own axes, in degrees.
+	turn: (self: Pose, x: number, y: number, z: number) -> Pose,
+	-- Go to a place, and keep the rotation.
+	moveTo: (self: Pose, position: Vec3) -> Pose,
+	-- Move along the world's axes.
+	moveBy: (self: Pose, movement: Vec3) -> Pose,
+	-- Turn to face a place.
+	face: (self: Pose, target: Vec3, up: Vec3?) -> Pose,
+	-- From here (0) to the goal (1), turning the short way.
+	lerp: (self: Pose, goal: Pose, alpha: number) -> Pose,
+	-- The other pose, seen from this one, in the world.
+	mul: (self: Pose, other: Pose) -> Pose,
+	-- The other pose in the world, seen from this one.
+	toLocal: (self: Pose, other: Pose) -> Pose,
+	inverse: (self: Pose) -> Pose,
+	pointToWorld: (self: Pose, point: Vec3) -> Vec3Value,
+	pointToLocal: (self: Pose, point: Vec3) -> Vec3Value,
+	directionToWorld: (self: Pose, direction: Vec3) -> Vec3Value,
+	directionToLocal: (self: Pose, direction: Vec3) -> Vec3Value,
+	-- How far the rotations are apart, in degrees.
+	angleTo: (self: Pose, other: Pose) -> number,
+}, {} :: {
+	__mul: ((Pose, Pose) -> Pose) & ((Pose, Vec3Value) -> Vec3Value),
+	__add: (Pose, Vec3) -> Pose,
+	__sub: (Pose, Vec3) -> Pose,
+	__eq: (Pose, Pose) -> boolean,
+}))
+
+export type PoseModule = {
+	-- At the origin, not turned.
+	identity: Pose,
+	new: (x: number?, y: number?, z: number?) -> Pose,
+	-- A place, and a rotation in degrees.
+	at: (position: Vec3, rotation: Vec3?) -> Pose,
+	-- Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+	fromRotation: (x: number, y: number, z: number) -> Pose,
+	fromAxisAngle: (axis: Vec3, degrees: number) -> Pose,
+	-- At one place, facing another.
+	lookAt: (from: Vec3, target: Vec3, up: Vec3?) -> Pose,
+	-- At a place, facing a direction.
+	lookAlong: (from: Vec3, direction: Vec3, up: Vec3?) -> Pose,
+}
+
 export type PositionPivot = "center" | "top_right"
 
 export type EntityListenEvent = "leftClick" | "rightClick" | "middleClick" | "scrollUp" | "scrollDown" | "mouseEntered" | "mouseExited"
@@ -123,6 +213,26 @@ export type Entity = {
 	GetWorldPosition3D: (self: Entity) -> (number, number, number),
 	getWorldRotation3D: (self: Entity) -> (number, number, number),
 	GetWorldRotation3D: (self: Entity) -> (number, number, number),
+	-- Where the entity is and how it is turned in the 3D world.
+	getPose: (self: Entity) -> Pose,
+	GetPose: (self: Entity) -> Pose,
+	setPose: (self: Entity, pose: Pose) -> (),
+	SetPose: (self: Entity, pose: Pose) -> (),
+	-- The same, seen from its parent.
+	getLocalPose: (self: Entity) -> Pose,
+	GetLocalPose: (self: Entity) -> Pose,
+	setLocalPose: (self: Entity, pose: Pose) -> (),
+	SetLocalPose: (self: Entity, pose: Pose) -> (),
+	-- Face another entity or a place in the 3D world.
+	lookAt: (self: Entity, target: Entity | Vec3, up: Vec3?) -> (),
+	LookAt: (self: Entity, target: Entity | Vec3, up: Vec3?) -> (),
+	-- Where the entity faces in the 3D world, with length 1.
+	getLookVector: (self: Entity) -> Vec3Value,
+	GetLookVector: (self: Entity) -> Vec3Value,
+	getRightVector: (self: Entity) -> Vec3Value,
+	GetRightVector: (self: Entity) -> Vec3Value,
+	getUpVector: (self: Entity) -> Vec3Value,
+	GetUpVector: (self: Entity) -> Vec3Value,
 	isInside: (self: Entity, world_x: number, world_y: number) -> boolean,
 	IsInside: (self: Entity, world_x: number, world_y: number) -> boolean,
 	[string]: any,
@@ -1436,7 +1546,7 @@ export type Camera3D = ComponentInstance & {
 	IsActive: (self: Camera3D) -> boolean,
 	isActive: (self: Camera3D) -> boolean,
 	worldToScreen: (self: Camera3D, point: Vec3) -> ScreenPoint3D?,
-	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3,
+	screenToWorld: (self: Camera3D, point: Vec3) -> Vec3Value,
 }
 
 export type Environment3DMode = "solid" | "gradient" | "sky" | "equirectangular" | "cubemap"
@@ -3328,6 +3438,8 @@ export type RngModule = {
 } & ((seed: number?) -> RngInstance)
 
 declare function Color4(r: number, g: number, b: number, a: number?): Color4Value
+declare function Vec3(x: number?, y: number?, z: number?): Vec3Value
+declare Pose: PoseModule
 declare function Inspector<T>(defaultValue: T, max: number?, fractional: boolean?): T
 -- Inspector reference placeholders. The visual editor replaces these with a
 -- selected scene entity/component when it generates the scene.

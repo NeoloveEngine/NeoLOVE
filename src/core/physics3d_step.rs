@@ -63,8 +63,8 @@ fn locked<T>(_: T) -> mlua::Error {
     mlua::Error::external("3D collider registry lock poisoned")
 }
 
-/// How an entity is turned in the world. Angles of parents can't simply be
-/// added, as `GlobalTransform3D::euler` does.
+/// How an entity is turned in the world. `GlobalTransform3D::euler` ignores
+/// scale, but two mirrored axes are half a turn, too.
 pub(super) fn world_euler(transform: &GlobalTransform3D, own: Vec3) -> Vec3 {
     if transform.euler == own {
         return own;

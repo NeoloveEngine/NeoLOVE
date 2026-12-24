@@ -45,6 +45,10 @@ class Field:
     doc: str = ""
 
 
+# Values that never change have getters only.
+READ_ONLY = {"Pose", "PoseModule"}
+
+
 @dataclass
 class TypeDecl:
     name: str
@@ -390,6 +394,18 @@ class Parser:
         if token == "typeof":
             self.pos += 1
             self.take("(")
+            if self.peek() == "setmetatable":
+                # `typeof(setmetatable({} :: Fields, {} :: Operators))` gives the
+                # fields. Emitters write the operators in their own way.
+                for part in ("setmetatable", "(", "{", "}", ":", ":"):
+                    self.take(part)
+                fields = self.type()
+                for part in (",", "{", "}", ":", ":"):
+                    self.take(part)
+                self.type()
+                self.take(")")
+                self.take(")")
+                return fields
             depth = 1
             while depth:
                 t = self.take()
@@ -504,6 +520,29 @@ class Parser:
 def load(path: Path = SOURCE) -> Api:
     api = Parser(path.read_text(encoding="utf-8")).parse()
     _inline_function_aliases(api)
+    return api
+
+
+def load_plain(path: Path = SOURCE) -> Api:
+    """For languages with their own Vec3: the one that calculates is the same
+    type, and its methods are written by hand for each language."""
+    api = load(path)
+
+    def plain(node):
+        if isinstance(node, Field):
+            return Field(node.name, plain(node.type), node.doc)
+        if isinstance(node, tuple):
+            if node[:2] == ("ref", "Vec3Value"):
+                return ("ref", "Vec3", [])
+            return tuple(plain(part) for part in node)
+        if isinstance(node, list):
+            return [plain(part) for part in node]
+        return node
+
+    del api.types["Vec3Value"]
+    for decl in list(api.types.values()) + api.globals:
+        decl.type = plain(decl.type)
+    api.globals = [decl for decl in api.globals if decl.name != "Vec3"]
     return api
 
 

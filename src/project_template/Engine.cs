@@ -286,9 +286,106 @@ public partial class Vec3 : IEngineRecord
 {
     public Vec3() { }
     public Vec3(double x, double y, double z) { X = x; Y = y; Z = z; }
+    /// <summary>How long it is.</summary>
+    public double Magnitude => Math.Sqrt(X * X + Y * Y + Z * Z);
+    /// <summary>The same direction with length 1.</summary>
+    public Vec3 Unit { get { double length = Magnitude; return length == 0 ? new Vec3() : this / length; } }
+    public static Vec3 operator +(Vec3 a, Vec3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    public static Vec3 operator -(Vec3 a, Vec3 b) => new(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    public static Vec3 operator -(Vec3 a) => new(-a.X, -a.Y, -a.Z);
+    public static Vec3 operator *(Vec3 a, double factor) => new(a.X * factor, a.Y * factor, a.Z * factor);
+    public static Vec3 operator *(double factor, Vec3 a) => a * factor;
+    public static Vec3 operator /(Vec3 a, double divisor) => new(a.X / divisor, a.Y / divisor, a.Z / divisor);
+    /// <summary>1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.</summary>
+    public double Dot(Vec3 other) => X * other.X + Y * other.Y + Z * other.Z;
+    /// <summary>A direction at a right angle to both.</summary>
+    public Vec3 Cross(Vec3 other) => new(Y * other.Z - Z * other.Y, Z * other.X - X * other.Z, X * other.Y - Y * other.X);
+    /// <summary>From here (0) to the goal (1).</summary>
+    public Vec3 Lerp(Vec3 goal, double alpha) => this + (goal - this) * alpha;
+    public double DistanceTo(Vec3 other) => (this - other).Magnitude;
+    /// <summary>In degrees.</summary>
+    public double AngleTo(Vec3 other) => Math.Atan2(Cross(other).Magnitude, Dot(other)) * 180 / Math.PI;
+    public override string ToString() => FormattableString.Invariant($"{X:g6}, {Y:g6}, {Z:g6}");
     [EngineField("x")] public double X { get; set; }
     [EngineField("y")] public double Y { get; set; }
     [EngineField("z")] public double Z { get; set; }
+}
+
+/// <summary>
+/// A place and a rotation in 3D. It never changes; its methods return a new one.
+/// `a * b` is b seen from a, `pose * point` brings a point into the world, and
+/// `pose + vector` moves it.
+/// </summary>
+public partial class Pose : EngineObject
+{
+    public Pose(EngineValue handle) : base(handle) { }
+    public double X => Get<double>("x");
+    public double Y => Get<double>("y");
+    public double Z => Get<double>("z");
+    public Vec3 Position => Get<Vec3>("position");
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public Vec3 Rotation => Get<Vec3>("rotation");
+    /// <summary>Where it faces, with length 1.</summary>
+    public Vec3 LookVector => Get<Vec3>("lookVector");
+    public Vec3 RightVector => Get<Vec3>("rightVector");
+    public Vec3 UpVector => Get<Vec3>("upVector");
+    /// <summary>Move along its own axes. Forward is -z.</summary>
+    public Pose Offset(double x, double y, double z) => Call<Pose>("offset", x, y, z);
+    /// <summary>Turn around its own axes, in degrees.</summary>
+    public Pose Turn(double x, double y, double z) => Call<Pose>("turn", x, y, z);
+    /// <summary>Go to a place, and keep the rotation.</summary>
+    public Pose MoveTo(Vec3 position) => Call<Pose>("moveTo", position);
+    /// <summary>Move along the world's axes.</summary>
+    public Pose MoveBy(Vec3 movement) => Call<Pose>("moveBy", movement);
+    /// <summary>Turn to face a place.</summary>
+    public Pose Face(Vec3 target, Vec3 up = null) => Call<Pose>("face", target, up);
+    /// <summary>From here (0) to the goal (1), turning the short way.</summary>
+    public Pose Lerp(Pose goal, double alpha) => Call<Pose>("lerp", goal, alpha);
+    /// <summary>The other pose, seen from this one, in the world.</summary>
+    public Pose Mul(Pose other) => Call<Pose>("mul", other);
+    /// <summary>The other pose in the world, seen from this one.</summary>
+    public Pose ToLocal(Pose other) => Call<Pose>("toLocal", other);
+    public Pose Inverse() => Call<Pose>("inverse");
+    public Vec3 PointToWorld(Vec3 point) => Call<Vec3>("pointToWorld", point);
+    public Vec3 PointToLocal(Vec3 point) => Call<Vec3>("pointToLocal", point);
+    public Vec3 DirectionToWorld(Vec3 direction) => Call<Vec3>("directionToWorld", direction);
+    public Vec3 DirectionToLocal(Vec3 direction) => Call<Vec3>("directionToLocal", direction);
+    /// <summary>How far the rotations are apart, in degrees.</summary>
+    public double AngleTo(Pose other) => Call<double>("angleTo", other);
+    static PoseModule Module => Engine.ReadGlobal<PoseModule>("Pose");
+    /// <summary>At the origin, not turned.</summary>
+    public static Pose Identity => Module.Identity;
+    public static Pose New(double x = 0, double y = 0, double z = 0) => Module.New(x, y, z);
+    /// <summary>A place, and a rotation in degrees.</summary>
+    public static Pose At(Vec3 position, Vec3 rotation = null) => Module.At(position, rotation);
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public static Pose FromRotation(double x, double y, double z) => Module.FromRotation(x, y, z);
+    public static Pose FromAxisAngle(Vec3 axis, double degrees) => Module.FromAxisAngle(axis, degrees);
+    /// <summary>At one place, facing another.</summary>
+    public static Pose LookAt(Vec3 from, Vec3 target, Vec3 up = null) => Module.LookAt(from, target, up);
+    /// <summary>At a place, facing a direction.</summary>
+    public static Pose LookAlong(Vec3 from, Vec3 direction, Vec3 up = null) => Module.LookAlong(from, direction, up);
+    public static Pose operator *(Pose a, Pose b) => a.Mul(b);
+    public static Vec3 operator *(Pose pose, Vec3 point) => pose.PointToWorld(point);
+    public static Pose operator +(Pose pose, Vec3 movement) => pose.MoveBy(movement);
+    public static Pose operator -(Pose pose, Vec3 movement) => pose.MoveBy(-movement);
+}
+
+public partial class PoseModule : EngineObject
+{
+    public PoseModule(EngineValue handle) : base(handle) { }
+    /// <summary>At the origin, not turned.</summary>
+    public Pose Identity => Get<Pose>("identity");
+    public Pose New(double? x = null, double? y = null, double? z = null) => Call<Pose>("new", x, y, z);
+    /// <summary>A place, and a rotation in degrees.</summary>
+    public Pose At(Vec3 position, Vec3 rotation = null) => Call<Pose>("at", position, rotation);
+    /// <summary>Degrees, like an entity's rotation_x, rotation_y and rotation_z.</summary>
+    public Pose FromRotation(double x, double y, double z) => Call<Pose>("fromRotation", x, y, z);
+    public Pose FromAxisAngle(Vec3 axis, double degrees) => Call<Pose>("fromAxisAngle", axis, degrees);
+    /// <summary>At one place, facing another.</summary>
+    public Pose LookAt(Vec3 from, Vec3 target, Vec3 up = null) => Call<Pose>("lookAt", from, target, up);
+    /// <summary>At a place, facing a direction.</summary>
+    public Pose LookAlong(Vec3 from, Vec3 direction, Vec3 up = null) => Call<Pose>("lookAlong", from, direction, up);
 }
 
 /// <summary>Accepted values for PositionPivot (pass them as strings).</summary>
@@ -399,6 +496,20 @@ public partial class Entity : EngineObject
     public double GetWorldRotation() => Call<double>("getWorldRotation");
     public (double, double, double) GetWorldPosition3D() => Call<(double, double, double)>("getWorldPosition3D");
     public (double, double, double) GetWorldRotation3D() => Call<(double, double, double)>("getWorldRotation3D");
+    /// <summary>Where the entity is and how it is turned in the 3D world.</summary>
+    public Pose GetPose() => Call<Pose>("getPose");
+    public void SetPose(Pose pose) => CallVoid("setPose", pose);
+    /// <summary>The same, seen from its parent.</summary>
+    public Pose GetLocalPose() => Call<Pose>("getLocalPose");
+    public void SetLocalPose(Pose pose) => CallVoid("setLocalPose", pose);
+    /// <summary>Face another entity or a place in the 3D world.</summary>
+    public void LookAt(Entity target, Vec3 up = null) => CallVoid("lookAt", target, up);
+    /// <summary>Face another entity or a place in the 3D world.</summary>
+    public void LookAt(Vec3 target, Vec3 up = null) => CallVoid("lookAt", target, up);
+    /// <summary>Where the entity faces in the 3D world, with length 1.</summary>
+    public Vec3 GetLookVector() => Call<Vec3>("getLookVector");
+    public Vec3 GetRightVector() => Call<Vec3>("getRightVector");
+    public Vec3 GetUpVector() => Call<Vec3>("getUpVector");
     public bool IsInside(double world_x, double world_y) => Call<bool>("isInside", world_x, world_y);
 }
 

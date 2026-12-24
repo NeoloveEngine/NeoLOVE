@@ -5482,11 +5482,7 @@ pub fn add_core_components(
                 }
                 let window = lock_platform_state(&projection_platform).window();
                 let point = camera.screen_to_world(point, window.width, window.height);
-                let result = lua.create_table()?;
-                result.set("x", point.x)?;
-                result.set("y", point.y)?;
-                result.set("z", point.z)?;
-                Ok(result)
+                crate::pose::vec3(lua, point.x, point.y, point.z)
             })?,
         )?;
 
@@ -9430,6 +9426,8 @@ pub fn add_core_components(
     {
         lua.globals().set("Rng", crate::rng::create_module(lua)?)?;
     }
+
+    crate::pose::install(lua, &lua.globals())?;
 
     // Light2D
     // emits a point, spot, or directional light into the lighting compositor

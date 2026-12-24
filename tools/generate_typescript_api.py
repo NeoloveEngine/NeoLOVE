@@ -19,6 +19,9 @@ def split(text, separator=','):
 
 def convert(t, bind_self=False):
     t=t.strip()
+    # `typeof(setmetatable({} :: Fields, {} :: Operators))`; there are no operators here.
+    if t.startswith('typeof(setmetatable({} ::'):
+        return convert(split(t[len('typeof(setmetatable('):-2])[0].partition('::')[2], bind_self)
     if t.startswith("<"):
         end=t.index(">")
         return t[:end+1]+convert(t[end+1:], bind_self)

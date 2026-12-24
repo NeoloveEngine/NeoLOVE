@@ -55,6 +55,8 @@ mod platform;
 #[cfg(target_os = "android")]
 mod plugins;
 #[cfg(target_os = "android")]
+mod pose;
+#[cfg(target_os = "android")]
 mod post_process;
 #[cfg(target_os = "android")]
 mod prefabs;

@@ -157,6 +157,39 @@ impl Mat4 {
         rz.mul(ry).mul(rx)
     }
 
+    /// The angles that describe this rotation and are closest to `near`.
+    pub(crate) fn euler_degrees_near(&self, near: Vec3) -> Vec3 {
+        let m = self.values;
+        let level = m[2][1].hypot(m[2][2]);
+        let y = (-m[2][0]).atan2(level);
+        let (x, z) = if level > 1.0e-6 {
+            (m[2][1].atan2(m[2][2]), m[1][0].atan2(m[0][0]))
+        } else {
+            // X and Z turn around the same axis. Keep X.
+            let x = near.x.to_radians();
+            if y > 0.0 {
+                (x, x - m[0][1].atan2(m[1][1]))
+            } else {
+                (x, (-m[0][1]).atan2(m[1][1]) - x)
+            }
+        };
+        let closest = |angle: f32, near: f32| angle + ((near - angle) / 360.0).round() * 360.0;
+        let angles = |x: f32, y: f32, z: f32| {
+            Vec3::new(closest(x, near.x), closest(y, near.y), closest(z, near.z))
+        };
+        let distance = |angles: Vec3| {
+            (angles.x - near.x).abs() + (angles.y - near.y).abs() + (angles.z - near.z).abs()
+        };
+        let (x, y, z) = (x.to_degrees(), y.to_degrees(), z.to_degrees());
+        let first = angles(x, y, z);
+        let second = angles(x + 180.0, 180.0 - y, z + 180.0);
+        if distance(second) < distance(first) {
+            second
+        } else {
+            first
+        }
+    }
+
     pub(crate) fn trs(position: Vec3, euler: Vec3, scale: Vec3) -> Self {
         Self::translation(position)
             .mul(Self::rotation_euler_degrees(euler))

@@ -458,7 +458,7 @@ class CEmitter(api_ir.Model):
             self.functions += comments(field.doc)
             self.functions.extend([
                 f"static inline {result.name} {getter}({typ.name} object) {{ return {result.decode(f'neo_get(object.raw, {quoted(field.name)})')}; }}",
-                f"static inline bool {setter}({typ.name} object, {result.name} value) {{ return neo_set(object.raw, {quoted(field.name)}, {result.encode('value')}) != 0; }}",
+                *([] if name in api_ir.READ_ONLY else [f"static inline bool {setter}({typ.name} object, {result.name} value) {{ return neo_set(object.raw, {quoted(field.name)}, {result.encode('value')}) != 0; }}"]),
                 "",
             ])
 
@@ -498,8 +498,23 @@ class CEmitter(api_ir.Model):
                 f"    return {actual.decode('neo_call(neo_get(neo_global("ecs"), "addComponent"), args, 2)')};",
                 "}",
             ])
-        return HEADER + "\n".join(self.definitions) + "\n\n" + "\n".join(self.functions) + FOOTER
+        return HEADER + "\n".join(self.definitions) + "\n\n" + "\n".join(self.functions) + VEC3 + FOOTER
 
+
+VEC3 = """
+/* Vector math. Angles are in degrees. */
+static inline NeoApiVec3 neo_api_vec3(double x, double y, double z) { return (NeoApiVec3){x, y, z}; }
+static inline NeoApiVec3 neo_api_vec3_add(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.x + b.x, a.y + b.y, a.z + b.z); }
+static inline NeoApiVec3 neo_api_vec3_sub(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.x - b.x, a.y - b.y, a.z - b.z); }
+static inline NeoApiVec3 neo_api_vec3_mul(NeoApiVec3 a, double factor) { return neo_api_vec3(a.x * factor, a.y * factor, a.z * factor); }
+static inline double neo_api_vec3_dot(NeoApiVec3 a, NeoApiVec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+static inline NeoApiVec3 neo_api_vec3_cross(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+static inline double neo_api_vec3_magnitude(NeoApiVec3 a) { return sqrt(neo_api_vec3_dot(a, a)); }
+static inline NeoApiVec3 neo_api_vec3_unit(NeoApiVec3 a) { double length = neo_api_vec3_magnitude(a); return length == 0 ? a : neo_api_vec3(a.x / length, a.y / length, a.z / length); }
+static inline NeoApiVec3 neo_api_vec3_lerp(NeoApiVec3 a, NeoApiVec3 goal, double alpha) { return neo_api_vec3_add(a, neo_api_vec3_mul(neo_api_vec3_sub(goal, a), alpha)); }
+static inline double neo_api_vec3_distance_to(NeoApiVec3 a, NeoApiVec3 b) { return neo_api_vec3_magnitude(neo_api_vec3_sub(a, b)); }
+static inline double neo_api_vec3_angle_to(NeoApiVec3 a, NeoApiVec3 b) { return atan2(neo_api_vec3_magnitude(neo_api_vec3_cross(a, b)), neo_api_vec3_dot(a, b)) * 57.29577951308232; }
+"""
 
 HEADER = """/* Generated C11 type-safe NeoLOVE engine API. Regenerate with tools/generate_apis.py.
  * Engine handles and borrowed strings follow the scope rules in neolove.h.
@@ -508,6 +523,7 @@ HEADER = """/* Generated C11 type-safe NeoLOVE engine API. Regenerate with tools
 #define NEOLOVE_TYPED_C_API_H
 
 #include "neolove.h"
+#include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -614,7 +630,7 @@ static inline void neo_api_define_string_field(const char *name, const char *val
 
 
 def generate() -> None:
-    OUT.write_text(CEmitter(api_ir.load()).generate(), encoding="utf-8", newline="\n")
+    OUT.write_text(CEmitter(api_ir.load_plain()).generate(), encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

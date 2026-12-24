@@ -103,6 +103,7 @@ pub trait IsTextBox: Handle {}
 pub trait IsVec2: Handle {}
 
 pub fn color4(r: f64, g: f64, b: f64, a: Option<f64>) -> Result<Color4Value> { FromValue::from_value(crate::global("Color4")?.call(trim(vec![Value::from(r), Value::from(g), Value::from(b), a.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+pub fn pose() -> Result<PoseModule> { FromValue::from_value(crate::global("Pose")?) }
 pub fn inspector(default_value: impl Into<Value>, max: Option<f64>, fractional: Option<bool>) -> Result<Value> { FromValue::from_value(crate::global("Inspector")?.call(trim(vec![default_value.into(), max.map(|v| Value::from(v)).unwrap_or_default(), fractional.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 /// Inspector reference placeholders. The visual editor replaces these with a
 /// selected scene entity/component when it generates the scene.
@@ -193,7 +194,7 @@ impl Vec2 {
     pub fn set_y(&self, value: f64) -> Result<()> { self.0.set("y", Value::from(value)) }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Copy, PartialEq)]
 pub struct Vec3 {
     pub x: f64,
     pub y: f64,
@@ -210,6 +211,59 @@ impl From<&Vec3> for Value {
 }
 impl From<Vec3> for Value { fn from(value: Vec3) -> Value { Value::from(&value) } }
 impl ToValue for Vec3 { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "A place and a rotation in 3D. It never changes; its methods return a new one."] #[doc = "`a * b` is b seen from a, `pose * point` brings a point into the world, and"] #[doc = "`pose + vector` moves it."] Pose);
+impl Pose {
+    pub fn x(&self) -> Result<f64> { FromValue::from_value(self.0.get("x")?) }
+    pub fn y(&self) -> Result<f64> { FromValue::from_value(self.0.get("y")?) }
+    pub fn z(&self) -> Result<f64> { FromValue::from_value(self.0.get("z")?) }
+    pub fn position(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("position")?) }
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    pub fn rotation(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("rotation")?) }
+    /// Where it faces, with length 1.
+    pub fn look_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("lookVector")?) }
+    pub fn right_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("rightVector")?) }
+    pub fn up_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.get("upVector")?) }
+    /// Move along its own axes. Forward is -z.
+    pub fn offset(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("offset", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    /// Turn around its own axes, in degrees.
+    pub fn turn(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("turn", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    /// Go to a place, and keep the rotation.
+    pub fn move_to(&self, position: &Vec3) -> Result<Pose> { FromValue::from_value(self.0.invoke("moveTo", trim(vec![Value::from(position)]))?) }
+    /// Move along the world's axes.
+    pub fn move_by(&self, movement: &Vec3) -> Result<Pose> { FromValue::from_value(self.0.invoke("moveBy", trim(vec![Value::from(movement)]))?) }
+    /// Turn to face a place.
+    pub fn face(&self, target: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("face", trim(vec![Value::from(target), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// From here (0) to the goal (1), turning the short way.
+    pub fn lerp(&self, goal: &Pose, alpha: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("lerp", trim(vec![Value::from(goal), Value::from(alpha)]))?) }
+    /// The other pose, seen from this one, in the world.
+    pub fn mul(&self, other: &Pose) -> Result<Pose> { FromValue::from_value(self.0.invoke("mul", trim(vec![Value::from(other)]))?) }
+    /// The other pose in the world, seen from this one.
+    pub fn to_local(&self, other: &Pose) -> Result<Pose> { FromValue::from_value(self.0.invoke("toLocal", trim(vec![Value::from(other)]))?) }
+    pub fn inverse(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("inverse", trim(vec![]))?) }
+    pub fn point_to_world(&self, point: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("pointToWorld", trim(vec![Value::from(point)]))?) }
+    pub fn point_to_local(&self, point: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("pointToLocal", trim(vec![Value::from(point)]))?) }
+    pub fn direction_to_world(&self, direction: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("directionToWorld", trim(vec![Value::from(direction)]))?) }
+    pub fn direction_to_local(&self, direction: &Vec3) -> Result<Vec3> { FromValue::from_value(self.0.invoke("directionToLocal", trim(vec![Value::from(direction)]))?) }
+    /// How far the rotations are apart, in degrees.
+    pub fn angle_to(&self, other: &Pose) -> Result<f64> { FromValue::from_value(self.0.invoke("angleTo", trim(vec![Value::from(other)]))?) }
+}
+
+handle!(PoseModule);
+impl PoseModule {
+    /// At the origin, not turned.
+    pub fn identity(&self) -> Result<Pose> { FromValue::from_value(self.0.get("identity")?) }
+    pub fn new(&self, x: Option<f64>, y: Option<f64>, z: Option<f64>) -> Result<Pose> { FromValue::from_value(self.0.invoke("new", trim(vec![x.map(|v| Value::from(v)).unwrap_or_default(), y.map(|v| Value::from(v)).unwrap_or_default(), z.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// A place, and a rotation in degrees.
+    pub fn at(&self, position: &Vec3, rotation: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("at", trim(vec![Value::from(position), rotation.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Degrees, like an entity's rotation_x, rotation_y and rotation_z.
+    pub fn from_rotation(&self, x: f64, y: f64, z: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("fromRotation", trim(vec![Value::from(x), Value::from(y), Value::from(z)]))?) }
+    pub fn from_axis_angle(&self, axis: &Vec3, degrees: f64) -> Result<Pose> { FromValue::from_value(self.0.invoke("fromAxisAngle", trim(vec![Value::from(axis), Value::from(degrees)]))?) }
+    /// At one place, facing another.
+    pub fn look_at(&self, from: &Vec3, target: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("lookAt", trim(vec![Value::from(from), Value::from(target), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// At a place, facing a direction.
+    pub fn look_along(&self, from: &Vec3, direction: &Vec3, up: Option<&Vec3>) -> Result<Pose> { FromValue::from_value(self.0.invoke("lookAlong", trim(vec![Value::from(from), Value::from(direction), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+}
 
 /// Accepted values for `PositionPivot` (pass them as `&str`).
 #[allow(non_upper_case_globals)]
@@ -343,6 +397,18 @@ impl Entity {
     pub fn get_world_rotation(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("getWorldRotation", trim(vec![]))?) }
     pub fn get_world_position_3d(&self) -> Result<(f64, f64, f64)> { FromValue::from_value(self.0.invoke("getWorldPosition3D", trim(vec![]))?) }
     pub fn get_world_rotation_3d(&self) -> Result<(f64, f64, f64)> { FromValue::from_value(self.0.invoke("getWorldRotation3D", trim(vec![]))?) }
+    /// Where the entity is and how it is turned in the 3D world.
+    pub fn get_pose(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("getPose", trim(vec![]))?) }
+    pub fn set_pose(&self, pose: &Pose) -> Result<()> { FromValue::from_value(self.0.invoke("setPose", trim(vec![Value::from(pose)]))?) }
+    /// The same, seen from its parent.
+    pub fn get_local_pose(&self) -> Result<Pose> { FromValue::from_value(self.0.invoke("getLocalPose", trim(vec![]))?) }
+    pub fn set_local_pose(&self, pose: &Pose) -> Result<()> { FromValue::from_value(self.0.invoke("setLocalPose", trim(vec![Value::from(pose)]))?) }
+    /// Face another entity or a place in the 3D world.
+    pub fn look_at(&self, target: impl Into<Value>, up: Option<&Vec3>) -> Result<()> { FromValue::from_value(self.0.invoke("lookAt", trim(vec![target.into(), up.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Where the entity faces in the 3D world, with length 1.
+    pub fn get_look_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getLookVector", trim(vec![]))?) }
+    pub fn get_right_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getRightVector", trim(vec![]))?) }
+    pub fn get_up_vector(&self) -> Result<Vec3> { FromValue::from_value(self.0.invoke("getUpVector", trim(vec![]))?) }
     pub fn is_inside(&self, world_x: f64, world_y: f64) -> Result<bool> { FromValue::from_value(self.0.invoke("isInside", trim(vec![Value::from(world_x), Value::from(world_y)]))?) }
     /// Attach an engine component (`core()?.mesh_renderer_3d()?`) and get its typed live instance back.
     pub fn add_component<C: Handle>(&self, component: &C) -> Result<C> {
@@ -7298,3 +7364,32 @@ impl From<&AnonymousTable> for Value {
 impl From<AnonymousTable> for Value { fn from(value: AnonymousTable) -> Value { Value::from(&value) } }
 impl ToValue for AnonymousTable { fn to_value(&self) -> Value { Value::from(self) } }
 
+
+/// `vec3(1.0, 2.0, 3.0)`: a place or a direction.
+pub const fn vec3(x: f64, y: f64, z: f64) -> Vec3 { Vec3 { x, y, z } }
+impl Vec3 {
+    pub const fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } }
+    /// How long it is.
+    pub fn magnitude(self) -> f64 { self.dot(self).sqrt() }
+    /// The same direction with length 1.
+    pub fn unit(self) -> Self { let length = self.magnitude(); if length == 0.0 { self } else { self / length } }
+    /// 1 for unit vectors that point the same way, 0 at a right angle, -1 for opposites.
+    pub fn dot(self, other: Self) -> f64 { self.x * other.x + self.y * other.y + self.z * other.z }
+    /// A direction at a right angle to both.
+    pub fn cross(self, other: Self) -> Self {
+        vec3(self.y * other.z - self.z * other.y, self.z * other.x - self.x * other.z, self.x * other.y - self.y * other.x)
+    }
+    /// From here (0) to the goal (1).
+    pub fn lerp(self, goal: Self, alpha: f64) -> Self { self + (goal - self) * alpha }
+    pub fn distance_to(self, other: Self) -> f64 { (self - other).magnitude() }
+    /// In degrees.
+    pub fn angle_to(self, other: Self) -> f64 { self.cross(other).magnitude().atan2(self.dot(other)).to_degrees() }
+}
+impl std::ops::Add for Vec3 { type Output = Self; fn add(self, other: Self) -> Self { vec3(self.x + other.x, self.y + other.y, self.z + other.z) } }
+impl std::ops::Sub for Vec3 { type Output = Self; fn sub(self, other: Self) -> Self { vec3(self.x - other.x, self.y - other.y, self.z - other.z) } }
+impl std::ops::Neg for Vec3 { type Output = Self; fn neg(self) -> Self { vec3(-self.x, -self.y, -self.z) } }
+impl std::ops::Mul<f64> for Vec3 { type Output = Self; fn mul(self, factor: f64) -> Self { vec3(self.x * factor, self.y * factor, self.z * factor) } }
+impl std::ops::Mul<Vec3> for f64 { type Output = Vec3; fn mul(self, vector: Vec3) -> Vec3 { vector * self } }
+impl std::ops::Div<f64> for Vec3 { type Output = Self; fn div(self, divisor: f64) -> Self { vec3(self.x / divisor, self.y / divisor, self.z / divisor) } }
+impl std::ops::AddAssign for Vec3 { fn add_assign(&mut self, other: Self) { *self = *self + other; } }
+impl std::ops::SubAssign for Vec3 { fn sub_assign(&mut self, other: Self) { *self = *self - other; } }

@@ -241,6 +241,7 @@ rotation, anchors, and pivots; boundary points count as inside.
 | `entity:getWorldPosition()` (`GetWorldPosition` alias) | None. | World top-left `x, y`. | Resolves anchors, pivots, parent scale/rotation, and hierarchy. Values are computed from current mutable fields; a cyclic/corrupt parent chain is invalid. |
 | `entity:getWorldRotation()` (`GetWorldRotation` alias) | None. | World rotation in radians. | Sums local rotations through ancestors. It does not normalize to `0..2π`. |
 | `entity:isInside(worldX, worldY)` (`IsInside` alias) | World-space point. | `boolean`. | Tests transformed bounds including rotation and scale; edges count as inside. Non-positive global size has no interior. Sprite transparency/masks are ignored—use `Spritebox2D:IsInside` for its pixel mask. |
+| `entity:getPose()`, `setPose(pose)`, `lookAt(target)`, `getLookVector()`, `getRightVector()`, `getUpVector()` | See [Pose and Vec3](pose.md). | | Place and direction in 3D. |
 
 ## Finding components
 
