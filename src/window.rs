@@ -8880,6 +8880,28 @@ public class Behaviour : MovingComponent {
     }
 
     #[test]
+    fn prefabs_register_and_instantiate_accept_a_path() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("prefab_path")?;
+        crate::scene::save_prefab(
+            &root.join("enemy.neoprefab"),
+            &[crate::scene::Entity::new(1, "Enemy", 5.0, 6.0)],
+        )
+        .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                prefabs.register("enemy", "enemy.neoprefab")
+                assert(prefabs.instantiate("enemy", ecs.root).x == 5)
+                assert(prefabs.instantiate("enemy.neoprefab", ecs.root).y == 6)
+                assert(not pcall(prefabs.instantiate, "nobody"))
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
     fn window_controls_validate_and_queue_requests() -> mlua::Result<()> {
         let (runtime, root) = start_test_runtime("window_controls")?;
         runtime

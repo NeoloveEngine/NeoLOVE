@@ -1317,12 +1317,14 @@ fn load_neoprefab(
     Ok(roots.remove(0))
 }
 
-fn resolve_source(registry: &Table, value: Value) -> mlua::Result<Table> {
+/// The template `value` stands for: a registered name, a prefab's path or a table.
+fn resolve_source(registry: &Table, load: &Function, value: Value) -> mlua::Result<Table> {
     match value {
         Value::String(name) => {
             let name = name.to_str()?.to_string();
             match registry.raw_get::<Value>(name.as_str())? {
                 Value::Table(table) => Ok(table),
+                _ if name.ends_with(".neoprefab") => load.call(name),
                 _ => Err(mlua::Error::external(format!(
                     "prefab '{name}' is not registered"
                 ))),
@@ -1330,7 +1332,7 @@ fn resolve_source(registry: &Table, value: Value) -> mlua::Result<Table> {
         }
         Value::Table(table) => Ok(table),
         other => Err(mlua::Error::external(format!(
-            "prefab source must be a table or name, got {}",
+            "prefab source must be a table, name or path, got {}",
             other.type_name()
         ))),
     }
@@ -1365,11 +1367,12 @@ pub(crate) fn add_prefab_module(lua: &Lua, project_root: &Path) -> mlua::Result<
         let bytes: LuaString = read_bytes.call(path.as_str())?;
         load_neoprefab(lua, bytes.as_bytes().as_ref(), &path, &load_project_require)
     })?;
-    module.set("load", load)?;
+    module.set("load", load.clone())?;
 
     let registry_register = registry.clone();
+    let load_register = load.clone();
     let register = lua.create_function(move |lua, (name, source): (String, Value)| {
-        let source = resolve_source(&registry_register, source)?;
+        let source = resolve_source(&registry_register, &load_register, source)?;
         let captured = capture_entity_tree_template(lua, &source)?;
         registry_register.raw_set(name.clone(), captured.clone())?;
         Ok(captured)
@@ -1398,7 +1401,7 @@ pub(crate) fn add_prefab_module(lua: &Lua, project_root: &Path) -> mlua::Result<
     let registry_instantiate = registry.clone();
     let instantiate =
         lua.create_function(move |lua, (source, parent): (Value, Option<Table>)| {
-            let source = resolve_source(&registry_instantiate, source)?;
+            let source = resolve_source(&registry_instantiate, &load, source)?;
             instantiate_entity_tree_from_source(lua, &source, parent)
         })?;
     module.set("instantiate", instantiate.clone())?;
