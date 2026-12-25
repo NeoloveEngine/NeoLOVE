@@ -1229,6 +1229,34 @@ export type PluginsModule = {
 	require: (name: string) -> any,
 }
 
+-- A package in the project's `packages` folder.
+export type PackageInfo = {
+	name: string,
+	title: string,
+	version: string,
+	description: string,
+	author: string,
+	-- Its folder, such as `packages/toolbox`.
+	path: string,
+}
+
+-- The packages of this project: libraries of scripts, prefabs and assets.
+export type PackagesModule = {
+	list: () -> { PackageInfo },
+	has: (name: string) -> boolean,
+	-- What the package's `main` script returned. It runs when the game first asks for it.
+	-- `toolbox/math.luau` is a script of the package instead.
+	require: (name: string) -> any,
+	-- The project path of a file in a package, for every function that takes one. Raises an
+	-- error if the package does not have it. Without a file, the package's folder.
+	path: (name: string, file: string?) -> string,
+	-- The project paths of all files in a package, or in one of its folders.
+	files: (name: string, folder: string?) -> { string },
+	-- Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+	-- its components start.
+	spawn: (name: string, prefab: string, parent: Entity?, fields: { [string]: any }?) -> Entity,
+}
+
 -- A component of an entity in the scene that is open in the editor.
 export type EditorComponent = {
 	-- Such as `Rect2D`, or the path of a script.
@@ -3485,6 +3513,7 @@ declare discord: DiscordModule
 declare shaders: ShadersModule
 declare gpu: GpuModule
 declare plugins: PluginsModule
+declare packages: PackagesModule
 declare editor: EditorModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule

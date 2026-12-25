@@ -5187,7 +5187,9 @@ impl Runtime {
             language,
             &self.other_runtimes,
         )?;
-        let plugins = crate::plugins::Plugins::install(&self.lua, &env_root)?;
+        use crate::plugins::{Family, Plugins};
+        Plugins::install(&self.lua, &env_root, Family::Package)?;
+        let plugins = Plugins::install(&self.lua, &env_root, Family::Plugin)?;
         if editor_source.is_none() {
             plugins.start(&self.lua)?;
         }

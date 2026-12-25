@@ -549,6 +549,16 @@ typedef struct NeoApiPluginInfo {
     const char * path;
 } NeoApiPluginInfo;
 typedef struct NeoApiPluginsModule { NeoValue raw; } NeoApiPluginsModule;
+typedef struct NeoApiPackageInfo {
+    const char * name;
+    const char * title;
+    const char * version;
+    const char * description;
+    const char * author;
+    // Its folder, such as `packages/toolbox`.
+    const char * path;
+} NeoApiPackageInfo;
+typedef struct NeoApiPackagesModule { NeoValue raw; } NeoApiPackagesModule;
 typedef struct NeoApiEditorComponent {
     // Such as `Rect2D`, or the path of a script.
     const char * name;
@@ -1316,6 +1326,7 @@ typedef struct NeoApiResultStringString {
     const char * item_2;
 } NeoApiResultStringString;
 typedef struct NeoApiPluginInfoList { NeoValue raw; } NeoApiPluginInfoList;
+typedef struct NeoApiPackageInfoList { NeoValue raw; } NeoApiPackageInfoList;
 typedef struct NeoApiEditorEntityList { NeoValue raw; } NeoApiEditorEntityList;
 typedef struct NeoApiOptionalEditorEntity { bool has_value; NeoApiEditorEntity value; } NeoApiOptionalEditorEntity;
 typedef struct NeoApiOptionalRaycastHit { bool has_value; NeoApiRaycastHit value; } NeoApiOptionalRaycastHit;
@@ -4277,6 +4288,62 @@ static inline NeoApiPluginsModule neo_api_plugins_module_none(void) { return neo
 static inline bool neo_api_plugins_module_is_nil(NeoApiPluginsModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiPluginsModule neo_api_plugins_module_keep(NeoApiPluginsModule value) { return neo_api_plugins_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_plugins_module_release(NeoApiPluginsModule value) { neo_release(value.raw); }
+
+static inline NeoApiPackageInfo neo_api_package_info_from_value(NeoValue value) {
+    NeoApiPackageInfo result = {0};
+    if (neo_is_nil(value)) return result;
+    result.name = neo_api_string_from_value(neo_get(value, "name"));
+    result.title = neo_api_string_from_value(neo_get(value, "title"));
+    result.version = neo_api_string_from_value(neo_get(value, "version"));
+    result.description = neo_api_string_from_value(neo_get(value, "description"));
+    result.author = neo_api_string_from_value(neo_get(value, "author"));
+    result.path = neo_api_string_from_value(neo_get(value, "path"));
+    return result;
+}
+static inline NeoValue neo_api_package_info_to_value(NeoApiPackageInfo value) {
+    NeoValue pairs[12];
+    size_t count = 0;
+    NeoValue name_value = neo_api_string_to_value(value.name);
+    if (!neo_is_nil(name_value)) {
+        pairs[count++] = neo_string("name");
+        pairs[count++] = name_value;
+    }
+    NeoValue title_value = neo_api_string_to_value(value.title);
+    if (!neo_is_nil(title_value)) {
+        pairs[count++] = neo_string("title");
+        pairs[count++] = title_value;
+    }
+    NeoValue version_value = neo_api_string_to_value(value.version);
+    if (!neo_is_nil(version_value)) {
+        pairs[count++] = neo_string("version");
+        pairs[count++] = version_value;
+    }
+    NeoValue description_value = neo_api_string_to_value(value.description);
+    if (!neo_is_nil(description_value)) {
+        pairs[count++] = neo_string("description");
+        pairs[count++] = description_value;
+    }
+    NeoValue author_value = neo_api_string_to_value(value.author);
+    if (!neo_is_nil(author_value)) {
+        pairs[count++] = neo_string("author");
+        pairs[count++] = author_value;
+    }
+    NeoValue path_value = neo_api_string_to_value(value.path);
+    if (!neo_is_nil(path_value)) {
+        pairs[count++] = neo_string("path");
+        pairs[count++] = path_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiPackagesModule neo_api_packages_module_from_value(NeoValue value) {
+    return (NeoApiPackagesModule){value};
+}
+static inline NeoValue neo_api_packages_module_to_value(NeoApiPackagesModule value) { return value.raw; }
+static inline NeoApiPackagesModule neo_api_packages_module_none(void) { return neo_api_packages_module_from_value(neo_nil()); }
+static inline bool neo_api_packages_module_is_nil(NeoApiPackagesModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPackagesModule neo_api_packages_module_keep(NeoApiPackagesModule value) { return neo_api_packages_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_packages_module_release(NeoApiPackagesModule value) { neo_release(value.raw); }
 
 static inline NeoApiEditorComponent neo_api_editor_component_from_value(NeoValue value) {
     NeoApiEditorComponent result = {0};
@@ -11209,6 +11276,83 @@ static inline NeoValue neo_api_plugins_module_require(NeoApiPluginsModule object
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
     NeoValue result = neo_call(neo_get(object.raw, "require"), fixed, 1);
     return result;
+}
+
+static inline NeoApiPackageInfoList neo_api_package_info_list_from_value(NeoValue value) {
+    return (NeoApiPackageInfoList){value};
+}
+static inline NeoValue neo_api_package_info_list_to_value(NeoApiPackageInfoList value) { return value.raw; }
+static inline NeoApiPackageInfoList neo_api_package_info_list_none(void) { return neo_api_package_info_list_from_value(neo_nil()); }
+static inline bool neo_api_package_info_list_is_nil(NeoApiPackageInfoList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPackageInfoList neo_api_package_info_list_keep(NeoApiPackageInfoList value) { return neo_api_package_info_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_package_info_list_release(NeoApiPackageInfoList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_package_info_list_length(NeoApiPackageInfoList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiPackageInfo neo_api_package_info_list_at(NeoApiPackageInfoList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_package_info_from_value(value);
+}
+static inline NeoApiPackageInfoList neo_api_package_info_list_from_items(const NeoApiPackageInfo *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_package_info_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_package_info_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_package_info_to_value(items[i]);
+    NeoApiPackageInfoList list = neo_api_package_info_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+static inline NeoApiPackageInfoList neo_api_packages_module_list(NeoApiPackagesModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "list"), NULL, 0);
+    return neo_api_package_info_list_from_value(result);
+}
+
+static inline bool neo_api_packages_module_has(NeoApiPackagesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "has"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// What the package's `main` script returned. It runs when the game first asks for it.
+// `toolbox/math.luau` is a script of the package instead.
+static inline NeoValue neo_api_packages_module_require(NeoApiPackagesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "require"), fixed, 1);
+    return result;
+}
+
+// The project path of a file in a package, for every function that takes one. Raises an
+// error if the package does not have it. Without a file, the package's folder.
+static inline const char * neo_api_packages_module_path(NeoApiPackagesModule object, const char * arg_0_name, const char * arg_1_file) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), neo_api_string_to_value(arg_1_file) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "path"), fixed, count);
+    return neo_api_string_from_value(result);
+}
+
+// The project paths of all files in a package, or in one of its folders.
+static inline NeoApiStringList neo_api_packages_module_files(NeoApiPackagesModule object, const char * arg_0_name, const char * arg_1_folder) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), neo_api_string_to_value(arg_1_folder) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "files"), fixed, count);
+    return neo_api_string_list_from_value(result);
+}
+
+// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+// its components start.
+static inline NeoApiEntity neo_api_packages_module_spawn(NeoApiPackagesModule object, const char * arg_0_name, const char * arg_1_prefab, NeoApiEntity arg_2_parent, NeoValue arg_3_fields) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), neo_api_string_to_value(arg_1_prefab), neo_api_entity_to_value(arg_2_parent), arg_3_fields };
+    size_t count = 4;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "spawn"), fixed, count);
+    return neo_api_entity_from_value(result);
 }
 
 // What the person chose for one of the command's options.
@@ -18504,6 +18648,7 @@ static inline NeoApiDiscordModule neo_api_discord(void) { return neo_api_discord
 static inline NeoApiShadersModule neo_api_shaders(void) { return neo_api_shaders_module_from_value(neo_global("shaders")); }
 static inline NeoApiGpuModule neo_api_gpu(void) { return neo_api_gpu_module_from_value(neo_global("gpu")); }
 static inline NeoApiPluginsModule neo_api_plugins(void) { return neo_api_plugins_module_from_value(neo_global("plugins")); }
+static inline NeoApiPackagesModule neo_api_packages(void) { return neo_api_packages_module_from_value(neo_global("packages")); }
 static inline NeoApiEditorModule neo_api_editor(void) { return neo_api_editor_module_from_value(neo_global("editor")); }
 static inline NeoApiEcsModule neo_api_ecs(void) { return neo_api_ecs_module_from_value(neo_global("ecs")); }
 static inline NeoApiPrefabsModule neo_api_prefabs(void) { return neo_api_prefabs_module_from_value(neo_global("prefabs")); }

@@ -916,6 +916,12 @@ fn parse_bool(input: &str) -> Option<bool> {
     }
 }
 
+/// Whether a project is 2D, 3D or a native app.
+#[cfg(not(neolove_packaged))]
+pub(crate) fn project_kind(project_root: &Path) -> ProjectKind {
+    parse_project_settings(project_root).kind
+}
+
 fn parse_project_settings(project_root: &Path) -> ProjectSettings {
     let mut settings = ProjectSettings::default();
     let file_path = project_root.join("neolove.toml");
@@ -1119,7 +1125,7 @@ fn should_skip_in_build(path: &Path) -> bool {
 
     // Native sources stay out of exports; the compiled library is in native/lib.
     let mut components = path.components();
-    if path.starts_with(plugins::FOLDER) {
+    if plugins::Family::ALL.iter().any(|family| path.starts_with(family.folder())) {
         // plugins/<name>/native
         components.nth(1);
     }
@@ -1162,7 +1168,9 @@ fn collect_project_files(
             .map_err(|e| format!("failed to strip prefix: {e}"))?;
         let ide_output = root.join("NeoLOVE.csproj").is_file()
             && (rel.starts_with("bin") || rel.starts_with("obj"));
-        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel) {
+        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel)
+            || plugins::content::left_out(root, rel)
+        {
             continue;
         }
 
@@ -1839,9 +1847,13 @@ fn build_packaged_runtime(
 /// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
 /// `native/` an exported game embeds.
 fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> Result<(), String> {
-    let (plugins, errors) = plugins::find(project_root);
-    if let Some(error) = errors.first() {
-        return Err(error.clone());
+    let mut plugins = Vec::new();
+    for family in plugins::Family::ALL {
+        let (found, errors) = plugins::find_all(project_root, family);
+        if let Some(error) = errors.first() {
+            return Err(error.clone());
+        }
+        plugins.extend(found);
     }
     for plugin in plugins.iter().filter(|plugin| plugin.enabled()) {
         // An installed plugin brings its libraries with it.
@@ -1852,7 +1864,7 @@ fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> 
         };
         if plugin.record.is_none() || !library.is_file() {
             prepare_own_native_library(&plugin.folder, target)
-                .map_err(|error| format!("plugin {}: {error}", plugin.manifest.name))?;
+                .map_err(|error| format!("{}: {error}", plugin.place()))?;
         }
     }
     prepare_own_native_library(project_root, target)
@@ -5968,6 +5980,7 @@ fn print_usage() {
     println!("  neolove api [project-dir]");
     println!("  neolove language [install|remove <language>]");
     println!("  neolove plugin [search|add|update|remove|new|run|pack|publish]");
+    println!("  neolove package [search|add|update|remove|new|export|library|pack|publish]");
     println!("  neolove update");
     println!("  neolove setup-path");
     println!("  neolove setup-start-menu");
@@ -6619,7 +6632,8 @@ fn run_cli() -> Result<(), String> {
         match args[1].as_str() {
             "mcp" => mcp::command(&args[2..])?,
             "language" => language_tools::command(&args[2..])?,
-            "plugin" => plugins::packages::command(&args[2..])?,
+            "plugin" => plugins::packages::command(plugins::Family::Plugin, &args[2..])?,
+            "package" => plugins::packages::command(plugins::Family::Package, &args[2..])?,
             // Started by the editor, and by `plugin run`.
             "plugin-command" if args.len() == 3 => {
                 audio_system::mute_process();
@@ -6882,7 +6896,7 @@ fn run_cli() -> Result<(), String> {
 fn main() -> ExitCode {
     install_desktop_panic_hook();
     let report_to_stderr = env::args().nth(1).is_some_and(|command| {
-        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "plugin-command")
+        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "package" | "plugin-command")
             || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
@@ -7469,13 +7483,26 @@ fn require_luau_export(root: &Path) -> Result<(), String> {
 }
 
 fn require_no_native_plugins(root: &Path, target: &str) -> Result<(), String> {
-    match plugins::enabled_folders(root).iter().find(|folder| native_module::available(folder)) {
-        Some(folder) => Err(format!(
-            "the plugin {} has native code, which {target} exports cannot include; switch the plugin off or export for desktop",
-            folder.file_name().unwrap_or_default().to_string_lossy()
-        )),
-        None => Ok(()),
+    let folders = plugins::enabled_folders(root);
+    let place = |folder: &Path| {
+        folder.strip_prefix(root).unwrap_or(folder).to_string_lossy().replace('\\', "/")
+    };
+    if let Some(folder) = folders.iter().find(|folder| native_module::available(folder)) {
+        return Err(format!(
+            "{} has native code, which {target} exports cannot include; remove it, switch the plugin off or export for desktop",
+            place(folder)
+        ));
     }
+    if let Some((folder, language)) = folders
+        .iter()
+        .find_map(|folder| Some((folder, plugins::needs_desktop(folder)?)))
+    {
+        return Err(format!(
+            "{} is written in {language}, which {target} exports cannot run; remove it, switch the plugin off or export for desktop",
+            place(folder)
+        ));
+    }
+    Ok(())
 }
 
 /// iOS exports wrap the web build, which has the project's native code in it.

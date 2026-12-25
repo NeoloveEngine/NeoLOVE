@@ -1310,9 +1310,24 @@ pub(crate) fn add_prefab_module(lua: &Lua, project_root: &Path) -> mlua::Result<
 
     // Calls to `require` normally resolve relative to the Luau caller. Prefab
     // component paths are editor-owned project-relative paths, so give them a
-    // stable caller anchored beside the project's main module.
+    // stable caller anchored beside the project's main module. A component can be
+    // in any language.
     let project_require: Function = lua
-        .load("return function(path) return require(path) end")
+        .load(
+            r#"local loaders = {
+                py = "requirePython", cs = "requireCSharp",
+                js = "requireJavaScript", ts = "requireJavaScript",
+                rs = "requireNative", c = "requireNative", cc = "requireNative",
+                cpp = "requireNative", cxx = "requireNative",
+            }
+            return function(path)
+                local loader = loaders[string.match(path, "%.(%w+)$") or ""]
+                if loader then
+                    return _G[loader]((string.gsub(path, "^%./", "")))
+                end
+                return require(path)
+            end"#,
+        )
         .set_name(format!("@{}", project_root.join("main").display()))
         .eval()?;
 

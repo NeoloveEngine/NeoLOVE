@@ -496,6 +496,7 @@ class GpuBuffer;
 class GpuProgram;
 class GpuModule;
 class PluginsModule;
+class PackagesModule;
 class EditorModule;
 class TransformModule;
 class EcsModule;
@@ -618,6 +619,7 @@ struct DiscordFriend;
 struct DiscordRequest;
 struct SteamFriend;
 struct PluginInfo;
+struct PackageInfo;
 struct EditorComponent;
 struct EditorEntity;
 struct AnimationKeyframe;
@@ -1673,6 +1675,26 @@ public:
     bool has(std::string_view name) const;
     /// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
     Value require(std::string_view name) const;
+};
+
+/// The packages of this project: libraries of scripts, prefabs and assets.
+class PackagesModule : public Value {
+public:
+    PackagesModule() = default;
+    explicit PackagesModule(const Value &value) : Value(value) {}
+    std::vector<PackageInfo> list() const;
+    bool has(std::string_view name) const;
+    /// What the package's `main` script returned. It runs when the game first asks for it.
+    /// `toolbox/math.luau` is a script of the package instead.
+    Value require(std::string_view name) const;
+    /// The project path of a file in a package, for every function that takes one. Raises an
+    /// error if the package does not have it. Without a file, the package's folder.
+    std::string path(std::string_view name, std::optional<std::string_view> file = {}) const;
+    /// The project paths of all files in a package, or in one of its folders.
+    std::vector<std::string> files(std::string_view name, std::optional<std::string_view> folder = {}) const;
+    /// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+    /// its components start.
+    Entity spawn(std::string_view name, std::string_view prefab, const std::optional<Entity> & parent = {}, const Value & fields = {}) const;
 };
 
 /// Changes the scene that is open in the editor. Only commands of plugins have it.
@@ -5138,6 +5160,17 @@ struct PluginInfo {
     std::string path;
 };
 
+/// A package in the project's `packages` folder.
+struct PackageInfo {
+    std::string name;
+    std::string title;
+    std::string version;
+    std::string description;
+    std::string author;
+    /// Its folder, such as `packages/toolbox`.
+    std::string path;
+};
+
 /// A component of an entity in the scene that is open in the editor.
 struct EditorComponent {
     /// Such as `Rect2D`, or the path of a script.
@@ -5632,6 +5665,10 @@ namespace detail { template <> struct Convert<SteamFriend> {
 namespace detail { template <> struct Convert<PluginInfo> {
     static PluginInfo from(const Value &value) { PluginInfo out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.title = Convert<std::string>::from(value.get("title")); out.version = Convert<std::string>::from(value.get("version")); out.description = Convert<std::string>::from(value.get("description")); out.author = Convert<std::string>::from(value.get("author")); out.path = Convert<std::string>::from(value.get("path")); return out; }
     static Value to(const PluginInfo &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"title", Convert<std::string>::to(value.title)}, {"version", Convert<std::string>::to(value.version)}, {"description", Convert<std::string>::to(value.description)}, {"author", Convert<std::string>::to(value.author)}, {"path", Convert<std::string>::to(value.path)}}); }
+}; }
+namespace detail { template <> struct Convert<PackageInfo> {
+    static PackageInfo from(const Value &value) { PackageInfo out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.title = Convert<std::string>::from(value.get("title")); out.version = Convert<std::string>::from(value.get("version")); out.description = Convert<std::string>::from(value.get("description")); out.author = Convert<std::string>::from(value.get("author")); out.path = Convert<std::string>::from(value.get("path")); return out; }
+    static Value to(const PackageInfo &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"title", Convert<std::string>::to(value.title)}, {"version", Convert<std::string>::to(value.version)}, {"description", Convert<std::string>::to(value.description)}, {"author", Convert<std::string>::to(value.author)}, {"path", Convert<std::string>::to(value.path)}}); }
 }; }
 namespace detail { template <> struct Convert<EditorComponent> {
     static EditorComponent from(const Value &value) { EditorComponent out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.properties = Convert<Value>::from(value.get("properties")); return out; }
@@ -6283,6 +6320,12 @@ inline GpuBuffer GpuModule::new_buffer(const Value & values, std::optional<std::
 inline std::vector<PluginInfo> PluginsModule::list() const { return detail::Convert<std::vector<PluginInfo>>::from(detail::invoke(*this, "list", {})); }
 inline bool PluginsModule::has(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "has", {Value(name)})); }
 inline Value PluginsModule::require(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "require", {Value(name)})); }
+inline std::vector<PackageInfo> PackagesModule::list() const { return detail::Convert<std::vector<PackageInfo>>::from(detail::invoke(*this, "list", {})); }
+inline bool PackagesModule::has(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "has", {Value(name)})); }
+inline Value PackagesModule::require(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "require", {Value(name)})); }
+inline std::string PackagesModule::path(std::string_view name, std::optional<std::string_view> file) const { return detail::Convert<std::string>::from(detail::invoke(*this, "path", {Value(name), (file ? Value(*file) : Value())})); }
+inline std::vector<std::string> PackagesModule::files(std::string_view name, std::optional<std::string_view> folder) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "files", {Value(name), (folder ? Value(*folder) : Value())})); }
+inline Entity PackagesModule::spawn(std::string_view name, std::string_view prefab, const std::optional<Entity> & parent, const Value & fields) const { return detail::Convert<Entity>::from(detail::invoke(*this, "spawn", {Value(name), Value(prefab), detail::Convert<std::optional<Entity>>::to(parent), fields})); }
 inline Value EditorModule::option(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "option", {Value(name)})); }
 inline std::string EditorModule::scene_kind() const { return detail::Convert<std::string>::from(detail::invoke(*this, "sceneKind", {})); }
 inline std::vector<double> EditorModule::selection() const { return detail::Convert<std::vector<double>>::from(detail::invoke(*this, "selection", {})); }
@@ -8652,6 +8695,7 @@ inline DiscordModule discord() { return detail::Convert<DiscordModule>::from(neo
 inline ShadersModule shaders() { return detail::Convert<ShadersModule>::from(neo::global("shaders")); }
 inline GpuModule gpu() { return detail::Convert<GpuModule>::from(neo::global("gpu")); }
 inline PluginsModule plugins() { return detail::Convert<PluginsModule>::from(neo::global("plugins")); }
+inline PackagesModule packages() { return detail::Convert<PackagesModule>::from(neo::global("packages")); }
 inline EditorModule editor() { return detail::Convert<EditorModule>::from(neo::global("editor")); }
 inline EcsModule ecs() { return detail::Convert<EcsModule>::from(neo::global("ecs")); }
 inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo::global("prefabs")); }

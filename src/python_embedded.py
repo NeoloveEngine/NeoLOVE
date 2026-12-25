@@ -78,6 +78,11 @@ def real_path(path):
     return path
 
 
+def is_module(part):
+    # The folders of plugins and packages can have dashes in their names.
+    return part.replace("-", "_").isidentifier()
+
+
 def is_inside(root, path):
     try:
         return os.path.commonpath([root, path]) == root
@@ -129,7 +134,7 @@ class Environment:
         return name[len(self.prefix) + 1:] if name.startswith(self.prefix + ".") else name
 
     def _find(self, name):
-        if not self.root or not name or any(not part.isidentifier() for part in name.split(".")):
+        if not self.root or not name or any(not is_module(part) for part in name.split(".")):
             return None
         base = os.path.join(self.root, *name.split("."))
         if os.path.isfile(os.path.join(base, "__init__.py")):
@@ -235,7 +240,7 @@ class Environment:
         module = self.files.get(path)
         if module is None:
             name = os.path.relpath(path, self.root)[:-3].replace(os.sep, ".")
-            if all(part.isidentifier() for part in name.split(".")):
+            if all(is_module(part) for part in name.split(".")):
                 module = self._load(name)
             else:
                 module = self._load_path("_file_" + str(len(self.files)), path)

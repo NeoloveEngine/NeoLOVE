@@ -8,31 +8,31 @@ use std::{
 use super::packages::{self, Listing, TEST_SERVER};
 use super::*;
 
-struct Project(PathBuf);
+pub(super) struct Project(pub(super) PathBuf);
 impl Project {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let root = std::env::temp_dir().join(format!("neolove-plugins-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("a folder");
         let root = dunce::canonicalize(root).expect("its path");
         std::fs::write(root.join("neolove.toml"), "[project]\n").expect("settings");
         Self(root)
     }
-    fn write(&self, path: &str, text: &str) {
+    pub(super) fn write(&self, path: &str, text: &str) {
         let path = self.0.join(path);
         std::fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
         std::fs::write(path, text).expect("a file");
     }
-    fn plugin(&self, name: &str, version: &str, more: &str) -> PathBuf {
+    pub(super) fn plugin(&self, name: &str, version: &str, more: &str) -> PathBuf {
         self.write(
             &format!("plugins/{name}/plugin.json"),
             &format!(r#"{{"name": "{name}", "version": "{version}"{more}}}"#),
         );
         self.0.join("plugins").join(name)
     }
-    fn package(&self, name: &str, version: &str, more: &str) -> Vec<u8> {
-        packages::pack(&self.plugin(name, version, more)).expect("a package")
+    pub(super) fn package(&self, name: &str, version: &str, more: &str) -> Vec<u8> {
+        packages::pack(&self.plugin(name, version, more), Family::Plugin).expect("a package")
     }
-    fn found(&self, name: &str) -> Plugin {
+    pub(super) fn found(&self, name: &str) -> Plugin {
         let (plugins, errors) = find(&self.0);
         assert!(errors.is_empty(), "{errors:?}");
         plugins
@@ -48,12 +48,12 @@ impl Drop for Project {
 }
 
 /// Answers like GitHub does, for the packages it was given.
-struct GitHub {
+pub(super) struct GitHub {
     address: String,
     pages: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 impl GitHub {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = format!("http://{}", listener.local_addr().expect("an address"));
         let pages: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
@@ -89,13 +89,17 @@ impl GitHub {
         TEST_SERVER.set(Some(address.clone()));
         Self { address, pages }
     }
-    fn page(&self, path: &str, body: impl Into<Vec<u8>>) {
+    pub(super) fn page(&self, path: &str, body: impl Into<Vec<u8>>) {
         self.pages
             .lock()
             .expect("pages")
             .insert(path.to_owned(), body.into());
     }
-    fn release(&self, repository: &str, version: &str, package: &[u8], checksum: &str) {
+    pub(super) fn read(&self, path: &str) -> String {
+        let pages = self.pages.lock().expect("pages");
+        String::from_utf8_lossy(&pages[path]).into_owned()
+    }
+    pub(super) fn release(&self, repository: &str, version: &str, package: &[u8], checksum: &str) {
         let file = format!("/files/{repository}/{version}");
         self.page(&file, package);
         let release = serde_json::json!({
@@ -116,7 +120,7 @@ impl GitHub {
     }
 }
 
-fn digest(package: &[u8]) -> String {
+pub(super) fn digest(package: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, package);
     "sha256:".to_owned()
         + &digest
@@ -129,7 +133,7 @@ fn digest(package: &[u8]) -> String {
 #[test]
 fn manifests_say_what_is_wrong_with_them() {
     let parse =
-        |more: &str| Manifest::parse(&format!(r#"{{"name": "a-b2", "version": "1.2.3"{more}}}"#));
+        |more: &str| Manifest::parse(&format!(r#"{{"name": "a-b2", "version": "1.2.3"{more}}}"#), Family::Plugin);
     assert_eq!(parse("").expect("a manifest").title(), "a-b2");
     for (more, reason) in [
         (r#", "man": "x.luau""#, "unknown field"),
@@ -223,7 +227,7 @@ fn luau_plugins_work_in_projects_without_luau() {
     project.plugin("folder", "1.0.0", r#", "main": "init.luau""#);
     project.write("plugins/folder/init.luau", "return { 6 }");
     let lua = mlua::Lua::new();
-    let plugins = Plugins::install(&lua, &project.0).expect("plugins");
+    let plugins = Plugins::install(&lua, &project.0, Family::Plugin).expect("plugins");
     plugins.start(&lua).expect("started");
     assert_eq!(
         plugins.get(&lua, "part").expect("its value").as_i64(),
@@ -244,14 +248,14 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
     author.write("plugins/tool/.env", "private");
     author.write("plugins/tool/native/sdk/neolove.h", "made on each computer");
     author.write("plugins/tool/native/lib/linux-x86_64.so", "library");
-    let package = packages::pack(&folder).expect("a package");
-    assert_eq!(package, packages::pack(&folder).expect("the same package"));
+    let package = packages::pack(&folder, Family::Plugin).expect("a package");
+    assert_eq!(package, packages::pack(&folder, Family::Plugin).expect("the same package"));
     let file = author.0.join("tool.neoplugin");
     std::fs::write(&file, &package).expect("a file");
 
     let project = Project::new();
     let source = file.to_string_lossy().into_owned();
-    packages::add(&project.0, &source, false).expect("installed");
+    packages::add(&project.0, Family::Plugin, &source, false).expect("installed");
     let installed = project.0.join("plugins/tool");
     assert!(
         installed.join("part/x.luau").is_file()
@@ -262,29 +266,29 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
     // Changes are not lost by accident.
     assert!(!packages::changed(&project.found("tool")));
     project.write("plugins/tool/native/lib/windows-x86_64.dll", "built here");
-    packages::add(&project.0, &source, false).expect("installed again");
+    packages::add(&project.0, Family::Plugin, &source, false).expect("installed again");
     project.write("plugins/tool/part/x.luau", "return 2");
     for error in [
-        packages::add(&project.0, &source, false)
+        packages::add(&project.0, Family::Plugin, &source, false)
             .map(|_| ())
             .expect_err("changed"),
-        packages::remove(&project.0, "tool", false).expect_err("changed"),
+        packages::remove(&project.0, Family::Plugin, "tool", false).expect_err("changed"),
     ] {
         assert!(error.contains("were changed"), "{error}");
     }
-    packages::add(&project.0, &source, true).expect("forced");
+    packages::add(&project.0, Family::Plugin, &source, true).expect("forced");
     assert_eq!(
         std::fs::read_to_string(installed.join("part/x.luau")).expect("a file"),
         "return 1"
     );
-    packages::remove(&project.0, "tool", false).expect("removed");
-    assert!(!installed.exists() && records(&project.0).expect("records").is_empty());
+    packages::remove(&project.0, Family::Plugin, "tool", false).expect("removed");
+    assert!(!installed.exists() && records(&project.0, Family::Plugin).expect("records").is_empty());
 
     // Nor is a plugin that is being written.
     project.plugin("tool", "1.0.0", "");
-    let error = packages::add(&project.0, &source, true).expect_err("the project's own");
+    let error = packages::add(&project.0, Family::Plugin, &source, true).expect_err("the project's own");
     assert!(error.contains("written in this project"), "{error}");
-    assert!(packages::remove(&project.0, "tool", true).is_err() && installed.exists());
+    assert!(packages::remove(&project.0, Family::Plugin, "tool", true).is_err() && installed.exists());
 
     for name in [
         "../outside.txt",
@@ -304,7 +308,7 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
         archive.start_file(name, options).expect("an entry");
         archive.write_all(b"x").expect("a file");
         std::fs::write(&file, archive.finish().expect("an archive").into_inner()).expect("a file");
-        let error = packages::add(&project.0, &source, false).expect_err(name);
+        let error = packages::add(&project.0, Family::Plugin, &source, false).expect_err(name);
         assert!(
             error.contains("not a path in the archive"),
             "{name}: {error}"
@@ -347,7 +351,7 @@ fn published_plugins_are_found_installed_and_updated() {
         answer(&[item("ann/twin", false), item("bob/twin", false)]),
     );
 
-    let found = packages::search("shake").expect("results");
+    let found = packages::search(Family::Plugin, "shake").expect("results");
     let first = Listing {
         repository: "ann/shake".into(),
         description: "Shakes".into(),
@@ -357,9 +361,9 @@ fn published_plugins_are_found_installed_and_updated() {
     assert_eq!((found.len(), &found[0]), (2, &first));
 
     let project = Project::new();
-    let error = packages::add(&project.0, "twin", false).expect_err("two");
+    let error = packages::add(&project.0, Family::Plugin, "twin", false).expect_err("two");
     assert!(error.contains("ann/twin, bob/twin"), "{error}");
-    let installed = packages::add(&project.0, "shake", false).expect("installed");
+    let installed = packages::add(&project.0, Family::Plugin, "shake", false).expect("installed");
     assert_eq!(
         installed
             .iter()
@@ -394,14 +398,14 @@ fn published_plugins_are_found_installed_and_updated() {
 
     // The name of an installed plugin can't be taken by another author's.
     github.release("eve/shake", "9.0.0", &new, &digest(&new));
-    let error = packages::add(&project.0, "eve/shake", false).expect_err("another author");
+    let error = packages::add(&project.0, Family::Plugin, "eve/shake", false).expect_err("another author");
     assert!(
         error.contains("already installed from ann/shake"),
         "{error}"
     );
-    assert!(packages::add(&project.0, "ann/shake@1.0.0", false).is_ok());
+    assert!(packages::add(&project.0, Family::Plugin, "ann/shake@1.0.0", false).is_ok());
     assert_eq!(project.found("shake").manifest.version, "1.0.0");
-    assert!(packages::add(&project.0, "ann/none", false).is_err());
+    assert!(packages::add(&project.0, Family::Plugin, "ann/none", false).is_err());
 }
 
 #[test]

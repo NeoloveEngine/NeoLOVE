@@ -858,7 +858,7 @@ mod tests {
             let example = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("examples/plugins")
                 .join(name);
-            packages::add(&root, &example.to_string_lossy(), false).expect("installed");
+            packages::add(&root, crate::plugins::Family::Plugin, &example.to_string_lossy(), false).expect("installed");
             Self(root)
         }
         /// Like `ask`, in this process.

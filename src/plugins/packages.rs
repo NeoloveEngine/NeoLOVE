@@ -1,9 +1,10 @@
-//! Packing, installing and publishing plugins, and the marketplace.
+//! Packing, installing and publishing plugins and packages, and the marketplace.
 //!
 //! There is no NeoLOVE server. A plugin is published as a release of its
 //! author's own GitHub repository, which has the topic `neolove-plugin`; the
-//! marketplace is the list of those repositories. A package (`.neoplugin`) is a
-//! zip archive of the plugin's folder.
+//! marketplace is the list of those repositories. Its file (`.neoplugin`) is a
+//! zip archive of the plugin's folder. Packages do the same with
+//! `neolove-package` and `.neopackage`.
 //!
 //! Nobody reviews plugins, and they run with everything the person who installs
 //! them can do. The code here can only make sure that what is installed is what
@@ -17,16 +18,39 @@ use std::{
 
 use serde_json::Value as Json;
 
+pub(crate) use super::requirement::valid_repository;
 use super::{
-    FOLDER, MANIFEST, Manifest, Plugin, RECORDS, Record, find, parse_version, records, valid_name,
+    Family, Manifest, Plugin, Record, export, find_all, library, parse_version, records,
+    resolve::{self, Fetched},
+    valid_name,
 };
 use crate::project_language::ProjectLanguage;
 
-pub(crate) const TOPIC: &str = "neolove-plugin";
-pub(crate) const EXTENSION: &str = "neoplugin";
-/// What to know before installing one.
-pub(crate) const WARNING: &str =
-    "Plugins run code on your computer, and nobody checks them. Install only what you trust.";
+impl Family {
+    fn topic(self) -> &'static str {
+        match self {
+            Self::Plugin => "neolove-plugin",
+            Self::Package => "neolove-package",
+        }
+    }
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Plugin => "neoplugin",
+            Self::Package => "neopackage",
+        }
+    }
+    /// What to know before installing one.
+    pub(crate) fn warning(self) -> &'static str {
+        match self {
+            Self::Plugin => {
+                "Plugins run code on your computer, and nobody checks them. Install only what you trust."
+            }
+            Self::Package => {
+                "Packages can hold code, and nobody checks them. Install only what you trust."
+            }
+        }
+    }
+}
 
 const MAX_FILES: usize = 20_000;
 const MAX_UNPACKED: u64 = 1 << 30;
@@ -37,7 +61,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> String {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
-fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
+pub(super) fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
     move |error| format!("{}: {error}", path.display())
 }
 
@@ -61,7 +85,7 @@ fn left_out(relative: &Path) -> bool {
 }
 
 /// The files of a plugin, by their path in its folder.
-fn files(folder: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
+pub(crate) fn files(folder: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     fn walk(root: &Path, folder: &Path, out: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
         for entry in std::fs::read_dir(folder).map_err(at(folder))? {
             let entry = entry.map_err(at(folder))?;
@@ -90,7 +114,7 @@ fn files(folder: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
 }
 
 /// Identifies the files, except compiled libraries: each computer adds its own.
-fn fingerprint(folder: &Path) -> Result<String, String> {
+pub(super) fn fingerprint(folder: &Path) -> Result<String, String> {
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     for (name, path) in files(folder)? {
         if !name.starts_with("native/lib/") {
@@ -102,9 +126,9 @@ fn fingerprint(folder: &Path) -> Result<String, String> {
     Ok(hex(context.finish().as_ref()))
 }
 
-/// Packs a plugin's folder.
-pub(crate) fn pack(folder: &Path) -> Result<Vec<u8>, String> {
-    Manifest::read(folder)?;
+/// Packs a plugin's or package's folder.
+pub(crate) fn pack(folder: &Path, family: Family) -> Result<Vec<u8>, String> {
+    Manifest::read(folder, family)?;
     let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
     // No times, so that the same files make the same package.
     let options = zip::write::SimpleFileOptions::default()
@@ -127,9 +151,42 @@ pub(crate) fn pack(folder: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// Unpacks a package into `folder`, which is new.
-fn unpack(package: &[u8], folder: &Path) -> Result<Manifest, String> {
-    unzip(package, folder).map_err(|error| format!("this is not a plugin package: {error}"))?;
-    Manifest::read(folder)
+pub(super) fn unpack(package: &[u8], folder: &Path, family: Family) -> Result<Manifest, String> {
+    unzip(package, folder).map_err(|error| not_one(family, &error))?;
+    Manifest::read(folder, family)
+}
+
+fn not_one(family: Family, error: &str) -> String {
+    format!("this is not a NeoLOVE {}: {error}", family.noun())
+}
+
+/// Reads one file of an archive, if it has it. Nothing is written.
+pub(super) fn read_file(archive: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
+    const MOST: u64 = 16 << 20;
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(archive)).map_err(|error| error.to_string())?;
+    let entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut bytes = Vec::new();
+    entry
+        .take(MOST + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MOST {
+        return Err(format!("{name} is too large"));
+    }
+    Ok(Some(bytes))
+}
+
+/// The manifest in a package that is not unpacked.
+pub(super) fn peek(package: &[u8], family: Family) -> Result<Manifest, String> {
+    let text = read_file(package, family.manifest())
+        .and_then(|found| found.ok_or_else(|| format!("it has no {}", family.manifest())))
+        .map_err(|error| not_one(family, &error))?;
+    Manifest::parse(&String::from_utf8_lossy(&text), family)
 }
 
 /// Unpacks a zip archive into `folder`, and nowhere else. Returns the names of
@@ -165,8 +222,12 @@ pub(super) fn unzip(archive: &[u8], folder: &Path) -> Result<Vec<String>, String
 
 // ---- Installing -------------------------------------------------------------
 
-fn write_records(root: &Path, records: &BTreeMap<String, Record>) -> Result<(), String> {
-    let path = root.join(FOLDER).join(RECORDS);
+pub(super) fn write_records(
+    root: &Path,
+    family: Family,
+    records: &BTreeMap<String, Record>,
+) -> Result<(), String> {
+    let path = root.join(family.folder()).join(family.records());
     let text = serde_json::to_string_pretty(records).map_err(|error| error.to_string())?;
     let temporary = path.with_extension("json.new");
     std::fs::write(&temporary, text + "\n").map_err(at(&temporary))?;
@@ -174,12 +235,12 @@ fn write_records(root: &Path, records: &BTreeMap<String, Record>) -> Result<(), 
 }
 
 pub(crate) fn set_enabled(root: &Path, name: &str, enabled: bool) -> Result<(), String> {
-    let mut records = records(root)?;
+    let mut records = records(root, Family::Plugin)?;
     let record = records.get_mut(name).ok_or_else(|| {
         format!("{name} was not installed here, so it can't be switched off; remove its folder")
     })?;
     record.disabled = !enabled;
-    write_records(root, &records)
+    write_records(root, Family::Plugin, &records)
 }
 
 /// Whether the files are no longer the ones that were installed.
@@ -190,89 +251,69 @@ pub(crate) fn changed(plugin: &Plugin) -> bool {
         .is_some_and(|record| fingerprint(&plugin.folder).is_ok_and(|now| now != record.files))
 }
 
-/// Puts a package in the project, in place of the version that is there.
-/// `force` also overwrites changes that were made to it.
-fn install_package(
-    root: &Path,
-    package: &[u8],
-    source: &str,
-    force: bool,
-) -> Result<Manifest, String> {
-    let plugins = root.join(FOLDER);
-    std::fs::create_dir_all(&plugins).map_err(at(&plugins))?;
-    // Next to where it goes, so that putting it there is a rename.
-    let staging = plugins.join(format!(".installing-{}", uuid::Uuid::new_v4()));
-    let result = (|| {
-        let new = staging.join("new");
-        let manifest = unpack(package, &new)?;
-        if let Some(reason) = manifest.unsupported() {
-            return Err(reason);
-        }
-        let name = &manifest.name;
-        let folder = plugins.join(name);
-        let mut records = records(root)?;
-        let previous = records.get(name).cloned();
-        if folder.exists() {
-            let Some(previous) = &previous else {
-                return Err(format!(
-                    "{FOLDER}/{name} is a plugin written in this project; move it away to install another with its name"
-                ));
-            };
-            if previous.source != source && !force {
-                return Err(format!(
-                    "{name} is already installed from {}, and this one is from {source}; remove it first, or use --force",
-                    previous.source
-                ));
-            }
-            let current = Plugin {
-                manifest: manifest.clone(),
-                folder: folder.clone(),
-                record: Some(previous.clone()),
-            };
-            if !force && changed(&current) {
-                return Err(format!(
-                    "files in {FOLDER}/{name} were changed after it was installed; use --force to replace them"
-                ));
-            }
-        }
-        let record = Record {
-            source: source.to_owned(),
-            sha256: sha256(package),
-            files: fingerprint(&new)?,
-            disabled: previous.is_some_and(|previous| previous.disabled),
-        };
-        let old = staging.join("old");
-        let replaces = folder.exists();
-        if replaces {
-            std::fs::rename(&folder, &old).map_err(at(&folder))?;
-        }
-        if let Err(error) = std::fs::rename(&new, &folder) {
-            if replaces {
-                let _ = std::fs::rename(&old, &folder);
-            }
-            return Err(at(&folder)(error));
-        }
-        records.insert(name.clone(), record);
-        write_records(root, &records)?;
-        Ok(manifest)
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    result
+/// The plugins and packages of the project that say they need this one.
+pub(crate) fn dependents(root: &Path, family: Family, name: &str) -> Vec<Plugin> {
+    Family::ALL
+        .into_iter()
+        .flat_map(|family| find_all(root, family).0)
+        .filter(|other| match family {
+            Family::Plugin => other.manifest.requires.contains_key(name),
+            Family::Package => other.manifest.dependencies.contains_key(name),
+        })
+        .collect()
 }
 
-pub(crate) fn remove(root: &Path, name: &str, force: bool) -> Result<(), String> {
-    let mut records = records(root)?;
-    let folder = root.join(FOLDER).join(name);
+/// Removes it, and what was installed only because it needed that. Returns the
+/// names of all that is gone. `force` also deletes changes that were made to it.
+pub(crate) fn remove(
+    root: &Path,
+    family: Family,
+    name: &str,
+    force: bool,
+) -> Result<Vec<String>, String> {
+    let users = dependents(root, family, name);
+    if !force && !users.is_empty() {
+        let users: Vec<_> = users.iter().map(|user| user.manifest.title()).collect();
+        return Err(format!(
+            "{} needs {name}; remove that first, or use --force",
+            users.join(", ")
+        ));
+    }
+    remove_one(root, family, name, force)?;
+    let mut removed = vec![name.to_owned()];
+    // What it needed can have needed others, too.
+    while let Some(orphan) = Family::ALL
+        .into_iter()
+        .flat_map(|family| find_all(root, family).0)
+        .find(|plugin| {
+            let (family, name) = (plugin.family, plugin.manifest.name.as_str());
+            plugin.record.as_ref().is_some_and(|record| record.automatic)
+                && dependents(root, family, name).is_empty()
+                && !changed(plugin)
+                && uses(root, family, name).is_empty()
+        })
+    {
+        remove_one(root, orphan.family, &orphan.manifest.name, false)?;
+        removed.push(orphan.manifest.name);
+    }
+    Ok(removed)
+}
+
+fn remove_one(root: &Path, family: Family, name: &str, force: bool) -> Result<(), String> {
+    let place = format!("{}/{name}", family.folder());
+    let mut records = records(root, family)?;
+    let folder = root.join(&place);
     if !valid_name(name) || !records.contains_key(name) {
         return Err(if valid_name(name) && folder.is_dir() {
             format!(
-                "{FOLDER}/{name} is written in this project; delete the folder yourself if you no longer want it"
+                "{place} is written in this project; delete the folder yourself if you no longer want it"
             )
         } else {
-            format!("no plugin named {name} is installed")
+            format!("no {} named {name} is installed", family.noun())
         });
     }
     let plugin = Plugin {
+        family,
         manifest: Manifest {
             name: name.to_owned(),
             ..Default::default()
@@ -282,19 +323,40 @@ pub(crate) fn remove(root: &Path, name: &str, force: bool) -> Result<(), String>
     };
     if !force && folder.exists() && changed(&plugin) {
         return Err(format!(
-            "files in {FOLDER}/{name} were changed after it was installed; use --force to delete them"
+            "files in {place} were changed after it was installed; use --force to delete them"
         ));
     }
     if folder.exists() {
         std::fs::remove_dir_all(&folder).map_err(at(&folder))?;
     }
     records.remove(name);
-    write_records(root, &records)
+    write_records(root, family, &records)
+}
+
+/// The files of the project that seem to use a plugin or package.
+pub(crate) fn uses(root: &Path, family: Family, name: &str) -> Vec<String> {
+    let place = format!("{}/{name}/", family.folder());
+    let quoted = [format!("\"{name}\""), format!("'{name}'")];
+    let own = format!("{}/{name}", family.folder());
+    export::project_files(root)
+        .into_iter()
+        .filter(|path| !path.starts_with(&own))
+        // Plugins and packages say themselves what they need.
+        .filter(|path| super::split_path(path).is_none())
+        .filter(|path| {
+            export::text_of(&root.join(path)).is_some_and(|text| {
+                text.contains(&place)
+                    || (export::is_script(path)
+                        && text.to_ascii_lowercase().contains(family.folder())
+                        && quoted.iter().any(|quoted| text.contains(quoted)))
+            })
+        })
+        .collect()
 }
 
 // ---- The marketplace --------------------------------------------------------
 
-/// A plugin that someone published.
+/// A plugin or package that someone published.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Listing {
     /// `owner/name` on GitHub.
@@ -345,7 +407,7 @@ fn ask(path: &str) -> Result<Json, String> {
     }
 }
 
-fn encode(text: &str) -> String {
+pub(super) fn encode(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
@@ -356,20 +418,8 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
-pub(crate) fn valid_repository(text: &str) -> bool {
-    text.split_once('/').is_some_and(|(owner, name)| {
-        [owner, name].iter().all(|part| {
-            !part.is_empty()
-                && !part.starts_with('.')
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        })
-    })
-}
-
-/// Published plugins, the most popular first.
-pub(crate) fn search(query: &str) -> Result<Vec<Listing>, String> {
+/// What was published, the most popular first.
+pub(crate) fn search(family: Family, query: &str) -> Result<Vec<Listing>, String> {
     // Only words: GitHub gives `:` and others a meaning.
     let words: String = query
         .chars()
@@ -381,7 +431,7 @@ pub(crate) fn search(query: &str) -> Result<Vec<Listing>, String> {
             }
         })
         .collect();
-    let query = format!("{} topic:{TOPIC}", words.trim());
+    let query = format!("{} topic:{}", words.trim(), family.topic());
     let found = ask(&format!(
         "/search/repositories?q={}&sort=stars&per_page=50",
         encode(query.trim())
@@ -403,7 +453,11 @@ pub(crate) fn search(query: &str) -> Result<Vec<Listing>, String> {
 }
 
 /// The newest release of a repository, or the one with `version`.
-pub(crate) fn release(repository: &str, version: Option<&str>) -> Result<Release, String> {
+pub(crate) fn release(
+    family: Family,
+    repository: &str,
+    version: Option<&str>,
+) -> Result<Release, String> {
     if !valid_repository(repository) {
         return Err(format!(
             "{repository:?} is not a GitHub repository; write it as owner/name"
@@ -414,6 +468,11 @@ pub(crate) fn release(repository: &str, version: Option<&str>) -> Result<Release
     });
     let found = ask(&format!("/repos/{repository}/releases/{which}"))
         .map_err(|error| format!("{repository}: {error}"))?;
+    parse_release(family, repository, &found)
+}
+
+fn parse_release(family: Family, repository: &str, found: &Json) -> Result<Release, String> {
+    let extension = format!(".{}", family.extension());
     let asset = found["assets"]
         .as_array()
         .into_iter()
@@ -421,9 +480,9 @@ pub(crate) fn release(repository: &str, version: Option<&str>) -> Result<Release
         .find(|asset| {
             asset["name"]
                 .as_str()
-                .is_some_and(|name| name.ends_with(&format!(".{EXTENSION}")))
+                .is_some_and(|name| name.ends_with(&extension))
         })
-        .ok_or_else(|| format!("the release of {repository} has no .{EXTENSION} file"))?;
+        .ok_or_else(|| format!("the release of {repository} has no {extension} file"))?;
     let tag = found["tag_name"].as_str().unwrap_or_default();
     let version = tag.strip_prefix('v').unwrap_or(tag);
     if parse_version(version).is_none() {
@@ -444,6 +503,28 @@ pub(crate) fn release(repository: &str, version: Option<&str>) -> Result<Release
     })
 }
 
+/// The newest release with a version that `allow` accepts.
+pub(super) fn newest_release(
+    family: Family,
+    repository: &str,
+    allow: &dyn Fn(&str) -> bool,
+) -> Result<Option<Release>, String> {
+    let latest = release(family, repository, None)?;
+    if allow(&latest.version) {
+        return Ok(Some(latest));
+    }
+    let found = ask(&format!("/repos/{repository}/releases?per_page=100"))
+        .map_err(|error| format!("{repository}: {error}"))?;
+    Ok(found
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|release| release["draft"] != true && release["prerelease"] != true)
+        .filter_map(|found| parse_release(family, repository, found).ok())
+        .filter(|release| allow(&release.version))
+        .max_by_key(|release| parse_version(&release.version)))
+}
+
 fn download(release: &Release) -> Result<Vec<u8>, String> {
     let (status, package) = crate::http::fetch_bytes_following_redirects(&release.url)?;
     if status != 200 {
@@ -459,62 +540,55 @@ fn download(release: &Release) -> Result<Vec<u8>, String> {
     Ok(package)
 }
 
-fn install_release(
-    root: &Path,
+pub(super) fn fetch_release(
+    family: Family,
     repository: &str,
     release: &Release,
+) -> Result<Fetched, String> {
+    Fetched::new(family, download(release)?, repository.to_owned())
+}
+
+/// Installs a plugin or package and those it needs. `what` is a repository
+/// (`owner/name`, or `owner/name@1.2.3`), a file, a folder, or the name of one
+/// that was published. Packages are looked for in the library on this computer
+/// first. Returns what was installed, the one that was asked for first.
+pub(crate) fn add(
+    root: &Path,
+    family: Family,
+    what: &str,
     force: bool,
-) -> Result<Manifest, String> {
-    install_package(root, &download(release)?, repository, force)
+) -> Result<Vec<Manifest>, String> {
+    resolve::install(root, fetch(family, what)?, force)
 }
 
-/// Installs a plugin and those it requires. `what` is a repository
-/// (`owner/name`, or `owner/name@1.2.3`), a package, a folder, or the name of a
-/// plugin on the marketplace. Returns what was installed, that plugin first.
-pub(crate) fn add(root: &Path, what: &str, force: bool) -> Result<Vec<Manifest>, String> {
-    let mut installed = vec![add_one(root, what, force)?];
-    let mut next = 0;
-    while next < installed.len() {
-        for (name, repository) in installed[next].requires.clone() {
-            if installed.iter().any(|plugin| plugin.name == name)
-                || root.join(FOLDER).join(&name).join(MANIFEST).is_file()
-            {
-                continue;
-            }
-            let needing = installed[next].name.clone();
-            let plugin = release(&repository, None)
-                .and_then(|release| install_release(root, &repository, &release, false))
-                .map_err(|error| {
-                    format!("{needing} is installed, but not {name}, which it requires: {error}")
-                })?;
-            if plugin.name != name {
-                return Err(format!(
-                    "{needing} requires {name}, but {repository} has {}",
-                    plugin.name
-                ));
-            }
-            installed.push(plugin);
-        }
-        next += 1;
-    }
-    Ok(installed)
-}
-
-fn add_one(root: &Path, what: &str, force: bool) -> Result<Manifest, String> {
+fn fetch(family: Family, what: &str) -> Result<Fetched, String> {
+    let noun = family.noun();
     let path = Path::new(what);
+    // Whole paths would tell others about this computer.
+    let source = || {
+        let name = path.file_name().unwrap_or_default();
+        format!("./{}", name.to_string_lossy())
+    };
     if path.is_dir() {
-        return install_package(root, &pack(path)?, what, force);
+        return Fetched::new(family, pack(path, family)?, source());
     }
     if path.is_file() {
-        return install_package(root, &std::fs::read(path).map_err(at(path))?, what, force);
+        return Fetched::new(family, std::fs::read(path).map_err(at(path))?, source());
     }
     let (repository, version) = match what.split_once('@') {
         Some((repository, version)) => (repository, Some(version)),
         None => (what, None),
     };
+    if family == Family::Package
+        && valid_name(repository)
+        && let Some(found) =
+            library::newest(repository, &|found| version.is_none_or(|version| version == found))?
+    {
+        return Ok(found);
+    }
     let repository = if valid_name(repository) {
         // A name says nothing about who made it, so it must leave no doubt.
-        let found: Vec<_> = search(repository)?
+        let found: Vec<_> = search(family, repository)?
             .into_iter()
             .map(|listing| listing.repository)
             .filter(|found| {
@@ -526,13 +600,13 @@ fn add_one(root: &Path, what: &str, force: bool) -> Result<Manifest, String> {
         match &found[..] {
             [] => {
                 return Err(format!(
-                    "no published plugin is named {repository}; try: neolove plugin search"
+                    "no published {noun} is named {repository}; try: neolove {noun} search"
                 ));
             }
             [one] => one.clone(),
             several => {
                 return Err(format!(
-                    "several plugins are named {repository}; choose one: {}",
+                    "several {noun}s are named {repository}; choose one: {}",
                     several.join(", ")
                 ));
             }
@@ -543,60 +617,105 @@ fn add_one(root: &Path, what: &str, force: bool) -> Result<Manifest, String> {
             .trim_end_matches('/')
             .to_owned()
     };
-    install_release(root, &repository, &release(&repository, version)?, force)
+    fetch_release(family, &repository, &release(family, &repository, version)?)
 }
 
-/// The newer version of an installed plugin, if there is one.
-pub(crate) fn newer(plugin: &Plugin) -> Result<Option<Release>, String> {
-    let Some(record) = plugin
-        .record
-        .as_ref()
-        .filter(|record| valid_repository(&record.source))
-    else {
+/// Where a newer version is.
+pub(crate) enum Newer {
+    Release(Release),
+    Library(String),
+}
+impl Newer {
+    pub(crate) fn version(&self) -> &str {
+        match self {
+            Self::Release(release) => &release.version,
+            Self::Library(version) => version,
+        }
+    }
+}
+
+/// The newer version of an installed plugin or package, if there is one that
+/// all those that need it can work with.
+pub(crate) fn newer(root: &Path, plugin: &Plugin) -> Result<Option<Newer>, String> {
+    let Some(record) = &plugin.record else {
         return Ok(None);
     };
-    let release = release(&record.source, None)?;
-    Ok(
-        (parse_version(&release.version) > parse_version(&plugin.manifest.version))
-            .then_some(release),
-    )
+    let (family, manifest) = (plugin.family, &plugin.manifest);
+    let wants = resolve::wants(&dependents(root, family, &manifest.name), &manifest.name);
+    let allow = |version: &str| {
+        parse_version(version) > parse_version(&manifest.version)
+            && (family == Family::Plugin
+                || wants.iter().all(|(_, want)| want.versions.allow(version)))
+    };
+    if record.source == library::SOURCE {
+        return Ok(library::versions(&manifest.name)
+            .into_iter()
+            .rfind(|version| allow(version))
+            .map(Newer::Library));
+    }
+    if !valid_repository(&record.source) {
+        return Ok(None);
+    }
+    if wants.is_empty() {
+        let latest = release(family, &record.source, None)?;
+        return Ok(allow(&latest.version).then_some(Newer::Release(latest)));
+    }
+    Ok(newest_release(family, &record.source, &allow)?.map(Newer::Release))
 }
 
-/// Brings an installed plugin up to date. `None` if it already was.
+/// Brings an installed plugin or package up to date. `None` if it already was.
 pub(crate) fn update(
     root: &Path,
     plugin: &Plugin,
     force: bool,
 ) -> Result<Option<Manifest>, String> {
-    let (Some(release), Some(record)) = (newer(plugin)?, &plugin.record) else {
+    let (Some(newer), Some(record)) = (newer(root, plugin)?, &plugin.record) else {
         return Ok(None);
     };
-    install_release(root, &record.source, &release, force).map(Some)
+    let family = plugin.family;
+    let mut fetched = match newer {
+        Newer::Release(release) => fetch_release(family, &record.source, &release)?,
+        Newer::Library(version) => {
+            library::newest(&plugin.manifest.name, &|found| found == version)?
+                .ok_or("it is no longer in the library")?
+        }
+    };
+    fetched.automatic = record.automatic;
+    let installed = resolve::install(root, fetched, force)?;
+    Ok(installed.into_iter().next())
 }
 
 // ---- Writing and publishing -------------------------------------------------
 
-/// A starter plugin: a `greet` function for games, and an editor command.
+/// `screen-shake` as `Screen Shake`.
+pub(crate) fn title_of(name: &str) -> String {
+    let words: Vec<String> = name
+        .split('-')
+        .map(|word| word[..word.len().min(1)].to_ascii_uppercase() + word.get(1..).unwrap_or(""))
+        .collect();
+    words.join(" ")
+}
+
+/// A starter: a `greet` function for games, and for plugins an editor command.
 pub(crate) fn create(
     root: &Path,
+    family: Family,
     name: &str,
     language: ProjectLanguage,
 ) -> Result<PathBuf, String> {
     if !valid_name(name) {
         return Err(format!(
-            "{name:?} can't be a plugin's name: use lowercase letters, digits and dashes"
+            "{name:?} can't be a {}'s name: use lowercase letters, digits and dashes",
+            family.noun()
         ));
     }
-    let folder = root.join(FOLDER).join(name);
+    let folder = root.join(family.folder()).join(name);
     if folder.exists() {
-        return Err(format!("{} already exists", folder.display()));
+        return Err(format!("{}/{name} already exists", family.folder()));
     }
-    let words: Vec<String> = name
-        .split('-')
-        .map(|word| word[..1].to_ascii_uppercase() + &word[1..])
-        .collect();
+    let title = title_of(name);
     // The name of its classes, which C# finds a script by.
-    let class = words.concat();
+    let class = title.replace(' ', "");
     let mut main = super::NATIVE.to_owned();
     let mut command = super::NATIVE.to_owned();
     let texts: Vec<(String, &str)> = match language {
@@ -641,30 +760,43 @@ pub(crate) fn create(
         main.clone_from(&texts[0].0);
         command.clone_from(&texts[1].0);
     }
-    for (file, text) in &texts {
+    // Packages add nothing to the editor.
+    let scripts = if family == Family::Package && !language.is_native() {
+        1
+    } else {
+        texts.len()
+    };
+    for (file, text) in &texts[..scripts] {
         let path = folder.join(file);
         std::fs::create_dir_all(path.parent().unwrap_or(&folder)).map_err(at(&path))?;
-        let text = text.replace("NAME", name).replace("CLASS", &class);
+        let mut text = text.replace("NAME", name).replace("CLASS", &class);
+        if family == Family::Package {
+            text = without_command(&text)
+                .replace("plugins.require", "packages.require")
+                .replace("game.Plugins", "game.Packages");
+        }
         std::fs::write(&path, text).map_err(at(&path))?;
     }
+    let commands = match family {
+        Family::Package => Vec::new(),
+        Family::Plugin => vec![super::Command {
+            title: "Create an entity".into(),
+            script: command,
+            options: serde_json::Map::from_iter([("name".to_owned(), Json::from("New entity"))]),
+            ..Default::default()
+        }],
+    };
     write_manifest(
         &folder,
+        family,
         &Manifest {
             name: name.into(),
             version: "1.0.0".into(),
-            title: words.join(" "),
+            title: title.clone(),
             description: "What it does, in one sentence.".into(),
             neolove: env!("CARGO_PKG_VERSION").into(),
             main,
-            commands: vec![super::Command {
-                title: "Create an entity".into(),
-                script: command,
-                options: serde_json::Map::from_iter([(
-                    "name".to_owned(),
-                    Json::from("New entity"),
-                )]),
-                ..Default::default()
-            }],
+            commands,
             ..Default::default()
         },
     )?;
@@ -672,8 +804,7 @@ pub(crate) fn create(
     std::fs::write(
         &readme,
         format!(
-            "# {}\n\nWhat it does, and how to use it.\n",
-            words.join(" ")
+            "# {title}\n\nWhat it does, and how to use it.\n"
         ),
     )
     .map_err(at(&readme))?;
@@ -683,8 +814,30 @@ pub(crate) fn create(
     Ok(folder)
 }
 
-fn write_manifest(folder: &Path, manifest: &Manifest) -> Result<(), String> {
-    let path = folder.join(MANIFEST);
+/// Native code for a package, from that for a plugin.
+fn without_command(text: &str) -> String {
+    let Some((before, command)) = text
+        .split_once("    // The editor's command.")
+        .or_else(|| text.split_once("/* The editor's command. */"))
+    else {
+        return text.to_owned();
+    };
+    let end = if command.contains("NEO_REGISTER {") {
+        "NEO_REGISTER {\n    neo_export(\"greet\", greet, NULL);\n}\n"
+    } else if command.trim_end().ends_with("});") {
+        "});\n"
+    } else {
+        "}\n"
+    };
+    format!("{before}{end}")
+}
+
+pub(super) fn write_manifest(
+    folder: &Path,
+    family: Family,
+    manifest: &Manifest,
+) -> Result<(), String> {
+    let path = folder.join(family.manifest());
     let text = serde_json::to_string_pretty(manifest).map_err(|error| error.to_string())?;
     std::fs::write(&path, text + "\n").map_err(at(&path))
 }
@@ -839,7 +992,7 @@ NEO_REGISTER {
 
 /// Compiles the native code for this computer into `native/lib`, where the
 /// computers of others find it.
-fn build(folder: &Path) -> Result<(), String> {
+pub(super) fn build(folder: &Path) -> Result<(), String> {
     if !crate::native_module::has_sources(folder) {
         return Ok(());
     }
@@ -869,17 +1022,20 @@ fn gh(arguments: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Publishes a plugin as a release of its repository.
+/// Publishes a plugin or package as a release of its repository.
 ///
 /// A version is published once. Publishing it again from another system adds
 /// the native library for that system, and nothing else.
 fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
     let manifest = &plugin.manifest;
+    let family = plugin.family;
+    let (extension, file) = (family.extension(), family.manifest());
     let repository = &manifest.repository;
     if !valid_repository(repository) {
         return Err(format!(
-            "{FOLDER}/{}/{MANIFEST} needs the GitHub repository to publish in, such as \"repository\": \"your-name/{}\"",
-            manifest.name, manifest.name
+            "{}/{file} needs the GitHub repository to publish in, such as \"repository\": \"your-name/{}\"",
+            plugin.place(),
+            manifest.name
         ));
     }
     let empty: Vec<_> = [
@@ -892,7 +1048,15 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
     .map(|(name, _)| name)
     .collect();
     if !empty.is_empty() {
-        return Err(format!("{MANIFEST} still needs: {}", empty.join(", ")));
+        return Err(format!("{file} still needs: {}", empty.join(", ")));
+    }
+    // Others do not have this computer's library.
+    if let Some((name, _)) = manifest.dependencies.iter().find(|(_, text)| {
+        super::requirement::Requirement::parse(text).is_ok_and(|want| want.repository.is_none())
+    }) {
+        return Err(format!(
+            "{file} says that it needs {name}, but not where to get it; write its GitHub repository, such as \"{name}\": \"owner/{name}@^1.0.0\""
+        ));
     }
     if let Err(error) = gh(&["repo", "view", repository, "--json", "name"]) {
         if !create {
@@ -919,14 +1083,14 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
         .join(format!("publish-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&staging).map_err(at(&staging))?;
     let result = (|| {
-        let package = staging.join(format!("{}.{EXTENSION}", manifest.name));
-        let pattern = format!("*.{EXTENSION}");
+        let package = staging.join(format!("{}.{extension}", manifest.name));
+        let pattern = format!("*.{extension}");
         let published = gh(&[
             "release", "view", &tag, "--repo", repository, "--json", "tagName",
         ])
         .is_ok();
         if !published {
-            std::fs::write(&package, pack(&plugin.folder)?).map_err(at(&package))?;
+            std::fs::write(&package, pack(&plugin.folder, family)?).map_err(at(&package))?;
             gh(&[
                 "release",
                 "create",
@@ -959,11 +1123,11 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
                 .ok_or("the release has no package")?
                 .path();
             let merged = staging.join("merged");
-            unpack(&std::fs::read(&existing).map_err(at(&existing))?, &merged)?;
+            unpack(&std::fs::read(&existing).map_err(at(&existing))?, &merged, family)?;
             let library = Path::new("native/lib").join(crate::native_module::library_name());
             if fingerprint(&merged)? != fingerprint(&plugin.folder)? {
                 return Err(format!(
-                    "{} {} is published already, with other files; raise the version in {MANIFEST}",
+                    "{} {} is published already, with other files; raise the version in {file}",
                     manifest.name, manifest.version
                 ));
             }
@@ -977,7 +1141,7 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
             std::fs::create_dir_all(target.parent().unwrap_or(&merged)).map_err(at(&target))?;
             std::fs::copy(plugin.folder.join(&library), &target).map_err(at(&target))?;
             let package = staging.join(existing.file_name().unwrap_or_default());
-            std::fs::write(&package, pack(&merged)?).map_err(at(&package))?;
+            std::fs::write(&package, pack(&merged, family)?).map_err(at(&package))?;
             gh(&[
                 "release",
                 "upload",
@@ -988,7 +1152,7 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
                 "--clobber",
             ])?;
         }
-        gh(&["repo", "edit", repository, "--add-topic", TOPIC])?;
+        gh(&["repo", "edit", repository, "--add-topic", family.topic()])?;
         println!(
             "Published {} {}: https://github.com/{repository}/releases/tag/{tag}",
             manifest.name, manifest.version
@@ -1001,17 +1165,35 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
 
 // ---- `neolove plugin` ---------------------------------------------------------
 
-const USAGE: &str = "Usage, in a project's folder or with --project <folder>:
-  neolove plugin                                 the plugins of this project
-  neolove plugin search [words]                  published plugins
-  neolove plugin add <plugin> [--force]          a name, owner/name, owner/name@1.2.3, package or folder
-  neolove plugin update [name] [--force]
-  neolove plugin remove <name> [--force]
-  neolove plugin enable|disable <name>
+fn usage(family: Family) -> String {
+    let more = match family {
+        Family::Plugin => {
+            "  neolove plugin enable|disable <name>
   neolove plugin new <name> [--language <language>]
   neolove plugin run <name> [command] --scene <file> [option=value ...]
-  neolove plugin pack <name>                     writes <name>.neoplugin
-  neolove plugin publish <name> [--create]";
+"
+        }
+        Family::Package => {
+            "  neolove package new <name> [--language <language>]
+  neolove package export <name> <files and folders> [--version <version>] [--main <script>]
+                                                  makes a package from files of this project
+  neolove package library [add <name>|remove <name>]
+                                                  packages kept on this computer
+"
+        }
+    };
+    let (noun, extension) = (family.noun(), family.extension());
+    format!(
+        "Usage, in a project's folder or with --project <folder>:
+  neolove {noun}                                 the {noun}s of this project
+  neolove {noun} search [words]                  published {noun}s
+  neolove {noun} add <{noun}> [--force]          a name, owner/name, owner/name@1.2.3, file or folder
+  neolove {noun} update [name] [--force]
+  neolove {noun} remove <name> [--force]
+{more}  neolove {noun} pack <name>                     writes <name>.{extension}
+  neolove {noun} publish <name> [--create]"
+    )
+}
 
 /// Takes `flag` and the value after it out of `arguments`.
 fn take_value(arguments: &mut Vec<String>, flag: &str) -> Result<Option<String>, String> {
@@ -1030,21 +1212,22 @@ fn take_flag(arguments: &mut Vec<String>, flag: &str) -> bool {
     arguments.len() != before
 }
 
-fn installed(root: &Path, name: &str) -> Result<Plugin, String> {
-    let (plugins, errors) = find(root);
+fn installed(root: &Path, family: Family, name: &str) -> Result<Plugin, String> {
+    let (plugins, errors) = find_all(root, family);
     plugins
         .into_iter()
         .find(|plugin| plugin.manifest.name == name)
         .ok_or_else(|| {
-            let prefix = format!("{FOLDER}/{name}");
+            let prefix = format!("{}/{name}", family.folder());
             errors
                 .into_iter()
                 .find(|error| error.starts_with(&prefix))
-                .unwrap_or_else(|| format!("the project has no plugin named {name}"))
+                .unwrap_or_else(|| format!("the project has no {} named {name}", family.noun()))
         })
 }
 
-pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
+pub(crate) fn command(family: Family, arguments: &[String]) -> Result<(), String> {
+    let noun = family.noun();
     let mut arguments = arguments.to_vec();
     let root = take_value(&mut arguments, "--project")?.unwrap_or_else(|| ".".into());
     let root = dunce::canonicalize(&root).map_err(at(Path::new(&root)))?;
@@ -1052,9 +1235,11 @@ pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
     let create_repository = take_flag(&mut arguments, "--create");
     let language = take_value(&mut arguments, "--language")?;
     let scene = take_value(&mut arguments, "--scene")?;
+    let version = take_value(&mut arguments, "--version")?;
+    let main = take_value(&mut arguments, "--main")?;
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     if let ["search", query @ ..] = &words[..] {
-        for listing in search(&query.join(" "))? {
+        for listing in search(family, &query.join(" "))? {
             println!(
                 "{:<40} {:>5} stars  {}",
                 listing.repository, listing.stars, listing.description
@@ -1062,15 +1247,21 @@ pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
         }
         return Ok(());
     }
+    if family == Family::Package
+        && let ["library", rest @ ..] = &words[..]
+    {
+        return library::command(&root, rest, force);
+    }
     if !root.join("neolove.toml").is_file() {
         return Err(format!(
-            "{} is not a NeoLOVE project\n{USAGE}",
-            root.display()
+            "{} is not a NeoLOVE project\n{}",
+            root.display(),
+            usage(family)
         ));
     }
     match &words[..] {
         [] => {
-            let (plugins, errors) = find(&root);
+            let (plugins, errors) = find_all(&root, family);
             for plugin in &plugins {
                 let from = plugin
                     .record
@@ -1087,23 +1278,20 @@ pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
                 );
             }
             if plugins.is_empty() {
-                println!("This project has no plugins.\n{USAGE}");
+                println!("This project has no {noun}s.\n{}", usage(family));
             }
             errors.iter().for_each(|error| eprintln!("{error}"));
         }
         ["add", what] => {
-            println!("{WARNING}");
-            for manifest in add(&root, what, force)? {
-                println!(
-                    "Installed {} {} in {FOLDER}/{}",
-                    manifest.name, manifest.version, manifest.name
-                );
+            println!("{}", family.warning());
+            for manifest in add(&root, family, what, force)? {
+                println!("Installed {} {}", manifest.name, manifest.version);
             }
         }
         ["update"] | ["update", _] => {
             let plugins = match words.get(1) {
-                Some(name) => vec![installed(&root, name)?],
-                None => find(&root).0,
+                Some(name) => vec![installed(&root, family, name)?],
+                None => find_all(&root, family).0,
             };
             let mut failed = 0;
             for plugin in plugins {
@@ -1120,35 +1308,66 @@ pub(crate) fn command(arguments: &[String]) -> Result<(), String> {
                 }
             }
             if failed > 0 {
-                return Err(format!("{failed} plugins were not updated"));
+                return Err(format!("{failed} {noun}s were not updated"));
             }
         }
         ["remove", name] => {
-            remove(&root, name, force)?;
-            println!("Removed {name}");
+            let users = uses(&root, family, name);
+            if !force && !users.is_empty() {
+                return Err(format!(
+                    "{name} is used by {}; use --force to remove it anyway",
+                    users.join(", ")
+                ));
+            }
+            println!("Removed {}", remove(&root, family, name, force)?.join(", "));
         }
-        ["enable", name] => set_enabled(&root, name, true)?,
-        ["disable", name] => set_enabled(&root, name, false)?,
+        ["enable", name] if family == Family::Plugin => set_enabled(&root, name, true)?,
+        ["disable", name] if family == Family::Plugin => set_enabled(&root, name, false)?,
         ["new", name] => {
             let language = match language {
                 Some(language) => ProjectLanguage::parse(&language)?,
                 None => ProjectLanguage::read(&root)?,
             };
-            println!("Created {}", create(&root, name, language)?.display());
+            println!("Created {}", create(&root, family, name, language)?.display());
         }
         ["pack", name] => {
-            let plugin = installed(&root, name)?;
+            let plugin = installed(&root, family, name)?;
             build(&plugin.folder)?;
-            let path = PathBuf::from(format!("{name}.{EXTENSION}"));
-            std::fs::write(&path, pack(&plugin.folder)?).map_err(at(&path))?;
+            let path = PathBuf::from(format!("{name}.{}", family.extension()));
+            std::fs::write(&path, pack(&plugin.folder, family)?).map_err(at(&path))?;
             println!("Wrote {}", path.display());
         }
-        ["publish", name] => publish(&root, &installed(&root, name)?, create_repository)?,
-        ["run", name, rest @ ..] => {
-            let scene = scene.ok_or("run needs --scene <file>")?;
-            run_command(&root, &installed(&root, name)?, rest, Path::new(&scene))?;
+        ["publish", name] => {
+            publish(&root, &installed(&root, family, name)?, create_repository)?
+        },
+        ["export", name, chosen @ ..] if family == Family::Package && !chosen.is_empty() => {
+            let chosen: Vec<_> = chosen.iter().map(|path| (*path).to_owned()).collect();
+            let found = export::collect(&root, &chosen)?;
+            found.warnings.iter().for_each(|warning| println!("Note: {warning}"));
+            let manifest = Manifest {
+                name: (*name).to_owned(),
+                version: version.unwrap_or_else(|| library::next_version(name)),
+                title: title_of(name),
+                main: main.unwrap_or_default(),
+                neolove: env!("CARGO_PKG_VERSION").into(),
+                ..Default::default()
+            };
+            let package = export::make(&root, &found, &manifest)?;
+            library::keep(&package, force)?;
+            let path = PathBuf::from(format!("{name}.{}", family.extension()));
+            std::fs::write(&path, &package).map_err(at(&path))?;
+            println!(
+                "Wrote {} with {} files, and added {name} {} to your library",
+                path.display(),
+                found.files.len(),
+                manifest.version
+            );
         }
-        _ => return Err(USAGE.into()),
+        ["run", name, rest @ ..] if family == Family::Plugin => {
+            let scene = scene.ok_or("run needs --scene <file>")?;
+            run_command(&root, &installed(&root, family, name)?, rest, Path::new(&scene))?;
+        }
+        _ => return Err(usage(family)),
     }
     Ok(())
 }

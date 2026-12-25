@@ -50,6 +50,8 @@ use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, compa
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "package_window.rs"]
+mod package_window;
 #[path = "plugin_window.rs"]
 mod plugin_window;
 #[path = "studio.rs"]
@@ -1261,6 +1263,8 @@ enum Action {
     OpenViewTools(f32, f32),
     OpenEditorSettings,
     OpenPlugins,
+    OpenPackages,
+    ExportPackage(Vec<PathBuf>),
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
@@ -1813,6 +1817,7 @@ enum Pending {
     UpdateEngine,
     DownloadLanguage,
     CreatePlugin,
+    CreatePackage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2109,6 +2114,9 @@ enum Popup {
         query: String,
         scroll: f32,
     },
+    /// The packages of the project, of this computer, and that others published.
+    Packages(package_window::PackageView),
+    PackageExport(package_window::PackageForm),
     /// Installed plugins, or those that others published.
     Plugins {
         browse: bool,
@@ -2239,6 +2247,7 @@ pub struct EditorApp {
     /// Studio-style 3D workflow state: ribbon pickers, libraries of materials, drags.
     studio: studio::StudioState,
     plugins: plugin_window::PluginState,
+    packages: package_window::PackageState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2540,6 +2549,7 @@ impl EditorApp {
         let mut app = Self {
             studio: studio::StudioState::default(),
             plugins: plugin_window::PluginState::default(),
+            packages: Default::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -5164,6 +5174,7 @@ impl EditorApp {
         ui.input.right_pressed = raw_right;
         self.poll_studio_events(ui);
         self.poll_plugins(ui);
+        self.poll_packages(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -16488,6 +16499,10 @@ impl EditorApp {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rel.clone());
+            let label = match crate::plugins::split_path(&rel) {
+                Some((_, name, _)) => format!("{label} ({name})"),
+                None => label,
+            };
             out.push((label, rel));
         }
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -16672,6 +16687,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenPlugins,
                 glyph: icon::EXTENSION,
                 label: "Plugins…".into(),
@@ -16692,7 +16713,7 @@ impl EditorApp {
         ];
         if self.run_pending() {
             items.splice(
-                5..5,
+                6..6,
                 [
                     MenuItem {
                         action: Action::PauseResumeRun,
@@ -17531,6 +17552,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectInVscode,
                 glyph: icon::CODE,
                 label: "Open in VS Code".into(),
@@ -17609,6 +17636,14 @@ impl EditorApp {
                 action: Action::OpenPath(path.clone()),
                 glyph: icon::OPEN_IN_NEW,
                 label: "Open".into(),
+                danger: false,
+            });
+        }
+        if crate::plugins::split_path(&self.project_relative_path(&path)).is_none() {
+            items.push(MenuItem {
+                action: Action::ExportPackage(vec![path]),
+                glyph: icon::WORKSPACES,
+                label: "Export as package…".into(),
                 danger: false,
             });
         }
@@ -17800,6 +17835,8 @@ impl EditorApp {
                 query,
                 scroll,
             } => self.draw_material_browser(ui, tab, query, scroll, w, h, interactive),
+            Popup::Packages(view) => self.draw_packages(ui, view, w, h, interactive),
+            Popup::PackageExport(form) => self.draw_package_export(ui, form, w, h, interactive),
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
             }
@@ -21375,6 +21412,8 @@ impl EditorApp {
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
             Action::OpenPlugins => self.open_plugins(),
+            Action::OpenPackages => self.open_packages(0),
+            Action::ExportPackage(paths) => self.open_package_export(&paths),
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
             }
@@ -21746,6 +21785,7 @@ impl EditorApp {
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
             Pending::CreatePlugin => self.create_plugin(&value),
+            Pending::CreatePackage => self.create_package(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {

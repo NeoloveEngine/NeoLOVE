@@ -31,6 +31,8 @@ mod ui;
 pub(crate) mod visual_regression3d;
 
 use std::collections::BTreeSet;
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use app::global_config_path;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

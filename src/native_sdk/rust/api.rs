@@ -137,6 +137,7 @@ pub fn discord() -> Result<DiscordModule> { FromValue::from_value(crate::global(
 pub fn shaders() -> Result<ShadersModule> { FromValue::from_value(crate::global("shaders")?) }
 pub fn gpu() -> Result<GpuModule> { FromValue::from_value(crate::global("gpu")?) }
 pub fn plugins() -> Result<PluginsModule> { FromValue::from_value(crate::global("plugins")?) }
+pub fn packages() -> Result<PackagesModule> { FromValue::from_value(crate::global("packages")?) }
 pub fn editor() -> Result<EditorModule> { FromValue::from_value(crate::global("editor")?) }
 pub fn ecs() -> Result<EcsModule> { FromValue::from_value(crate::global("ecs")?) }
 pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefabs")?) }
@@ -2021,6 +2022,46 @@ impl PluginsModule {
     pub fn has(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("has", trim(vec![Value::from(name)]))?) }
     /// What the plugin's `main` script returned. Starts the plugin if it has not started yet.
     pub fn require(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("require", trim(vec![Value::from(name)]))?) }
+}
+
+/// A package in the project's `packages` folder.
+#[derive(Clone, Debug, Default)]
+pub struct PackageInfo {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    pub description: String,
+    pub author: String,
+    /// Its folder, such as `packages/toolbox`.
+    pub path: String,
+}
+impl FromValue for PackageInfo {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected PackageInfo, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, title: FromValue::from_value(value.get("title")?)?, version: FromValue::from_value(value.get("version")?)?, description: FromValue::from_value(value.get("description")?)?, author: FromValue::from_value(value.get("author")?)?, path: FromValue::from_value(value.get("path")?)?, })
+    }
+}
+impl From<&PackageInfo> for Value {
+    fn from(value: &PackageInfo) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "title", value.title.to_value()); push(&mut fields, "version", value.version.to_value()); push(&mut fields, "description", value.description.to_value()); push(&mut fields, "author", value.author.to_value()); push(&mut fields, "path", value.path.to_value()); Value::Record(fields) }
+}
+impl From<PackageInfo> for Value { fn from(value: PackageInfo) -> Value { Value::from(&value) } }
+impl ToValue for PackageInfo { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "The packages of this project: libraries of scripts, prefabs and assets."] PackagesModule);
+impl PackagesModule {
+    pub fn list(&self) -> Result<Vec<PackageInfo>> { FromValue::from_value(self.0.invoke("list", trim(vec![]))?) }
+    pub fn has(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("has", trim(vec![Value::from(name)]))?) }
+    /// What the package's `main` script returned. It runs when the game first asks for it.
+    /// `toolbox/math.luau` is a script of the package instead.
+    pub fn require(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("require", trim(vec![Value::from(name)]))?) }
+    /// The project path of a file in a package, for every function that takes one. Raises an
+    /// error if the package does not have it. Without a file, the package's folder.
+    pub fn path(&self, name: &str, file: Option<&str>) -> Result<String> { FromValue::from_value(self.0.invoke("path", trim(vec![Value::from(name), file.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// The project paths of all files in a package, or in one of its folders.
+    pub fn files(&self, name: &str, folder: Option<&str>) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("files", trim(vec![Value::from(name), folder.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+    /// its components start.
+    pub fn spawn(&self, name: &str, prefab: &str, parent: Option<&Entity>, fields: Option<Value>) -> Result<Entity> { FromValue::from_value(self.0.invoke("spawn", trim(vec![Value::from(name), Value::from(prefab), parent.map(|v| Value::from(v)).unwrap_or_default(), fields.unwrap_or_default()]))?) }
 }
 
 /// A component of an entity in the scene that is open in the editor.
