@@ -889,17 +889,6 @@ fn setup_start_menu_for_neolove() -> Result<bool, String> {
     ensure_start_menu_entry(&exe)
 }
 
-fn parse_quoted(input: &str) -> Option<String> {
-    let value = input.trim();
-    if value.len() < 2 {
-        return None;
-    }
-    if !(value.starts_with('"') && value.ends_with('"')) {
-        return None;
-    }
-    Some(value[1..value.len() - 1].to_string())
-}
-
 fn parse_number(input: &str) -> Option<f32> {
     input
         .trim()
@@ -925,7 +914,7 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
 
     let mut section = String::new();
     for raw_line in contents.lines() {
-        let line = raw_line.split('#').next().unwrap_or_default().trim();
+        let line = project_language::without_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
@@ -940,19 +929,19 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
         let key = key_raw.trim().to_ascii_lowercase();
         match section.as_str() {
             "package" if key == "name" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.package_name = Some(value);
                 }
             }
             "project" if key == "kind" => {
                 if let Some(value) =
-                    parse_quoted(value_raw).and_then(|value| ProjectKind::parse(&value))
+                    project_language::parse_toml_string(value_raw).and_then(|value| ProjectKind::parse(&value))
                 {
                     settings.kind = value;
                 }
             }
             "project" if key == "start_scene" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.start_scene = Some(value);
                 }
             }
@@ -965,12 +954,12 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
                     .collect();
             }
             "window" if key == "title" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.window_title = Some(value);
                 }
             }
             "window" if key == "icon" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.window_icon = Some(value);
                 }
             }
@@ -7115,6 +7104,31 @@ mod build_compression_tests {
         assert!(!resizable);
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn project_settings_keep_hash_signs_and_escapes_in_strings() {
+        let root = std::env::temp_dir().join(format!("neolove_hash_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create temp project");
+        std::fs::write(
+            root.join("neolove.toml"),
+            r#"
+[package]
+name = "Game #2" # the "second" one
+[project]
+start_scene = "levels/#1.neoscene"
+[window]
+title = "The \"C#\" Quest \\o/" # shown in the title bar
+width = 800 # pixels
+"#,
+        )
+        .expect("write settings");
+        let settings = parse_project_settings(&root);
+        assert_eq!(settings.package_name.as_deref(), Some("Game #2"));
+        assert_eq!(settings.start_scene.as_deref(), Some("levels/#1.neoscene"));
+        assert_eq!(settings.window_title.as_deref(), Some(r#"The "C#" Quest \o/"#));
+        assert_eq!(settings.window_width, Some(800.0));
+        std::fs::remove_dir_all(root).expect("remove temp project");
     }
 
     #[test]

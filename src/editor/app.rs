@@ -28715,15 +28715,6 @@ fn parse_toml_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn parse_toml_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
-        return None;
-    }
-    let value = &value[1..value.len() - 1];
-    Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
-}
-
 fn toml_string_literal(value: &str) -> String {
     let mut out = String::from("\"");
     for ch in value.chars() {
@@ -28823,7 +28814,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
     };
     let mut section = String::new();
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
+        let line = crate::project_language::without_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -28837,7 +28828,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
         let key = key.trim().to_ascii_lowercase();
         match (section.as_str(), key.as_str()) {
             ("project", "start_scene") => {
-                if let Some(value) = parse_toml_string(value)
+                if let Some(value) = crate::project_language::parse_toml_string(value)
                     && let Ok(value) = normalize_start_scene_setting(root, &value)
                 {
                     settings.start_scene = value;
@@ -32871,6 +32862,17 @@ mod tests {
         h.app.rename_scene("Villain".into());
         assert!(prefab.is_file());
         assert_eq!(h.app.scene_path, prefab);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_scene_with_a_hash_sign_survives_saving_the_settings() {
+        let root = unique_test_path("hash");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut settings = ProjectWindowSettings::default();
+        settings.start_scene = "levels/#1.neoscene".into();
+        save_project_window_settings(&root, &settings).unwrap();
+        assert_eq!(load_project_window_settings(&root).start_scene, "levels/#1.neoscene");
         std::fs::remove_dir_all(root).unwrap();
     }
 
