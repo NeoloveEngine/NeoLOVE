@@ -22534,12 +22534,26 @@ impl EditorApp {
         if trimmed.is_empty() {
             return;
         }
-        self.scene.name = trimmed.to_string();
-        self.mark_dirty();
+        if self.document_kind == DocumentKind::Prefab {
+            self.status = "A prefab is named after its file".to_string();
+            return;
+        }
         // Rename the on-disk file to match (slugified).
         let slug = slugify(trimmed);
-        let new_path = self.project_root.join(format!("{slug}.neoscene"));
         let old_path = self.scene_path.clone();
+        let new_path = old_path.with_file_name(format!("{slug}.neoscene"));
+        let taken = new_path != old_path
+            && (self.documents.iter().any(|document| document.path == new_path)
+                // Elsewhere than on Linux, this may be the same file in other case.
+                || new_path.exists()
+                    && !crate::fs_module::is_inside(&old_path, &new_path));
+        if taken {
+            self.status = format!("Another scene is already saved as {slug}.neoscene");
+            return;
+        }
+        self.scene.name = trimmed.to_string();
+        self.mark_dirty();
+        let was_start_scene = self.configured_start_scene_path() == old_path;
         if old_path.exists() && new_path != old_path {
             if let Err(error) = std::fs::rename(&old_path, &new_path) {
                 self.status = format!("Scene name changed, but file rename failed: {error}");
@@ -22547,6 +22561,12 @@ impl EditorApp {
             }
         }
         self.scene_path = new_path.clone();
+        let mut settings_saved = Ok(());
+        if was_start_scene && new_path != old_path {
+            self.project_window.start_scene = project_relative_path(&self.project_root, &new_path);
+            settings_saved =
+                save_project_window_settings(&self.project_root, &self.project_window);
+        }
         match self.scene.save(&new_path) {
             Ok(()) => {
                 self.scene_dirty = false;
@@ -22561,7 +22581,10 @@ impl EditorApp {
                     let _ = remove_recovery_snapshot(&self.project_root, &old_path);
                     let _ = remove_recovery_snapshot(&self.project_root, &new_path);
                 }
-                self.status = format!("Renamed scene to {}", new_path.display());
+                self.status = match settings_saved {
+                    Ok(()) => format!("Renamed scene to {}", new_path.display()),
+                    Err(error) => format!("Renamed scene, but not the start scene: {error}"),
+                };
             }
             Err(error) => {
                 if let Some(document) = self.documents.get_mut(self.active_document) {
@@ -32791,6 +32814,50 @@ mod tests {
             }
         }
         assert_eq!(parse_hex("#1A2B3C"), Some([0x1a, 0x2b, 0x3c, 255]));
+    }
+
+    #[test]
+    fn renaming_a_scene_never_replaces_another_document() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let mut other = Scene::default();
+        other.entities[0].name = "Precious".into();
+        other.save(&root.join("level_2.neoscene")).unwrap();
+        h.app.save();
+        let name = h.app.scene.name.clone();
+        h.app.rename_scene("Level 2".into());
+        assert_eq!(
+            Scene::load(&root.join("level_2.neoscene")).unwrap().entities[0].name,
+            "Precious"
+        );
+        assert_eq!(h.app.scene.name, name);
+        assert_eq!(h.app.scene_path, root.join("scene.neoscene"));
+
+        // A free name works, and the project still starts with the scene.
+        h.app.rename_scene("Level 3".into());
+        assert!(root.join("level_3.neoscene").is_file());
+        assert!(!root.join("scene.neoscene").exists());
+        assert_eq!(h.app.configured_start_scene_path(), root.join("level_3.neoscene"));
+        assert_eq!(
+            super::configured_start_scene_path(&root),
+            root.join("level_3.neoscene")
+        );
+
+        // A scene in a folder stays there.
+        std::fs::create_dir_all(root.join("levels")).unwrap();
+        other.save(&root.join("levels/a.neoscene")).unwrap();
+        h.app.load_scene_file(root.join("levels/a.neoscene"));
+        h.app.rename_scene("b".into());
+        assert!(root.join("levels/b.neoscene").is_file());
+
+        // A prefab does not turn into a scene.
+        let prefab = root.join("hero.neoprefab");
+        save_prefab_file(&prefab, &other.entities).unwrap();
+        h.app.open_prefab_path(prefab.clone());
+        h.app.rename_scene("Villain".into());
+        assert!(prefab.is_file());
+        assert_eq!(h.app.scene_path, prefab);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
