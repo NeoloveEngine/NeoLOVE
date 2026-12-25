@@ -188,6 +188,7 @@ pub struct ComponentSnapshot {
     pub fields: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 struct AsyncTask {
     id: u64,
     thread: Thread,
@@ -3835,19 +3836,24 @@ impl Runtime {
     }
 
     fn poll_async_tasks(&self) {
-        let tasks = std::mem::take(&mut *self.async_tasks.borrow_mut());
-        let mut remaining = Vec::with_capacity(tasks.len());
+        // Tasks stay in the list while they run: they may count or cancel others.
+        let tasks = self.async_tasks.borrow().clone();
+        let cancelled = |id| self.async_cancelled.borrow().contains(&id);
 
         for task in tasks {
-            if self.async_cancelled.borrow_mut().remove(&task.id) {
+            if cancelled(task.id) {
                 continue;
             }
 
             let _ = task.handle.raw_set("status", "running");
-            match task.thread.resume::<MultiValue>(()) {
+            let result = task.thread.resume::<MultiValue>(());
+            if result.is_ok() && cancelled(task.id) {
+                let _ = task.handle.raw_set("status", "cancelled");
+                continue;
+            }
+            match result {
                 Ok(_values) if task.thread.status() == ThreadStatus::Resumable => {
                     let _ = task.handle.raw_set("status", "suspended");
-                    remaining.push(task);
                 }
                 Ok(values) => {
                     let values = values.into_vec();
@@ -3880,9 +3886,10 @@ impl Runtime {
             }
         }
 
-        let mut newly_queued = self.async_tasks.borrow_mut();
-        remaining.append(&mut newly_queued);
-        *newly_queued = remaining;
+        self.async_tasks
+            .borrow_mut()
+            .retain(|task| !task.handle.raw_get::<bool>("done").unwrap_or(true));
+        self.async_cancelled.borrow_mut().clear();
     }
 
     /// The tables of a component found by the entity scan, if it still exists.
@@ -8998,6 +9005,41 @@ public class Behaviour : MovingComponent {
             .map(|entity| entity.name)
             .collect();
         assert!(!names.contains(&"smoke".to_string()), "{names:?}");
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn async_functions_see_the_other_tasks_from_inside_a_task() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("async_inside")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                ran = false
+                first = async(function()
+                    count = async.count()
+                    cancelled = async.cancelAll()
+                    return "ignored"
+                end)
+                second = async(function() ran = true end)
+                "#,
+            )
+            .exec()?;
+        for _ in 0..2 {
+            runtime.update(0.1).map_err(mlua::Error::external)?;
+        }
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(count == 2, count)
+                assert(cancelled == 2, cancelled)
+                assert(not ran and second:getStatus() == "cancelled")
+                assert(first:getStatus() == "cancelled" and first:getResult() == nil)
+                assert(async.count() == 0)
+                "#,
+            )
+            .exec()?;
         drop_test_runtime(runtime, root)
     }
 
