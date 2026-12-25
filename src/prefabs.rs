@@ -29,7 +29,7 @@ fn is_reserved_entity_key(value: &Value) -> bool {
         Value::String(name)
             if matches!(
                 name.to_str().ok().as_deref(),
-                Some("id" | "parent" | "children" | "components")
+                Some("id" | "parent" | "children" | "components" | "__neolove_deleting")
             )
     )
 }

@@ -8902,6 +8902,31 @@ public class Behaviour : MovingComponent {
     }
 
     #[test]
+    fn a_copy_made_while_dying_can_be_deleted() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("copy_while_dying")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                local copy
+                local slime = ecs.newEntity("slime", ecs.root)
+                slime:AddComponent({
+                    update = function() end,
+                    destroy = function(entity)
+                        if not copy then copy = ecs.duplicateEntity(entity, ecs.root) end
+                    end,
+                })
+                ecs.deleteEntity(slime)
+                assert(copy and #ecs.root.children == 1)
+                ecs.deleteEntity(copy)
+                assert(#ecs.root.children == 0, "the copy is still there")
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
     fn window_controls_validate_and_queue_requests() -> mlua::Result<()> {
         let (runtime, root) = start_test_runtime("window_controls")?;
         runtime
