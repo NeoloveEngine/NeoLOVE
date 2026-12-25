@@ -310,22 +310,43 @@ mod native {
             None => (rest, "/".to_string()),
         };
         let default_port = if secure { 443 } else { 80 };
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => (
-                host.to_string(),
-                port.parse::<u16>()
-                    .map_err(|_| format!("invalid port {port}"))?,
-            ),
-            _ => (authority.to_string(), default_port),
+        // An IPv6 address is in brackets, which only the Host header keeps.
+        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+            let (host, rest) = rest
+                .split_once(']')
+                .ok_or("websocket URL is missing a closing ]")?;
+            match rest.strip_prefix(':') {
+                Some(port) => (host, Some(port)),
+                None if rest.is_empty() => (host, None),
+                None => return Err("websocket URL has text after its host".into()),
+            }
+        } else {
+            match authority.rsplit_once(':') {
+                Some((host, _)) if host.contains(':') => {
+                    return Err("an IPv6 address in a websocket URL needs [ ] around it".into());
+                }
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            }
+        };
+        let port = match port {
+            Some(port) => port
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port {port}"))?,
+            None => default_port,
         };
         if host.is_empty() {
             return Err("websocket URL is missing its host".into());
         }
-        let host_header = if port == default_port {
-            host.clone()
+        let host = host.to_string();
+        let mut host_header = if host.contains(':') {
+            format!("[{host}]")
         } else {
-            format!("{host}:{port}")
+            host.clone()
         };
+        if port != default_port {
+            host_header.push_str(&format!(":{port}"));
+        }
         Ok(Target {
             secure,
             host,
@@ -607,6 +628,21 @@ mod native {
             let target = parse("ws://127.0.0.1:8787").unwrap();
             assert_eq!(target.host_header, "127.0.0.1:8787");
             assert_eq!(target.path, "/");
+        }
+
+        #[test]
+        fn parses_ipv6_urls() {
+            for (url, port, header) in [
+                ("ws://[::1]:9000/room", 9000, "[::1]:9000"),
+                ("wss://[::1]", 443, "[::1]"),
+            ] {
+                let target = parse(url).unwrap();
+                assert_eq!(target.host, "::1");
+                assert_eq!(target.port, port);
+                assert_eq!(target.host_header, header);
+            }
+            assert!(parse("ws://[::1").is_err());
+            assert!(parse("ws://[::1]9000").is_err());
         }
 
         #[test]
