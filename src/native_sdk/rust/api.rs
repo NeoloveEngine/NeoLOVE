@@ -2099,14 +2099,20 @@ impl EditorModule {
     /// Shows a line in the editor's status bar when the command is done.
     pub fn message(&self, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("message", trim(vec![Value::from(text)]))?) }
     /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
-    pub fn fetch_json(&self, url: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("fetchJson", trim(vec![Value::from(url)]))?) }
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    pub fn fetch_json(&self, url: &str, options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("fetchJson", trim(vec![Value::from(url), options.unwrap_or_default()]))?) }
+    /// Downloads a text, such as a web page.
+    pub fn fetch_text(&self, url: &str, options: Option<Value>) -> Result<String> { FromValue::from_value(self.0.invoke("fetchText", trim(vec![Value::from(url), options.unwrap_or_default()]))?) }
     /// Downloads a file to a path in the project.
-    pub fn download(&self, url: &str, path: &str) -> Result<()> { FromValue::from_value(self.0.invoke("download", trim(vec![Value::from(url), Value::from(path)]))?) }
+    pub fn download(&self, url: &str, path: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("download", trim(vec![Value::from(url), Value::from(path), options.unwrap_or_default()]))?) }
     /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
     pub fn unzip(&self, path: &str, folder: &str) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("unzip", trim(vec![Value::from(path), Value::from(folder)]))?) }
     /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
     /// Channels that are left out come from the picture `base`, or are 255.
     pub fn pack_image(&self, path: &str, channels: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("packImage", trim(vec![Value::from(path), channels.into()]))?) }
+    /// Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+    pub fn convert_image(&self, path: &str, target: &str) -> Result<()> { FromValue::from_value(self.0.invoke("convertImage", trim(vec![Value::from(path), Value::from(target)]))?) }
     /// A folder of the project that is deleted when the command is done.
     pub fn temporary_folder(&self) -> Result<String> { FromValue::from_value(self.0.invoke("temporaryFolder", trim(vec![]))?) }
 }

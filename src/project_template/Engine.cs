@@ -1777,17 +1777,27 @@ public partial class EditorModule : EngineObject
     public void RemoveComponent(double entity, double index) => CallVoid("removeComponent", entity, index);
     /// <summary>Shows a line in the editor's status bar when the command is done.</summary>
     public void Message(string text) => CallVoid("message", text);
-    /// <summary>Downloads JSON and returns its values. Waits for it, and raises an error if it fails.</summary>
-    public dynamic FetchJson(string url) => Call<dynamic>("fetchJson", url);
+    /// <summary>
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    /// </summary>
+    public dynamic FetchJson(string url, object options = null) => Call<dynamic>("fetchJson", url, options);
+    /// <summary>Downloads a text, such as a web page.</summary>
+    public string FetchText(string url, object options = null) => Call<string>("fetchText", url, options);
     /// <summary>Downloads a file to a path in the project.</summary>
-    public void Download(string url, string path) => CallVoid("download", url, path);
-    /// <summary>Unpacks a zip archive of the project into a folder, and returns the paths of its files.</summary>
+    public void Download(string url, string path, object options = null) => CallVoid("download", url, path, options);
+    /// <summary>
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    /// </summary>
     public string[] Unzip(string path, string folder) => Call<string[]>("unzip", path, folder);
     /// <summary>
     /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
     /// Channels that are left out come from the picture `base`, or are 255.
     /// </summary>
     public void PackImage(string path, object channels) => CallVoid("packImage", path, channels);
+    /// <summary>Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.</summary>
+    public void ConvertImage(string path, string target) => CallVoid("convertImage", path, target);
     /// <summary>A folder of the project that is deleted when the command is done.</summary>
     public string TemporaryFolder() => Call<string>("temporaryFolder");
 }

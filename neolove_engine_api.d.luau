@@ -1282,14 +1282,20 @@ export type EditorModule = {
 	-- Shows a line in the editor's status bar when the command is done.
 	message: (text: string) -> (),
 	-- Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
-	fetchJson: (url: string) -> any,
+	-- `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+	fetchJson: (url: string, options: { [string]: any }?) -> any,
+	-- Downloads a text, such as a web page.
+	fetchText: (url: string, options: { [string]: any }?) -> string,
 	-- Downloads a file to a path in the project.
-	download: (url: string, path: string) -> (),
+	download: (url: string, path: string, options: { [string]: any }?) -> (),
 	-- Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+	-- Names that some systems can't have are changed.
 	unzip: (path: string, folder: string) -> { string },
 	-- Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
 	-- Channels that are left out come from the picture `base`, or are 255.
 	packImage: (path: string, channels: { [string]: any }) -> (),
+	-- Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+	convertImage: (path: string, target: string) -> (),
 	-- A folder of the project that is deleted when the command is done.
 	temporaryFolder: () -> string,
 }

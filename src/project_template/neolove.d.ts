@@ -1173,12 +1173,20 @@ type EditorModule = {
 }) => void;
     removeComponent: (entity: number, index: number) => void;
     message: (text: string) => void;
-    fetchJson: (url: string) => any;
-    download: (url: string, path: string) => void;
+    fetchJson: (url: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    fetchText: (url: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => string;
+    download: (url: string, path: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
     unzip: (path: string, folder: string) => EngineSequence<string>;
     packImage: (path: string, channels: {
     [key: string]: any;
 }) => void;
+    convertImage: (path: string, target: string) => void;
     temporaryFolder: () => string;
 };
 

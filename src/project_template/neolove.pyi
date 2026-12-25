@@ -2131,19 +2131,29 @@ class EditorModule:
     def message(self, text: str, /) -> None:
         """Shows a line in the editor's status bar when the command is done."""
         ...
-    def fetchJson(self, url: str, /) -> Any:
-        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails."""
+    def fetchJson(self, url: str, options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+        `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+        """
         ...
-    def download(self, url: str, path: str, /) -> None:
+    def fetchText(self, url: str, options: Mapping[str, Any] | None = ..., /) -> str:
+        """Downloads a text, such as a web page."""
+        ...
+    def download(self, url: str, path: str, options: Mapping[str, Any] | None = ..., /) -> None:
         """Downloads a file to a path in the project."""
         ...
     def unzip(self, path: str, folder: str, /) -> EngineSequence[str]:
-        """Unpacks a zip archive of the project into a folder, and returns the paths of its files."""
+        """Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+        Names that some systems can't have are changed.
+        """
         ...
     def packImage(self, path: str, channels: Mapping[str, Any], /) -> None:
         """Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
         Channels that are left out come from the picture `base`, or are 255.
         """
+        ...
+    def convertImage(self, path: str, target: str, /) -> None:
+        """Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too."""
         ...
     def temporaryFolder(self) -> str:
         """A folder of the project that is deleted when the command is done."""

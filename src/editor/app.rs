@@ -52,6 +52,8 @@ const TOOLBAR_H: f32 = 40.0;
 
 #[path = "plugin_window.rs"]
 mod plugin_window;
+#[path = "asset_browser.rs"]
+mod asset_browser;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
@@ -1261,6 +1263,7 @@ enum Action {
     OpenViewTools(f32, f32),
     OpenEditorSettings,
     OpenPlugins,
+    OpenAssets,
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
@@ -2103,9 +2106,13 @@ struct ComponentPickerEntry {
 
 #[derive(Clone)]
 enum Popup {
-    /// Material picker: the project's materials, then the libraries of plugins.
+    /// The project's materials.
     MaterialBrowser {
-        tab: usize,
+        query: String,
+        scroll: f32,
+    },
+    /// Online libraries of assets, which plugins add.
+    Assets {
         query: String,
         scroll: f32,
     },
@@ -2236,8 +2243,9 @@ enum Popup {
 }
 
 pub struct EditorApp {
-    /// Studio-style 3D workflow state: ribbon pickers, libraries of materials, drags.
+    /// Studio-style 3D workflow state: ribbon pickers and drags.
     studio: studio::StudioState,
+    assets: asset_browser::AssetBrowser,
     plugins: plugin_window::PluginState,
     docs: super::docs::Docs,
     show_docs: bool,
@@ -2539,6 +2547,7 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
+            assets: asset_browser::AssetBrowser::default(),
             plugins: plugin_window::PluginState::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
@@ -5162,7 +5171,7 @@ impl EditorApp {
         // Restore the real press for popup handling, then render the overlay.
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
-        self.poll_studio_events(ui);
+        self.poll_assets(ui);
         self.poll_plugins(ui);
         ui.input_block = None;
         ui.reset_input_clip();
@@ -15796,8 +15805,8 @@ impl EditorApp {
         let compact = area.w < docking::PROJECT_WIDE;
         // Buttons: new folder, new script, VS Code, reveal, up. A narrow panel
         // has them in a row under its header.
-        let step = if compact { ((area.w - 8.0) / 7.0).min(28.0) } else { 28.0 };
-        let tools_w = if compact { 0.0 } else { step * 7.0 + 8.0 };
+        let step = if compact { ((area.w - 8.0) / 8.0).min(28.0) } else { 28.0 };
+        let tools_w = if compact { 0.0 } else { step * 8.0 + 8.0 };
         let buttons_x = self.panel_header(ui, area, Panel::Project, (area.w - 110.0).min(54.0), tools_w);
         let button_y = area.y + if compact { HEADER_H } else { 0.0 };
         if compact {
@@ -15883,6 +15892,10 @@ impl EditorApp {
                 ui.wants_redraw = true;
             }
             ui.tooltip(search, "Search files and folders in the project");
+            bx -= step;
+        }
+        if btn(ui, bx - step, icon::CLOUD_DOWNLOAD, "Get assets: art, sounds, models and more") {
+            self.open_assets(None);
         }
         ui.painter.stroke_rect(area, self.config.theme.border);
 
@@ -16669,6 +16682,12 @@ impl EditorApp {
                 action: Action::OpenMobileEmulator,
                 glyph: icon::PHONE_ANDROID,
                 label: "Mobile Emulator…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
                 danger: false,
             },
             MenuItem {
@@ -17531,6 +17550,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectInVscode,
                 glyph: icon::CODE,
                 label: "Open in VS Code".into(),
@@ -17795,11 +17820,12 @@ impl EditorApp {
 
     fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
-            Popup::MaterialBrowser {
-                tab,
-                query,
-                scroll,
-            } => self.draw_material_browser(ui, tab, query, scroll, w, h, interactive),
+            Popup::MaterialBrowser { query, scroll } => {
+                self.draw_material_browser(ui, query, scroll, w, h, interactive)
+            }
+            Popup::Assets { query, scroll } => {
+                self.draw_assets(ui, query, scroll, w, h, interactive)
+            }
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
             }
@@ -21375,6 +21401,7 @@ impl EditorApp {
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
             Action::OpenPlugins => self.open_plugins(),
+            Action::OpenAssets => self.open_assets(None),
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
             }
@@ -29232,19 +29259,19 @@ mod tests {
         });
     }
 
-    struct Harness {
-        app: EditorApp,
+    pub(super) struct Harness {
+        pub(super) app: EditorApp,
         fonts: Fonts,
-        w: usize,
-        h: usize,
-        buffer: Vec<u32>,
+        pub(super) w: usize,
+        pub(super) h: usize,
+        pub(super) buffer: Vec<u32>,
     }
 
     impl Harness {
-        fn new(scene: Scene) -> Self {
+        pub(super) fn new(scene: Scene) -> Self {
             Self::with_size(scene, 1280, 760)
         }
-        fn with_size(scene: Scene, w: usize, h: usize) -> Self {
+        pub(super) fn with_size(scene: Scene, w: usize, h: usize) -> Self {
             let dir = unique_test_path("harness");
             let _ = std::fs::create_dir_all(&dir);
             let mut app = EditorApp::new(
@@ -29263,7 +29290,7 @@ mod tests {
                 buffer: vec![0u32; w * h],
             }
         }
-        fn frame(&mut self, input: FrameInput) {
+        pub(super) fn frame(&mut self, input: FrameInput) {
             let painter = Painter::new(&mut self.buffer, self.w, self.h, self.fonts.clone());
             let theme = self.app.theme();
             let mut ui = Ui::new(
@@ -29280,7 +29307,7 @@ mod tests {
             let (f, e, c, a, p) = ui.into_focus_state();
             self.app.set_focus(f, e, c, a, p);
         }
-        fn click(&mut self, x: f32, y: f32) {
+        pub(super) fn click(&mut self, x: f32, y: f32) {
             self.frame(FrameInput {
                 mouse_x: x,
                 mouse_y: y,
@@ -36657,43 +36684,28 @@ mod tests {
     }
 
     #[test]
-    fn plugins_add_libraries_to_the_material_picker() {
+    fn material_picker_applies_materials_of_the_project_and_leads_to_more() {
         let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
         let id = scene.add_entity("Part", 0.0, 0.0).id;
         scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
         let mut harness = Harness::new(scene);
-        harness.app.select_only(id);
-        harness.app.open_materials();
-        harness.frame(FrameInput::default());
-        assert!(harness.app.studio.library_titles().is_empty());
-
-        let folder = harness.app.project_root.join("plugins/stones");
-        std::fs::create_dir_all(&folder).expect("a folder");
-        let manifest = r#"{"name": "stones", "version": "1.0.0", "materials": [
-            {"title": "Stones", "script": "a.luau"}, {"title": "Pebbles", "script": "b.luau"}]}"#;
-        std::fs::write(folder.join("plugin.json"), manifest).expect("a manifest");
-        harness.app.open_materials();
-        assert_eq!(harness.app.studio.library_titles(), ["Stones", "Pebbles"]);
-
-        // Its materials are shown, and one that is in the project is applied at once.
         std::fs::write(harness.app.project_root.join("granite.neomaterial"), "{}").expect("a material");
-        harness.app.studio.pretend_found(0, &["Granite", "Slate"]);
-        harness.app.popup = Some(Popup::MaterialBrowser { tab: 1, query: String::new(), scroll: 0.0 });
-        harness.frame(FrameInput::default());
-        let (w, h) = (harness.w as f32, harness.h as f32);
-        let (x, y) = ((w - 780.0) * 0.5 + 60.0, (h - 560.0) * 0.5 + 130.0);
-        harness.frame(FrameInput { mouse_x: x, mouse_y: y, ..Default::default() });
-        harness.frame(FrameInput { mouse_x: x, mouse_y: y, mouse_pressed: true, ..Default::default() });
-        assert_eq!(harness.app.status, "Applied Granite to 1 part(s)");
+        harness.app.select_only(id);
+        let open = |harness: &mut Harness, query: &str| {
+            harness.app.popup = Some(Popup::MaterialBrowser { query: query.into(), scroll: 0.0 });
+            harness.frame(FrameInput::default());
+        };
+        let (left, top) = ((harness.w as f32 - 780.0) * 0.5, (harness.h as f32 - 560.0) * 0.5);
+        open(&mut harness, "granite");
+        harness.click(left + 60.0, top + 130.0);
+        assert_eq!(harness.app.status, "Applied granite.neomaterial to 1 part(s)");
+        assert!(harness.app.popup.is_none());
         let part = serde_json::to_string(harness.app.scene.entity(id).unwrap()).expect("json");
         assert!(part.contains("granite.neomaterial"), "{part}");
 
-        // A tab that is gone is not shown.
-        std::fs::remove_dir_all(folder).expect("removed");
-        harness.app.open_materials();
-        harness.app.popup = Some(Popup::MaterialBrowser { tab: 2, query: String::new(), scroll: 0.0 });
-        harness.frame(FrameInput::default());
-        assert!(matches!(harness.app.popup, Some(Popup::MaterialBrowser { tab: 0, .. })));
+        open(&mut harness, "");
+        harness.click(left + 780.0 - 60.0, top + 50.0);
+        assert!(matches!(harness.app.popup, Some(Popup::Assets { .. })));
     }
 
     #[test]
