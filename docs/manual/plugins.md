@@ -14,7 +14,9 @@ game can use a plugin written in Rust, and the other way around.
 
 In the editor, open the menu at the top left, choose **Plugins…**, then **Get more**.
 Search, and click **Install**. You can also paste a GitHub repository, such as
-`owner/name`, to install a plugin that the search does not find.
+`owner/name`, to install a plugin that the search does not find. If someone gave you a
+package, a file that ends in `.neoplugin`, click **Install a file…** under **In this
+project**.
 
 In a terminal, inside the project's folder:
 
@@ -183,6 +185,7 @@ these files:
 | `neolove` | The oldest version of NeoLOVE that it works with. |
 | `main` | A script that runs before the game. Leave it out if there is nothing to run. |
 | `commands` | What it adds to the editor's Tools menu. |
+| `materials` | [Libraries of materials](#materials-for-the-editor) that it adds to the editor's material picker. |
 | `requires` | Other plugins that it needs, with their repositories. They are installed along with it. |
 
 Only `name` and `version` are needed until you publish. For code in Rust, C or C++,
@@ -440,6 +443,11 @@ export type EditorModule = {
 	setComponent: (entity: number, index: number, properties: { [string]: any }) -> (),
 	removeComponent: (entity: number, index: number) -> (),
 	message: (text: string) -> (),
+	fetchJson: (url: string) -> any,
+	download: (url: string, path: string) -> (),
+	unzip: (path: string, folder: string) -> { string },
+	packImage: (path: string, channels: { [string]: any }) -> (),
+	temporaryFolder: () -> string,
 }
 
 export type EditorEntity = {
@@ -464,6 +472,98 @@ export type EditorComponent = {
 
 Entities are numbers here, not the entities of a running game. `index` is the place of
 a component in the entity, counted from 1 in every language.
+
+The last five functions get files from the internet. They wait until they are done, and
+raise an error if they fail. Paths are in the project. Work on files in
+`temporaryFolder()`, and copy what you want to keep. `packImage` makes a PNG from the
+channels of other pictures: `{ r = "ao.jpg", g = "roughness.jpg", b = 0 }` puts the
+brightness of one picture in red and that of another in green. Channels that you leave
+out come from the picture `base`, or are 255.
+
+### Materials for the editor
+
+A plugin can add an online library to the editor's
+[material picker](rendering-3d.md#the-material-picker). It gets a tab of its own, with
+previews and search. Name it and its script in `plugin.json`:
+
+```json
+"materials": [{ "title": "Stones", "script": "stones.luau" }]
+```
+
+The script has two functions, and can use the module `editor`, like a command:
+
+::: tabs
+== Luau
+
+```luau
+local Stones = {}
+
+function Stones.search(query, offset)
+	local found = {}
+	for _, stone in editor.fetchJson(`https://stones.example/list?q={query}&from={offset}`) do
+		table.insert(found, {
+			id = stone.id,
+			name = stone.name,
+			preview = stone.picture,
+			path = `assets/materials/stones/{stone.id}.neomaterial`,
+			download = stone.file,
+		})
+	end
+	return found
+end
+
+function Stones.install(stone)
+	editor.download(stone.download, stone.path)
+	return stone.path
+end
+
+return Stones
+```
+
+== Python
+
+```python
+from neolove import editor
+
+
+def search(query, offset):
+    page = f"https://stones.example/list?q={query}&from={int(offset)}"
+    return [
+        {
+            "id": stone["id"],
+            "name": stone["name"],
+            "preview": stone["picture"],
+            "path": f"assets/materials/stones/{stone['id']}.neomaterial",
+            "download": stone["file"],
+        }
+        for stone in editor.fetchJson(page)
+    ]
+
+
+def install(stone):
+    editor.download(stone["download"], stone["path"])
+    return stone["path"]
+
+
+exports = {"search": search, "install": install}
+```
+
+:::
+
+`search` returns the next materials after the first `offset`, and an empty list when
+there are no more. `query` is empty until the person searches. A material has these
+fields, and any others that `install` needs:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Tells it apart from the others. The only one that is needed. |
+| `name` | Shown below its picture. |
+| `details` | Shown when the mouse is over it, such as its size and license. |
+| `preview` | The address of a small picture, PNG or JPEG. |
+| `path` | Where `install` puts it. If that file exists, it is used, and not installed again. |
+
+`install` gets the material that was clicked, puts it in the project, and returns the
+path of its `.neomaterial`. The plugin in `examples/plugins/ambientcg` is a complete one.
 
 ### Rust, C and C++
 

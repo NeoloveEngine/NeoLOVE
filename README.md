@@ -164,6 +164,7 @@ export to these, too:
 Run any of them from this folder, for example `neolove run examples/shader-gallery`.
 
 - [3D lighting](examples/3d-lighting): three kinds of light and their shadows
+- [ambientCG materials](examples/plugins/ambientcg): a plugin that adds an online library to the editor's material picker
 - [CSG and HUD](examples/csg-hud): a hole cut out of a cube, a bouncing ball and a button that launches it
 - [2D physics](examples/physics-2d): stacks, moving platforms and compound bodies
 - Dodge, a small complete game, in [Python](examples/dodge-python) and [C#](examples/dodge-csharp)

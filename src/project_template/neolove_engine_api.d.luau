@@ -1281,6 +1281,17 @@ export type EditorModule = {
 	removeComponent: (entity: number, index: number) -> (),
 	-- Shows a line in the editor's status bar when the command is done.
 	message: (text: string) -> (),
+	-- Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+	fetchJson: (url: string) -> any,
+	-- Downloads a file to a path in the project.
+	download: (url: string, path: string) -> (),
+	-- Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+	unzip: (path: string, folder: string) -> { string },
+	-- Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+	-- Channels that are left out come from the picture `base`, or are 255.
+	packImage: (path: string, channels: { [string]: any }) -> (),
+	-- A folder of the project that is deleted when the command is done.
+	temporaryFolder: () -> string,
 }
 
 export type TransformModule = {

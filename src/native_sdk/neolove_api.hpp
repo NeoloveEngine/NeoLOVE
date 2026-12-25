@@ -1708,6 +1708,17 @@ public:
     void remove_component(double entity, double index) const;
     /// Shows a line in the editor's status bar when the command is done.
     void message(std::string_view text) const;
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    Value fetch_json(std::string_view url) const;
+    /// Downloads a file to a path in the project.
+    void download(std::string_view url, std::string_view path) const;
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    std::vector<std::string> unzip(std::string_view path, std::string_view folder) const;
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    void pack_image(std::string_view path, const Value & channels) const;
+    /// A folder of the project that is deleted when the command is done.
+    std::string temporary_folder() const;
 };
 
 struct RaycastOptions {
@@ -6287,6 +6298,11 @@ inline double EditorModule::add_component(double entity, std::string_view compon
 inline void EditorModule::set_component(double entity, double index, const Value & properties) const { detail::invoke(*this, "setComponent", {Value(entity), Value(index), properties}); }
 inline void EditorModule::remove_component(double entity, double index) const { detail::invoke(*this, "removeComponent", {Value(entity), Value(index)}); }
 inline void EditorModule::message(std::string_view text) const { detail::invoke(*this, "message", {Value(text)}); }
+inline Value EditorModule::fetch_json(std::string_view url) const { return detail::Convert<Value>::from(detail::invoke(*this, "fetchJson", {Value(url)})); }
+inline void EditorModule::download(std::string_view url, std::string_view path) const { detail::invoke(*this, "download", {Value(url), Value(path)}); }
+inline std::vector<std::string> EditorModule::unzip(std::string_view path, std::string_view folder) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "unzip", {Value(path), Value(folder)})); }
+inline void EditorModule::pack_image(std::string_view path, const Value & channels) const { detail::invoke(*this, "packImage", {Value(path), channels}); }
+inline std::string EditorModule::temporary_folder() const { return detail::Convert<std::string>::from(detail::invoke(*this, "temporaryFolder", {})); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }

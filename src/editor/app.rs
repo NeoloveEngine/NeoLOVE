@@ -2103,9 +2103,9 @@ struct ComponentPickerEntry {
 
 #[derive(Clone)]
 enum Popup {
-    /// Material picker: project materials and the ambientCG catalogue.
+    /// Material picker: the project's materials, then the libraries of plugins.
     MaterialBrowser {
-        online: bool,
+        tab: usize,
         query: String,
         scroll: f32,
     },
@@ -2236,7 +2236,7 @@ enum Popup {
 }
 
 pub struct EditorApp {
-    /// Studio-style 3D workflow state: ribbon pickers, ambientCG jobs, drags.
+    /// Studio-style 3D workflow state: ribbon pickers, libraries of materials, drags.
     studio: studio::StudioState,
     plugins: plugin_window::PluginState,
     docs: super::docs::Docs,
@@ -17796,10 +17796,10 @@ impl EditorApp {
     fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
             Popup::MaterialBrowser {
-                online,
+                tab,
                 query,
                 scroll,
-            } => self.draw_material_browser(ui, online, query, scroll, w, h, interactive),
+            } => self.draw_material_browser(ui, tab, query, scroll, w, h, interactive),
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
             }
@@ -36654,6 +36654,46 @@ mod tests {
         harness.app.open_plugins();
         harness.frame(FrameInput::default());
         assert!(matches!(harness.app.popup, Some(Popup::Plugins { browse: false, .. })));
+    }
+
+    #[test]
+    fn plugins_add_libraries_to_the_material_picker() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Part", 0.0, 0.0).id;
+        scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+        let mut harness = Harness::new(scene);
+        harness.app.select_only(id);
+        harness.app.open_materials();
+        harness.frame(FrameInput::default());
+        assert!(harness.app.studio.library_titles().is_empty());
+
+        let folder = harness.app.project_root.join("plugins/stones");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let manifest = r#"{"name": "stones", "version": "1.0.0", "materials": [
+            {"title": "Stones", "script": "a.luau"}, {"title": "Pebbles", "script": "b.luau"}]}"#;
+        std::fs::write(folder.join("plugin.json"), manifest).expect("a manifest");
+        harness.app.open_materials();
+        assert_eq!(harness.app.studio.library_titles(), ["Stones", "Pebbles"]);
+
+        // Its materials are shown, and one that is in the project is applied at once.
+        std::fs::write(harness.app.project_root.join("granite.neomaterial"), "{}").expect("a material");
+        harness.app.studio.pretend_found(0, &["Granite", "Slate"]);
+        harness.app.popup = Some(Popup::MaterialBrowser { tab: 1, query: String::new(), scroll: 0.0 });
+        harness.frame(FrameInput::default());
+        let (w, h) = (harness.w as f32, harness.h as f32);
+        let (x, y) = ((w - 780.0) * 0.5 + 60.0, (h - 560.0) * 0.5 + 130.0);
+        harness.frame(FrameInput { mouse_x: x, mouse_y: y, ..Default::default() });
+        harness.frame(FrameInput { mouse_x: x, mouse_y: y, mouse_pressed: true, ..Default::default() });
+        assert_eq!(harness.app.status, "Applied Granite to 1 part(s)");
+        let part = serde_json::to_string(harness.app.scene.entity(id).unwrap()).expect("json");
+        assert!(part.contains("granite.neomaterial"), "{part}");
+
+        // A tab that is gone is not shown.
+        std::fs::remove_dir_all(folder).expect("removed");
+        harness.app.open_materials();
+        harness.app.popup = Some(Popup::MaterialBrowser { tab: 2, query: String::new(), scroll: 0.0 });
+        harness.frame(FrameInput::default());
+        assert!(matches!(harness.app.popup, Some(Popup::MaterialBrowser { tab: 0, .. })));
     }
 
     #[test]

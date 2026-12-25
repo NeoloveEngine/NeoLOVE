@@ -1,0 +1,15 @@
+{
+  "name": "ambientcg",
+  "version": "1.0.0",
+  "title": "ambientCG Materials",
+  "description": "Free CC0 materials from ambientcg.com, in the editor's material picker.",
+  "author": "NeoLOVE",
+  "license": "MIT",
+  "neolove": "0.1.0",
+  "materials": [
+    {
+      "title": "ambientCG",
+      "script": "materials.luau"
+    }
+  ]
+}

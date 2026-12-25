@@ -31,7 +31,7 @@ pub(crate) const WARNING: &str =
 const MAX_FILES: usize = 20_000;
 const MAX_UNPACKED: u64 = 1 << 30;
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 fn hex(bytes: &[u8]) -> String {
@@ -128,33 +128,39 @@ pub(crate) fn pack(folder: &Path) -> Result<Vec<u8>, String> {
 
 /// Unpacks a package into `folder`, which is new.
 fn unpack(package: &[u8], folder: &Path) -> Result<Manifest, String> {
-    let bad = |error: &dyn std::fmt::Display| format!("this is not a plugin package: {error}");
-    let mut archive = zip::ZipArchive::new(Cursor::new(package)).map_err(|error| bad(&error))?;
+    unzip(package, folder).map_err(|error| format!("this is not a plugin package: {error}"))?;
+    Manifest::read(folder)
+}
+
+/// Unpacks a zip archive into `folder`, and nowhere else. Returns the names of
+/// the files.
+pub(super) fn unzip(archive: &[u8], folder: &Path) -> Result<Vec<String>, String> {
+    let text = |error: zip::result::ZipError| error.to_string();
+    let mut archive = zip::ZipArchive::new(Cursor::new(archive)).map_err(text)?;
     if archive.len() > MAX_FILES {
-        return Err(bad(&"it has too many files"));
+        return Err("it has too many files".into());
     }
     let mut left = MAX_UNPACKED;
+    let mut names = Vec::new();
     std::fs::create_dir_all(folder).map_err(at(folder))?;
     for index in 0..archive.len() {
-        let entry = archive.by_index(index).map_err(|error| bad(&error))?;
+        let entry = archive.by_index(index).map_err(text)?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().to_owned();
         if !super::stays_inside(&name) || name.contains(':') {
-            return Err(bad(&format!("{name:?} is not a path in the plugin")));
+            return Err(format!("{name:?} is not a path in the archive"));
         }
         let target = folder.join(&name);
         std::fs::create_dir_all(target.parent().unwrap_or(folder)).map_err(at(&target))?;
         // The size an entry claims is not to be trusted.
         let mut file = std::fs::File::create_new(&target).map_err(at(&target))?;
-        let size =
-            std::io::copy(&mut entry.take(left + 1), &mut file).map_err(|error| bad(&error))?;
-        left = left
-            .checked_sub(size)
-            .ok_or_else(|| bad(&"its files are too large"))?;
+        let size = std::io::copy(&mut entry.take(left + 1), &mut file).map_err(at(&target))?;
+        left = left.checked_sub(size).ok_or("its files are too large")?;
+        names.push(name);
     }
-    Manifest::read(folder)
+    Ok(names)
 }
 
 // ---- Installing -------------------------------------------------------------
@@ -1176,9 +1182,11 @@ fn run_command(root: &Path, plugin: &Plugin, words: &[&str], file: &Path) -> Res
     let job = super::commands::Job {
         root: root.to_owned(),
         plugin: plugin.manifest.name.clone(),
-        command,
-        options: values,
-        selection: Vec::new(),
+        task: super::commands::Task::Command {
+            command,
+            options: values,
+            selection: Vec::new(),
+        },
     };
     let scene = crate::scene::Scene::load(file)?;
     let (outcome, changed) = super::commands::run(&job, &scene, &Default::default())?;

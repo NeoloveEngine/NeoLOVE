@@ -1173,6 +1173,13 @@ type EditorModule = {
 }) => void;
     removeComponent: (entity: number, index: number) => void;
     message: (text: string) => void;
+    fetchJson: (url: string) => any;
+    download: (url: string, path: string) => void;
+    unzip: (path: string, folder: string) => EngineSequence<string>;
+    packImage: (path: string, channels: {
+    [key: string]: any;
+}) => void;
+    temporaryFolder: () => string;
 };
 
 type TransformModule = {

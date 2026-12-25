@@ -11347,6 +11347,39 @@ static inline void neo_api_editor_module_message(NeoApiEditorModule object, cons
     (void)neo_call(neo_get(object.raw, "message"), fixed, 1);
 }
 
+// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+static inline NeoValue neo_api_editor_module_fetch_json(NeoApiEditorModule object, const char * arg_0_url) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url) };
+    NeoValue result = neo_call(neo_get(object.raw, "fetchJson"), fixed, 1);
+    return result;
+}
+
+// Downloads a file to a path in the project.
+static inline void neo_api_editor_module_download(NeoApiEditorModule object, const char * arg_0_url, const char * arg_1_path) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url), neo_api_string_to_value(arg_1_path) };
+    (void)neo_call(neo_get(object.raw, "download"), fixed, 2);
+}
+
+// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+static inline NeoApiStringList neo_api_editor_module_unzip(NeoApiEditorModule object, const char * arg_0_path, const char * arg_1_folder) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), neo_api_string_to_value(arg_1_folder) };
+    NeoValue result = neo_call(neo_get(object.raw, "unzip"), fixed, 2);
+    return neo_api_string_list_from_value(result);
+}
+
+// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+// Channels that are left out come from the picture `base`, or are 255.
+static inline void neo_api_editor_module_pack_image(NeoApiEditorModule object, const char * arg_0_path, NeoValue arg_1_channels) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), arg_1_channels };
+    (void)neo_call(neo_get(object.raw, "packImage"), fixed, 2);
+}
+
+// A folder of the project that is deleted when the command is done.
+static inline const char * neo_api_editor_module_temporary_folder(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "temporaryFolder"), NULL, 0);
+    return neo_api_string_from_value(result);
+}
+
 static inline NeoApiResultNumberNumber neo_api_transform_module_get_world_position(NeoApiTransformModule object, NeoApiEntity arg_0_entity) {
     NeoValue fixed[] = { neo_api_entity_to_value(arg_0_entity) };
     NeoValue result = neo_call(neo_get(object.raw, "getWorldPosition"), fixed, 1);

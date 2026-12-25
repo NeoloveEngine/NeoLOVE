@@ -3,12 +3,13 @@
 //!
 //! A plugin is described by its `plugin.json` ([`Manifest`]). Its files are part
 //! of the project like any others, so components, scenes, images and shaders
-//! work without being declared. Three things are declared:
+//! work without being declared. Four things are declared:
 //!
 //! * `main`: a script that runs before the game does. What it returns is what
 //!   `plugins.require(name)` gives to the rest of the game.
 //! * `commands`: functions that the editor lists in its Plugins window. They change
 //!   the open scene through the `editor` module (see [`commands`]).
+//! * `materials`: online libraries for the editor's material picker.
 //! * `requires`: other plugins, installed along with this one.
 //!
 //! `plugins/plugins.json` ([`Record`]) says where each installed plugin came
@@ -67,6 +68,8 @@ pub(crate) struct Manifest {
     pub(crate) main: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) commands: Vec<Command>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) materials: Vec<Materials>,
     /// Plugins this one uses: their names, and the repositories they are in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) requires: BTreeMap<String, String>,
@@ -86,6 +89,15 @@ pub(crate) struct Command {
     /// What the editor asks for first, with the values it starts from.
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub(crate) options: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A library of materials that the editor's material picker shows. Its script
+/// has the functions `search` and `install`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Materials {
+    pub(crate) title: String,
+    pub(crate) script: String,
 }
 
 /// An entry of `plugins/plugins.json`.
@@ -184,6 +196,7 @@ impl Manifest {
         for script in std::iter::once(&self.main)
             .filter(|main| !main.is_empty())
             .chain(self.commands.iter().map(|command| &command.script))
+            .chain(self.materials.iter().map(|materials| &materials.script))
         {
             if script != NATIVE && (!stays_inside(script) || script_language(script).is_none()) {
                 return Err(format!(
@@ -197,6 +210,13 @@ impl Manifest {
             .any(|command| command.title.trim().is_empty())
         {
             return Err("every command needs a title".into());
+        }
+        if self
+            .materials
+            .iter()
+            .any(|materials| materials.title.trim().is_empty())
+        {
+            return Err("every library of materials needs a title".into());
         }
         if let Some(name) = self.requires.keys().find(|name| !valid_name(name)) {
             return Err(format!("requires {name:?}, which is not a plugin's name"));
@@ -347,13 +367,17 @@ pub(crate) fn switched_off(root: &Path, relative: &Path) -> bool {
 /// Loads a script of any language: what `require` and its siblings return.
 pub(crate) fn load_script(lua: &Lua, root: &Path, path: &str) -> mlua::Result<Value> {
     let loader = match script_language(path) {
-        // `require` is relative to the script that calls it: as from main.luau.
+        // `require` is relative to a script that exists. The project may have
+        // none in Luau, so the script requires itself.
         Some(ProjectLanguage::Luau) => {
             let module = path.rsplit_once('.').map_or(path, |(module, _)| module);
+            // `init` stands for its folder.
+            let module = module.strip_suffix("/init").unwrap_or(module);
+            let name = module.rsplit('/').next().unwrap_or(module);
             return lua
                 .load("return require(...)")
-                .set_name(format!("@{}", root.join("main").display()))
-                .call(format!("./{module}"));
+                .set_name(format!("@{}", root.join(module).display()))
+                .call(format!("./{name}"));
         }
         Some(ProjectLanguage::Python) => "requirePython",
         Some(ProjectLanguage::CSharp) => "requireCSharp",

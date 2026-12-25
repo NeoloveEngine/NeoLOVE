@@ -1,4 +1,5 @@
-//! Runs the commands that plugins add to the editor.
+//! Runs the commands that plugins add to the editor, and their libraries of
+//! materials.
 //!
 //! A command runs in a process of its own (`neolove plugin-command <job>`), on a
 //! copy of the scene. The editor takes over the result when it is done, as one
@@ -15,10 +16,10 @@ use std::{
     time::Duration,
 };
 
-use mlua::{Lua, Table, Value};
+use mlua::{IntoLuaMulti, Lua, Table, Value};
 use serde_json::{Map, Value as Json};
 
-use super::{Command, Plugin};
+use super::{Plugin, packages};
 use crate::scene::{Component, Scene, ScriptVar};
 
 /// What a command is to do.
@@ -26,10 +27,42 @@ use crate::scene::{Component, Scene, ScriptVar};
 pub(crate) struct Job {
     pub(crate) root: PathBuf,
     pub(crate) plugin: String,
-    /// Its place in the plugin's list.
-    pub(crate) command: usize,
-    pub(crate) options: Map<String, Json>,
-    pub(crate) selection: Vec<u64>,
+    pub(crate) task: Task,
+}
+
+/// `command` and `library` are places in the plugin's lists.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) enum Task {
+    Command {
+        command: usize,
+        options: Map<String, Json>,
+        selection: Vec<u64>,
+    },
+    SearchMaterials {
+        library: usize,
+        query: String,
+        offset: usize,
+    },
+    InstallMaterial {
+        library: usize,
+        material: Json,
+    },
+}
+
+/// A material of a library, as `search` describes it.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Material {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) details: String,
+    /// The address of a small picture.
+    pub(crate) preview: Option<String>,
+    /// Where `install` puts it. It is not installed again if that exists.
+    pub(crate) path: Option<String>,
+    /// All of it, also what only the plugin knows, for `install`.
+    #[serde(skip)]
+    pub(crate) all: Json,
 }
 
 /// What a command did.
@@ -38,6 +71,9 @@ pub(crate) struct Outcome {
     pub(crate) error: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) selection: Option<Vec<u64>>,
+    /// What a library of materials answered.
+    #[serde(default)]
+    pub(crate) answer: Json,
     /// What it printed.
     #[serde(default)]
     pub(crate) output: String,
@@ -61,6 +97,79 @@ pub(crate) fn run(
     let result = run_in(&folder, job, scene, cancel);
     let _ = std::fs::remove_dir_all(&folder);
     result
+}
+
+/// Asks a library of materials. Blocks until it answers.
+fn ask(root: &Path, plugin: &str, task: Task) -> Result<Json, String> {
+    let job = Job {
+        root: root.to_owned(),
+        plugin: plugin.to_owned(),
+        task,
+    };
+    let (outcome, _) = run(&job, &Scene::default(), &Arc::default())?;
+    match outcome.error {
+        Some(error) => Err(error),
+        None => Ok(outcome.answer),
+    }
+}
+
+/// The materials that match `query`, after the first `offset` of them.
+pub(crate) fn search_materials(
+    root: &Path,
+    plugin: &str,
+    library: usize,
+    query: &str,
+    offset: usize,
+) -> Result<Vec<Material>, String> {
+    let task = Task::SearchMaterials {
+        library,
+        query: query.to_owned(),
+        offset,
+    };
+    materials(ask(root, plugin, task)?)
+}
+
+fn materials(answer: Json) -> Result<Vec<Material>, String> {
+    // An empty Luau table is not known to be a list.
+    let Json::Array(list) = answer else {
+        return Ok(Vec::new());
+    };
+    list.into_iter()
+        .map(|all| {
+            let mut material: Material = serde_json::from_value(all.clone())
+                .map_err(|error| format!("search returned a wrong material: {error}"))?;
+            if material.id.is_empty() {
+                return Err("search returned a material without an id".into());
+            }
+            if material.name.is_empty() {
+                material.name.clone_from(&material.id);
+            }
+            material.all = all;
+            Ok(material)
+        })
+        .collect()
+}
+
+/// Puts a material in the project, and returns its path there.
+pub(crate) fn install_material(
+    root: &Path,
+    plugin: &str,
+    library: usize,
+    material: &Material,
+) -> Result<String, String> {
+    let task = Task::InstallMaterial {
+        library,
+        material: material.all.clone(),
+    };
+    installed_path(root, &ask(root, plugin, task)?)
+}
+
+fn installed_path(root: &Path, answer: &Json) -> Result<String, String> {
+    answer
+        .as_str()
+        .filter(|path| super::stays_inside(path) && root.join(path).is_file())
+        .map(str::to_owned)
+        .ok_or_else(|| "install did not return the path of a material in the project".into())
 }
 
 /// Never leaves the process behind.
@@ -131,11 +240,18 @@ pub(crate) fn main(folder: &Path) -> Result<(), String> {
     };
     let job: Job = serde_json::from_slice(&read("job")?).map_err(|error| error.to_string())?;
     let scene = Scene::from_bytes(&read("scene")?)?;
+    let (options, selected) = match &job.task {
+        Task::Command {
+            options, selection, ..
+        } => (options.clone(), selection.clone()),
+        _ => Default::default(),
+    };
     let edit = Rc::new(RefCell::new(Edit {
         root: job.root.clone(),
         scene,
-        options: job.options.clone(),
-        selected: job.selection.clone(),
+        options,
+        selected,
+        temporary: folder.join("files"),
         outcome: Outcome::default(),
     }));
     let result = perform(&job, &edit);
@@ -158,11 +274,24 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
     if let Some(reason) = plugin.manifest.unsupported() {
         return Err(reason);
     }
-    let command = plugin
-        .manifest
-        .commands
-        .get(job.command)
-        .ok_or("the plugin has no such command")?;
+    let manifest = &plugin.manifest;
+    let (script, function) = match &job.task {
+        Task::Command { command, .. } => manifest
+            .commands
+            .get(*command)
+            .map(|command| (&command.script, command.function.as_str())),
+        Task::SearchMaterials { library, .. } => manifest
+            .materials
+            .get(*library)
+            .map(|materials| (&materials.script, "search")),
+        Task::InstallMaterial { library, .. } => manifest
+            .materials
+            .get(*library)
+            .map(|materials| (&materials.script, "install")),
+    }
+    .ok_or("the plugin has no such command")?;
+    // Tests share one process, and with it the current folder.
+    #[cfg(not(test))]
     std::env::set_current_dir(&job.root).map_err(|error| error.to_string())?;
     let kind = edit.borrow().scene.kind;
     let mut runtime = crate::window::Runtime::new(job.root.clone());
@@ -174,21 +303,37 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let lua = runtime.lua();
     install(lua, edit).map_err(|error| error.to_string())?;
-    call(lua, &job.root, plugin, command)
-        .map_err(|error| crate::lua_error::describe_lua_error(&error))
+    let answer = match &job.task {
+        Task::Command { .. } => call(lua, &job.root, plugin, script, function, ()).map(|_| None),
+        Task::SearchMaterials { query, offset, .. } => {
+            let arguments = (query.as_str(), *offset);
+            call(lua, &job.root, plugin, script, function, arguments).map(Some)
+        }
+        Task::InstallMaterial { material, .. } => to_lua(lua, material)
+            .and_then(|material| call(lua, &job.root, plugin, script, function, material))
+            .map(Some),
+    };
+    let answer = answer.and_then(|answer| answer.map(to_json).transpose());
+    let answer = answer.map_err(|error| crate::lua_error::describe_lua_error(&error))?;
+    edit.borrow_mut().outcome.answer = answer.unwrap_or_default();
+    Ok(())
 }
 
-fn call(lua: &Lua, root: &Path, plugin: &Plugin, command: &Command) -> mlua::Result<()> {
+/// Calls a function of a script. No name stands for `run`.
+fn call(
+    lua: &Lua,
+    root: &Path,
+    plugin: &Plugin,
+    path: &str,
+    function: &str,
+    arguments: impl IntoLuaMulti,
+) -> mlua::Result<Value> {
     let root = dunce::canonicalize(root).map_err(mlua::Error::external)?;
-    let script = super::load_script(lua, &root, &plugin.script_path(&command.script))?;
-    let name = if command.function.is_empty() {
-        "run"
-    } else {
-        &command.function
-    };
-    let missing = || mlua::Error::external(format!("{} has no function {name}", command.script));
+    let script = super::load_script(lua, &root, &plugin.script_path(path))?;
+    let name = if function.is_empty() { "run" } else { function };
+    let missing = || mlua::Error::external(format!("{path} has no function {name}"));
     let function = match script {
-        Value::Function(function) if command.function.is_empty() => function,
+        Value::Function(script) if function.is_empty() => script,
         Value::Table(table) => {
             // `Run` in C#, where methods are capitalized.
             let capitalized = name[..1].to_ascii_uppercase() + &name[1..];
@@ -201,7 +346,7 @@ fn call(lua: &Lua, root: &Path, plugin: &Plugin, command: &Command) -> mlua::Res
         }
         _ => return Err(missing()),
     };
-    function.call(())
+    function.call(arguments)
 }
 
 /// The scene a command works on.
@@ -210,6 +355,8 @@ struct Edit {
     scene: Scene,
     options: Map<String, Json>,
     selected: Vec<u64>,
+    /// A folder that is deleted when the command is done.
+    temporary: PathBuf,
     outcome: Outcome,
 }
 
@@ -410,6 +557,19 @@ impl Edit {
         Ok(components.len())
     }
 
+    /// Where a command writes a file: somewhere in the project.
+    fn target(&self, path: &str) -> Result<PathBuf, String> {
+        if path.is_empty() || !super::stays_inside(path) || path.contains(':') {
+            return Err(format!("{path:?} is not a path in the project"));
+        }
+        let target = self.root.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?;
+        }
+        Ok(target)
+    }
+
     fn describe(&self, lua: &Lua, id: u64) -> mlua::Result<Option<Table>> {
         let Some(entity) = self.scene.entity(id) else {
             return Ok(None);
@@ -432,6 +592,94 @@ impl Edit {
         table.set("components", components)?;
         Ok(Some(table))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What addresses answer in tests.
+    static TEST_PAGES: RefCell<std::collections::HashMap<String, Vec<u8>>> = RefCell::default();
+}
+
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    #[cfg(test)]
+    return TEST_PAGES
+        .with_borrow(|pages| pages.get(url).cloned())
+        .ok_or_else(|| format!("{url}: HTTP 404"));
+    #[cfg(not(test))]
+    match crate::http::fetch_bytes_following_redirects(url) {
+        Ok((200, body)) => Ok(body),
+        Ok((status, _)) => Err(format!("{url}: HTTP {status}")),
+        Err(error) => Err(format!("{url}: {error}")),
+    }
+}
+
+/// Makes a picture whose channels come from other pictures. `channels` has `r`,
+/// `g`, `b` and `a`, each the brightness of a picture or a number up to 255, and
+/// `base`, a picture that the other channels come from.
+fn pack_image(root: &Path, channels: &Json) -> Result<image::RgbaImage, String> {
+    const NAMES: [&str; 4] = ["r", "g", "b", "a"];
+    let channels = channels.as_object().ok_or("channels must be a table")?;
+    if let Some(name) = channels
+        .keys()
+        .find(|name| *name != "base" && !NAMES.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "there is no channel {name}; use r, g, b, a or base"
+        ));
+    }
+    let open =
+        |path: &str| image::open(root.join(path)).map_err(|error| format!("{path}: {error}"));
+    let base = match channels.get("base") {
+        Some(Json::String(path)) => Some(open(path)?.to_rgba8()),
+        Some(_) => return Err("base must be the path of a picture".into()),
+        None => None,
+    };
+    enum Channel {
+        Base,
+        Constant(u8),
+        Picture(image::GrayImage),
+    }
+    let mut sources = Vec::with_capacity(4);
+    for name in NAMES {
+        sources.push(match channels.get(name) {
+            None if base.is_some() => Channel::Base,
+            None => Channel::Constant(255),
+            Some(Json::String(path)) => Channel::Picture(open(path)?.to_luma8()),
+            Some(value) => Channel::Constant(
+                value
+                    .as_f64()
+                    .filter(|value| (0.0..=255.0).contains(value))
+                    .ok_or_else(|| format!("{name} must be a picture, or a number up to 255"))?
+                    .round() as u8,
+            ),
+        });
+    }
+    let (width, height) = base
+        .as_ref()
+        .map(|base| base.dimensions())
+        .or_else(|| {
+            sources.iter().find_map(|source| match source {
+                Channel::Picture(picture) => Some(picture.dimensions()),
+                _ => None,
+            })
+        })
+        .ok_or("at least one channel must be a picture")?;
+    Ok(image::RgbaImage::from_fn(width, height, |x, y| {
+        image::Rgba(std::array::from_fn(|channel| match &sources[channel] {
+            Channel::Base => base
+                .as_ref()
+                .map_or(255, |base| base.get_pixel(x, y).0[channel]),
+            Channel::Constant(value) => *value,
+            Channel::Picture(picture) => {
+                // Pictures of other sizes are stretched.
+                let place = |at: u32, size: u32, of: u32| {
+                    (u64::from(at) * u64::from(size) / u64::from(of)) as u32
+                };
+                let x = place(x, picture.width(), width);
+                picture.get_pixel(x, place(y, picture.height(), height)).0[0]
+            }
+        }))
+    }))
 }
 
 /// Installs the `editor` module.
@@ -547,5 +795,297 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
         edit.outcome.message = Some(message);
         Ok(())
     });
+    function!("fetchJson", |lua, _edit, url| -> String {
+        let page = fetch(&url)?;
+        let page = serde_json::from_slice(&page).map_err(|error| format!("{url}: {error}"))?;
+        to_lua(lua, &page).map_err(text)
+    });
+    function!("download", |_lua, edit, (url, path)| -> (String, String) {
+        let target = edit.target(&path)?;
+        std::fs::write(&target, fetch(&url)?).map_err(|error| format!("{path}: {error}"))
+    });
+    function!("unzip", |_lua, edit, (path, folder)| -> (String, String) {
+        let archive =
+            std::fs::read(edit.root.join(&path)).map_err(|error| format!("{path}: {error}"))?;
+        packages::unzip(&archive, &edit.target(&folder)?)
+            .map_err(|error| format!("{path}: {error}"))
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| format!("{}/{name}", folder.trim_end_matches('/')))
+                    .collect::<Vec<_>>()
+            })
+    });
+    function!("packImage", |_lua,
+                            edit,
+                            (path, channels)|
+     -> (String, Value) {
+        let channels = to_json(channels).map_err(text)?;
+        if !path.to_ascii_lowercase().ends_with(".png") {
+            return Err(format!("{path}: the name must end in .png"));
+        }
+        let picture = pack_image(&edit.root, &channels)?;
+        picture
+            .save(edit.target(&path)?)
+            .map_err(|error| format!("{path}: {error}"))
+    });
+    function!("temporaryFolder", |_lua, edit, ()| -> () {
+        std::fs::create_dir_all(&edit.temporary).map_err(|error| error.to_string())?;
+        let folder = dunce::canonicalize(&edit.temporary).map_err(|error| error.to_string())?;
+        let root = dunce::canonicalize(&edit.root).map_err(|error| error.to_string())?;
+        folder
+            .strip_prefix(&root)
+            .map(|folder| folder.to_string_lossy().replace('\\', "/"))
+            .map_err(|error| error.to_string())
+    });
     lua.globals().set("editor", module)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    struct Project(PathBuf);
+    impl Project {
+        /// With the plugin that is in `examples/plugins/<name>`.
+        fn with_example(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("neolove-commands-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).expect("a folder");
+            let root = dunce::canonicalize(root).expect("its path");
+            std::fs::write(root.join("neolove.toml"), "[project]\n").expect("settings");
+            let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/plugins")
+                .join(name);
+            packages::add(&root, &example.to_string_lossy(), false).expect("installed");
+            Self(root)
+        }
+        /// Like `ask`, in this process.
+        fn ask(&self, plugin: &str, task: Task) -> Result<Json, String> {
+            let folder = self.0.join(".neolove/plugin-commands/test");
+            std::fs::create_dir_all(&folder).expect("a folder");
+            let job = Job {
+                root: self.0.clone(),
+                plugin: plugin.into(),
+                task,
+            };
+            std::fs::write(folder.join("job"), serde_json::to_vec(&job).expect("a job"))
+                .expect("a file");
+            let scene = Scene::default().to_bytes().expect("a scene");
+            std::fs::write(folder.join("scene"), scene).expect("a file");
+            main(&folder).expect("an outcome");
+            let outcome = std::fs::read(folder.join("outcome")).expect("an outcome");
+            let outcome: Outcome = serde_json::from_slice(&outcome).expect("an outcome");
+            std::fs::remove_dir_all(folder).expect("removed");
+            outcome.error.map_or(Ok(outcome.answer), Err)
+        }
+        fn search(&self, query: &str, offset: usize) -> Result<Vec<Material>, String> {
+            let query = query.to_owned();
+            let task = Task::SearchMaterials {
+                library: 0,
+                query,
+                offset,
+            };
+            materials(self.ask("ambientcg", task)?)
+        }
+        fn install(&self, material: &Material) -> Result<String, String> {
+            let material = material.all.clone();
+            let task = Task::InstallMaterial {
+                library: 0,
+                material,
+            };
+            installed_path(&self.0, &self.ask("ambientcg", task)?)
+        }
+    }
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn page(url: &str, body: impl Into<Vec<u8>>) {
+        TEST_PAGES.with_borrow_mut(|pages| pages.insert(url.to_owned(), body.into()));
+    }
+
+    fn jpeg(size: u32, value: u8) -> Vec<u8> {
+        let picture = image::GrayImage::from_pixel(size, size, image::Luma([value]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageLuma8(picture)
+            .write_to(&mut out, image::ImageOutputFormat::Jpeg(95))
+            .expect("a picture");
+        out.into_inner()
+    }
+
+    fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .expect("an entry");
+            writer.write_all(bytes).expect("a file");
+        }
+        writer.finish().expect("an archive").into_inner()
+    }
+
+    const CATALOGUE: &str = "https://ambientcg.com/api/v2/full_json?type=Material&include=downloadData,previewData,dimensionsData&sort=Popular&limit=30";
+
+    #[test]
+    fn the_ambientcg_plugin_searches_and_installs_materials() {
+        let project = Project::with_example("ambientcg");
+        page(
+            &format!("{CATALOGUE}&offset=30&q=red%20brick%26"),
+            r#"{"foundAssets": [
+                {"assetId": "Bricks105", "displayName": "Bricks \"105\"", "displayCategory": "Bricks",
+                 "dimensionX": 200, "dimensionY": "100", "previewImage": {"128-PNG": "https://x/b.png"},
+                 "downloadFolders": {"default": {"downloadFiletypeCategories": {"zip": {"downloads": [
+                   {"attribute": "2K-JPG", "fullDownloadPath": "https://x/2k.zip", "size": 2},
+                   {"attribute": "1K-JPG", "fullDownloadPath": "https://x/1k.zip", "size": 1048576}]}}}}},
+                {"assetId": "Leaves001", "dimensionX": 0, "previewImage": null,
+                 "downloadFolders": {"default": {"downloadFiletypeCategories": {"zip": {"downloads": [
+                   {"attribute": "1K-JPG", "downloadLink": "https://x/leaves.zip"}]}}}}},
+                {"assetId": "Gone001", "downloadFolders": []},
+                {"assetId": "../.."}]}"#,
+        );
+        let found = project.search("red brick&", 30).expect("materials");
+        assert_eq!(found.len(), 3);
+        let bricks = &found[0];
+        assert_eq!(bricks.details, "Bricks · 1.0 MB download · CC0");
+        assert_eq!(bricks.preview.as_deref(), Some("https://x/b.png"));
+        assert_eq!(
+            (found[1].name.as_str(), &found[1].preview),
+            ("Leaves001", &None)
+        );
+        page(&format!("{CATALOGUE}&offset=0"), r#"{"foundAssets": []}"#);
+        assert!(project.search("", 0).expect("nothing").is_empty());
+        let error = project.search("offline", 0).expect_err("no answer");
+        assert!(error.contains("HTTP 404"), "{error}");
+
+        page(
+            "https://x/1k.zip",
+            archive(&[
+                ("Bricks105_1K-JPG_Color.jpg", jpeg(16, 200)),
+                ("Bricks105_1K-JPG_NormalGL.jpg", jpeg(16, 128)),
+                ("Bricks105_1K-JPG_NormalDX.jpg", jpeg(16, 1)),
+                ("Bricks105_1K-JPG_Roughness.jpg", jpeg(16, 180)),
+                ("Bricks105_1K-JPG.blend", vec![1, 2, 3]),
+            ]),
+        );
+        let path = project.install(bricks).expect("installed");
+        assert_eq!(
+            path,
+            "assets/materials/ambientcg/Bricks105/Bricks105.neomaterial"
+        );
+        assert_eq!(bricks.path.as_ref(), Some(&path));
+        let folder = project.0.join(&path).with_file_name("");
+        let mut names: Vec<_> = std::fs::read_dir(&folder)
+            .expect("a folder")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "Bricks105.neomaterial",
+                "Bricks105_color.jpg",
+                "Bricks105_normal.jpg",
+                "Bricks105_orm.png",
+                "SOURCE.txt"
+            ]
+        );
+        let read = |path: &str| -> crate::assets::Material3DFile {
+            let bytes = std::fs::read(project.0.join(path)).expect("a material");
+            serde_json::from_slice(&bytes).expect("a material")
+        };
+        let material = read(&path);
+        assert_eq!(
+            material.box_mapping.map(|mapping| mapping.tile),
+            Some([2.0, 1.0])
+        );
+        assert!(material.normal_texture.is_some() && material.metallic_roughness_texture.is_some());
+        let packed = image::open(folder.join("Bricks105_orm.png"))
+            .expect("a picture")
+            .to_rgba8();
+        let [r, g, b, a] = packed.get_pixel(3, 3).0;
+        assert_eq!((packed.dimensions(), r, b, a), ((16, 16), 255, 255, 255));
+        assert!(g.abs_diff(180) < 4, "{g}");
+        assert!(!project.0.join(".neolove/plugin-commands/test").exists());
+
+        // Transparency goes into the color texture, also from a smaller picture.
+        page(
+            "https://x/leaves.zip",
+            archive(&[
+                ("Leaves001_1K-JPG_Color.jpg", jpeg(16, 90)),
+                ("Leaves001_1K-JPG_Opacity.jpg", jpeg(8, 30)),
+            ]),
+        );
+        let path = project.install(&found[1]).expect("installed");
+        let bytes = std::fs::read_to_string(project.0.join(&path)).expect("a material");
+        assert!(bytes.contains(r#""alpha_mode": "mask""#) && bytes.contains("Leaves001_color.png"));
+        assert_eq!(
+            read(&path).box_mapping.map(|mapping| mapping.tile),
+            Some([2.0, 2.0])
+        );
+        let color = image::open(project.0.join(&path).with_file_name("Leaves001_color.png"))
+            .expect("a picture")
+            .to_rgba8();
+        let [r, _, _, a] = color.get_pixel(15, 15).0;
+        assert!(r.abs_diff(90) < 4 && a.abs_diff(30) < 4, "{r} {a}");
+
+        let error = project.install(&found[2]).expect_err("no download");
+        assert!(error.contains("no 1K download"), "{error}");
+        page(
+            "https://x/1k.zip",
+            archive(&[("../../outside.jpg", vec![1])]),
+        );
+        let error = project.install(bricks).expect_err("a bad archive");
+        assert!(error.contains("not a path in the archive"), "{error}");
+    }
+
+    #[test]
+    fn commands_write_only_in_the_project() {
+        let edit = Edit {
+            root: std::env::temp_dir().join(format!("neolove-target-{}", uuid::Uuid::new_v4())),
+            scene: Scene::default(),
+            options: Map::new(),
+            selected: Vec::new(),
+            temporary: PathBuf::new(),
+            outcome: Outcome::default(),
+        };
+        for path in ["", "../x", "/x", "a/../../x", "C:/x", "a\\x"] {
+            assert!(edit.target(path).is_err(), "{path}");
+        }
+        let root = std::path::Path::new("");
+        for (channels, reason) in [
+            (serde_json::json!({"x": 1}), "no channel x"),
+            (serde_json::json!({"r": 1}), "must be a picture"),
+            (serde_json::json!({"r": 256}), "up to 255"),
+            (serde_json::json!({"base": 1}), "path of a picture"),
+            (serde_json::json!({"r": "missing.png"}), "missing.png"),
+        ] {
+            let error = pack_image(root, &channels).expect_err(reason);
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn wrong_answers_of_libraries_are_reported() {
+        assert!(
+            materials(serde_json::json!({}))
+                .expect("nothing")
+                .is_empty()
+        );
+        for answer in [
+            serde_json::json!([{"name": "x"}]),
+            serde_json::json!([3]),
+            serde_json::json!([{"id": 3}]),
+        ] {
+            assert!(materials(answer).is_err());
+        }
+        for answer in ["", "../x", "missing.neomaterial"] {
+            assert!(installed_path(Path::new("."), &answer.into()).is_err());
+        }
+        assert!(installed_path(Path::new("."), &Json::Null).is_err());
+    }
 }

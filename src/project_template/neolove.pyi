@@ -2131,6 +2131,23 @@ class EditorModule:
     def message(self, text: str, /) -> None:
         """Shows a line in the editor's status bar when the command is done."""
         ...
+    def fetchJson(self, url: str, /) -> Any:
+        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails."""
+        ...
+    def download(self, url: str, path: str, /) -> None:
+        """Downloads a file to a path in the project."""
+        ...
+    def unzip(self, path: str, folder: str, /) -> EngineSequence[str]:
+        """Unpacks a zip archive of the project into a folder, and returns the paths of its files."""
+        ...
+    def packImage(self, path: str, channels: Mapping[str, Any], /) -> None:
+        """Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+        Channels that are left out come from the picture `base`, or are 255.
+        """
+        ...
+    def temporaryFolder(self) -> str:
+        """A folder of the project that is deleted when the command is done."""
+        ...
 
 class TransformModule:
     def getWorldPosition(self, entity: Entity | Mapping[str, Any], /) -> tuple[float, float]:
