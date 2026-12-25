@@ -73,6 +73,7 @@ mod mobile_module;
 mod particles2d;
 mod particles3d;
 mod perf_overlay;
+mod input_actions;
 mod pathfinding;
 mod physics3d;
 #[cfg(not(neolove_2d))]
@@ -89,6 +90,8 @@ mod raw_table;
 mod scene;
 mod servers;
 mod shader;
+mod saves;
+mod timers;
 mod tweening;
 #[cfg(not(neolove_packaged))]
 mod update;

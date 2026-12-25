@@ -1014,6 +1014,28 @@ class InputModule:
         ...
     def getCharPressed(self) -> str | None:
         ...
+    def bindAction(self, name: str, bindings: str | Iterable[str], /) -> None:
+        """Give an action the keys that trigger it, instead of those it had. Besides key
+        names there are 'mouse left', 'mouse right', 'mouse middle', 'wheel up' and 'wheel down'.
+        """
+        ...
+    def unbindAction(self, name: str, /) -> bool:
+        ...
+    def getActionBindings(self, name: str, /) -> EngineSequence[str] | None:
+        ...
+    def isActionDown(self, name: str, /) -> bool:
+        """An action goes down with the first of its keys and up with the last one."""
+        ...
+    def isActionPressed(self, name: str, /) -> bool:
+        ...
+    def isActionReleased(self, name: str, /) -> bool:
+        ...
+    def getAxis(self, negative: str, positive: str, /) -> float:
+        """-1, 0 or 1 for two opposite actions."""
+        ...
+    def getVector(self, left: str, right: str, up: str, down: str, /) -> tuple[float, float]:
+        """A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D."""
+        ...
     def showKeyboard(self, implicit: bool | None = ..., /) -> bool:
         ...
     def openKeyboard(self, implicit: bool | None = ..., /) -> bool:
@@ -1444,6 +1466,23 @@ class FsModule:
     def copy(self, from_: str, to: str, /) -> None:
         ...
     def removeFile(self, path: str, /) -> bool:
+        ...
+
+class SavesModule:
+    """Save games by name: letters, digits, '-' and '_'. They also last in web builds."""
+    def save(self, name: str, data: Any, /) -> None:
+        """Saves numbers, strings, booleans and tables of them, instead of what had that name."""
+        ...
+    def load(self, name: str, default: Any | None = ..., /) -> Any:
+        """What was saved, or `default` if there is no such save."""
+        ...
+    def exists(self, name: str, /) -> bool:
+        ...
+    def delete(self, name: str, /) -> bool:
+        """False if there was no such save."""
+        ...
+    def list(self) -> EngineSequence[str]:
+        """The names of all saves, sorted."""
         ...
 
 class AndroidModule:
@@ -2338,6 +2377,38 @@ class TweeningModule:
     def ease(self, t: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., /) -> float:
         ...
     update: Callable[[float], None]
+
+class TimerHandle:
+    def cancel(self) -> bool:
+        """These return false if the timer is done, or already paused or running."""
+        ...
+    def pause(self) -> bool:
+        ...
+    def resume(self) -> bool:
+        ...
+    def isDone(self) -> bool:
+        ...
+    def isPaused(self) -> bool:
+        ...
+    def remaining(self) -> float:
+        """Seconds until the next run, or 0 if there is none."""
+        ...
+
+class TimersModule:
+    """Callbacks in game time. A timer with an owner ends when that entity is deleted."""
+    def after(self, seconds: float, callback: Callable[[], None], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        ...
+    def every(self, seconds: float, callback: Callable[[], None], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        """Runs `count` times, or until it is cancelled."""
+        ...
+    def cancelAll(self) -> float:
+        ...
+    def pauseAll(self) -> float:
+        ...
+    def resumeAll(self) -> float:
+        ...
+    def count(self) -> float:
+        ...
 
 class AnimationKeyframe:
     time: float
@@ -5030,6 +5101,7 @@ audio: AudioModule
 media: MediaModule
 microphone: MicrophoneModule
 fs: FsModule
+saves: SavesModule
 android: AndroidModule
 mobile: MobileModule
 http: HttpModule
@@ -5046,6 +5118,7 @@ prefabs: PrefabsModule
 prefab: PrefabsModule
 tweening: TweeningModule
 tween: TweeningModule
+timers: TimersModule
 animation: AnimationModule
 animations: AnimationModule
 transform: TransformModule

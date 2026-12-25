@@ -176,7 +176,7 @@ Run any of them from this folder, for example `neolove run examples/shader-galle
 - Guides: [2D platformer](docs/manual/recipe-platformer-2d.md),
   [first-person controller](docs/manual/recipe-fps-controller.md),
   [pathfinding](docs/manual/recipe-pathfinding.md),
-  [saving and loading](docs/manual/recipe-save-load.md)
+  [saving and loading](docs/manual/saves.md)
 - [Languages](docs/programming-languages.md): setup, and how the API looks in each one
 - [MCP server](docs/mcp.md): let a coding agent edit scenes and test your game
 - [Troubleshooting](docs/manual/troubleshooting.md)

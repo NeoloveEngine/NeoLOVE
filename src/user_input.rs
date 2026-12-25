@@ -233,6 +233,8 @@ pub(crate) fn add_user_input_module(lua: &Lua, platform: SharedPlatformState) ->
         input.get::<mlua::Function>("hideKeyboard")?,
     )?;
 
+    crate::input_actions::install(lua, &input, platform)?;
+
     lua.globals().set("input", input.clone())?;
     lua.globals().set("userInput", input)?;
     Ok(())
