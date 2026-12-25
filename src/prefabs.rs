@@ -320,6 +320,9 @@ fn apply_entity_state_recursive(
             components.push(component)?;
         }
     }
+    if physics_component_count > 0 {
+        crate::window::expect_physics(lua);
+    }
     entity.raw_set("__neolove_physics_component_count", physics_component_count)?;
     entity.raw_set(
         "__neolove_has_physics_components",

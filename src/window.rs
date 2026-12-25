@@ -673,6 +673,16 @@ fn component_is_off(component: &Table) -> bool {
                 .is_ok_and(|name| crate::core::updates_while_disabled(&name)))
 }
 
+/// Shared with the Lua state so that prefabs, which attach components without
+/// `ecs.addComponent`, can also start the 2D physics.
+struct PhysicsEverRegistered(Rc<Cell<bool>>);
+
+pub(crate) fn expect_physics(lua: &Lua) {
+    if let Some(registered) = lua.app_data_ref::<PhysicsEverRegistered>() {
+        registered.0.set(true);
+    }
+}
+
 fn component_is_attached_to_entity(entity: &Table, component: &Table) -> bool {
     let Ok(owner) = component.raw_get::<Table>("entity") else {
         return false;
@@ -4950,6 +4960,8 @@ impl Runtime {
 
             let pending_component_awakes = self.pending_component_awakes.clone();
             let physics_ever_registered = self.physics_ever_registered.clone();
+            self.lua
+                .set_app_data(PhysicsEverRegistered(physics_ever_registered.clone()));
             let add_component =
                 self.lua
                     .create_function(move |lua, (entity, component): (Table, Value)| {
@@ -8775,6 +8787,36 @@ public class Behaviour : MovingComponent {
         runtime.set_platform_window_state(640.0, 480.0);
         runtime.start()?;
         Ok((runtime, root))
+    }
+
+    fn drop_test_runtime(runtime: Runtime, root: PathBuf) -> mlua::Result<()> {
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    fn physics_runs_when_every_body_comes_from_a_prefab() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("prefab_physics")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                crate = prefabs.instantiate({
+                    name = "crate", x = 10, y = 20, size_x = 32, size_y = 32,
+                    children = {},
+                    components = {
+                        prefabs.component(core.Collider2D),
+                        prefabs.component(core.Rigidbody2D),
+                    },
+                }, ecs.root)
+                "#,
+            )
+            .exec()?;
+        for _ in 0..10 {
+            runtime.update(0.05).map_err(mlua::Error::external)?;
+        }
+        runtime.lua.load("assert(crate.y > 21, crate.y)").exec()?;
+        drop_test_runtime(runtime, root)
     }
 
     #[test]
