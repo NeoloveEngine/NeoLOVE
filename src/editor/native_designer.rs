@@ -31,6 +31,7 @@ use crate::native_app::form::{self, Control, ControlKind, Fit, Form, Look, PickM
 use crate::native_app::templates;
 
 mod bin;
+mod controls;
 mod panes;
 
 const TOOLBAR_H: f32 = 48.0;
@@ -628,7 +629,7 @@ impl Designer {
             resizable: false,
             modal: true,
             unify: self.form.unify,
-            controls: Vec::new(),
+            ..Form::default()
         };
         if let Err(error) = dialog.save(&form::form_path(&self.root, &name)) {
             self.status = error;
@@ -2471,6 +2472,16 @@ fn tool_icon(kind: ControlKind) -> char {
         ControlKind::Panel => icon::CROP_SQUARE,
         ControlKind::ScrollBox => icon::TABLE_ROWS,
         ControlKind::FilePicker => icon::FOLDER_OPEN,
+        ControlKind::Tabs => icon::FOLDER,
+        ControlKind::Split => icon::VIEW_QUILT,
+        ControlKind::Table => icon::GRID_ON,
+        ControlKind::Tree => icon::ACCOUNT_TREE,
+        ControlKind::DatePicker => icon::GRID_4X4,
+        ControlKind::TimePicker => icon::HISTORY,
+        ControlKind::Link => icon::OPEN_IN_NEW,
+        ControlKind::Separator => icon::UNFOLD_LESS,
+        ControlKind::ColorButton => icon::PALETTE,
+        ControlKind::Toggle => icon::PLAY,
     }
 }
 
@@ -2627,15 +2638,26 @@ fn draw_control(
         return;
     }
     let enabled = control.enabled;
-    let text = dim(look.text, enabled);
-    let size = look.font_size;
+    let own = |color: &str| crate::native_app::bitmap::parse_color(color);
+    let text = dim(own(&control.color).unwrap_or(look.text), enabled);
+    let size = if control.font_size > 0.0 { control.font_size } else { look.font_size };
     let radius = look.radius;
+    let background = own(&control.background);
+    let look = &match background {
+        Some(color) => Look { button: color, field: color, ..*look },
+        None => *look,
+    };
+    if let Some(color) = background
+        && matches!(control.kind, ControlKind::Label | ControlKind::Panel | ControlKind::ScrollBox | ControlKind::GroupBox)
+    {
+        p.fill_rect(rect, color);
+    }
     match control.kind {
         ControlKind::Label => {
             if rect.h > size * 2.2 {
                 p.text_wrapped(rect, &control.text, size, size * 1.3, text);
             } else {
-                p.text_clipped(rect.x, centered_text_y(rect, size), &control.text, size, text, rect.w);
+                controls::aligned_text(p, rect, &control.text, size, text, control.align);
             }
         }
         ControlKind::Button => {
@@ -2883,6 +2905,16 @@ fn draw_control(
                 button.w - 8.0,
             );
         }
+        ControlKind::Tabs
+        | ControlKind::Split
+        | ControlKind::Table
+        | ControlKind::Tree
+        | ControlKind::DatePicker
+        | ControlKind::TimePicker
+        | ControlKind::Link
+        | ControlKind::Separator
+        | ControlKind::ColorButton
+        | ControlKind::Toggle => controls::draw(p, control, rect, look, text, size),
         ControlKind::Canvas => {
             p.fill_rect(rect, [255, 255, 255, 255]);
             p.stroke_rect(rect, [0, 0, 0, 40]);

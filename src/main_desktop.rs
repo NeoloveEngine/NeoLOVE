@@ -6543,6 +6543,17 @@ fn run_cli() -> Result<(), String> {
         .map_err(|error| format!("failed to read embedded payload: {error}"))?;
 
     if let Some(payload) = embedded_payload {
+        // Files opened with a Native app arrive as its arguments.
+        #[cfg(feature = "native-ui")]
+        if args.len() > 1 {
+            let project_root = extract_embedded_project(&payload)
+                .map_err(|error| format!("failed to extract embedded project: {error}"))?;
+            if parse_project_settings(&project_root).kind == ProjectKind::Native {
+                enable_native_error_dialogs();
+                native_app::set_arguments(args[1..].to_vec());
+                return run_project_window(project_root, Some(embedded_data_root(&current_exe)?), false);
+            }
+        }
         if args.len() == 1 {
             // A compiled game runs without a console on Windows and as a Mac app,
             // so route fatal errors to a native dialog instead of stderr.
@@ -6714,7 +6725,11 @@ fn run_cli() -> Result<(), String> {
                 }
             }
             "run" => {
-                let options = parse_run_options(&args[2..])?;
+                // What follows `--` is for the app.
+                let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+                #[cfg(feature = "native-ui")]
+                native_app::set_arguments(args.get(end + 1..).unwrap_or_default().to_vec());
+                let options = parse_run_options(&args[2..end])?;
                 mobile_emulation::set_current_process_env(&options.mobile);
                 let project_root = resolve_target_project_root(options.project_arg)?;
                 validate_project_root(&project_root)
