@@ -6,6 +6,7 @@ mod audio_system;
 mod commands;
 mod discord;
 mod core;
+mod input_actions;
 mod pathfinding;
 mod environment3d;
 mod fs_module;

@@ -599,6 +599,19 @@ export type InputModule = {
 	getInvertMouse: () -> (boolean, boolean),
 	getLastKeyPressed: () -> string?,
 	getCharPressed: () -> string?,
+	-- Give an action the keys that trigger it, instead of those it had. Besides key
+	-- names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+	bindAction: (name: string, bindings: string | { string }) -> (),
+	unbindAction: (name: string) -> boolean,
+	getActionBindings: (name: string) -> { string }?,
+	-- An action goes down with the first of its keys and up with the last one.
+	isActionDown: (name: string) -> boolean,
+	isActionPressed: (name: string) -> boolean,
+	isActionReleased: (name: string) -> boolean,
+	-- -1, 0 or 1 for two opposite actions.
+	getAxis: (negative: string, positive: string) -> number,
+	-- A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+	getVector: (left: string, right: string, up: string, down: string) -> (number, number),
 	showKeyboard: (implicit: boolean?) -> boolean,
 	openKeyboard: (implicit: boolean?) -> boolean,
 	hideKeyboard: (implicitOnly: boolean?) -> boolean,

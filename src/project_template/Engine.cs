@@ -951,6 +951,26 @@ public partial class InputModule : EngineObject
     public (bool, bool) GetInvertMouse() => Call<(bool, bool)>("getInvertMouse");
     public string GetLastKeyPressed() => Call<string>("getLastKeyPressed");
     public string GetCharPressed() => Call<string>("getCharPressed");
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string bindings) => CallVoid("bindAction", name, bindings);
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string[] bindings) => CallVoid("bindAction", name, bindings);
+    public bool UnbindAction(string name) => Call<bool>("unbindAction", name);
+    public string[] GetActionBindings(string name) => Call<string[]>("getActionBindings", name);
+    /// <summary>An action goes down with the first of its keys and up with the last one.</summary>
+    public bool IsActionDown(string name) => Call<bool>("isActionDown", name);
+    public bool IsActionPressed(string name) => Call<bool>("isActionPressed", name);
+    public bool IsActionReleased(string name) => Call<bool>("isActionReleased", name);
+    /// <summary>-1, 0 or 1 for two opposite actions.</summary>
+    public double GetAxis(string negative, string positive) => Call<double>("getAxis", negative, positive);
+    /// <summary>A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.</summary>
+    public (double, double) GetVector(string left, string right, string up, string down) => Call<(double, double)>("getVector", left, right, up, down);
     public bool ShowKeyboard(bool? @implicit = null) => Call<bool>("showKeyboard", @implicit);
     public bool OpenKeyboard(bool? @implicit = null) => Call<bool>("openKeyboard", @implicit);
     public bool HideKeyboard(bool? implicitOnly = null) => Call<bool>("hideKeyboard", implicitOnly);

@@ -989,6 +989,19 @@ impl InputModule {
     pub fn get_invert_mouse(&self) -> Result<(bool, bool)> { FromValue::from_value(self.0.invoke("getInvertMouse", trim(vec![]))?) }
     pub fn get_last_key_pressed(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("getLastKeyPressed", trim(vec![]))?) }
     pub fn get_char_pressed(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("getCharPressed", trim(vec![]))?) }
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    pub fn bind_action(&self, name: &str, bindings: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("bindAction", trim(vec![Value::from(name), bindings.into()]))?) }
+    pub fn unbind_action(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("unbindAction", trim(vec![Value::from(name)]))?) }
+    pub fn get_action_bindings(&self, name: &str) -> Result<Option<Vec<String>>> { FromValue::from_value(self.0.invoke("getActionBindings", trim(vec![Value::from(name)]))?) }
+    /// An action goes down with the first of its keys and up with the last one.
+    pub fn is_action_down(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionDown", trim(vec![Value::from(name)]))?) }
+    pub fn is_action_pressed(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionPressed", trim(vec![Value::from(name)]))?) }
+    pub fn is_action_released(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionReleased", trim(vec![Value::from(name)]))?) }
+    /// -1, 0 or 1 for two opposite actions.
+    pub fn get_axis(&self, negative: &str, positive: &str) -> Result<f64> { FromValue::from_value(self.0.invoke("getAxis", trim(vec![Value::from(negative), Value::from(positive)]))?) }
+    /// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+    pub fn get_vector(&self, left: &str, right: &str, up: &str, down: &str) -> Result<(f64, f64)> { FromValue::from_value(self.0.invoke("getVector", trim(vec![Value::from(left), Value::from(right), Value::from(up), Value::from(down)]))?) }
     pub fn show_keyboard(&self, implicit: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("showKeyboard", trim(vec![implicit.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn open_keyboard(&self, implicit: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("openKeyboard", trim(vec![implicit.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn hide_keyboard(&self, implicit_only: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("hideKeyboard", trim(vec![implicit_only.map(|v| Value::from(v)).unwrap_or_default()]))?) }

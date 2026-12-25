@@ -1,6 +1,7 @@
-//! Runs the manual's examples of timers and saves in every
+//! Runs the manual's examples of timers, saves and input actions in every
 //! language that is installed.
 use super::Runtime;
+use crate::platform::{InputState, lock_platform_state};
 use crate::project_language::ProjectLanguage;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -129,6 +130,49 @@ fn saves_example_runs_in_every_language() -> mlua::Result<()> {
                 .call::<()>(launch)?;
         }
         Ok(())
+    })
+}
+
+#[test]
+fn actions_example_runs_in_every_language() -> mlua::Result<()> {
+    in_every_language(include_str!("../../docs/manual/input.md"), |project| {
+        let mut runtime = start(&project.0)?;
+        let mut frame = |change: fn(&mut InputState), x: f64, y: f64| -> mlua::Result<()> {
+            {
+                let platform = runtime.platform_state();
+                let mut platform = lock_platform_state(&platform);
+                platform.begin_frame();
+                change(platform.input_mut());
+            }
+            update(&mut runtime, 0.5)?;
+            let (at_x, at_y): (f64, f64) = runtime
+                .lua
+                .load("local player = ecs.findFirstChild(ecs.root, 'Player') return player.x, player.y")
+                .eval()?;
+            assert!(
+                (at_x - x).abs() < 1e-3 && (at_y - y).abs() < 1e-3,
+                "{at_x}, {at_y}"
+            );
+            Ok(())
+        };
+        frame(|_| {}, 100.0, 100.0)?;
+        frame(
+            |input| {
+                input.keys_down.insert("d".into());
+                input.mouse_down.insert("left".into());
+                input.mouse_pressed.insert("left".into());
+            },
+            300.0,
+            100.0,
+        )?;
+        let side = 100.0 * std::f64::consts::FRAC_1_SQRT_2;
+        frame(
+            |input| {
+                input.keys_down.insert("up".into());
+            },
+            300.0 + side,
+            100.0 - side,
+        )
     })
 }
 

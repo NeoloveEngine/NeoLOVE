@@ -27,6 +27,8 @@ pub mod hierarchy;
 #[cfg(target_os = "android")]
 mod http;
 #[cfg(target_os = "android")]
+mod input_actions;
+#[cfg(target_os = "android")]
 mod lighting;
 #[cfg(target_os = "android")]
 mod lua_error;

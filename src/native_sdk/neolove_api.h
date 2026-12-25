@@ -9114,6 +9114,58 @@ static inline const char * neo_api_input_module_get_char_pressed(NeoApiInputModu
     return neo_api_string_from_value(result);
 }
 
+// Give an action the keys that trigger it, instead of those it had. Besides key
+// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+static inline void neo_api_input_module_bind_action(NeoApiInputModule object, const char * arg_0_name, NeoValue arg_1_bindings) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_bindings };
+    (void)neo_call(neo_get(object.raw, "bindAction"), fixed, 2);
+}
+
+static inline bool neo_api_input_module_unbind_action(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "unbindAction"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline NeoApiStringList neo_api_input_module_get_action_bindings(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "getActionBindings"), fixed, 1);
+    return neo_api_string_list_from_value(result);
+}
+
+// An action goes down with the first of its keys and up with the last one.
+static inline bool neo_api_input_module_is_action_down(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionDown"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_input_module_is_action_pressed(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionPressed"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_input_module_is_action_released(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionReleased"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// -1, 0 or 1 for two opposite actions.
+static inline double neo_api_input_module_get_axis(NeoApiInputModule object, const char * arg_0_negative, const char * arg_1_positive) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_negative), neo_api_string_to_value(arg_1_positive) };
+    NeoValue result = neo_call(neo_get(object.raw, "getAxis"), fixed, 2);
+    return neo_api_number_from_value(result);
+}
+
+// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+static inline NeoApiResultNumberNumber neo_api_input_module_get_vector(NeoApiInputModule object, const char * arg_0_left, const char * arg_1_right, const char * arg_2_up, const char * arg_3_down) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_left), neo_api_string_to_value(arg_1_right), neo_api_string_to_value(arg_2_up), neo_api_string_to_value(arg_3_down) };
+    NeoValue result = neo_call(neo_get(object.raw, "getVector"), fixed, 4);
+    return neo_api_result_number_number_from_value(result);
+}
+
 static inline bool neo_api_input_module_show_keyboard(NeoApiInputModule object, NeoApiOptionalBoolean arg_0_implicit) {
     NeoValue fixed[] = { neo_api_optional_boolean_to_value(arg_0_implicit) };
     size_t count = 1;

@@ -1099,6 +1099,19 @@ public:
     std::tuple<bool, bool> get_invert_mouse() const;
     std::optional<std::string> get_last_key_pressed() const;
     std::optional<std::string> get_char_pressed() const;
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    void bind_action(std::string_view name, const Value & bindings) const;
+    bool unbind_action(std::string_view name) const;
+    std::optional<std::vector<std::string>> get_action_bindings(std::string_view name) const;
+    /// An action goes down with the first of its keys and up with the last one.
+    bool is_action_down(std::string_view name) const;
+    bool is_action_pressed(std::string_view name) const;
+    bool is_action_released(std::string_view name) const;
+    /// -1, 0 or 1 for two opposite actions.
+    double get_axis(std::string_view negative, std::string_view positive) const;
+    /// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+    std::tuple<double, double> get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const;
     bool show_keyboard(std::optional<bool> implicit = {}) const;
     bool open_keyboard(std::optional<bool> implicit = {}) const;
     bool hide_keyboard(std::optional<bool> implicit_only = {}) const;
@@ -6025,6 +6038,14 @@ inline void InputModule::set_invert_mouse(bool invert_x, bool invert_y) const { 
 inline std::tuple<bool, bool> InputModule::get_invert_mouse() const { return detail::Convert<std::tuple<bool, bool>>::from(detail::invoke(*this, "getInvertMouse", {})); }
 inline std::optional<std::string> InputModule::get_last_key_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getLastKeyPressed", {})); }
 inline std::optional<std::string> InputModule::get_char_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getCharPressed", {})); }
+inline void InputModule::bind_action(std::string_view name, const Value & bindings) const { detail::invoke(*this, "bindAction", {Value(name), bindings}); }
+inline bool InputModule::unbind_action(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "unbindAction", {Value(name)})); }
+inline std::optional<std::vector<std::string>> InputModule::get_action_bindings(std::string_view name) const { return detail::Convert<std::optional<std::vector<std::string>>>::from(detail::invoke(*this, "getActionBindings", {Value(name)})); }
+inline bool InputModule::is_action_down(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionDown", {Value(name)})); }
+inline bool InputModule::is_action_pressed(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionPressed", {Value(name)})); }
+inline bool InputModule::is_action_released(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionReleased", {Value(name)})); }
+inline double InputModule::get_axis(std::string_view negative, std::string_view positive) const { return detail::Convert<double>::from(detail::invoke(*this, "getAxis", {Value(negative), Value(positive)})); }
+inline std::tuple<double, double> InputModule::get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getVector", {Value(left), Value(right), Value(up), Value(down)})); }
 inline bool InputModule::show_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "showKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::open_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "openKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::hide_keyboard(std::optional<bool> implicit_only) const { return detail::Convert<bool>::from(detail::invoke(*this, "hideKeyboard", {detail::Convert<std::optional<bool>>::to(implicit_only)})); }
