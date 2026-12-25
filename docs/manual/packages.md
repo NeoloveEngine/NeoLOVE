@@ -183,7 +183,7 @@ export type PackageInfo = {
 | `require(name)` | What its main script offers, or the script after the name's slash. |
 | `path(name, file)` | The project path of a file in it. Without `file`, the path of its folder. |
 | `files(name, folder)` | The paths of all its files, or of those in one of its folders. |
-| `spawn(name, prefab, parent, fields)` | Puts a prefab in the game. `fields` are set on its first entity before its components start. |
+| `spawn(name, prefab, parent, fields)` | Puts a prefab in the game. `fields` are set on its first entity before its components start. Without `parent`, it is at the top, in `ecs.root`. |
 
 All of them except `list` and `has` raise an error that says what is missing if the
 project does not have the package or the file.

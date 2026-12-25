@@ -5186,6 +5186,10 @@ impl Runtime {
         self.lua.globals().set("transform", transforms.clone())?;
         self.lua.globals().set("transforms", transforms)?;
         crate::prefabs::add_prefab_module(&self.lua, &env_root)?;
+        // Before the other languages start, which look up the names of all globals once.
+        use crate::plugins::{Family, Plugins};
+        Plugins::install(&self.lua, &env_root, Family::Package)?;
+        let plugins = Plugins::install(&self.lua, &env_root, Family::Plugin)?;
 
         #[cfg(all(
             any(feature = "scripting", target_arch = "wasm32"),
@@ -5227,9 +5231,6 @@ impl Runtime {
             language,
             &self.other_runtimes,
         )?;
-        use crate::plugins::{Family, Plugins};
-        Plugins::install(&self.lua, &env_root, Family::Package)?;
-        let plugins = Plugins::install(&self.lua, &env_root, Family::Plugin)?;
         if editor_source.is_none() {
             plugins.start(&self.lua)?;
         }

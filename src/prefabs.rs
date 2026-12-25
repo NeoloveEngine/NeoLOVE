@@ -672,20 +672,6 @@ fn prefab_json_error(path: &str, message: impl std::fmt::Display) -> mlua::Error
     mlua::Error::external(format!("failed to load prefab '{path}': {message}"))
 }
 
-fn normalize_require_path(path: &str) -> String {
-    let mut path = path.replace('\\', "/");
-    if path.ends_with(".luau") {
-        path.truncate(path.len() - ".luau".len());
-    } else if path.ends_with(".lua") {
-        path.truncate(path.len() - ".lua".len());
-    }
-    if path.starts_with("./") || path.starts_with("../") || path.starts_with('@') {
-        path
-    } else {
-        format!("./{path}")
-    }
-}
-
 fn json_string<'a>(value: &'a JsonValue, field: &str, path: &str) -> mlua::Result<&'a str> {
     value
         .get(field)
@@ -1075,7 +1061,7 @@ fn load_editor_component(
                     "script component has no module path",
                 ));
             }
-            let prototype: Table = project_require.call(normalize_require_path(module_path))?;
+            let prototype: Table = project_require.call(module_path.replace('\\', "/"))?;
             let mut state = CloneState::default();
             let component = clone_table_value(lua, &prototype, &mut state)?;
             if source.get("enabled").and_then(JsonValue::as_bool) == Some(false) {
@@ -1342,28 +1328,17 @@ pub(crate) fn add_prefab_module(lua: &Lua, project_root: &Path) -> mlua::Result<
     let module = lua.create_table()?;
     let registry = lua.create_table()?;
 
-    // Calls to `require` normally resolve relative to the Luau caller. Prefab
-    // component paths are editor-owned project-relative paths, so give them a
-    // stable caller anchored beside the project's main module. A component can be
-    // in any language.
-    let project_require: Function = lua
-        .load(
-            r#"local loaders = {
-                py = "requirePython", cs = "requireCSharp",
-                js = "requireJavaScript", ts = "requireJavaScript",
-                rs = "requireNative", c = "requireNative", cc = "requireNative",
-                cpp = "requireNative", cxx = "requireNative",
-            }
-            return function(path)
-                local loader = loaders[string.match(path, "%.(%w+)$") or ""]
-                if loader then
-                    return _G[loader]((string.gsub(path, "^%./", "")))
-                end
-                return require(path)
-            end"#,
-        )
-        .set_name(format!("@{}", project_root.join("main").display()))
-        .eval()?;
+    // The paths of components are relative to the project, not to the script that
+    // loads the prefab. A component can be in any language.
+    let root = project_root.to_path_buf();
+    let project_require = lua.create_function(move |lua, path: String| {
+        let relative = path.strip_prefix("./").unwrap_or(&path);
+        match crate::plugins::script_language(relative) {
+            Some(_) => crate::plugins::load_script(lua, &root, relative),
+            // Older prefabs leave out the extension.
+            None => crate::plugins::load_script(lua, &root, &format!("{relative}.luau")),
+        }
+    })?;
 
     let capture =
         lua.create_function(move |lua, entity: Table| capture_entity_tree_template(lua, &entity))?;

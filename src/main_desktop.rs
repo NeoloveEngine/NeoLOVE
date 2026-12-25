@@ -7176,6 +7176,34 @@ width = 800 # pixels
     }
 
     #[test]
+    fn games_take_along_what_they_need_of_packages() {
+        let root = std::env::temp_dir().join(format!("neolove-packed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("a folder");
+        std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"2d\"\n").expect("a project");
+        std::fs::write(root.join("main.luau"), "packages.spawn('collectibles', 'prefabs/coin')")
+            .expect("a script");
+        for name in ["toolbox", "collectibles"] {
+            let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages").join(name);
+            let example = example.to_string_lossy();
+            plugins::packages::add(&root, plugins::Family::Package, &example, false).expect(name);
+        }
+        let payload = build_payload(&root).expect("a payload");
+        let game = root.join("game");
+        unpack_payload(&payload, &game).expect("unpacked");
+        let package = game.join("packages/collectibles");
+        for file in ["package.json", "prefabs/coin.neoprefab", "images/coin.png", "sounds/coin.wav"] {
+            assert!(package.join(file).is_file(), "{file}");
+        }
+        for file in ["README.md", "icon.png"] {
+            assert!(!package.join(file).exists(), "{file}");
+        }
+        let mut runtime = window::Runtime::new(game);
+        runtime.start().expect("the game starts");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn compressed_runtimes_unpack_to_the_same_bytes() {
         use lzma_rust2::{LzmaReader, filter::bcj::BcjReader};
         // Calls (0xE8), which the filter rewrites, up to and across the end.

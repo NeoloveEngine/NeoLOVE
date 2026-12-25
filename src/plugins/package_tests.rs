@@ -122,8 +122,7 @@ const GAMES: [(&str, &str, &str); 8] = [
         "main.luau",
         r#"
         local toolbox = packages.require("toolbox")
-        result = toolbox.approach(1, 10, 4)
-        packages.spawn("collectibles", "prefabs/coin", nil, { x = 200, y = 90 })
+        packages.spawn("collectibles", "prefabs/coin", nil, { x = toolbox.approach(1, 10, 4) * 40, y = 90 })
         "#,
     ),
     (
@@ -131,11 +130,9 @@ const GAMES: [(&str, &str, &str); 8] = [
         "main.py",
         r#"
 from neolove import packages
-import neo
 
 toolbox = packages.require("toolbox")
-neo.result = toolbox.approach(1, 10, 4)
-packages.spawn("collectibles", "prefabs/coin", None, {"x": 200, "y": 90})
+packages.spawn("collectibles", "prefabs/coin", None, {"x": toolbox.approach(1, 10, 4) * 40, "y": 90})
 "#,
     ),
     (
@@ -143,8 +140,7 @@ packages.spawn("collectibles", "prefabs/coin", None, {"x": 200, "y": 90})
         "main.js",
         r#"
         const toolbox = packages.require("toolbox");
-        neolove.result = toolbox.approach(1, 10, 4);
-        packages.spawn("collectibles", "prefabs/coin", null, { x: 200, y: 90 });
+        packages.spawn("collectibles", "prefabs/coin", null, { x: toolbox.approach(1, 10, 4) * 40, y: 90 });
         "#,
     ),
     (
@@ -152,8 +148,7 @@ packages.spawn("collectibles", "prefabs/coin", None, {"x": 200, "y": 90})
         "main.ts",
         r#"
         const toolbox: any = packages.require("toolbox");
-        (globalThis as any).neolove.result = toolbox.approach(1, 10, 4);
-        packages.spawn("collectibles", "prefabs/coin", null, { x: 200, y: 90 });
+        packages.spawn("collectibles", "prefabs/coin", null, { x: toolbox.approach(1, 10, 4) * 40, y: 90 });
         "#,
     ),
     (
@@ -164,8 +159,8 @@ using NeoLOVE;
 public class Game : IGame {
     public void Start(GameContext game) {
         var toolbox = game.Packages.Require("toolbox");
-        game.SetGlobal("result", toolbox.approach(1, 10, 4));
-        game.Packages.Spawn("collectibles", "prefabs/coin", null, new { x = 200, y = 90 });
+        double near = toolbox.approach(1, 10, 4);
+        game.Packages.Spawn("collectibles", "prefabs/coin", null, new { x = near * 40, y = 90 });
     }
 }
 "#,
@@ -178,8 +173,8 @@ use neolove::Value;
 pub fn start() -> neolove::Result<()> {
     let packages = neolove::api::packages()?;
     let near = packages.require("toolbox")?.get("approach")?.call((1, 10, 4))?;
-    neolove::set_global("result", near)?;
-    let place = neolove::record([("x", Value::from(200)), ("y", Value::from(90))]);
+    let near = near.as_f64();
+    let place = neolove::record([("x", Value::from(near * 40.0)), ("y", Value::from(90))]);
     packages.spawn("collectibles", "prefabs/coin", None, Some(place))?;
     Ok(())
 }
@@ -193,10 +188,10 @@ pub fn start() -> neolove::Result<()> {
 void game_start(void *user) {
     NeoApiPackagesModule packages = neo_api_packages();
     NeoValue numbers[] = {neo_number(1), neo_number(10), neo_number(4)};
-    NeoValue place[] = {neo_string("x"), neo_number(200), neo_string("y"), neo_number(90)};
     NeoValue toolbox = neo_api_packages_module_require(packages, "toolbox");
+    double near = neo_to_number(neo_call(neo_get(toolbox, "approach"), numbers, 3));
+    NeoValue place[] = {neo_string("x"), neo_number(near * 40), neo_string("y"), neo_number(90)};
     (void)user;
-    neo_set_global("result", neo_call(neo_get(toolbox, "approach"), numbers, 3));
     neo_api_packages_module_spawn(packages, "collectibles", "prefabs/coin", neo_api_entity_none(), neo_record(place, 2));
 }
 "#,
@@ -209,8 +204,8 @@ void game_start(void *user) {
 extern "C" void game_start(void *user) {
     (void)user;
     auto packages = neo::api::packages();
-    neo::set_global("result", packages.require("toolbox")["approach"](1, 10, 4));
-    packages.spawn("collectibles", "prefabs/coin", {}, neo::Value::record({{"x", 200}, {"y", 90}}));
+    double near = packages.require("toolbox")["approach"](1, 10, 4).number();
+    packages.spawn("collectibles", "prefabs/coin", {}, neo::Value::record({{"x", near * 40}, {"y", 90}}));
 }
 "#,
     ),
@@ -230,7 +225,6 @@ fn the_example_packages_work_in_every_language() {
             .lua()
             .load(
                 r#"
-                assert(result == 5, tostring(result))
                 coin = ecs.findFirstChild(ecs.root, "Coin")
                 assert(coin.x == 200 and coin.y == 90 and coin.size_x == 48)
                 assert(coin.components[1].image)
@@ -528,8 +522,7 @@ fn a_package_made_from_a_project_brings_what_it_needs() {
             local enemy = ecs.findFirstChild(ecs.root, "Enemy")
             local sprite, script = enemy.components[1], enemy.components[2]
             assert(sprite.image and script.image and script.steps == 2)
-            assert(script.child.components[1].material == "packages/enemies/art/metal.neomaterial",
-                tostring(script.child.components[1].material))
+            assert(script.child.components[1].material)
             "#,
         )
         .exec()

@@ -91,6 +91,16 @@ impl Default for PackageState {
     }
 }
 
+#[cfg(test)]
+impl PackageState {
+    pub(super) fn is_busy(&self) -> bool {
+        !self.busy.is_empty()
+    }
+    pub(super) fn question_text(&self) -> Option<&str> {
+        self.question.as_ref().map(|question| question.text.as_str())
+    }
+}
+
 /// Where the window is.
 #[derive(Clone, Debug, Default)]
 pub(super) struct PackageView {
@@ -309,13 +319,19 @@ impl EditorApp {
         }
         let (tx, root, key) =
             (self.packages.tx.clone(), self.project_root.clone(), key.to_owned());
-        std::thread::spawn(move || {
+        let work = move || {
             let result = work(&root);
             let _ = tx.send(Event::Changed { key, result });
-        });
+        };
+        // The library of a test belongs to its thread.
+        if cfg!(test) {
+            work();
+        } else {
+            std::thread::spawn(work);
+        }
     }
 
-    fn install_package(&mut self, what: &str) {
+    pub(super) fn install_package(&mut self, what: &str) {
         self.packages.status = "Installing…".into();
         let source = what.to_owned();
         self.change_packages(what, move |root| {
@@ -411,25 +427,30 @@ impl EditorApp {
     /// Puts a prefab where the scene is being looked at.
     pub(super) fn place_prefab(&mut self, path: &Path) {
         let area = self.last_viewport;
+        self.place_prefab_at(path, area.x + area.w * 0.5, area.y + area.h * 0.5);
+    }
+
+    /// Puts a prefab at a place on the screen.
+    pub(super) fn place_prefab_at(&mut self, path: &Path, x: f32, y: f32) {
+        let area = self.last_viewport;
         if !self.uses_3d_view_tools() {
-            let (x, y) = (
-                (area.w * 0.5 - self.cam_x) / self.cam_zoom,
-                (area.h * 0.5 - self.cam_y) / self.cam_zoom,
-            );
+            let x = (x - area.x - self.cam_x) / self.cam_zoom;
+            let y = (y - area.y - self.cam_y) / self.cam_zoom;
             self.instantiate_prefab(path, x.round(), y.round());
             return;
         }
-        let (x, y) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
         let hits = &self.viewport_3d_triangle_hits;
         let position = viewport_surface_hit_3d(hits, x, y, &HashSet::new(), false, 1.0)
             .map_or_else(
                 || viewport_drop_position_3d(self.viewport_camera_3d, area, x, y),
                 |hit| hit.position,
             );
-        let before = self.selected;
+        let known: HashSet<u64> = self.scene.entities.iter().map(|entity| entity.id).collect();
         self.instantiate_prefab(path, position.x, position.y);
-        if self.selected != before
-            && let Some(entity) = self.selected.and_then(|id| self.scene.entity_mut(id))
+        if let Some(entity) = self
+            .selected
+            .filter(|id| !known.contains(id))
+            .and_then(|id| self.scene.entity_mut(id))
         {
             entity.position_z = position.z;
         }
@@ -795,7 +816,10 @@ impl EditorApp {
         let source = match (view.tab, package.and_then(|package| package.record.as_ref())) {
             (0, None) => "written in this project".to_owned(),
             (0, Some(record)) if record.source == library::SOURCE => "from your library".into(),
-            (0, Some(record)) => format!("from {}", record.source.trim_start_matches("./")),
+            (0, Some(record)) => match record.source.strip_prefix("./") {
+                Some(file) => format!("from the file {file}"),
+                None => format!("from {}", record.source),
+            },
             (1, _) => kept.as_ref().map_or(String::new(), |kept| plural(kept.versions.len(), "version")),
             _ => listing.as_ref().map_or(item.key.clone(), |listing| {
                 format!("{} · {} · {}", listing.repository, plural(listing.stars as usize, "star"), listing.updated)
@@ -810,7 +834,7 @@ impl EditorApp {
 
         // What can be done with it.
         if let Some(question) = self.packages.question.clone() {
-            let lines = (ui.painter.text_width(&question.text, 13.0) / (area.w - 24.0)).ceil().clamp(1.0, 6.0) + 0.0;
+            let lines = (ui.painter.text_width(&question.text, 13.0) / (area.w - 24.0)).ceil().clamp(1.0, 6.0);
             let text_height = (lines + 1.0) * 17.0;
             let card = Rect::new(area.x, y, area.w, text_height + 44.0);
             ui.painter.fill_round_rect(card, 6.0, theme.header);
@@ -1143,9 +1167,47 @@ impl EditorApp {
         }
     }
 
+    /// Makes the package. `None` if no place for the file was chosen.
+    pub(super) fn finish_package_export(&self, form: &PackageForm, to_library: bool) -> Result<Option<String>, String> {
+        let manifest = Self::package_from(form);
+        let package = export::make(&self.project_root, &form.found, &manifest)?;
+        if to_library {
+            library::keep(&package, false)?;
+            return Ok(Some(format!("{} {} is in your library", manifest.title(), manifest.version)));
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Save the package")
+            .set_file_name(format!("{}.{}", manifest.name, FAMILY.extension()))
+            .add_filter("NeoLOVE package", &[FAMILY.extension()])
+            .save_file()
+        else {
+            return Ok(None);
+        };
+        std::fs::write(&path, package).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Some(format!("Saved {} {}", manifest.title(), manifest.version)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn ask_to_remove_package(&mut self, name: &str) {
+        let (installed, _) = self.installed_packages();
+        if let Some(package) = installed.iter().find(|package| package.manifest.name == name) {
+            self.ask_to_remove(package);
+        }
+        if let Some(Popup::Packages(view)) = &mut self.popup {
+            view.chosen = Some(name.to_owned());
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn answer_package_question_with_yes(&mut self) {
+        if let Some(question) = self.packages.question.take() {
+            self.answer_package_question(&question);
+        }
+    }
+
     fn package_from(form: &PackageForm) -> Manifest {
         let kinds = match (form.two_d, form.three_d) {
-            (true, true) | (false, false) => form.found.kinds.iter().filter(|_| false).cloned().collect(),
+            (true, true) | (false, false) => Vec::new(),
             (true, false) => vec!["2d".to_owned()],
             (false, true) => vec!["3d".to_owned()],
         };
@@ -1323,24 +1385,7 @@ impl EditorApp {
         let to_file = ui.icon_button(save, icon::SAVE, "Save a file…") && interactive;
         if to_library || to_file {
             let manifest = Self::package_from(&form);
-            // The package's own rules, before a place for it is asked for.
-            let made = export::make(&self.project_root, &form.found, &manifest);
-            let done = made.and_then(|package| {
-                if to_library {
-                    library::keep(&package, false)?;
-                    return Ok(Some(format!("{} {} is in your library", manifest.title(), manifest.version)));
-                }
-                let Some(path) = rfd::FileDialog::new()
-                    .set_title("Save the package")
-                    .set_file_name(format!("{}.{}", manifest.name, FAMILY.extension()))
-                    .add_filter("NeoLOVE package", &[FAMILY.extension()])
-                    .save_file()
-                else {
-                    return Ok(None);
-                };
-                std::fs::write(&path, package).map_err(|error| format!("{}: {error}", path.display()))?;
-                Ok(Some(format!("Saved {} {}", manifest.title(), manifest.version)))
-            });
+            let done = self.finish_package_export(&form, to_library);
             match done {
                 Ok(Some(text)) => {
                     ui.clear_focus();

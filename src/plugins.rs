@@ -425,7 +425,7 @@ impl Plugin {
 }
 
 /// The language of a script, or `None` for a file that is not one.
-fn script_language(path: &str) -> Option<ProjectLanguage> {
+pub(crate) fn script_language(path: &str) -> Option<ProjectLanguage> {
     Some(match path.rsplit_once('.')?.1 {
         "luau" | "lua" => ProjectLanguage::Luau,
         "py" => ProjectLanguage::Python,
@@ -729,7 +729,5 @@ fn describe(lua: &Lua, plugin: &Plugin) -> mlua::Result<Table> {
 
 #[cfg(all(test, not(neolove_packaged)))]
 mod package_tests;
-#[cfg(all(test, not(neolove_packaged)))]
-mod gen_tmp;
 #[cfg(all(test, not(neolove_packaged)))]
 mod tests;

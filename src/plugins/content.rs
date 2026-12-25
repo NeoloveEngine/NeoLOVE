@@ -133,6 +133,10 @@ pub(super) fn install(lua: &Lua, module: &Table, packages: &Rc<Plugins>) -> mlua
                     }
                     None => template,
                 };
+                let parent = match parent {
+                    Some(parent) => parent,
+                    None => lua.globals().get::<Table>("ecs")?.get("root")?,
+                };
                 prefabs
                     .get::<mlua::Function>("instantiate")?
                     .call::<Table>((template, parent))
