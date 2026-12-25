@@ -265,7 +265,9 @@ pub(crate) struct RenderState {
     hud_commands: Vec<DrawCommand>,
     hud_start: Option<usize>,
     screen_space: bool,
-    last_frame_commands: Option<Arc<[DrawCommand]>>,
+    last_frame_commands: Option<Arc<Vec<DrawCommand>>>,
+    /// The emptied commands of the frame before that, whose memory is used again.
+    spare_commands: Vec<DrawCommand>,
     // Lighting: `config` persists across frames; lights and occluders are
     // re-queued every frame by their components and drained with the commands.
     lighting: crate::lighting::LightConfig,
@@ -445,24 +447,21 @@ impl RenderState {
 
     pub(crate) fn drain(&mut self) -> Vec<DrawCommand> {
         let out = self.drain_without_remembering();
-        self.last_frame_commands = Some(Arc::from(out.clone().into_boxed_slice()));
+        self.remember_last_frame(Arc::new(out.clone()));
         out
     }
 
-    fn drain_and_remember_shared(&mut self) -> Arc<[DrawCommand]> {
-        let out = self.drain_without_remembering();
-        let out = Arc::from(out.into_boxed_slice());
-        self.last_frame_commands = Some(Arc::clone(&out));
+    fn drain_and_remember_shared(&mut self) -> Arc<Vec<DrawCommand>> {
+        let out = Arc::new(self.drain_without_remembering());
+        self.remember_last_frame(Arc::clone(&out));
         out
     }
 
     fn drain_without_remembering(&mut self) -> Vec<DrawCommand> {
-        let mut out = Vec::with_capacity(
-            self.commands.len() + self.hud_commands.len() + self.overlay_commands.len(),
-        );
+        let mut out = std::mem::take(&mut self.spare_commands);
         let Vec2 { x, y } = self.camera_offset;
         if x == 0.0 && y == 0.0 {
-            out.append(&mut self.commands);
+            std::mem::swap(&mut out, &mut self.commands);
         } else {
             out.extend(
                 self.commands
@@ -479,8 +478,12 @@ impl RenderState {
         out
     }
 
-    fn remember_last_frame(&mut self, commands: Vec<DrawCommand>) {
-        self.last_frame_commands = Some(Arc::from(commands.into_boxed_slice()));
+    fn remember_last_frame(&mut self, commands: Arc<Vec<DrawCommand>>) {
+        let last = self.last_frame_commands.replace(commands);
+        if let Some(mut last) = last.and_then(Arc::into_inner) {
+            last.clear();
+            self.spare_commands = last;
+        }
     }
 
     pub(crate) fn queue_light(&mut self, light: crate::lighting::Light) {
@@ -996,7 +999,7 @@ pub(crate) fn drain_commands_without_remembering(
 
 pub(crate) fn drain_commands_and_remember(
     render_state: &SharedRenderState,
-) -> Result<Arc<[DrawCommand]>, String> {
+) -> Result<Arc<Vec<DrawCommand>>, String> {
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
@@ -1010,12 +1013,12 @@ pub(crate) fn remember_last_frame_commands(
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
-        .map(|mut state| state.remember_last_frame(commands))
+        .map(|mut state| state.remember_last_frame(Arc::new(commands)))
 }
 
 pub(crate) fn last_frame_commands(
     render_state: &SharedRenderState,
-) -> Result<Option<Arc<[DrawCommand]>>, String> {
+) -> Result<Option<Arc<Vec<DrawCommand>>>, String> {
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
@@ -2739,7 +2742,7 @@ impl SoftwareRenderer {
         render_state
             .lock()
             .map_err(|_| "render state lock poisoned".to_string())?
-            .remember_last_frame(commands);
+            .remember_last_frame(Arc::new(commands));
         Ok(())
     }
 
@@ -6333,3 +6336,47 @@ mod tests {
         );
     }
 }
+    #[test]
+    fn drained_frames_reuse_memory_without_mixing_their_commands() {
+        let circle = |x| DrawCommand::Circle {
+            center: Vec2 { x, y: 0.0 },
+            radius: 1.0,
+            color: Color::WHITE,
+            shader: None,
+        };
+        let places = |commands: &[DrawCommand]| -> Vec<f32> {
+            let x = |command: &DrawCommand| match command {
+                DrawCommand::Circle { center, .. } => center.x,
+                _ => f32::NEG_INFINITY,
+            };
+            commands.iter().map(x).collect()
+        };
+        let mut state = RenderState::default();
+        let mut held = Vec::new();
+        for frame in 0..8 {
+            let first = frame as f32 * 100.0;
+            state.camera_offset.x = (frame % 3) as f32;
+            let count = [5, 40, 0, 7][frame % 4];
+            state.queue_all((0..count).map(|index| circle(first + index as f32)));
+            state.set_screen_space(true);
+            state.queue(circle(first + 90.0));
+            state.set_screen_space(false);
+            let mut expected: Vec<f32> = (0..count)
+                .map(|index| first + (index + frame % 3) as f32)
+                .collect();
+            expected.extend([f32::NEG_INFINITY, first + 90.0]);
+            let commands = state.drain_without_remembering();
+            assert_eq!(places(&commands), expected);
+            state.remember_last_frame(Arc::new(commands));
+            let last = state.last_frame_commands.clone().expect("a last frame");
+            assert_eq!(places(&last), expected);
+            // Someone may still look at an older frame.
+            if frame % 2 == 0 {
+                held.push((last, expected));
+            }
+        }
+        for (commands, expected) in held {
+            assert_eq!(places(&commands), expected);
+        }
+    }
+
