@@ -231,6 +231,10 @@ mod native {
         Https,
     }
 
+    /// Is told how much of the body arrived, and its size if that is known.
+    /// `false` stops the download.
+    type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>) -> bool;
+
     struct ParsedHttpUrl {
         scheme: HttpScheme,
         host: String,
@@ -435,11 +439,21 @@ mod native {
         stream: &mut T,
         parsed: &ParsedHttpUrl,
         request: &ScriptHttpRequest,
+        progress: Progress,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let mut wire = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: NeoLOVE\r\nConnection: close\r\nAccept: */*\r\n",
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             request.method, parsed.path, parsed.host_header
         );
+        for (name, value) in [("User-Agent", "NeoLOVE"), ("Accept", "*/*")] {
+            if !request
+                .headers
+                .iter()
+                .any(|(own, _)| own.eq_ignore_ascii_case(name))
+            {
+                wire.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
         let mut has_content_type = false;
         let mut has_content_length = false;
         for (name, value) in &request.headers {
@@ -472,12 +486,64 @@ mod native {
                 .map_err(|err| format!("failed to send request body: {err}"))?;
         }
 
-        let mut raw_response = Vec::new();
-        stream
-            .read_to_end(&mut raw_response)
-            .map_err(|err| format!("failed to read response: {err}"))?;
+        parse_http_response(&read_response(stream, request.method == "HEAD", progress)?)
+    }
 
-        parse_http_response(&raw_response)
+    /// Reads until the server is done. Not every server closes a connection
+    /// properly, so the length it announced counts, too.
+    fn read_response(
+        stream: &mut impl Read,
+        head_only: bool,
+        progress: Progress,
+    ) -> Result<Vec<u8>, String> {
+        let mut raw = Vec::new();
+        let mut buffer = vec![0; 64 * 1024];
+        // Where the body starts, and its length if that is known.
+        let mut body: Option<(usize, Option<usize>)> = None;
+        loop {
+            let size = match stream.read(&mut buffer) {
+                Ok(size) => size,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("failed to read response: {error}")),
+            };
+            let searched = raw.len().saturating_sub(3);
+            raw.extend_from_slice(&buffer[..size]);
+            if body.is_none()
+                && let Some(end) = find_bytes(&raw[searched..], b"\r\n\r\n")
+            {
+                let head = String::from_utf8_lossy(&raw[..searched + end]).to_ascii_lowercase();
+                let length = head
+                    .split("\r\n")
+                    .filter_map(|line| line.strip_prefix("content-length:"))
+                    .find_map(|length| length.trim().parse().ok())
+                    .filter(|_| !head.contains("\r\ntransfer-encoding:"));
+                // These announce the length of a body that they do not have.
+                let empty = head_only
+                    || head
+                        .split(' ')
+                        .nth(1)
+                        .is_some_and(|status| matches!(status, "204" | "304"));
+                let length = if empty { Some(0) } else { length };
+                body = Some((searched + end + 4, length));
+            }
+            if let Some((start, length)) = body {
+                let received = raw.len() - start;
+                if !progress(received as u64, length.map(|length| length as u64)) {
+                    return Err("the download was stopped".into());
+                }
+                match length {
+                    Some(length) if received >= length => {
+                        raw.truncate(start + length);
+                        return Ok(raw);
+                    }
+                    Some(_) if size == 0 => return Err("the connection was cut off".into()),
+                    _ => {}
+                }
+            }
+            if size == 0 {
+                return Ok(raw);
+            }
+        }
     }
 
     /// Downloads `url` as raw bytes on the calling thread, for engine services
@@ -497,15 +563,34 @@ mod native {
     /// download services whose links point at a CDN.
     #[allow(dead_code)]
     pub(crate) fn fetch_bytes_following_redirects(url: &str) -> Result<(u16, Vec<u8>), String> {
+        fetch(url, &[], &mut |_, _| true)
+    }
+
+    /// Gets `url`, following redirects. Another server than the one that was
+    /// asked for does not get the headers.
+    #[allow(dead_code)]
+    pub(crate) fn fetch(
+        url: &str,
+        headers: &[(String, String)],
+        progress: Progress,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let first = parse_http_url(url)?.host;
         let mut current = url.to_string();
         for _ in 0..8 {
-            let request = ScriptHttpRequest {
+            let mut request = ScriptHttpRequest {
                 url: current.clone(),
                 method: "GET".to_string(),
                 headers: Vec::new(),
                 body: Vec::new(),
             };
-            let (status, headers, body) = perform_raw(&request)?;
+            if parse_http_url(&current)?.host == first {
+                for (name, value) in headers {
+                    let header = validate_header(name.clone(), value.clone())
+                        .map_err(|error| error.to_string())?;
+                    request.headers.push(header);
+                }
+            }
+            let (status, headers, body) = perform_with_progress(&request, progress)?;
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return Ok((status, body));
             }
@@ -658,6 +743,13 @@ mod native {
     fn perform_raw(
         request: &ScriptHttpRequest,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+        perform_with_progress(request, &mut |_, _| true)
+    }
+
+    fn perform_with_progress(
+        request: &ScriptHttpRequest,
+        progress: Progress,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let parsed = parse_http_url(&request.url)?;
         let tcp_stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
             .map_err(|err| format!("failed to connect: {err}"))?;
@@ -666,7 +758,7 @@ mod native {
         match parsed.scheme {
             HttpScheme::Http => {
                 let mut stream = tcp_stream;
-                perform_http_request(&mut stream, &parsed, request)
+                perform_http_request(&mut stream, &parsed, request, progress)
             }
             HttpScheme::Https => {
                 let server_name = ServerName::try_from(parsed.host.clone())
@@ -674,7 +766,7 @@ mod native {
                 let connection = ClientConnection::new(tls_client_config().clone(), server_name)
                     .map_err(|err| format!("failed to start TLS session: {err}"))?;
                 let mut stream = StreamOwned::new(connection, tcp_stream);
-                perform_http_request(&mut stream, &parsed, request)
+                perform_http_request(&mut stream, &parsed, request, progress)
             }
         }
     }
@@ -732,6 +824,45 @@ mod native {
             assert_eq!(parsed.host_header, "[::1]:8443");
             assert_eq!(parsed.port, 8443);
             assert_eq!(parsed.path, "/hello");
+        }
+
+        #[test]
+        fn a_response_ends_with_its_announced_length_and_reports_progress() {
+            /// Gives one byte at a time, then fails like a connection that was
+            /// not closed properly.
+            struct Slow(&'static [u8]);
+            impl Read for Slow {
+                fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                    let Some((first, rest)) = self.0.split_first() else {
+                        return Err(std::io::ErrorKind::UnexpectedEof.into());
+                    };
+                    buffer[0] = *first;
+                    self.0 = rest;
+                    Ok(1)
+                }
+            }
+            let mut seen = Vec::new();
+            let raw = read_response(
+                &mut Slow(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"),
+                false,
+                &mut |received, total| {
+                    seen.push((received, total));
+                    true
+                },
+            )
+            .expect("a response");
+            assert_eq!(parse_http_response(&raw).expect("parsed").2, b"abc");
+            assert_eq!(seen, [0, 1, 2, 3].map(|received| (received, Some(3))));
+
+            let mut cut: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc";
+            let error = read_response(&mut cut, false, &mut |_, _| true).expect_err("cut off");
+            assert!(error.contains("cut off"), "{error}");
+            let mut open: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nabc";
+            assert!(read_response(&mut open, false, &mut |_, _| true).is_ok());
+            let mut head: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n";
+            assert!(read_response(&mut head, true, &mut |_, _| true).is_ok());
+            let mut stopped: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nabc";
+            assert!(read_response(&mut stopped, false, &mut |_, _| false).is_err());
         }
     }
 }
@@ -894,12 +1025,12 @@ pub(crate) use native::add_http_module;
 #[cfg(not(target_os = "emscripten"))]
 #[allow(unused_imports)]
 pub(crate) use native::fetch_bytes;
-#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
-#[allow(unused_imports)]
-pub(crate) use native::fetch_bytes_following_redirects;
 #[cfg(all(
     not(any(target_arch = "wasm32", target_os = "android")),
     feature = "net"
 ))]
 #[allow(unused_imports)]
 pub(crate) use native::stream;
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
+#[allow(unused_imports)]
+pub(crate) use native::{fetch, fetch_bytes_following_redirects};
