@@ -1077,7 +1077,11 @@ fn load_editor_component(
             }
             let prototype: Table = project_require.call(normalize_require_path(module_path))?;
             let mut state = CloneState::default();
-            clone_table_value(lua, &prototype, &mut state)
+            let component = clone_table_value(lua, &prototype, &mut state)?;
+            if source.get("enabled").and_then(JsonValue::as_bool) == Some(false) {
+                component.raw_set("enabled", false)?;
+            }
+            Ok(component)
         }
         other => Err(prefab_json_error(
             path,
@@ -1092,8 +1096,27 @@ fn load_neoprefab(
     path: &str,
     project_require: &Function,
 ) -> mlua::Result<Table> {
-    let entities =
+    let mut entities =
         crate::scene::prefab_from_bytes(bytes).map_err(|error| prefab_json_error(path, error))?;
+    // As in a scene, inactive entities and all below them are not created.
+    let mut inactive: HashSet<u64> = entities
+        .iter()
+        .filter(|entity| !entity.enabled && entity.parent.is_some())
+        .map(|entity| entity.id)
+        .collect();
+    let mut count = 0;
+    while count != inactive.len() {
+        count = inactive.len();
+        for entity in &entities {
+            if entity
+                .parent
+                .is_some_and(|parent| inactive.contains(&parent))
+            {
+                inactive.insert(entity.id);
+            }
+        }
+    }
+    entities.retain(|entity| !inactive.contains(&entity.id));
     let document =
         serde_json::to_value(&entities).map_err(|error| prefab_json_error(path, error))?;
     let entities = document
@@ -1120,6 +1143,12 @@ fn load_neoprefab(
         template.set("x", json_number(source, "x", 0.0))?;
         template.set("y", json_number(source, "y", 0.0))?;
         template.set("z", json_number(source, "z", 0.0))?;
+        for field in ["position_z", "rotation_x", "rotation_y", "rotation_z"] {
+            template.set(field, json_number(source, field, 0.0))?;
+        }
+        for field in ["scale_x", "scale_y", "scale_z"] {
+            template.set(field, json_number(source, field, 1.0))?;
+        }
         template.set("size_x", json_number(source, "size_x", 100.0))?;
         template.set("size_y", json_number(source, "size_y", 100.0))?;
         template.set("rotation", json_number(source, "rotation", 0.0))?;

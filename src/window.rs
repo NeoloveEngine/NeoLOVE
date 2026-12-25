@@ -8820,6 +8820,66 @@ public class Behaviour : MovingComponent {
     }
 
     #[test]
+    fn loaded_prefabs_keep_what_the_editor_authored() -> mlua::Result<()> {
+        use crate::scene::{Component, Entity, save_prefab};
+        let (mut runtime, root) = start_test_runtime("prefab_file")?;
+        std::fs::write(
+            root.join("count.luau"),
+            "return { update = function(entity) entity.updates = (entity.updates or 0) + 1 end }",
+        )
+        .map_err(mlua::Error::external)?;
+        let script = |enabled| Component::Script {
+            path: "count.luau".into(),
+            enabled,
+            variables: Vec::new(),
+        };
+        let mut tank = Entity::new(1, "Tank", 1.0, 2.0);
+        tank.position_z = 3.0;
+        (tank.rotation_x, tank.rotation_y, tank.rotation_z) = (10.0, 20.0, 30.0);
+        (tank.scale_x, tank.scale_y, tank.scale_z) = (2.0, 3.0, 4.0);
+        tank.components = vec![script(false)];
+        let mut turret = Entity::new(2, "Turret", 0.0, 0.0);
+        turret.parent = Some(1);
+        turret.components = vec![script(true)];
+        let mut hidden = Entity::new(3, "Hidden", 0.0, 0.0);
+        hidden.parent = Some(1);
+        hidden.enabled = false;
+        let mut below = Entity::new(4, "Below", 0.0, 0.0);
+        below.parent = Some(3);
+        save_prefab(&root.join("tank.neoprefab"), &[tank, turret, hidden, below])
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load("tank = prefabs.instantiate(prefabs.load('tank.neoprefab'), ecs.root)")
+            .exec()?;
+        runtime.update(0.1).map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(tank.position_z == 3, "position_z")
+                assert(tank.rotation_x == 10 and tank.rotation_y == 20 and tank.rotation_z == 30)
+                assert(tank.scale_x == 2 and tank.scale_y == 3 and tank.scale_z == 4)
+                "#,
+            )
+            .exec()?;
+        runtime
+            .lua
+            .load("assert(tank.updates == nil, 'a script that is switched off ran')")
+            .exec()?;
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(#tank.children == 1, "an inactive entity was created")
+                assert(tank.children[1].name == "Turret" and tank.children[1].updates == 1)
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
     fn window_controls_validate_and_queue_requests() -> mlua::Result<()> {
         let (runtime, root) = start_test_runtime("window_controls")?;
         runtime
