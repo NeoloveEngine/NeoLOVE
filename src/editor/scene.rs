@@ -74,8 +74,49 @@ fn normalize_entities(entities: &mut [Entity]) {
     }
 }
 
+/// Files edited or merged by hand can use an id twice, or give an entity a
+/// parent that is missing or below it. Everything else expects a tree: number
+/// such entities anew and make them roots.
+fn repair_hierarchy(entities: &mut [Entity]) {
+    let mut parents = std::collections::HashMap::new();
+    let mut highest = entities.iter().map(|entity| entity.id).max().unwrap_or(0);
+    for entity in entities.iter_mut() {
+        while parents.contains_key(&entity.id) {
+            highest = highest.wrapping_add(1);
+            entity.id = highest;
+        }
+        parents.insert(entity.id, entity.parent);
+    }
+    for entity in entities.iter_mut() {
+        if entity.parent.is_some_and(|id| !parents.contains_key(&id)) {
+            entity.parent = None;
+            parents.insert(entity.id, None);
+        }
+    }
+    let mut rooted = std::collections::HashSet::new();
+    for entity in entities {
+        let mut above = std::collections::HashSet::from([entity.id]);
+        let mut current = entity.parent;
+        while let Some(id) = current.filter(|id| !rooted.contains(id)) {
+            if id == entity.id {
+                entity.parent = None;
+                parents.insert(entity.id, None);
+                break;
+            }
+            // A loop further up is cut at one of its own entities.
+            if !above.insert(id) {
+                above.clear();
+                break;
+            }
+            current = parents.get(&id).copied().flatten();
+        }
+        rooted.extend(above);
+    }
+}
+
 fn finish_loaded_scene(mut scene: Scene) -> Scene {
     normalize_entities(&mut scene.entities);
+    repair_hierarchy(&mut scene.entities);
     scene.next_id = scene.entities.iter().map(|e| e.id).max().unwrap_or(0) + 1;
     scene
 }
@@ -3446,6 +3487,7 @@ pub fn prefab_from_json(text: &str) -> Result<Vec<Entity>, String> {
     let mut entities: Vec<Entity> =
         serde_json::from_str(text).map_err(|e| format!("failed to parse prefab: {e}"))?;
     normalize_entities(&mut entities);
+    repair_hierarchy(&mut entities);
     Ok(entities)
 }
 
@@ -3454,6 +3496,7 @@ pub fn prefab_from_bytes(bytes: &[u8]) -> Result<Vec<Entity>, String> {
         let mut entities: Vec<Entity> =
             decode_binary_document("prefab", PREFAB_BINARY_MAGIC, bytes)?;
         normalize_entities(&mut entities);
+        repair_hierarchy(&mut entities);
         return Ok(entities);
     }
 
@@ -3548,6 +3591,51 @@ mod tests {
             .find(|prop| prop.name == name)
             .unwrap_or_else(|| panic!("missing core property {name}"))
             .value = value;
+    }
+
+    #[test]
+    fn broken_hierarchies_are_repaired_on_load() {
+        let mut scene = Scene::default();
+        // 1 is below a loop of 2 and 3, 4 is its own parent, 6 hangs from
+        // nothing and the last one uses an id twice.
+        scene.entities = [
+            (1, Some(2)),
+            (2, Some(3)),
+            (3, Some(2)),
+            (4, Some(4)),
+            (5, Some(4)),
+            (6, Some(99)),
+            (2, Some(2)),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, parent))| {
+            let mut entity = Entity::new(id, format!("e{index}"), 0.0, 0.0);
+            entity.parent = parent;
+            entity
+        })
+        .collect();
+        let prefab = prefab_from_bytes(&prefab_to_bytes(&scene.entities).unwrap()).unwrap();
+        let scene = Scene::from_bytes(&scene.to_bytes().unwrap()).unwrap();
+        for entities in [&scene.entities, &prefab] {
+            let found: Vec<_> = entities.iter().map(|e| (e.id, e.parent)).collect();
+            assert_eq!(
+                found,
+                [
+                    (1, Some(2)),
+                    (2, None),
+                    (3, Some(2)),
+                    (4, None),
+                    (5, Some(4)),
+                    (6, None),
+                    (7, Some(2)),
+                ]
+            );
+        }
+        let luau = scene.to_luau();
+        for index in 0..7 {
+            assert!(luau.contains(&format!("\"e{index}\"")), "{luau}");
+        }
     }
 
     #[test]
