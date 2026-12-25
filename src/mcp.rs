@@ -271,7 +271,7 @@ fn validate_scene(scene: &Scene) -> Result<(), String> {
         }
         for component in &entity.components {
             if let Component::Core { name, .. } = component {
-                if !scene::CORE_COMPONENTS.contains(&name.as_str()) {
+                if scene::core_component_props(name).is_empty() {
                     return Err(format!("unknown core component {name}"));
                 }
             }
@@ -2660,6 +2660,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn scenes_with_advanced_components_can_be_read_and_edited() {
+        let mut fixture = Fixture::new();
+        let mut scene = Scene::default();
+        for name in scene::ADVANCED_COMPONENTS.iter().chain(&["Tag3D", "Skybox3D"]) {
+            scene.entities[0].components.push(Component::core(name));
+        }
+        scene.save(&fixture.root.join("ropes.neoscene")).unwrap();
+        let read = fixture.call("read_scene", json!({"scene":"ropes.neoscene"}));
+        fixture.call(
+            "edit_scene",
+            json!({"scene":"ropes.neoscene","expected_revision":read["revision"],
+                "operations":[{"op":"set_entity","entity":scene.entities[0].id,"fields":{"x":7}}]}),
+        );
+        let edited = Scene::load(&fixture.root.join("ropes.neoscene")).unwrap();
+        assert_eq!(edited.entities[0].x, 7.0);
+        assert!(validate_scene(&edited).is_ok());
+        scene.entities[0].components.push(Component::core("Nonsense"));
+        assert!(validate_scene(&scene).is_err());
     }
 
     #[test]

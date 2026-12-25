@@ -22385,7 +22385,7 @@ impl EditorApp {
                     document.dirty = false;
                 }
                 if self.document_kind == DocumentKind::Prefab {
-                    self.propagate_saved_prefab();
+                    self.propagate_saved_prefab(self.active_document);
                 }
                 let cleanup_error = if self.scene.kind == SceneKind::ThreeD {
                     remove_recovery_snapshot(&self.project_root, &self.scene_path).err()
@@ -22505,10 +22505,11 @@ impl EditorApp {
             .replace('\\', "/")
     }
 
-    fn propagate_saved_prefab(&mut self) {
-        let source = self.prefab_source_key(&self.scene_path);
-        let prototype = self.scene.entities.clone();
+    /// Refreshes the instances of the prefab in the document at `index`.
+    fn propagate_saved_prefab(&mut self, index: usize) {
         self.sync_active_document();
+        let source = self.prefab_source_key(&self.documents[index].path);
+        let prototype = self.documents[index].scene.entities.clone();
         let mut updated = 0usize;
         for document in &mut self.documents {
             if document.kind != DocumentKind::Scene {
@@ -22534,6 +22535,8 @@ impl EditorApp {
         self.scene = active.scene;
         self.preview_runtime = None;
         self.scene_dirty = active.dirty;
+        self.undo_pending = true;
+        self.prune_selection();
 
         let mut disk_paths = Vec::new();
         collect_files_with_extension(&self.project_root, "neoscene", &mut disk_paths);
@@ -22561,12 +22564,26 @@ impl EditorApp {
         if trimmed.is_empty() {
             return;
         }
-        self.scene.name = trimmed.to_string();
-        self.mark_dirty();
+        if self.document_kind == DocumentKind::Prefab {
+            self.status = "A prefab is named after its file".to_string();
+            return;
+        }
         // Rename the on-disk file to match (slugified).
         let slug = slugify(trimmed);
-        let new_path = self.project_root.join(format!("{slug}.neoscene"));
         let old_path = self.scene_path.clone();
+        let new_path = old_path.with_file_name(format!("{slug}.neoscene"));
+        let taken = new_path != old_path
+            && (self.documents.iter().any(|document| document.path == new_path)
+                // Elsewhere than on Linux, this may be the same file in other case.
+                || new_path.exists()
+                    && !crate::fs_module::is_inside(&old_path, &new_path));
+        if taken {
+            self.status = format!("Another scene is already saved as {slug}.neoscene");
+            return;
+        }
+        self.scene.name = trimmed.to_string();
+        self.mark_dirty();
+        let was_start_scene = self.configured_start_scene_path() == old_path;
         if old_path.exists() && new_path != old_path {
             if let Err(error) = std::fs::rename(&old_path, &new_path) {
                 self.status = format!("Scene name changed, but file rename failed: {error}");
@@ -22574,6 +22591,12 @@ impl EditorApp {
             }
         }
         self.scene_path = new_path.clone();
+        let mut settings_saved = Ok(());
+        if was_start_scene && new_path != old_path {
+            self.project_window.start_scene = project_relative_path(&self.project_root, &new_path);
+            settings_saved =
+                save_project_window_settings(&self.project_root, &self.project_window);
+        }
         match self.scene.save(&new_path) {
             Ok(()) => {
                 self.scene_dirty = false;
@@ -22588,7 +22611,10 @@ impl EditorApp {
                     let _ = remove_recovery_snapshot(&self.project_root, &old_path);
                     let _ = remove_recovery_snapshot(&self.project_root, &new_path);
                 }
-                self.status = format!("Renamed scene to {}", new_path.display());
+                self.status = match settings_saved {
+                    Ok(()) => format!("Renamed scene to {}", new_path.display()),
+                    Err(error) => format!("Renamed scene, but not the start scene: {error}"),
+                };
             }
             Err(error) => {
                 if let Some(document) = self.documents.get_mut(self.active_document) {
@@ -23444,7 +23470,15 @@ impl EditorApp {
             .entity(id)
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "prefab".to_string());
-        let path = self.bin_dir.join(format!("{}.neoprefab", slugify(&name)));
+        let slug = slugify(&name);
+        let linked = self.scene.entity(id).and_then(|entity| entity.prefab_source.clone());
+        let mut path = self.bin_dir.join(format!("{slug}.neoprefab"));
+        let mut number = 2;
+        // Only the prefab this entity came from may be replaced.
+        while path.exists() && linked.as_deref() != Some(&self.prefab_source_key(&path)) {
+            path = self.bin_dir.join(format!("{slug}_{number}.neoprefab"));
+            number += 1;
+        }
         for entity in &mut entities {
             entity.prefab_source = None;
         }
@@ -23500,6 +23534,9 @@ impl EditorApp {
                     self.documents[index].dirty = false;
                     self.documents[index].baseline_scene = self.documents[index].scene.clone();
                     self.documents[index].disk_stamp = crate::project_changes::stamp(&path);
+                    if self.documents[index].kind == DocumentKind::Prefab {
+                        self.propagate_saved_prefab(index);
+                    }
                     if is_three_d
                         && let Err(error) = remove_recovery_snapshot(&self.project_root, &path)
                     {
@@ -23515,7 +23552,7 @@ impl EditorApp {
                 }
             }
         }
-        ok
+        ok && !self.documents[self.active_document].dirty
     }
 
     fn run_scene(&mut self) {
@@ -28705,15 +28742,6 @@ fn parse_toml_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn parse_toml_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
-        return None;
-    }
-    let value = &value[1..value.len() - 1];
-    Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
-}
-
 fn toml_string_literal(value: &str) -> String {
     let mut out = String::from("\"");
     for ch in value.chars() {
@@ -28813,7 +28841,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
     };
     let mut section = String::new();
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
+        let line = crate::project_language::without_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -28827,7 +28855,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
         let key = key.trim().to_ascii_lowercase();
         match (section.as_str(), key.as_str()) {
             ("project", "start_scene") => {
-                if let Some(value) = parse_toml_string(value)
+                if let Some(value) = crate::project_language::parse_toml_string(value)
                     && let Ok(value) = normalize_start_scene_setting(root, &value)
                 {
                     settings.start_scene = value;
@@ -32818,6 +32846,117 @@ mod tests {
             }
         }
         assert_eq!(parse_hex("#1A2B3C"), Some([0x1a, 0x2b, 0x3c, 255]));
+    }
+
+    #[test]
+    fn renaming_a_scene_never_replaces_another_document() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let mut other = Scene::default();
+        other.entities[0].name = "Precious".into();
+        other.save(&root.join("level_2.neoscene")).unwrap();
+        h.app.save();
+        let name = h.app.scene.name.clone();
+        h.app.rename_scene("Level 2".into());
+        assert_eq!(
+            Scene::load(&root.join("level_2.neoscene")).unwrap().entities[0].name,
+            "Precious"
+        );
+        assert_eq!(h.app.scene.name, name);
+        assert_eq!(h.app.scene_path, root.join("scene.neoscene"));
+
+        // A free name works, and the project still starts with the scene.
+        h.app.rename_scene("Level 3".into());
+        assert!(root.join("level_3.neoscene").is_file());
+        assert!(!root.join("scene.neoscene").exists());
+        assert_eq!(h.app.configured_start_scene_path(), root.join("level_3.neoscene"));
+        assert_eq!(
+            super::configured_start_scene_path(&root),
+            root.join("level_3.neoscene")
+        );
+
+        // A scene in a folder stays there.
+        std::fs::create_dir_all(root.join("levels")).unwrap();
+        other.save(&root.join("levels/a.neoscene")).unwrap();
+        h.app.load_scene_file(root.join("levels/a.neoscene"));
+        h.app.rename_scene("b".into());
+        assert!(root.join("levels/b.neoscene").is_file());
+
+        // A prefab does not turn into a scene.
+        let prefab = root.join("hero.neoprefab");
+        save_prefab_file(&prefab, &other.entities).unwrap();
+        h.app.open_prefab_path(prefab.clone());
+        h.app.rename_scene("Villain".into());
+        assert!(prefab.is_file());
+        assert_eq!(h.app.scene_path, prefab);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_scene_with_a_hash_sign_survives_saving_the_settings() {
+        let root = unique_test_path("hash");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut settings = ProjectWindowSettings::default();
+        settings.start_scene = "levels/#1.neoscene".into();
+        save_project_window_settings(&root, &settings).unwrap();
+        assert_eq!(load_project_window_settings(&root).start_scene, "levels/#1.neoscene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_a_prefab_keeps_another_one_of_the_same_name() {
+        let mut h = Harness::new(Scene::default());
+        let first = h.app.scene.entities[0].id;
+        let second = h.app.scene.add_entity("Hero", 0.0, 0.0).id;
+        h.app.scene.entity_mut(first).unwrap().name = "Hero".into();
+        h.app.scene.entity_mut(first).unwrap().x = 11.0;
+        h.app.scene.entity_mut(second).unwrap().x = 22.0;
+        let x = |h: &Harness, name: &str| {
+            load_prefab_file(&h.app.bin_dir.join(name)).map(|entities| entities[0].x)
+        };
+        h.app.save_prefab(first);
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(22.0));
+        // Saving a linked entity again updates its own prefab.
+        h.app.scene.entity_mut(second).unwrap().x = 33.0;
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(33.0));
+        std::fs::remove_dir_all(&h.app.project_root).unwrap();
+    }
+
+    #[test]
+    fn a_prefab_saved_from_a_background_tab_refreshes_its_instances() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let prefab = root.join("hero.neoprefab");
+        let mut hero = Entity::new(1, "Hero", 0.0, 0.0);
+        save_prefab_file(&prefab, std::slice::from_ref(&hero)).unwrap();
+        let instance = h
+            .app
+            .scene
+            .instantiate_linked(vec![hero.clone()], "hero.neoprefab")
+            .unwrap();
+        h.app.save();
+
+        hero.size_x = 777.0;
+        let edited = Scene::from_prefab("hero", vec![hero]);
+        h.app.documents.push(OpenDocument {
+            path: prefab.clone(),
+            baseline_scene: edited.clone(),
+            disk_stamp: crate::project_changes::stamp(&prefab),
+            scene: edited,
+            kind: DocumentKind::Prefab,
+            dirty: true,
+        });
+        assert!(h.app.save_all_open_documents());
+        assert_eq!(h.app.scene.entity(instance).unwrap().size_x, 777.0);
+        assert_eq!(h.app.document_kind, DocumentKind::Scene);
+        let saved = Scene::load(&h.app.scene_path).unwrap();
+        assert_eq!(saved.entity(instance).unwrap().size_x, 777.0);
+        assert!(!h.app.documents.iter().any(|document| document.dirty));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

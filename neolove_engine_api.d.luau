@@ -599,6 +599,19 @@ export type InputModule = {
 	getInvertMouse: () -> (boolean, boolean),
 	getLastKeyPressed: () -> string?,
 	getCharPressed: () -> string?,
+	-- Give an action the keys that trigger it, instead of those it had. Besides key
+	-- names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+	bindAction: (name: string, bindings: string | { string }) -> (),
+	unbindAction: (name: string) -> boolean,
+	getActionBindings: (name: string) -> { string }?,
+	-- An action goes down with the first of its keys and up with the last one.
+	isActionDown: (name: string) -> boolean,
+	isActionPressed: (name: string) -> boolean,
+	isActionReleased: (name: string) -> boolean,
+	-- -1, 0 or 1 for two opposite actions.
+	getAxis: (negative: string, positive: string) -> number,
+	-- A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+	getVector: (left: string, right: string, up: string, down: string) -> (number, number),
 	showKeyboard: (implicit: boolean?) -> boolean,
 	openKeyboard: (implicit: boolean?) -> boolean,
 	hideKeyboard: (implicitOnly: boolean?) -> boolean,
@@ -847,6 +860,19 @@ export type FsModule = {
 	rename: (from: string, to: string) -> (),
 	copy: (from: string, to: string) -> (),
 	removeFile: (path: string) -> boolean,
+}
+
+-- Save games by name: letters, digits, "-" and "_". They also last in web builds.
+export type SavesModule = {
+	-- Saves numbers, strings, booleans and tables of them, instead of what had that name.
+	save: (name: string, data: any) -> (),
+	-- What was saved, or `default` if there is no such save.
+	load: (name: string, default: any?) -> any,
+	exists: (name: string) -> boolean,
+	-- False if there was no such save.
+	delete: (name: string) -> boolean,
+	-- The names of all saves, sorted.
+	list: () -> { string },
 }
 
 export type AndroidModule = {
@@ -1452,6 +1478,28 @@ export type TweeningModule = {
 	count: () -> number,
 	ease: (t: number, style: EasingStyle?, direction: EasingDirection?) -> number,
 	update: (dt: number) -> (),
+}
+
+export type TimerHandle = {
+	-- These return false if the timer is done, or already paused or running.
+	cancel: (self: TimerHandle) -> boolean,
+	pause: (self: TimerHandle) -> boolean,
+	resume: (self: TimerHandle) -> boolean,
+	isDone: (self: TimerHandle) -> boolean,
+	isPaused: (self: TimerHandle) -> boolean,
+	-- Seconds until the next run, or 0 if there is none.
+	remaining: (self: TimerHandle) -> number,
+}
+
+-- Callbacks in game time. A timer with an owner ends when that entity is deleted.
+export type TimersModule = {
+	after: (seconds: number, callback: () -> (), owner: Entity?) -> TimerHandle,
+	-- Runs `count` times, or until it is cancelled.
+	every: (seconds: number, callback: () -> (), count: number?, owner: Entity?) -> TimerHandle,
+	cancelAll: () -> number,
+	pauseAll: () -> number,
+	resumeAll: () -> number,
+	count: () -> number,
 }
 
 export type AnimationKeyframe = {
@@ -3481,6 +3529,7 @@ declare audio: AudioModule
 declare media: MediaModule
 declare microphone: MicrophoneModule
 declare fs: FsModule
+declare saves: SavesModule
 declare android: AndroidModule
 declare mobile: MobileModule
 declare http: HttpModule
@@ -3497,6 +3546,7 @@ declare prefabs: PrefabsModule
 declare prefab: PrefabsModule
 declare tweening: TweeningModule
 declare tween: TweeningModule
+declare timers: TimersModule
 declare animation: AnimationModule
 declare animations: AnimationModule
 declare transform: TransformModule

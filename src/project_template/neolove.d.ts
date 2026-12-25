@@ -516,6 +516,14 @@ type InputModule = {
     getInvertMouse: () => [boolean, boolean];
     getLastKeyPressed: () => (string | null | undefined);
     getCharPressed: () => (string | null | undefined);
+    bindAction: (name: string, bindings: string | EngineSequence<string>) => void;
+    unbindAction: (name: string) => boolean;
+    getActionBindings: (name: string) => (EngineSequence<string> | null | undefined);
+    isActionDown: (name: string) => boolean;
+    isActionPressed: (name: string) => boolean;
+    isActionReleased: (name: string) => boolean;
+    getAxis: (negative: string, positive: string) => number;
+    getVector: (left: string, right: string, up: string, down: string) => [number, number];
     showKeyboard: (implicit?: (boolean | null | undefined)) => boolean;
     openKeyboard: (implicit?: (boolean | null | undefined)) => boolean;
     hideKeyboard: (implicitOnly?: (boolean | null | undefined)) => boolean;
@@ -759,6 +767,14 @@ type FsModule = {
     rename: (from: string, to: string) => void;
     copy: (from: string, to: string) => void;
     removeFile: (path: string) => boolean;
+};
+
+type SavesModule = {
+    save: (name: string, data: any) => void;
+    load: (name: string, default?: (any | null | undefined)) => any;
+    exists: (name: string) => boolean;
+    delete: (name: string) => boolean;
+    list: () => EngineSequence<string>;
 };
 
 type AndroidModule = {
@@ -1304,6 +1320,24 @@ type TweeningModule = {
     count: () => number;
     ease: (t: number, style?: (EasingStyle | null | undefined), direction?: (EasingDirection | null | undefined)) => number;
     update: (dt: number) => void;
+};
+
+type TimerHandle = {
+    cancel: () => boolean;
+    pause: () => boolean;
+    resume: () => boolean;
+    isDone: () => boolean;
+    isPaused: () => boolean;
+    remaining: () => number;
+};
+
+type TimersModule = {
+    after: (seconds: number, callback: () => void, owner?: (Entity | null | undefined)) => TimerHandle;
+    every: (seconds: number, callback: () => void, count?: (number | null | undefined), owner?: (Entity | null | undefined)) => TimerHandle;
+    cancelAll: () => number;
+    pauseAll: () => number;
+    resumeAll: () => number;
+    count: () => number;
 };
 
 type AnimationKeyframe = {
@@ -3102,6 +3136,8 @@ declare const microphone: MicrophoneModule;
 
 declare const fs: FsModule;
 
+declare const saves: SavesModule;
+
 declare const android: AndroidModule;
 
 declare const mobile: MobileModule;
@@ -3133,6 +3169,8 @@ declare const prefab: PrefabsModule;
 declare const tweening: TweeningModule;
 
 declare const tween: TweeningModule;
+
+declare const timers: TimersModule;
 
 declare const animation: AnimationModule;
 
@@ -3356,6 +3394,7 @@ declare const neolove: {
     readonly media: typeof media;
     readonly microphone: typeof microphone;
     readonly fs: typeof fs;
+    readonly saves: typeof saves;
     readonly android: typeof android;
     readonly mobile: typeof mobile;
     readonly http: typeof http;
@@ -3372,6 +3411,7 @@ declare const neolove: {
     readonly prefab: typeof prefab;
     readonly tweening: typeof tweening;
     readonly tween: typeof tween;
+    readonly timers: typeof timers;
     readonly animation: typeof animation;
     readonly animations: typeof animations;
     readonly transform: typeof transform;

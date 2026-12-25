@@ -29,6 +29,8 @@ use crate::platform::{
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
 mod component_queries;
+#[cfg(test)]
+mod gameplay_tests;
 mod physics2d;
 
 pub struct Runtime {
@@ -188,6 +190,7 @@ pub struct ComponentSnapshot {
     pub fields: Vec<(String, String)>,
 }
 
+#[derive(Clone)]
 struct AsyncTask {
     id: u64,
     thread: Thread,
@@ -441,6 +444,26 @@ fn clear_scene_entities(
     entity_hover_initialized: &Rc<Cell<bool>>,
     root_table: &Table,
 ) -> mlua::Result<Option<mlua::Error>> {
+    // Run destroy hooks for every entity under the root before the registry
+    // forgets them, so a scene switch releases the same resources deleteEntity does.
+    // Hooks can create more entities, which have to go too. The limit is for
+    // hooks that always do.
+    let mut first_error = None;
+    for _ in 0..4 {
+        let mut tree = Vec::new();
+        if let Ok(children) = root_table.get::<Table>("children") {
+            for child in children.sequence_values::<Table>().filter_map(Result::ok) {
+                tree.extend(collect_entity_tree(&child));
+            }
+        }
+        tree.retain(|entity| !entity.raw_get("__neolove_deleting").unwrap_or(false));
+        if tree.is_empty() {
+            break;
+        }
+        let error = run_entity_tree_destroy_hooks(&tree)?;
+        first_error = first_error.or(error);
+    }
+
     let ids_to_remove: Vec<usize> = {
         let entities = entities.try_borrow().map_err(|_| {
             mlua::Error::external("cannot clear scene while the entity registry is being changed")
@@ -448,16 +471,6 @@ fn clear_scene_entities(
         entities.keys().copied().filter(|id| *id != 0).collect()
     };
     let removed_ids: HashSet<usize> = ids_to_remove.iter().copied().collect();
-
-    // Run destroy hooks for every entity under the root before the registry
-    // forgets them, so a scene switch releases the same resources deleteEntity does.
-    let mut tree = Vec::new();
-    if let Ok(children) = root_table.get::<Table>("children") {
-        for child in children.sequence_values::<Table>().filter_map(Result::ok) {
-            tree.extend(collect_entity_tree(&child));
-        }
-    }
-    let first_error = run_entity_tree_destroy_hooks(&tree)?;
 
     {
         let mut entities = entities.try_borrow_mut().map_err(|_| {
@@ -671,6 +684,16 @@ fn component_is_off(component: &Table) -> bool {
             && component
                 .get::<String>("__neolove_component")
                 .is_ok_and(|name| crate::core::updates_while_disabled(&name)))
+}
+
+/// Shared with the Lua state so that prefabs, which attach components without
+/// `ecs.addComponent`, can also start the 2D physics.
+struct PhysicsEverRegistered(Rc<Cell<bool>>);
+
+pub(crate) fn expect_physics(lua: &Lua) {
+    if let Some(registered) = lua.app_data_ref::<PhysicsEverRegistered>() {
+        registered.0.set(true);
+    }
 }
 
 fn component_is_attached_to_entity(entity: &Table, component: &Table) -> bool {
@@ -3815,19 +3838,24 @@ impl Runtime {
     }
 
     fn poll_async_tasks(&self) {
-        let tasks = std::mem::take(&mut *self.async_tasks.borrow_mut());
-        let mut remaining = Vec::with_capacity(tasks.len());
+        // Tasks stay in the list while they run: they may count or cancel others.
+        let tasks = self.async_tasks.borrow().clone();
+        let cancelled = |id| self.async_cancelled.borrow().contains(&id);
 
         for task in tasks {
-            if self.async_cancelled.borrow_mut().remove(&task.id) {
+            if cancelled(task.id) {
                 continue;
             }
 
             let _ = task.handle.raw_set("status", "running");
-            match task.thread.resume::<MultiValue>(()) {
+            let result = task.thread.resume::<MultiValue>(());
+            if result.is_ok() && cancelled(task.id) {
+                let _ = task.handle.raw_set("status", "cancelled");
+                continue;
+            }
+            match result {
                 Ok(_values) if task.thread.status() == ThreadStatus::Resumable => {
                     let _ = task.handle.raw_set("status", "suspended");
-                    remaining.push(task);
                 }
                 Ok(values) => {
                     let values = values.into_vec();
@@ -3860,9 +3888,10 @@ impl Runtime {
             }
         }
 
-        let mut newly_queued = self.async_tasks.borrow_mut();
-        remaining.append(&mut newly_queued);
-        *newly_queued = remaining;
+        self.async_tasks
+            .borrow_mut()
+            .retain(|task| !task.handle.raw_get::<bool>("done").unwrap_or(true));
+        self.async_cancelled.borrow_mut().clear();
     }
 
     /// The tables of a component found by the entity scan, if it still exists.
@@ -4364,6 +4393,7 @@ impl Runtime {
             env_root.clone(),
             data_root.clone(),
         )?;
+        crate::saves::add_saves_module(&self.lua, &env_root, &data_root)?;
         crate::android_module::add_android_module(&self.lua)?;
         crate::mobile_module::add_mobile_module(&self.lua, self.platform.clone())?;
         crate::media::add_media_module(&self.lua)?;
@@ -4377,6 +4407,7 @@ impl Runtime {
         crate::shader::add_shader_module(&self.lua, env_root.clone())?;
         crate::gpu_compute::add_gpu_module(&self.lua, env_root.clone())?;
         crate::tweening::add_tweening_module(&self.lua)?;
+        crate::timers::add_timers_module(&self.lua)?;
         crate::animation::add_animation_module(&self.lua, env_root.clone())?;
         self.install_async_module()?;
 
@@ -4950,6 +4981,8 @@ impl Runtime {
 
             let pending_component_awakes = self.pending_component_awakes.clone();
             let physics_ever_registered = self.physics_ever_registered.clone();
+            self.lua
+                .set_app_data(PhysicsEverRegistered(physics_ever_registered.clone()));
             let add_component =
                 self.lua
                     .create_function(move |lua, (entity, component): (Table, Value)| {
@@ -5069,7 +5102,14 @@ impl Runtime {
                         }
                         component.set("entity", Value::Nil)?;
 
-                        table_remove_component.call::<()>((&components, index))?;
+                        // The hook may have removed components before this one.
+                        let Some(index) = components
+                            .sequence_values::<Table>()
+                            .position(|other| other.is_ok_and(|other| other == component))
+                        else {
+                            return Ok(true);
+                        };
+                        table_remove_component.call::<()>((&components, index + 1))?;
                         if removed_physics_component {
                             let current = entity
                                 .raw_get::<i64>("__neolove_physics_component_count")
@@ -6974,6 +7014,8 @@ impl Runtime {
                 )
             })?;
         }
+        crate::timers::update(&self.lua, dt as f64)
+            .map_err(|error| format!("failed to run a timer:\n{}", describe_lua_error(&error)))?;
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: after update_tweening"));
         }
@@ -8775,6 +8817,266 @@ public class Behaviour : MovingComponent {
         runtime.set_platform_window_state(640.0, 480.0);
         runtime.start()?;
         Ok((runtime, root))
+    }
+
+    fn drop_test_runtime(runtime: Runtime, root: PathBuf) -> mlua::Result<()> {
+        drop(runtime);
+        std::fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    fn physics_runs_when_every_body_comes_from_a_prefab() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("prefab_physics")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                crate = prefabs.instantiate({
+                    name = "crate", x = 10, y = 20, size_x = 32, size_y = 32,
+                    children = {},
+                    components = {
+                        prefabs.component(core.Collider2D),
+                        prefabs.component(core.Rigidbody2D),
+                    },
+                }, ecs.root)
+                "#,
+            )
+            .exec()?;
+        for _ in 0..10 {
+            runtime.update(0.05).map_err(mlua::Error::external)?;
+        }
+        runtime.lua.load("assert(crate.y > 21, crate.y)").exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn loaded_prefabs_keep_what_the_editor_authored() -> mlua::Result<()> {
+        use crate::scene::{Component, Entity, save_prefab};
+        let (mut runtime, root) = start_test_runtime("prefab_file")?;
+        std::fs::write(
+            root.join("count.luau"),
+            "return { update = function(entity) entity.updates = (entity.updates or 0) + 1 end }",
+        )
+        .map_err(mlua::Error::external)?;
+        let script = |enabled| Component::Script {
+            path: "count.luau".into(),
+            enabled,
+            variables: Vec::new(),
+        };
+        let mut tank = Entity::new(1, "Tank", 1.0, 2.0);
+        tank.position_z = 3.0;
+        (tank.rotation_x, tank.rotation_y, tank.rotation_z) = (10.0, 20.0, 30.0);
+        (tank.scale_x, tank.scale_y, tank.scale_z) = (2.0, 3.0, 4.0);
+        tank.components = vec![script(false)];
+        let mut turret = Entity::new(2, "Turret", 0.0, 0.0);
+        turret.parent = Some(1);
+        turret.components = vec![script(true)];
+        let mut hidden = Entity::new(3, "Hidden", 0.0, 0.0);
+        hidden.parent = Some(1);
+        hidden.enabled = false;
+        let mut below = Entity::new(4, "Below", 0.0, 0.0);
+        below.parent = Some(3);
+        save_prefab(&root.join("tank.neoprefab"), &[tank, turret, hidden, below])
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load("tank = prefabs.instantiate(prefabs.load('tank.neoprefab'), ecs.root)")
+            .exec()?;
+        runtime.update(0.1).map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(tank.position_z == 3, "position_z")
+                assert(tank.rotation_x == 10 and tank.rotation_y == 20 and tank.rotation_z == 30)
+                assert(tank.scale_x == 2 and tank.scale_y == 3 and tank.scale_z == 4)
+                "#,
+            )
+            .exec()?;
+        runtime
+            .lua
+            .load("assert(tank.updates == nil, 'a script that is switched off ran')")
+            .exec()?;
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(#tank.children == 1, "an inactive entity was created")
+                assert(tank.children[1].name == "Turret" and tank.children[1].updates == 1)
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn prefabs_register_and_instantiate_accept_a_path() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("prefab_path")?;
+        crate::scene::save_prefab(
+            &root.join("enemy.neoprefab"),
+            &[crate::scene::Entity::new(1, "Enemy", 5.0, 6.0)],
+        )
+        .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                prefabs.register("enemy", "enemy.neoprefab")
+                assert(prefabs.instantiate("enemy", ecs.root).x == 5)
+                assert(prefabs.instantiate("enemy.neoprefab", ecs.root).y == 6)
+                assert(not pcall(prefabs.instantiate, "nobody"))
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn a_copy_made_while_dying_can_be_deleted() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("copy_while_dying")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                local copy
+                local slime = ecs.newEntity("slime", ecs.root)
+                slime:AddComponent({
+                    update = function() end,
+                    destroy = function(entity)
+                        if not copy then copy = ecs.duplicateEntity(entity, ecs.root) end
+                    end,
+                })
+                ecs.deleteEntity(slime)
+                assert(copy and #ecs.root.children == 1)
+                ecs.deleteEntity(copy)
+                assert(#ecs.root.children == 0, "the copy is still there")
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn a_destroy_hook_may_remove_another_component() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("remove_in_hook")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                local entity = ecs.newEntity("entity", ecs.root)
+                local function idle() end
+                local helper = entity:AddComponent({ name = "helper", update = idle })
+                local owner = entity:AddComponent({
+                    name = "owner", update = idle,
+                    destroy = function() helper:remove() end,
+                })
+                entity:AddComponent({ name = "bystander", update = idle })
+                assert(owner:remove())
+                assert(#entity.components == 1, #entity.components)
+                assert(entity.components[1].name == "bystander", entity.components[1].name)
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn entities_made_by_destroy_hooks_do_not_reach_the_next_scene() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("scene_ghosts")?;
+        crate::scene::Scene::default()
+            .save(&root.join("next.neoscene"))
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                smokeDestroyed = 0
+                ecs.newEntity("enemy", ecs.root):AddComponent({
+                    update = function() end,
+                    destroy = function()
+                        ecs.newEntity("smoke", ecs.root):AddComponent({
+                            update = function() end,
+                            destroy = function() smokeDestroyed += 1 end,
+                        })
+                    end,
+                })
+                ecs.loadScene("next.neoscene")
+                assert(smokeDestroyed == 1, smokeDestroyed)
+                "#,
+            )
+            .exec()?;
+        let names: Vec<String> = runtime
+            .snapshot_entities()
+            .into_iter()
+            .map(|entity| entity.name)
+            .collect();
+        assert!(!names.contains(&"smoke".to_string()), "{names:?}");
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn a_scene_loads_although_a_script_component_has_no_script() -> mlua::Result<()> {
+        use crate::scene::{Component, Scene};
+        let (mut runtime, root) = start_test_runtime("scene_without_script")?;
+        let mut scene = Scene::default();
+        scene.entities[0].name = "Player".into();
+        scene.entities[0].components = vec![
+            Component::Script {
+                path: String::new(),
+                enabled: true,
+                variables: Vec::new(),
+            },
+            Component::core("Rect2D"),
+        ];
+        scene
+            .save(&root.join("scene.neoscene"))
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                ecs.loadScene("scene.neoscene")
+                assert(#ecs.findFirstChild(ecs.root, "Player").components == 1)
+                "#,
+            )
+            .exec()?;
+        runtime.update(0.1).map_err(mlua::Error::external)?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn async_functions_see_the_other_tasks_from_inside_a_task() -> mlua::Result<()> {
+        let (mut runtime, root) = start_test_runtime("async_inside")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                ran = false
+                first = async(function()
+                    count = async.count()
+                    cancelled = async.cancelAll()
+                    return "ignored"
+                end)
+                second = async(function() ran = true end)
+                "#,
+            )
+            .exec()?;
+        for _ in 0..2 {
+            runtime.update(0.1).map_err(mlua::Error::external)?;
+        }
+        runtime
+            .lua
+            .load(
+                r#"
+                assert(count == 2, count)
+                assert(cancelled == 2, cancelled)
+                assert(not ran and second:getStatus() == "cancelled")
+                assert(first:getStatus() == "cancelled" and first:getResult() == nil)
+                assert(async.count() == 0)
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
     }
 
     #[test]
