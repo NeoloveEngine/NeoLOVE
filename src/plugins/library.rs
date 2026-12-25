@@ -32,8 +32,7 @@ fn folder() -> PathBuf {
         if let Some(folder) = std::env::var_os("NEOLOVE_PACKAGE_LIBRARY") {
             return PathBuf::from(folder);
         }
-        crate::editor::global_config_path()
-            .with_file_name(FAMILY.folder())
+        crate::editor::global_config_path().with_file_name(FAMILY.folder())
     }
 }
 
@@ -74,10 +73,7 @@ pub(crate) fn next_version(name: &str) -> String {
 }
 
 /// The newest version that `allow` accepts.
-pub(super) fn newest(
-    name: &str,
-    allow: &dyn Fn(&str) -> bool,
-) -> Result<Option<Fetched>, String> {
+pub(super) fn newest(name: &str, allow: &dyn Fn(&str) -> bool) -> Result<Option<Fetched>, String> {
     let Some(version) = versions(name).into_iter().rfind(|version| allow(version)) else {
         return Ok(None);
     };
@@ -178,7 +174,9 @@ pub(super) fn command(root: &Path, words: &[&str], force: bool) -> Result<(), St
                 );
             }
             if kept.is_empty() {
-                println!("Your library is empty. Add a package of this project, or a file, with: neolove package library add <name>");
+                println!(
+                    "Your library is empty. Add a package of this project, or a file, with: neolove package library add <name>"
+                );
             }
             errors.iter().for_each(|error| eprintln!("{error}"));
         }
@@ -201,7 +199,11 @@ pub(super) fn command(root: &Path, words: &[&str], force: bool) -> Result<(), St
             forget(name)?;
             println!("Removed {name} from your library; projects that have it keep it");
         }
-        _ => return Err("usage: neolove package library [add <name, file or folder>|remove <name>]".into()),
+        _ => {
+            return Err(
+                "usage: neolove package library [add <name, file or folder>|remove <name>]".into(),
+            );
+        }
     }
     Ok(())
 }

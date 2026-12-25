@@ -59,9 +59,9 @@ impl Versions {
         } else {
             (text.strip_prefix('=').unwrap_or(text), Self::Exactly)
         };
-        parse_version(number.trim()).map(make).ok_or_else(|| {
-            format!("{text:?} is not a version; write 1.2.0, ^1.2.0, >=1.2.0 or *")
-        })
+        parse_version(number.trim())
+            .map(make)
+            .ok_or_else(|| format!("{text:?} is not a version; write 1.2.0, ^1.2.0, >=1.2.0 or *"))
     }
 
     pub(crate) fn allow(&self, version: &str) -> bool {
@@ -120,7 +120,14 @@ mod tests {
         assert_eq!(parse("ann/kit").versions, Versions::Any);
         assert_eq!(parse("ann/kit@^1.2.0").versions.to_string(), "^1.2.0");
         assert_eq!(parse(">=0.3.0").repository, None);
-        for text in ["ann", "ann/kit/more", "1.2", "ann/kit@1.x", "@1.0.0", "../kit"] {
+        for text in [
+            "ann",
+            "ann/kit/more",
+            "1.2",
+            "ann/kit@1.x",
+            "@1.0.0",
+            "../kit",
+        ] {
             assert!(Requirement::parse(text).is_err(), "{text}");
         }
     }

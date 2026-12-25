@@ -320,17 +320,42 @@ fn packages_can_be_written_in_any_language() {
     let project = Project::new();
     project.write("packages/kit/package.json", "");
     for (name, main, file, code) in [
-        ("snake", "main.py", "main.py", "from .part import double\nexports = {'double': double}\n"),
-        ("script", "main.js", "main.js", "module.exports = { double: require('./part').double };"),
-        ("typed", "main.ts", "main.ts", "module.exports = { double: (n: number) => n * 2 };"),
-        ("sharp", "Sharp.cs", "Sharp.cs", "public class Sharp { public double Double(double n) => n * 2; }"),
+        (
+            "snake",
+            "main.py",
+            "main.py",
+            "from .part import double\nexports = {'double': double}\n",
+        ),
+        (
+            "script",
+            "main.js",
+            "main.js",
+            "module.exports = { double: require('./part').double };",
+        ),
+        (
+            "typed",
+            "main.ts",
+            "main.ts",
+            "module.exports = { double: (n: number) => n * 2 };",
+        ),
+        (
+            "sharp",
+            "Sharp.cs",
+            "Sharp.cs",
+            "public class Sharp { public double Double(double n) => n * 2; }",
+        ),
         (
             "metal",
             "native",
             "native/src/main.c",
             "#include \"neolove_api.h\"\nstatic NeoValue twice(const NeoValue *a, size_t n, void *u) { (void)n; (void)u; return neo_number(neo_to_number(a[0]) * 2); }\nNEO_REGISTER { neo_export(\"double\", twice, NULL); }",
         ),
-        ("with-dash", "main.py", "main.py", "from . import part\nexports = {'double': part.double}\n"),
+        (
+            "with-dash",
+            "main.py",
+            "main.py",
+            "from . import part\nexports = {'double': part.double}\n",
+        ),
     ] {
         project.write(
             &format!("packages/{name}/package.json"),
@@ -339,13 +364,19 @@ fn packages_can_be_written_in_any_language() {
         project.write(&format!("packages/{name}/{file}"), code);
     }
     for name in ["snake", "with-dash"] {
-        project.write(&format!("packages/{name}/part.py"), "def double(n):\n    return n * 2\n");
+        project.write(
+            &format!("packages/{name}/part.py"),
+            "def double(n):\n    return n * 2\n",
+        );
         project.write(
             &format!("packages/{name}/Mover.py"),
             "def update(entity, self, dt):\n    entity.x += self.speed\n\nBehaviour = {'speed': 3, 'update': update}\n",
         );
     }
-    project.write("packages/script/part.js", "module.exports = { double: (n) => n * 2 };");
+    project.write(
+        "packages/script/part.js",
+        "module.exports = { double: (n) => n * 2 };",
+    );
     std::fs::remove_dir_all(project.0.join("packages/kit")).expect("a folder");
     // A prefab whose component is not in Luau.
     let mut entity = crate::scene::Entity::new(1, "Moved", 1.0, 2.0);
@@ -354,8 +385,11 @@ fn packages_can_be_written_in_any_language() {
         enabled: true,
         variables: Vec::new(),
     });
-    crate::scene::save_prefab(&project.0.join("packages/with-dash/moved.neoprefab"), &[entity])
-        .expect("a prefab");
+    crate::scene::save_prefab(
+        &project.0.join("packages/with-dash/moved.neoprefab"),
+        &[entity],
+    )
+    .expect("a prefab");
     project.write(
         "main.luau",
         r#"
@@ -368,7 +402,11 @@ fn packages_can_be_written_in_any_language() {
     );
     let mut runtime = project.run();
     runtime.update(0.1).expect("a frame");
-    runtime.lua().load("assert(moved.x == 4, moved.x)").exec().expect("it moved");
+    runtime
+        .lua()
+        .load("assert(moved.x == 4, moved.x)")
+        .exec()
+        .expect("it moved");
 }
 
 #[test]
@@ -391,7 +429,13 @@ fn new_packages_work_in_the_language_that_was_chosen() {
 /// A small game with something in it that names every kind of file.
 fn game() -> Project {
     let project = Project::new();
-    for file in ["art/enemy.png", "art/walk_1.png", "art/walk_2.png", "art/other.png", "art/metal.png"] {
+    for file in [
+        "art/enemy.png",
+        "art/walk_1.png",
+        "art/walk_2.png",
+        "art/other.png",
+        "art/metal.png",
+    ] {
         project.write(file, "");
         std::fs::copy(
             Path::new(&example("collectibles")).join("images/coin.png"),
@@ -435,7 +479,11 @@ return Enemy
     };
     let mut enemy = Entity::new(1, "Enemy", 0.0, 0.0);
     enemy.components = vec![
-        picture("Sprite2D", "image", PropValue::Image("art/enemy.png".into())),
+        picture(
+            "Sprite2D",
+            "image",
+            PropValue::Image("art/enemy.png".into()),
+        ),
         Component::Script {
             path: "scripts/Enemy.luau".into(),
             enabled: true,
@@ -450,8 +498,11 @@ return Enemy
     )];
     std::fs::create_dir_all(project.0.join("prefabs")).expect("a folder");
     for (name, entity) in [("enemy", enemy), ("shot", shot)] {
-        crate::scene::save_prefab(&project.0.join(format!("prefabs/{name}.neoprefab")), &[entity])
-            .expect("a prefab");
+        crate::scene::save_prefab(
+            &project.0.join(format!("prefabs/{name}.neoprefab")),
+            &[entity],
+        )
+        .expect("a prefab");
     }
     project.add(&example("toolbox")).expect("toolbox");
     project
@@ -483,7 +534,10 @@ fn a_package_made_from_a_project_brings_what_it_needs() {
         Some("scripts/Enemy.luau")
     );
     assert_eq!(found.dependencies["toolbox"], "^1.0.0");
-    assert!(found.warnings.is_empty() && found.kinds.is_empty(), "{found:?}");
+    assert!(
+        found.warnings.is_empty() && found.kinds.is_empty(),
+        "{found:?}"
+    );
     let before = std::fs::read(project.0.join("prefabs/enemy.neoprefab")).expect("a prefab");
     let manifest = Manifest {
         name: "enemies".into(),
@@ -497,12 +551,18 @@ fn a_package_made_from_a_project_brings_what_it_needs() {
         std::fs::read(project.0.join("prefabs/enemy.neoprefab")).expect("a prefab"),
         before
     );
-    assert_eq!(library::keep(&package, false).expect("kept").title(), "enemies");
+    assert_eq!(
+        library::keep(&package, false).expect("kept").title(),
+        "enemies"
+    );
 
     // Into a project where nothing has the paths that it had, in another language.
     let other = Project::new().of_kind("3d", "python");
     let error = other.add("enemies").expect_err("no toolbox");
-    assert!(error.contains("needs toolbox") && other.names().is_empty(), "{error}");
+    assert!(
+        error.contains("needs toolbox") && other.names().is_empty(),
+        "{error}"
+    );
     library::keep(
         &packages::pack(Path::new(&example("toolbox")), FAMILY).expect("a package"),
         false,
@@ -532,9 +592,15 @@ fn a_package_made_from_a_project_brings_what_it_needs() {
     let found = export::collect(&project.0, &["prefabs/shot.neoprefab".into()]).expect("files");
     assert_eq!(found.kinds, ["3d"]);
     let folder = export::collect(&project.0, &["scripts/shared".into()]).expect("files");
-    assert_eq!((folder.base.as_str(), folder.scripts()), ("scripts/shared/", vec!["tools.luau"]));
+    assert_eq!(
+        (folder.base.as_str(), folder.scripts()),
+        ("scripts/shared/", vec!["tools.luau"])
+    );
     for wrong in ["missing", "packages/toolbox", "../other"] {
-        assert!(export::collect(&project.0, &[wrong.into()]).is_err(), "{wrong}");
+        assert!(
+            export::collect(&project.0, &[wrong.into()]).is_err(),
+            "{wrong}"
+        );
     }
 }
 
@@ -542,12 +608,21 @@ fn a_package_made_from_a_project_brings_what_it_needs() {
 fn code_in_other_languages_keeps_working_in_a_package() {
     let project = Project::new().of_kind("2d", "python");
     project.write("game/enemy.py", "import json\nfrom game.tools import speed\nimport game.more as more\nfrom game import extra\n\nexports = {'speed': speed() + more.VALUE + extra.VALUE, 'path': 'game/data.json'}\n");
-    project.write("game/tools.py", "from . import extra\n\n\ndef speed():\n    return extra.VALUE\n");
+    project.write(
+        "game/tools.py",
+        "from . import extra\n\n\ndef speed():\n    return extra.VALUE\n",
+    );
     project.write("game/extra.py", "VALUE = 1\n");
     project.write("game/more.py", "VALUE = 10\n");
     project.write("game/data.json", "{}");
-    project.write("Foe.cs", "public class Foe { public double Speed() => FoeTools.Speed; }");
-    project.write("code/FoeTools.cs", "public static class FoeTools { public const double Speed = 7; }");
+    project.write(
+        "Foe.cs",
+        "public class Foe { public double Speed() => FoeTools.Speed; }",
+    );
+    project.write(
+        "code/FoeTools.cs",
+        "public static class FoeTools { public const double Speed = 7; }",
+    );
     project.write("web/foe.js", "const { speed } = require('./tools');\nmodule.exports = { speed, other: requireJavaScript('web/tools.js').speed };");
     project.write("web/tools.js", "exports.speed = 9;");
     let other = Project::new();
@@ -582,7 +657,9 @@ fn code_in_other_languages_keeps_working_in_a_package() {
 
     // The project it was made from has these classes itself.
     let file = other.0.join("sharp.neopackage");
-    let error = project.add(&file.to_string_lossy()).expect_err("two classes");
+    let error = project
+        .add(&file.to_string_lossy())
+        .expect_err("two classes");
     assert!(error.contains("a class Foe"), "{error}");
 }
 
@@ -608,7 +685,13 @@ fn versions_that_suit_everyone_are_found() {
 
     let project = Project::new();
     let installed = project.add("old").expect("installed");
-    assert_eq!(installed.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["old", "base"]);
+    assert_eq!(
+        installed
+            .iter()
+            .map(|one| one.name.as_str())
+            .collect::<Vec<_>>(),
+        ["old", "base"]
+    );
     assert_eq!(project.names(), ["base 1.10.0", "old 1.0.0"]);
     // Another version of what is there is found if one suits both.
     project.add("exact").expect("installed");
@@ -621,7 +704,10 @@ fn versions_that_suit_everyone_are_found() {
     let error = project.add("base@2.0.0").expect_err("too new");
     assert!(error.contains("does not suit this project"), "{error}");
     let error = project.add("missing").expect_err("nowhere");
-    assert!(error.contains("nowhere") && error.contains("nothing was installed"), "{error}");
+    assert!(
+        error.contains("nowhere") && error.contains("nothing was installed"),
+        "{error}"
+    );
     assert_eq!(project.names().len(), 3);
 
     // Updates stay within what the others can work with.
@@ -631,14 +717,29 @@ fn versions_that_suit_everyone_are_found() {
     assert!(error.contains("needs base"), "{error}");
     assert_eq!(dependents(&project.0, FAMILY, "base").len(), 2);
     packages::remove(&project.0, FAMILY, "exact", false).expect("removed");
-    assert_eq!(base(&project).expect("versions").map(|new| new.version().to_owned()).as_deref(), Some("1.10.0"));
+    assert_eq!(
+        base(&project)
+            .expect("versions")
+            .map(|new| new.version().to_owned())
+            .as_deref(),
+        Some("1.10.0")
+    );
     let updated = packages::update(&project.0, &project.package_named("base"), false);
-    assert_eq!(updated.expect("updated").expect("a newer one").version, "1.10.0");
+    assert_eq!(
+        updated.expect("updated").expect("a newer one").version,
+        "1.10.0"
+    );
 
     // What was only there for another goes with it, unless something uses it.
-    assert_eq!(packages::remove(&project.0, FAMILY, "old", false), Ok(vec!["old".into(), "base".into()]));
+    assert_eq!(
+        packages::remove(&project.0, FAMILY, "old", false),
+        Ok(vec!["old".into(), "base".into()])
+    );
     project.add("both").expect("installed");
-    assert_eq!(project.names(), ["base 1.2.0", "both 1.0.0", "exact 1.0.0", "old 1.0.0"]);
+    assert_eq!(
+        project.names(),
+        ["base 1.2.0", "both 1.0.0", "exact 1.0.0", "old 1.0.0"]
+    );
     project.write("main.luau", "packages.require('base')");
     project.write("other.luau", "local base = 'base'");
     assert_eq!(uses(&project.0, FAMILY, "base"), ["main.luau"]);
@@ -647,7 +748,11 @@ fn versions_that_suit_everyone_are_found() {
 
     // The library keeps the first file with a version.
     let changed = author.packed("base", "2.0.0", r#", "title": "Changed""#);
-    assert!(library::keep(&changed, false).expect_err("other files").contains("newer version"));
+    assert!(
+        library::keep(&changed, false)
+            .expect_err("other files")
+            .contains("newer version")
+    );
     library::keep(&changed, true).expect("replaced");
     library::forget("base").expect("forgotten");
     assert!(library::versions("base").is_empty() && library::forget("../base").is_err());
@@ -675,21 +780,35 @@ fn packages_come_from_github_with_versions_and_for_plugins() {
         serde_json::Value::from(releases).to_string(),
     );
     // A plugin can use a package.
-    let plugin = author.plugin("tool", "1.0.0", r#", "dependencies": {"base": "ann/base@^1.0.0"}, "main": "main.luau""#);
+    let plugin = author.plugin(
+        "tool",
+        "1.0.0",
+        r#", "dependencies": {"base": "ann/base@^1.0.0"}, "main": "main.luau""#,
+    );
     author.write("plugins/tool/main.luau", "return packages.has('base')");
     let project = Project::new();
     packages::add(&project.0, Family::Plugin, &plugin.to_string_lossy(), false).expect("installed");
     assert_eq!(project.names(), ["base 1.5.0"]);
     let record = project.package_named("base").record.expect("a record");
-    assert_eq!((record.source.as_str(), record.automatic), ("ann/base", true));
+    assert_eq!(
+        (record.source.as_str(), record.automatic),
+        ("ann/base", true)
+    );
     project.write("main.luau", "assert(plugins.require('tool'))");
     project.run();
     // The same name from somewhere else is not the same package.
-    author.packed("other", "1.0.0", r#", "dependencies": {"base": "bob/base"}"#);
+    author.packed(
+        "other",
+        "1.0.0",
+        r#", "dependencies": {"base": "bob/base"}"#,
+    );
     let error = project
         .add(&author.0.join("packages/other").to_string_lossy())
         .expect_err("another base");
-    assert!(error.contains("bob/base") && error.contains("ann/base"), "{error}");
+    assert!(
+        error.contains("bob/base") && error.contains("ann/base"),
+        "{error}"
+    );
     let removed = packages::remove(&project.0, Family::Plugin, "tool", false);
     assert_eq!(removed, Ok(vec!["tool".into(), "base".into()]));
 }
@@ -701,14 +820,25 @@ fn packages_for_other_projects_are_refused_and_changes_kept() {
     author.write("packages/deep/a.txt", "one");
     author.write("packages/deep/README.md", "About");
     author.write("packages/deep/examples/a.luau", "return 1");
-    let folder = author.0.join("packages/deep").to_string_lossy().into_owned();
+    let folder = author
+        .0
+        .join("packages/deep")
+        .to_string_lossy()
+        .into_owned();
     let flat = Project::new().of_kind("2d", "luau");
     let error = flat.add(&folder).expect_err("3D");
-    assert!(error.contains("for 3D projects, and this one is 2D"), "{error}");
+    assert!(
+        error.contains("for 3D projects, and this one is 2D"),
+        "{error}"
+    );
     let project = Project::new().of_kind("3d", "luau");
     project.add(&folder).expect("installed");
     assert_eq!(
-        project.package_named("deep").record.expect("a record").source,
+        project
+            .package_named("deep")
+            .record
+            .expect("a record")
+            .source,
         "./deep"
     );
     project.write("packages/deep/a.txt", "two");
@@ -723,8 +853,17 @@ fn packages_for_other_projects_are_refused_and_changes_kept() {
         "two"
     );
     // What people read is not part of the game.
-    for (path, out) in [("README.md", true), ("examples", true), ("a.txt", false), ("package.json", false)] {
+    for (path, out) in [
+        ("README.md", true),
+        ("examples", true),
+        ("a.txt", false),
+        ("package.json", false),
+    ] {
         let path = format!("packages/deep/{path}");
-        assert_eq!(content::left_out(&project.0, Path::new(&path)), out, "{path}");
+        assert_eq!(
+            content::left_out(&project.0, Path::new(&path)),
+            out,
+            "{path}"
+        );
     }
 }

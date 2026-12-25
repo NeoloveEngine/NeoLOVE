@@ -260,7 +260,8 @@ fn stays_inside(path: &str) -> bool {
 impl Manifest {
     pub(crate) fn parse(text: &str, family: Family) -> Result<Self, String> {
         let place = |error: String| format!("{}: {error}", family.manifest());
-        let manifest: Self = serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
+        let manifest: Self =
+            serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
         if family == Family::Package {
             let fields: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
@@ -334,7 +335,9 @@ impl Manifest {
         }
         for (name, text) in &self.dependencies {
             if !valid_name(name) {
-                return Err(format!("dependencies has {name:?}, which is not a package's name"));
+                return Err(format!(
+                    "dependencies has {name:?}, which is not a package's name"
+                ));
             }
             if *name == self.name && family == Family::Package {
                 return Err("a package can't depend on itself".into());
@@ -345,13 +348,20 @@ impl Manifest {
         if family == Family::Plugin && !(self.kinds.is_empty() && self.icon.is_empty()) {
             return Err("kinds and icon are for packages".into());
         }
-        if let Some(kind) = self.kinds.iter().find(|kind| !KINDS.contains(&kind.as_str())) {
+        if let Some(kind) = self
+            .kinds
+            .iter()
+            .find(|kind| !KINDS.contains(&kind.as_str()))
+        {
             return Err(format!(
                 "kinds has {kind:?}; the kinds of projects are \"2d\", \"3d\" and \"native\""
             ));
         }
         if !self.icon.is_empty() && !stays_inside(&self.icon) {
-            return Err(format!("icon {:?} must be a picture in the package's folder", self.icon));
+            return Err(format!(
+                "icon {:?} must be a picture in the package's folder",
+                self.icon
+            ));
         }
         Ok(())
     }

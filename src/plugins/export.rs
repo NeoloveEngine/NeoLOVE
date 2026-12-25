@@ -53,7 +53,10 @@ impl Found {
         scripts.sort_by_key(|file| {
             let stem = file.rsplit('/').next().unwrap_or(file);
             let stem = stem.split('.').next().unwrap_or(stem).to_lowercase();
-            (!matches!(stem.as_str(), "init" | "main" | "index"), file.matches('/').count())
+            (
+                !matches!(stem.as_str(), "init" | "main" | "index"),
+                file.matches('/').count(),
+            )
         });
         scripts
     }
@@ -112,9 +115,16 @@ pub(crate) fn project_files(root: &Path) -> BTreeSet<String> {
                 || path.ends_with("native/sdk")
                 || path.ends_with("native/build")
                 || path.ends_with("native/lib")
-                || [".d.luau", ".d.ts", ".pyi", ".csproj"]
-                    .iter()
-                    .any(|end| path.ends_with(end));
+                || [
+                    ".d.luau",
+                    ".d.ts",
+                    ".pyi",
+                    ".csproj",
+                    ".neopackage",
+                    ".neoplugin",
+                ]
+                .iter()
+                .any(|end| path.ends_with(end));
             if name.starts_with('.') || made || kind.is_symlink() {
                 continue;
             }
@@ -262,12 +272,22 @@ impl Project<'_> {
     fn text(&self, from: &str, text: &str, before: &str) -> Option<Link> {
         let before = before.trim_end().trim_end_matches('(').trim_end();
         let word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '>' || c == ':'))
+            .rsplit(|c: char| {
+                !(c.is_alphanumeric() || c == '_' || c == '.' || c == '>' || c == ':')
+            })
             .next()
             .unwrap_or("");
         let lower = word.to_ascii_lowercase();
-        for (family, names) in [(Family::Package, &self.packages), (Family::Plugin, &self.plugins)] {
-            let near = &before[before.char_indices().rev().take(48).last().map_or(0, |(at, _)| at)..];
+        for (family, names) in [
+            (Family::Package, &self.packages),
+            (Family::Plugin, &self.plugins),
+        ] {
+            let near = &before[before
+                .char_indices()
+                .rev()
+                .take(48)
+                .last()
+                .map_or(0, |(at, _)| at)..];
             let name = text.split('/').next().unwrap_or(text);
             if names.iter().any(|known| known == name)
                 && near.to_ascii_lowercase().contains(family.folder())
@@ -339,8 +359,9 @@ fn rewrite(
                 if names {
                     let rest = rest.trim();
                     let last = rest.rsplit(char::is_whitespace).next().unwrap_or(rest);
-                    if let Some(link) =
-                        project.beside(from, rest).or_else(|| project.beside(from, last))
+                    if let Some(link) = project
+                        .beside(from, rest)
+                        .or_else(|| project.beside(from, last))
                     {
                         visit(rest, link);
                     }
@@ -417,7 +438,11 @@ fn strings(path: &str, text: &str) -> Vec<Range<usize>> {
         let rest = &text[at..];
         let long = |rest: &str| -> Option<usize> {
             // `[[` or `[==[`
-            let equals = rest.strip_prefix('[')?.bytes().take_while(|b| *b == b'=').count();
+            let equals = rest
+                .strip_prefix('[')?
+                .bytes()
+                .take_while(|b| *b == b'=')
+                .count();
             (rest.as_bytes().get(equals + 1) == Some(&b'[')).then_some(equals)
         };
         if like == Like::Luau && rest.starts_with("--") {
@@ -425,11 +450,14 @@ fn strings(path: &str, text: &str) -> Vec<Range<usize>> {
                 Some(equals) => find(at, &format!("]{}]", "=".repeat(equals))) + equals + 2,
                 None => find(at, "\n"),
             };
-        } else if like == Like::Luau && let Some(equals) = long(rest) {
+        } else if like == Like::Luau
+            && let Some(equals) = long(rest)
+        {
             let end = find(at, &format!("]{}]", "=".repeat(equals)));
             out.push(at + equals + 2..end);
             at = end + equals + 2;
-        } else if like == Like::Python && first == '#' || like == Like::C && rest.starts_with("//") {
+        } else if like == Like::Python && first == '#' || like == Like::C && rest.starts_with("//")
+        {
             at = find(at, "\n");
         } else if like == Like::C && rest.starts_with("/*") {
             at = find(at + 2, "*/") + 2;
@@ -448,9 +476,10 @@ fn strings(path: &str, text: &str) -> Vec<Range<usize>> {
             at = end + 1;
         } else if first == '\'' {
             // A character, or a lifetime in Rust.
-            let end = rest[1..].char_indices().take(8).find(|(place, c)| {
-                *c == '\'' && !(rest[1..].starts_with('\\') && *place == 1)
-            });
+            let end = rest[1..]
+                .char_indices()
+                .take(8)
+                .find(|(place, c)| *c == '\'' && !(rest[1..].starts_with('\\') && *place == 1));
             at += end.map_or(1, |(place, _)| place + 2);
         } else {
             at += first.len_utf8();
@@ -530,7 +559,8 @@ fn rewrite_imports(
             }
             if dots == 0
                 && (ours || is_folder(module))
-                && let Some(new_module) = visit(module, Link::Start(module.replace('.', "/"), Vec::new()))
+                && let Some(new_module) =
+                    visit(module, Link::Start(module.replace('.', "/"), Vec::new()))
             {
                 new = Some(format!("from {new_module} import {names}"));
             }
@@ -671,7 +701,10 @@ pub(crate) fn collect(root: &Path, chosen: &[String]) -> Result<Found, String> {
     }
     let (packages, _) = find_all(root, Family::Package);
     for (name, text) in &mut found.dependencies {
-        if let Some(package) = packages.iter().find(|package| package.manifest.name == *name) {
+        if let Some(package) = packages
+            .iter()
+            .find(|package| package.manifest.name == *name)
+        {
             let source = package
                 .record
                 .as_ref()
@@ -744,7 +777,9 @@ fn component_names(text: &str) -> BTreeSet<String> {
 
 /// Whether a prefab only works in 3D scenes.
 pub(crate) fn is_3d(prefab: &Path) -> bool {
-    let names = text_of(prefab).map(|text| component_names(&text)).unwrap_or_default();
+    let names = text_of(prefab)
+        .map(|text| component_names(&text))
+        .unwrap_or_default();
     names.iter().any(|name| name.ends_with("3D"))
 }
 
@@ -800,7 +835,9 @@ fn make_in(
         .keys()
         .find(|file| found.place(file) == family.manifest())
     {
-        return Err(format!("{file} has the name of the file that describes a package"));
+        return Err(format!(
+            "{file} has the name of the file that describes a package"
+        ));
     }
     let in_package = |file: &str| format!("{}/{}/{file}", family.folder(), manifest.name);
     for file in found.files.keys() {
@@ -880,17 +917,19 @@ fn make_in(
 /// What the start file of a native project becomes. In a package it must not
 /// open the project's scene.
 fn started_text(file: &str, source: &Path) -> Option<String> {
-    let language = [ProjectLanguage::Rust, ProjectLanguage::C, ProjectLanguage::Cpp]
-        .into_iter()
-        .find(|language| language.entry() == file)?;
+    let language = [
+        ProjectLanguage::Rust,
+        ProjectLanguage::C,
+        ProjectLanguage::Cpp,
+    ]
+    .into_iter()
+    .find(|language| language.entry() == file)?;
     let text = std::fs::read_to_string(source).ok()?;
     if !text.starts_with("// Generated by the NeoLOVE visual editor") {
         return None;
     }
     Some(match language {
-        ProjectLanguage::Rust => {
-            "pub fn start() -> neolove::Result<()> {\n    Ok(())\n}\n".into()
-        }
+        ProjectLanguage::Rust => "pub fn start() -> neolove::Result<()> {\n    Ok(())\n}\n".into(),
         ProjectLanguage::C => "void game_start(void *user) {\n    (void)user;\n}\n".into(),
         _ => "extern \"C\" void game_start(void *user) {\n    (void)user;\n}\n".into(),
     })
@@ -908,13 +947,20 @@ mod tests {
                 "-- don't\nlocal a = 'x' .. \"y\" --[[ 'no'\n]] .. [[z]] .. `w`",
                 &["x", "y", "z", "w"][..],
             ),
-            ("a.py", "# don't\na = 'x' + \"y\\\"z\"\n'''\n\"no\"\n'''\n", &["x", "y\\\"z"]),
+            (
+                "a.py",
+                "# don't\na = 'x' + \"y\\\"z\"\n'''\n\"no\"\n'''\n",
+                &["x", "y\\\"z"],
+            ),
             ("a.js", "// don't\n/* 'no' */ f('x', `y`)", &["x", "y"]),
             ("a.cs", "var a = '\"'; var b = \"x\"; // \"no\"", &["x"]),
             ("a.rs", "fn a<'a>(b: &'a str) { c(\"x\", '\\'') }", &["x"]),
             ("a.luau", "local a = '", &[""]),
         ] {
-            let found: Vec<_> = strings(path, text).into_iter().map(|range| &text[range]).collect();
+            let found: Vec<_> = strings(path, text)
+                .into_iter()
+                .map(|range| &text[range])
+                .collect();
             assert_eq!(found, expected, "{path}: {text}");
         }
     }

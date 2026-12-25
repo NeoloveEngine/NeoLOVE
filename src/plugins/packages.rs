@@ -287,7 +287,10 @@ pub(crate) fn remove(
         .flat_map(|family| find_all(root, family).0)
         .find(|plugin| {
             let (family, name) = (plugin.family, plugin.manifest.name.as_str());
-            plugin.record.as_ref().is_some_and(|record| record.automatic)
+            plugin
+                .record
+                .as_ref()
+                .is_some_and(|record| record.automatic)
                 && dependents(root, family, name).is_empty()
                 && !changed(plugin)
                 && uses(root, family, name).is_empty()
@@ -581,8 +584,9 @@ fn fetch(family: Family, what: &str) -> Result<Fetched, String> {
     };
     if family == Family::Package
         && valid_name(repository)
-        && let Some(found) =
-            library::newest(repository, &|found| version.is_none_or(|version| version == found))?
+        && let Some(found) = library::newest(repository, &|found| {
+            version.is_none_or(|version| version == found)
+        })?
     {
         return Ok(found);
     }
@@ -803,9 +807,7 @@ pub(crate) fn create(
     let readme = folder.join("README.md");
     std::fs::write(
         &readme,
-        format!(
-            "# {title}\n\nWhat it does, and how to use it.\n"
-        ),
+        format!("# {title}\n\nWhat it does, and how to use it.\n"),
     )
     .map_err(at(&readme))?;
     if language.is_native() {
@@ -1123,7 +1125,11 @@ fn publish(root: &Path, plugin: &Plugin, create: bool) -> Result<(), String> {
                 .ok_or("the release has no package")?
                 .path();
             let merged = staging.join("merged");
-            unpack(&std::fs::read(&existing).map_err(at(&existing))?, &merged, family)?;
+            unpack(
+                &std::fs::read(&existing).map_err(at(&existing))?,
+                &merged,
+                family,
+            )?;
             let library = Path::new("native/lib").join(crate::native_module::library_name());
             if fingerprint(&merged)? != fingerprint(&plugin.folder)? {
                 return Err(format!(
@@ -1328,7 +1334,10 @@ pub(crate) fn command(family: Family, arguments: &[String]) -> Result<(), String
                 Some(language) => ProjectLanguage::parse(&language)?,
                 None => ProjectLanguage::read(&root)?,
             };
-            println!("Created {}", create(&root, family, name, language)?.display());
+            println!(
+                "Created {}",
+                create(&root, family, name, language)?.display()
+            );
         }
         ["pack", name] => {
             let plugin = installed(&root, family, name)?;
@@ -1337,13 +1346,14 @@ pub(crate) fn command(family: Family, arguments: &[String]) -> Result<(), String
             std::fs::write(&path, pack(&plugin.folder, family)?).map_err(at(&path))?;
             println!("Wrote {}", path.display());
         }
-        ["publish", name] => {
-            publish(&root, &installed(&root, family, name)?, create_repository)?
-        },
+        ["publish", name] => publish(&root, &installed(&root, family, name)?, create_repository)?,
         ["export", name, chosen @ ..] if family == Family::Package && !chosen.is_empty() => {
             let chosen: Vec<_> = chosen.iter().map(|path| (*path).to_owned()).collect();
             let found = export::collect(&root, &chosen)?;
-            found.warnings.iter().for_each(|warning| println!("Note: {warning}"));
+            found
+                .warnings
+                .iter()
+                .for_each(|warning| println!("Note: {warning}"));
             let manifest = Manifest {
                 name: (*name).to_owned(),
                 version: version.unwrap_or_else(|| library::next_version(name)),
@@ -1357,15 +1367,23 @@ pub(crate) fn command(family: Family, arguments: &[String]) -> Result<(), String
             let path = PathBuf::from(format!("{name}.{}", family.extension()));
             std::fs::write(&path, &package).map_err(at(&path))?;
             println!(
-                "Wrote {} with {} files, and added {name} {} to your library",
+                "Wrote {} with {}, and added {name} {} to your library",
                 path.display(),
-                found.files.len(),
+                match found.files.len() {
+                    1 => "1 file".to_owned(),
+                    count => format!("{count} files"),
+                },
                 manifest.version
             );
         }
         ["run", name, rest @ ..] if family == Family::Plugin => {
             let scene = scene.ok_or("run needs --scene <file>")?;
-            run_command(&root, &installed(&root, family, name)?, rest, Path::new(&scene))?;
+            run_command(
+                &root,
+                &installed(&root, family, name)?,
+                rest,
+                Path::new(&scene),
+            )?;
         }
         _ => return Err(usage(family)),
     }

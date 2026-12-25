@@ -50,8 +50,8 @@ you share it. `packages/packages.json` records where each one came from.
 
 Choose a package under **In this project** to see its contents:
 
-- **Place** puts a prefab where you are looking in the scene. It is an ordinary entity
-  from then on. You can also drag the prefab from the package's folder.
+- **Place** puts a prefab where you are looking in the scene. It stays linked to the
+  prefab, like those of your own. You can also drag the file out of the package's folder.
 - **Add** puts a component on the selected entity. The components of packages are under
   **Add Component**, too, with the name of the package behind theirs.
 - Pictures, sounds, models and materials can be chosen in the Inspector like your own.
@@ -147,9 +147,62 @@ packages.spawn("collectibles", "prefabs/coin", {},
 
 `packages.path` gives the path of a file in a package, for every function that takes one:
 
+::: tabs
+== Luau
+
 ```luau
 local coin = assets.loadSound(packages.path("collectibles", "sounds/coin.wav"))
 ```
+
+== Python
+
+```python
+from neolove import assets, packages
+
+coin = assets.loadSound(packages.path("collectibles", "sounds/coin.wav"))
+```
+
+== C#
+
+```csharp
+var coin = game.Assets.LoadSound(game.Packages.Path("collectibles", "sounds/coin.wav"));
+```
+
+== JavaScript
+
+```javascript
+const coin = assets.loadSound(packages.path("collectibles", "sounds/coin.wav"));
+```
+
+== TypeScript
+
+```typescript
+const coin = assets.loadSound(packages.path("collectibles", "sounds/coin.wav"));
+```
+
+== Rust
+
+```rust
+let path = neolove::api::packages()?.path("collectibles", Some("sounds/coin.wav"))?;
+let coin = neolove::api::assets()?.load_sound(&path)?;
+```
+
+== C
+
+```c
+const char *path = neo_api_packages_module_path(
+    neo_api_packages(), "collectibles", "sounds/coin.wav");
+NeoApiSoundHandle coin = neo_api_assets_module_load_sound(neo_api_assets(), path);
+```
+
+== C++
+
+```cpp
+auto path = neo::api::packages().path("collectibles", "sounds/coin.wav");
+auto coin = neo::api::assets().load_sound(path);
+```
+
+:::
 
 A package's main script runs once, when the game first asks for it.
 `packages.require("toolbox/motion.luau")` loads another script of the package instead.
@@ -266,11 +319,8 @@ What `main` returns is what games get. It works like
 
 A package is always in `packages/<name>`, so scenes, prefabs and scripts can use whole
 paths, such as `packages/space-kit/images/ship.png`. Scripts in Luau, Python, JavaScript
-and TypeScript can load the scripts next to them:
-
-```luau
-local engine = require("./engine")
-```
+and TypeScript can also load the scripts next to them, with `require("./engine")` or, in
+Python, `from .engine import start`.
 
 C# classes of a project and all its packages are compiled together. Two classes can't have
 the same name, so NeoLOVE refuses a package with a class that the project has already. Put

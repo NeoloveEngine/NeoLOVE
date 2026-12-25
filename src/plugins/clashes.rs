@@ -99,8 +99,10 @@ pub(super) fn declared(text: &str) -> Vec<String> {
                     name = words.next().unwrap_or_default();
                 }
                 if !partial && name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
-                    let spaces: String =
-                        spaces.iter().map(|(space, _)| format!("{space}.")).collect();
+                    let spaces: String = spaces
+                        .iter()
+                        .map(|(space, _)| format!("{space}."))
+                        .collect();
                     out.push(spaces + name);
                 }
             }

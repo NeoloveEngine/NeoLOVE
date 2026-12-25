@@ -132,8 +132,12 @@ pub(super) fn digest(package: &[u8]) -> String {
 
 #[test]
 fn manifests_say_what_is_wrong_with_them() {
-    let parse =
-        |more: &str| Manifest::parse(&format!(r#"{{"name": "a-b2", "version": "1.2.3"{more}}}"#), Family::Plugin);
+    let parse = |more: &str| {
+        Manifest::parse(
+            &format!(r#"{{"name": "a-b2", "version": "1.2.3"{more}}}"#),
+            Family::Plugin,
+        )
+    };
     assert_eq!(parse("").expect("a manifest").title(), "a-b2");
     for (more, reason) in [
         (r#", "man": "x.luau""#, "unknown field"),
@@ -249,7 +253,10 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
     author.write("plugins/tool/native/sdk/neolove.h", "made on each computer");
     author.write("plugins/tool/native/lib/linux-x86_64.so", "library");
     let package = packages::pack(&folder, Family::Plugin).expect("a package");
-    assert_eq!(package, packages::pack(&folder, Family::Plugin).expect("the same package"));
+    assert_eq!(
+        package,
+        packages::pack(&folder, Family::Plugin).expect("the same package")
+    );
     let file = author.0.join("tool.neoplugin");
     std::fs::write(&file, &package).expect("a file");
 
@@ -282,13 +289,21 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
         "return 1"
     );
     packages::remove(&project.0, Family::Plugin, "tool", false).expect("removed");
-    assert!(!installed.exists() && records(&project.0, Family::Plugin).expect("records").is_empty());
+    assert!(
+        !installed.exists()
+            && records(&project.0, Family::Plugin)
+                .expect("records")
+                .is_empty()
+    );
 
     // Nor is a plugin that is being written.
     project.plugin("tool", "1.0.0", "");
-    let error = packages::add(&project.0, Family::Plugin, &source, true).expect_err("the project's own");
+    let error =
+        packages::add(&project.0, Family::Plugin, &source, true).expect_err("the project's own");
     assert!(error.contains("written in this project"), "{error}");
-    assert!(packages::remove(&project.0, Family::Plugin, "tool", true).is_err() && installed.exists());
+    assert!(
+        packages::remove(&project.0, Family::Plugin, "tool", true).is_err() && installed.exists()
+    );
 
     for name in [
         "../outside.txt",
@@ -398,7 +413,8 @@ fn published_plugins_are_found_installed_and_updated() {
 
     // The name of an installed plugin can't be taken by another author's.
     github.release("eve/shake", "9.0.0", &new, &digest(&new));
-    let error = packages::add(&project.0, Family::Plugin, "eve/shake", false).expect_err("another author");
+    let error =
+        packages::add(&project.0, Family::Plugin, "eve/shake", false).expect_err("another author");
     assert!(
         error.contains("already installed from ann/shake"),
         "{error}"

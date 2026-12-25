@@ -1131,7 +1131,7 @@ fn should_skip_in_build(path: &Path) -> bool {
     let file_name = path.file_name().unwrap_or_default();
     matches!(
         path.extension().and_then(OsStr::to_str),
-        Some("pyi" | "pyc" | "pyo")
+        Some("pyi" | "pyc" | "pyo" | "neoplugin" | "neopackage")
     ) || path == Path::new("steam_appid.txt")
         || file_name == OsStr::new(".gitignore")
         || file_name == OsStr::new(".luaurc")
@@ -7161,6 +7161,7 @@ width = 800 # pixels
             ".luaurc",
             "types/neolove_engine_api.d.luau",
             "steam_appid.txt",
+            "my-kit.neopackage",
         ] {
             assert!(should_skip_in_build(Path::new(path)), "{path}");
         }

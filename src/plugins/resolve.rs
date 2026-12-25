@@ -139,10 +139,13 @@ impl Plan<'_> {
                 return Ok(());
             };
             let needing = new.manifest.name.clone();
-            let (plugins, packages) =
-                (new.manifest.requires.clone(), new.manifest.dependencies.clone());
-            let failed =
-                |name: &str, error: String| format!("{needing} needs {name}: {error}; nothing was installed");
+            let (plugins, packages) = (
+                new.manifest.requires.clone(),
+                new.manifest.dependencies.clone(),
+            );
+            let failed = |name: &str, error: String| {
+                format!("{needing} needs {name}: {error}; nothing was installed")
+            };
             for (name, repository) in plugins {
                 let family = Family::Plugin;
                 if self.new_one(family, &name).is_some()
@@ -153,7 +156,8 @@ impl Plan<'_> {
                 let plugin = release(family, &repository, None)
                     .and_then(|release| fetch_release(family, &repository, &release))
                     .map_err(|error| failed(&name, error))?;
-                self.add(plugin, &name).map_err(|error| failed(&name, error))?;
+                self.add(plugin, &name)
+                    .map_err(|error| failed(&name, error))?;
             }
             next += 1;
             for name in packages.keys() {

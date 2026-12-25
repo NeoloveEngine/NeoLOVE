@@ -14,7 +14,9 @@ use super::{Family, Manifest, Plugins, stays_inside, valid_name};
 /// Whether a file or folder of a package stays out of exported games: its
 /// description, its picture and its examples.
 pub(crate) fn left_out(root: &Path, relative: &Path) -> bool {
-    let mut parts = relative.iter().map(|part| part.to_str().unwrap_or_default());
+    let mut parts = relative
+        .iter()
+        .map(|part| part.to_str().unwrap_or_default());
     let (Some(folder), Some(name), Some(file), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
     else {
