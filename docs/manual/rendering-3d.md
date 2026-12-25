@@ -766,20 +766,13 @@ repeats rather than stretching them. Both renderers support it.
 
 ### The material picker
 
-The material swatch on the tool strip opens the material picker. **In this
-project** lists the project's materials. Click one to apply it to the selected
-parts.
+The material swatch on the tool strip opens the material picker, which lists the
+materials of the project. Click one to apply it to the selected parts.
 
-[Plugins](plugins.md) can add online libraries, each with a tab of its own. They
-have previews; search, and scroll to load more. Click a material to download it and
-apply it to the selected parts. It is an ordinary file of the project after that, so
-games ship it like any other asset.
-
-The plugin in `examples/plugins/ambientcg` adds the free CC0 library of
-[ambientCG](https://ambientcg.com). Its materials go in
-`assets/materials/ambientcg/<id>/`: the color, normal and roughness/AO textures, a
-`.neomaterial` with box mapping sized from the scan's real dimensions, and a
-`SOURCE.txt` that says where they are from.
+**Get more…** opens the [Get assets](get-assets.md) window on materials. If parts are
+selected, the material that you download there is applied to them. Its folder has the
+color, normal and roughness/AO textures, and a `.neomaterial` with box mapping that is as
+large as the scanned surface was.
 
 ### Coming from Roblox Studio
 
