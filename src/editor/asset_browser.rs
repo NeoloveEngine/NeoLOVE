@@ -857,13 +857,13 @@ impl EditorApp {
             self.assets.choosing_license = true;
         }
         let mut field = Rect::new(left, top, licenses.x - left - 8.0, 26.0);
-        let clear = Rect::new(field.right() - 23.0, field.y + 3.0, 20.0, 20.0);
-        if !query.is_empty() && interactive && ui.icon_toggle(clear, icon::CLOSE, false, theme.text) {
-            query.clear();
-            ui.clear_focus();
-        }
         if !query.is_empty() {
+            let clear = Rect::new(field.right() - 23.0, field.y + 3.0, 20.0, 20.0);
             field.w -= 27.0;
+            if interactive && ui.icon_toggle(clear, icon::CLOSE, false, theme.text) {
+                query.clear();
+                ui.clear_focus();
+            }
         }
         let edit = ui.text_field("asset_search", field, query);
         if edit.changed {
