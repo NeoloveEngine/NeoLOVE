@@ -3267,13 +3267,9 @@ impl Scene {
                         enabled,
                         variables,
                     } => {
-                        let module = if path.is_empty() {
-                            "-- TODO: set script path".to_string()
-                        } else {
-                            script_vars
-                                .get(&normalize_require_path(path))
-                                .cloned()
-                                .unwrap_or_else(|| "nil -- missing script module".to_string())
+                        // No script chosen yet: references to it are nil.
+                        let Some(module) = script_vars.get(&normalize_require_path(path)) else {
+                            continue;
                         };
                         out.push_str(&format!("{cvar} = {var}:AddComponent({module})\n"));
                         // For error messages: which script this is, and which

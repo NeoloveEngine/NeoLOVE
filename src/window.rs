@@ -9009,6 +9009,36 @@ public class Behaviour : MovingComponent {
     }
 
     #[test]
+    fn a_scene_loads_although_a_script_component_has_no_script() -> mlua::Result<()> {
+        use crate::scene::{Component, Scene};
+        let (mut runtime, root) = start_test_runtime("scene_without_script")?;
+        let mut scene = Scene::default();
+        scene.entities[0].name = "Player".into();
+        scene.entities[0].components = vec![
+            Component::Script {
+                path: String::new(),
+                enabled: true,
+                variables: Vec::new(),
+            },
+            Component::core("Rect2D"),
+        ];
+        scene
+            .save(&root.join("scene.neoscene"))
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                ecs.loadScene("scene.neoscene")
+                assert(#ecs.findFirstChild(ecs.root, "Player").components == 1)
+                "#,
+            )
+            .exec()?;
+        runtime.update(0.1).map_err(mlua::Error::external)?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
     fn async_functions_see_the_other_tasks_from_inside_a_task() -> mlua::Result<()> {
         let (mut runtime, root) = start_test_runtime("async_inside")?;
         runtime
