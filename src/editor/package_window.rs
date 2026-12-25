@@ -737,7 +737,7 @@ impl EditorApp {
                 || (focused && ui.input.enter && self.packages.query.as_deref() != Some(view.query.trim())))
         {
             view.scroll = 0.0;
-            self.search_packages(&view.query.trim().to_owned());
+            self.search_packages(view.query.trim());
         }
 
         let list = Rect::new(area.x, area.y + 34.0, area.w, area.h - 34.0);
