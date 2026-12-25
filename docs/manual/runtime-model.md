@@ -25,7 +25,7 @@ Each update performs:
 3. deliver completed HTTP, media-device, and server work;
 4. resume each unfinished `async` task once;
 5. run pending custom-component `awake` callbacks;
-6. advance tween and animation players;
+6. advance tween and animation players, and run [timers](timers.md) that are due;
 7. dispatch entity listeners;
 8. resolve `app.bg` and anti-aliasing;
 9. run system `update` callbacks in registration order;

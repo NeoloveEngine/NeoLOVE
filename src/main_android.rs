@@ -79,6 +79,8 @@ mod servers;
 #[cfg(target_os = "android")]
 mod shader;
 #[cfg(target_os = "android")]
+mod timers;
+#[cfg(target_os = "android")]
 mod tweening;
 #[cfg(target_os = "android")]
 mod user_input;

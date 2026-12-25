@@ -504,6 +504,8 @@ class PrefabUiModule;
 class PrefabsModule;
 class TweenHandle;
 class TweeningModule;
+class TimerHandle;
+class TimersModule;
 class AnimationClip;
 class AnimationHandle;
 class AnimationModule;
@@ -1862,6 +1864,34 @@ public:
     double count() const;
     double ease(double t, std::optional<std::string_view> style = {}, std::optional<std::string_view> direction = {}) const;
     void set_update(std::function<void(double)> callback) const;
+};
+
+class TimerHandle : public Value {
+public:
+    TimerHandle() = default;
+    explicit TimerHandle(const Value &value) : Value(value) {}
+    /// These return false if the timer is done, or already paused or running.
+    bool cancel() const;
+    bool pause() const;
+    bool resume() const;
+    bool is_done() const;
+    bool is_paused() const;
+    /// Seconds until the next run, or 0 if there is none.
+    double remaining() const;
+};
+
+/// Callbacks in game time. A timer with an owner ends when that entity is deleted.
+class TimersModule : public Value {
+public:
+    TimersModule() = default;
+    explicit TimersModule(const Value &value) : Value(value) {}
+    TimerHandle after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner = {}) const;
+    /// Runs `count` times, or until it is cancelled.
+    TimerHandle every(double seconds, std::function<void()> callback, std::optional<double> count = {}, const std::optional<Entity> & owner = {}) const;
+    double cancel_all() const;
+    double pause_all() const;
+    double resume_all() const;
+    double count() const;
 };
 
 class AnimationClip : public Value {
@@ -6389,6 +6419,18 @@ inline double TweeningModule::cancel_all() const { return detail::Convert<double
 inline double TweeningModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline double TweeningModule::ease(double t, std::optional<std::string_view> style, std::optional<std::string_view> direction) const { return detail::Convert<double>::from(detail::invoke(*this, "ease", {Value(t), (style ? Value(*style) : Value()), (direction ? Value(*direction) : Value())})); }
 inline void TweeningModule::set_update(std::function<void(double)> callback) const { Value::set("update", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<double>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
+inline bool TimerHandle::cancel() const { return detail::Convert<bool>::from(detail::invoke(*this, "cancel", {})); }
+inline bool TimerHandle::pause() const { return detail::Convert<bool>::from(detail::invoke(*this, "pause", {})); }
+inline bool TimerHandle::resume() const { return detail::Convert<bool>::from(detail::invoke(*this, "resume", {})); }
+inline bool TimerHandle::is_done() const { return detail::Convert<bool>::from(detail::invoke(*this, "isDone", {})); }
+inline bool TimerHandle::is_paused() const { return detail::Convert<bool>::from(detail::invoke(*this, "isPaused", {})); }
+inline double TimerHandle::remaining() const { return detail::Convert<double>::from(detail::invoke(*this, "remaining", {})); }
+inline TimerHandle TimersModule::after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "after", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline TimerHandle TimersModule::every(double seconds, std::function<void()> callback, std::optional<double> count, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "every", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<double>>::to(count), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline double TimersModule::cancel_all() const { return detail::Convert<double>::from(detail::invoke(*this, "cancelAll", {})); }
+inline double TimersModule::pause_all() const { return detail::Convert<double>::from(detail::invoke(*this, "pauseAll", {})); }
+inline double TimersModule::resume_all() const { return detail::Convert<double>::from(detail::invoke(*this, "resumeAll", {})); }
+inline double TimersModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline std::optional<double> AnimationClip::duration() const { return detail::Convert<std::optional<double>>::from(Value::get("duration")); }
 inline void AnimationClip::set_duration(std::optional<double> value) const { Value::set("duration", detail::Convert<std::optional<double>>::to(value)); }
 inline std::optional<bool> AnimationClip::looping() const { return detail::Convert<std::optional<bool>>::from(Value::get("looping")); }
@@ -8642,6 +8684,7 @@ inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }
 inline TweeningModule tweening() { return detail::Convert<TweeningModule>::from(neo::global("tweening")); }
 inline TweeningModule tween() { return detail::Convert<TweeningModule>::from(neo::global("tween")); }
+inline TimersModule timers() { return detail::Convert<TimersModule>::from(neo::global("timers")); }
 inline AnimationModule animation() { return detail::Convert<AnimationModule>::from(neo::global("animation")); }
 inline AnimationModule animations() { return detail::Convert<AnimationModule>::from(neo::global("animations")); }
 inline TransformModule transform() { return detail::Convert<TransformModule>::from(neo::global("transform")); }

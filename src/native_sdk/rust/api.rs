@@ -143,6 +143,7 @@ pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global(
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
 pub fn tweening() -> Result<TweeningModule> { FromValue::from_value(crate::global("tweening")?) }
 pub fn tween() -> Result<TweeningModule> { FromValue::from_value(crate::global("tween")?) }
+pub fn timers() -> Result<TimersModule> { FromValue::from_value(crate::global("timers")?) }
 pub fn animation() -> Result<AnimationModule> { FromValue::from_value(crate::global("animation")?) }
 pub fn animations() -> Result<AnimationModule> { FromValue::from_value(crate::global("animations")?) }
 pub fn transform() -> Result<TransformModule> { FromValue::from_value(crate::global("transform")?) }
@@ -2257,6 +2258,29 @@ impl TweeningModule {
     pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
     pub fn ease(&self, t: f64, style: Option<&str>, direction: Option<&str>) -> Result<f64> { FromValue::from_value(self.0.invoke("ease", trim(vec![Value::from(t), style.map(|v| Value::from(v)).unwrap_or_default(), direction.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn set_update(&self, callback: impl FnMut(f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: f64 = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
+}
+
+handle!(TimerHandle);
+impl TimerHandle {
+    /// These return false if the timer is done, or already paused or running.
+    pub fn cancel(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("cancel", trim(vec![]))?) }
+    pub fn pause(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("pause", trim(vec![]))?) }
+    pub fn resume(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("resume", trim(vec![]))?) }
+    pub fn is_done(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isDone", trim(vec![]))?) }
+    pub fn is_paused(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isPaused", trim(vec![]))?) }
+    /// Seconds until the next run, or 0 if there is none.
+    pub fn remaining(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("remaining", trim(vec![]))?) }
+}
+
+handle!(#[doc = "Callbacks in game time. A timer with an owner ends when that entity is deleted."] TimersModule);
+impl TimersModule {
+    pub fn after(&self, seconds: f64, callback: impl FnMut() -> Result<()> + 'static, owner: Option<&Entity>) -> Result<TimerHandle> { FromValue::from_value(self.0.invoke("after", trim(vec![Value::from(seconds), { let mut callback = callback; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, owner.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Runs `count` times, or until it is cancelled.
+    pub fn every(&self, seconds: f64, callback: impl FnMut() -> Result<()> + 'static, count: Option<f64>, owner: Option<&Entity>) -> Result<TimerHandle> { FromValue::from_value(self.0.invoke("every", trim(vec![Value::from(seconds), { let mut callback = callback; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, count.map(|v| Value::from(v)).unwrap_or_default(), owner.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn cancel_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("cancelAll", trim(vec![]))?) }
+    pub fn pause_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("pauseAll", trim(vec![]))?) }
+    pub fn resume_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("resumeAll", trim(vec![]))?) }
+    pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
 }
 
 #[derive(Clone, Debug, Default)]

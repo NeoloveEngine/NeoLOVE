@@ -45,6 +45,7 @@ mod script_handles;
 mod script_values;
 mod servers;
 mod shader;
+mod timers;
 mod tweening;
 mod user_input;
 mod web_canvas;

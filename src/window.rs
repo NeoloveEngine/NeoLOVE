@@ -29,6 +29,8 @@ use crate::platform::{
 use crate::renderer::{SharedRenderState, new_shared_render_state};
 
 mod component_queries;
+#[cfg(test)]
+mod gameplay_tests;
 mod physics2d;
 
 pub struct Runtime {
@@ -4377,6 +4379,7 @@ impl Runtime {
         crate::shader::add_shader_module(&self.lua, env_root.clone())?;
         crate::gpu_compute::add_gpu_module(&self.lua, env_root.clone())?;
         crate::tweening::add_tweening_module(&self.lua)?;
+        crate::timers::add_timers_module(&self.lua)?;
         crate::animation::add_animation_module(&self.lua, env_root.clone())?;
         self.install_async_module()?;
 
@@ -6974,6 +6977,8 @@ impl Runtime {
                 )
             })?;
         }
+        crate::timers::update(&self.lua, dt as f64)
+            .map_err(|error| format!("failed to run a timer:\n{}", describe_lua_error(&error)))?;
         if let Some(trace) = web_trace {
             web_debug_log(&format!("runtime.update {trace}: after update_tweening"));
         }

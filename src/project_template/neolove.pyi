@@ -2322,6 +2322,38 @@ class TweeningModule:
         ...
     update: Callable[[float], None]
 
+class TimerHandle:
+    def cancel(self) -> bool:
+        """These return false if the timer is done, or already paused or running."""
+        ...
+    def pause(self) -> bool:
+        ...
+    def resume(self) -> bool:
+        ...
+    def isDone(self) -> bool:
+        ...
+    def isPaused(self) -> bool:
+        ...
+    def remaining(self) -> float:
+        """Seconds until the next run, or 0 if there is none."""
+        ...
+
+class TimersModule:
+    """Callbacks in game time. A timer with an owner ends when that entity is deleted."""
+    def after(self, seconds: float, callback: Callable[[], None], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        ...
+    def every(self, seconds: float, callback: Callable[[], None], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        """Runs `count` times, or until it is cancelled."""
+        ...
+    def cancelAll(self) -> float:
+        ...
+    def pauseAll(self) -> float:
+        ...
+    def resumeAll(self) -> float:
+        ...
+    def count(self) -> float:
+        ...
+
 class AnimationKeyframe:
     time: float
     value: float
@@ -5029,6 +5061,7 @@ prefabs: PrefabsModule
 prefab: PrefabsModule
 tweening: TweeningModule
 tween: TweeningModule
+timers: TimersModule
 animation: AnimationModule
 animations: AnimationModule
 transform: TransformModule

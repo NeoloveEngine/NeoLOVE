@@ -1291,6 +1291,24 @@ type TweeningModule = {
     update: (dt: number) => void;
 };
 
+type TimerHandle = {
+    cancel: () => boolean;
+    pause: () => boolean;
+    resume: () => boolean;
+    isDone: () => boolean;
+    isPaused: () => boolean;
+    remaining: () => number;
+};
+
+type TimersModule = {
+    after: (seconds: number, callback: () => void, owner?: (Entity | null | undefined)) => TimerHandle;
+    every: (seconds: number, callback: () => void, count?: (number | null | undefined), owner?: (Entity | null | undefined)) => TimerHandle;
+    cancelAll: () => number;
+    pauseAll: () => number;
+    resumeAll: () => number;
+    count: () => number;
+};
+
 type AnimationKeyframe = {
     time: number;
     value: number;
@@ -3119,6 +3137,8 @@ declare const tweening: TweeningModule;
 
 declare const tween: TweeningModule;
 
+declare const timers: TimersModule;
+
 declare const animation: AnimationModule;
 
 declare const animations: AnimationModule;
@@ -3357,6 +3377,7 @@ declare const neolove: {
     readonly prefab: typeof prefab;
     readonly tweening: typeof tweening;
     readonly tween: typeof tween;
+    readonly timers: typeof timers;
     readonly animation: typeof animation;
     readonly animations: typeof animations;
     readonly transform: typeof transform;

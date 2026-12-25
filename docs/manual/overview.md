@@ -53,7 +53,7 @@ contract.
 | Assets, sound, and capture | `assets`, `audio`, `media`, `microphone` |
 | Files and processes | `fs`, `commands`, `command` |
 | Networking | `http`, `servers` |
-| Gameplay helpers | `async`, `prefabs`, `prefab`, `tweening`, `tween`, `animation`, `animations` |
+| Gameplay helpers | `async`, `prefabs`, `prefab`, `tweening`, `tween`, `timers`, `animation`, `animations` |
 | Rendering | `shaders`, `gpu`, `lighting`, `postprocess`, `postProcess`, `environment3d`, `environment3D`, `skybox` |
 | 2D physics | `physics2d`, `physics2D` |
 | 3D physics | `physics3d`, `physics3D` |

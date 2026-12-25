@@ -1437,6 +1437,28 @@ export type TweeningModule = {
 	update: (dt: number) -> (),
 }
 
+export type TimerHandle = {
+	-- These return false if the timer is done, or already paused or running.
+	cancel: (self: TimerHandle) -> boolean,
+	pause: (self: TimerHandle) -> boolean,
+	resume: (self: TimerHandle) -> boolean,
+	isDone: (self: TimerHandle) -> boolean,
+	isPaused: (self: TimerHandle) -> boolean,
+	-- Seconds until the next run, or 0 if there is none.
+	remaining: (self: TimerHandle) -> number,
+}
+
+-- Callbacks in game time. A timer with an owner ends when that entity is deleted.
+export type TimersModule = {
+	after: (seconds: number, callback: () -> (), owner: Entity?) -> TimerHandle,
+	-- Runs `count` times, or until it is cancelled.
+	every: (seconds: number, callback: () -> (), count: number?, owner: Entity?) -> TimerHandle,
+	cancelAll: () -> number,
+	pauseAll: () -> number,
+	resumeAll: () -> number,
+	count: () -> number,
+}
+
 export type AnimationKeyframe = {
 	time: number,
 	value: number,
@@ -3480,6 +3502,7 @@ declare prefabs: PrefabsModule
 declare prefab: PrefabsModule
 declare tweening: TweeningModule
 declare tween: TweeningModule
+declare timers: TimersModule
 declare animation: AnimationModule
 declare animations: AnimationModule
 declare transform: TransformModule

@@ -39,6 +39,7 @@ public static partial class Engine
     public static dynamic @prefab => Global("prefab");
     public static dynamic @tweening => Global("tweening");
     public static dynamic @tween => Global("tween");
+    public static dynamic @timers => Global("timers");
     public static dynamic @animation => Global("animation");
     public static dynamic @animations => Global("animations");
     public static dynamic @transform => Global("transform");
@@ -98,6 +99,7 @@ public static partial class Engine
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
+    public static TimersModule Timers => Engine.ReadGlobal<TimersModule>("timers");
     public static AnimationModule Animation => Engine.ReadGlobal<AnimationModule>("animation");
     public static TransformModule Transform => Engine.ReadGlobal<TransformModule>("transform");
     public static CoreModule Core => Engine.ReadGlobal<CoreModule>("core");
@@ -152,6 +154,7 @@ public sealed partial class GameContext
     public dynamic @prefab => Global("prefab");
     public dynamic @tweening => Global("tweening");
     public dynamic @tween => Global("tween");
+    public dynamic @timers => Global("timers");
     public dynamic @animation => Global("animation");
     public dynamic @animations => Global("animations");
     public dynamic @transform => Global("transform");
@@ -231,6 +234,8 @@ public sealed partial class GameContext
     public PrefabsModule Prefabs => _prefabs ??= Engine.ReadGlobal<PrefabsModule>("prefabs");
     private TweeningModule _tweening;
     public TweeningModule Tweening => _tweening ??= Engine.ReadGlobal<TweeningModule>("tweening");
+    private TimersModule _timers;
+    public TimersModule Timers => _timers ??= Engine.ReadGlobal<TimersModule>("timers");
     private AnimationModule _animation;
     public AnimationModule Animation => _animation ??= Engine.ReadGlobal<AnimationModule>("animation");
     private TransformModule _transform;
@@ -1919,6 +1924,32 @@ public partial class TweeningModule : EngineObject
     public double Count() => Call<double>("count");
     public double Ease(double t, string style = null, string direction = null) => Call<double>("ease", t, style, direction);
     public Action<double> Update { set => Set("update", value); }
+}
+
+public partial class TimerHandle : EngineObject
+{
+    public TimerHandle(EngineValue handle) : base(handle) { }
+    /// <summary>These return false if the timer is done, or already paused or running.</summary>
+    public bool Cancel() => Call<bool>("cancel");
+    public bool Pause() => Call<bool>("pause");
+    public bool Resume() => Call<bool>("resume");
+    public bool IsDone() => Call<bool>("isDone");
+    public bool IsPaused() => Call<bool>("isPaused");
+    /// <summary>Seconds until the next run, or 0 if there is none.</summary>
+    public double Remaining() => Call<double>("remaining");
+}
+
+/// <summary>Callbacks in game time. A timer with an owner ends when that entity is deleted.</summary>
+public partial class TimersModule : EngineObject
+{
+    public TimersModule(EngineValue handle) : base(handle) { }
+    public TimerHandle After(double seconds, Action callback, Entity owner = null) => Call<TimerHandle>("after", seconds, callback, owner);
+    /// <summary>Runs `count` times, or until it is cancelled.</summary>
+    public TimerHandle Every(double seconds, Action callback, double? count = null, Entity owner = null) => Call<TimerHandle>("every", seconds, callback, count, owner);
+    public double CancelAll() => Call<double>("cancelAll");
+    public double PauseAll() => Call<double>("pauseAll");
+    public double ResumeAll() => Call<double>("resumeAll");
+    public double Count() => Call<double>("count");
 }
 
 public partial class AnimationKeyframe : IEngineRecord
