@@ -441,6 +441,26 @@ fn clear_scene_entities(
     entity_hover_initialized: &Rc<Cell<bool>>,
     root_table: &Table,
 ) -> mlua::Result<Option<mlua::Error>> {
+    // Run destroy hooks for every entity under the root before the registry
+    // forgets them, so a scene switch releases the same resources deleteEntity does.
+    // Hooks can create more entities, which have to go too. The limit is for
+    // hooks that always do.
+    let mut first_error = None;
+    for _ in 0..4 {
+        let mut tree = Vec::new();
+        if let Ok(children) = root_table.get::<Table>("children") {
+            for child in children.sequence_values::<Table>().filter_map(Result::ok) {
+                tree.extend(collect_entity_tree(&child));
+            }
+        }
+        tree.retain(|entity| !entity.raw_get("__neolove_deleting").unwrap_or(false));
+        if tree.is_empty() {
+            break;
+        }
+        let error = run_entity_tree_destroy_hooks(&tree)?;
+        first_error = first_error.or(error);
+    }
+
     let ids_to_remove: Vec<usize> = {
         let entities = entities.try_borrow().map_err(|_| {
             mlua::Error::external("cannot clear scene while the entity registry is being changed")
@@ -448,16 +468,6 @@ fn clear_scene_entities(
         entities.keys().copied().filter(|id| *id != 0).collect()
     };
     let removed_ids: HashSet<usize> = ids_to_remove.iter().copied().collect();
-
-    // Run destroy hooks for every entity under the root before the registry
-    // forgets them, so a scene switch releases the same resources deleteEntity does.
-    let mut tree = Vec::new();
-    if let Ok(children) = root_table.get::<Table>("children") {
-        for child in children.sequence_values::<Table>().filter_map(Result::ok) {
-            tree.extend(collect_entity_tree(&child));
-        }
-    }
-    let first_error = run_entity_tree_destroy_hooks(&tree)?;
 
     {
         let mut entities = entities.try_borrow_mut().map_err(|_| {
@@ -8954,6 +8964,40 @@ public class Behaviour : MovingComponent {
                 "#,
             )
             .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn entities_made_by_destroy_hooks_do_not_reach_the_next_scene() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("scene_ghosts")?;
+        crate::scene::Scene::default()
+            .save(&root.join("next.neoscene"))
+            .map_err(mlua::Error::external)?;
+        runtime
+            .lua
+            .load(
+                r#"
+                smokeDestroyed = 0
+                ecs.newEntity("enemy", ecs.root):AddComponent({
+                    update = function() end,
+                    destroy = function()
+                        ecs.newEntity("smoke", ecs.root):AddComponent({
+                            update = function() end,
+                            destroy = function() smokeDestroyed += 1 end,
+                        })
+                    end,
+                })
+                ecs.loadScene("next.neoscene")
+                assert(smokeDestroyed == 1, smokeDestroyed)
+                "#,
+            )
+            .exec()?;
+        let names: Vec<String> = runtime
+            .snapshot_entities()
+            .into_iter()
+            .map(|entity| entity.name)
+            .collect();
+        assert!(!names.contains(&"smoke".to_string()), "{names:?}");
         drop_test_runtime(runtime, root)
     }
 
