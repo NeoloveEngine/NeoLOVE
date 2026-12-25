@@ -23440,7 +23440,15 @@ impl EditorApp {
             .entity(id)
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "prefab".to_string());
-        let path = self.bin_dir.join(format!("{}.neoprefab", slugify(&name)));
+        let slug = slugify(&name);
+        let linked = self.scene.entity(id).and_then(|entity| entity.prefab_source.clone());
+        let mut path = self.bin_dir.join(format!("{slug}.neoprefab"));
+        let mut number = 2;
+        // Only the prefab this entity came from may be replaced.
+        while path.exists() && linked.as_deref() != Some(&self.prefab_source_key(&path)) {
+            path = self.bin_dir.join(format!("{slug}_{number}.neoprefab"));
+            number += 1;
+        }
         for entity in &mut entities {
             entity.prefab_source = None;
         }
@@ -32858,6 +32866,29 @@ mod tests {
         assert!(prefab.is_file());
         assert_eq!(h.app.scene_path, prefab);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_a_prefab_keeps_another_one_of_the_same_name() {
+        let mut h = Harness::new(Scene::default());
+        let first = h.app.scene.entities[0].id;
+        let second = h.app.scene.add_entity("Hero", 0.0, 0.0).id;
+        h.app.scene.entity_mut(first).unwrap().name = "Hero".into();
+        h.app.scene.entity_mut(first).unwrap().x = 11.0;
+        h.app.scene.entity_mut(second).unwrap().x = 22.0;
+        let x = |h: &Harness, name: &str| {
+            load_prefab_file(&h.app.bin_dir.join(name)).map(|entities| entities[0].x)
+        };
+        h.app.save_prefab(first);
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(22.0));
+        // Saving a linked entity again updates its own prefab.
+        h.app.scene.entity_mut(second).unwrap().x = 33.0;
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(33.0));
+        std::fs::remove_dir_all(&h.app.project_root).unwrap();
     }
 
     #[test]
