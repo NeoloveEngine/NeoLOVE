@@ -3516,18 +3516,15 @@ pub fn save_prefab(path: &Path, entities: &[Entity]) -> Result<(), String> {
         .map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
+/// The shortest literal that reads back as the same `f32`.
 fn fmt_num(value: f32) -> String {
-    if value.fract() == 0.0 {
-        format!("{}", value as i64)
+    if value.is_nan() || value == 0.0 {
+        "0".to_string()
+    } else if value.is_infinite() {
+        let sign = if value < 0.0 { "-" } else { "" };
+        format!("{sign}math.huge")
     } else {
-        let mut s = format!("{value:.3}");
-        while s.ends_with('0') {
-            s.pop();
-        }
-        if s.ends_with('.') {
-            s.pop();
-        }
-        s
+        value.to_string()
     }
 }
 
@@ -3636,6 +3633,25 @@ mod tests {
         for index in 0..7 {
             assert!(luau.contains(&format!("\"e{index}\"")), "{luau}");
         }
+    }
+
+    #[test]
+    fn numbers_are_exported_exactly() {
+        for (value, expected) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (2.5, "2.5"),
+            (0.1, "0.1"),
+            (0.0004, "0.0004"),
+            (1.23456, "1.23456"),
+            (-3.0, "-3"),
+            (f32::INFINITY, "math.huge"),
+            (f32::NEG_INFINITY, "-math.huge"),
+            (f32::NAN, "0"),
+        ] {
+            assert_eq!(fmt_num(value), expected);
+        }
+        assert_eq!(fmt_num(1e20).parse::<f32>().unwrap(), 1e20);
     }
 
     #[test]
