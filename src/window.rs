@@ -1601,6 +1601,17 @@ fn entity_placement(entity: &Table) -> Option<Placement> {
 }
 
 impl Placement {
+    /// Whether a point in the world is clearly outside. False if it is close to
+    /// the edge, where rounding matters.
+    fn is_away_from(&self, x: f32, y: f32) -> bool {
+        let (left, top, rotation) = self.transform;
+        let (x, y) = rotate_point(x - left, y - top, -rotation);
+        let (w, h) = self.size;
+        // Coordinates are less exact far from the origin.
+        let margin = 1.0 + (left.abs() + top.abs() + w + h) * 1e-3;
+        x < -margin || y < -margin || x > w + margin || y > h + margin
+    }
+
     fn of(world: Transform2D, level: &Level) -> Self {
         let (w, h) = level.size();
         let scale = world.size_scale.max(0.0);
@@ -5386,7 +5397,17 @@ impl Runtime {
         let mut pointer_transforms = HashMap::new();
         {
             let entities = self.entities.borrow();
+            let keys = PlacementKeys::of(&self.lua).ok();
+            let mut placed = PlacedParents::default();
             for entity_data in entities.values() {
+                // Most entities are nowhere near the pointer.
+                if let Some(placement) = keys
+                    .as_ref()
+                    .and_then(|keys| placed.place(entity_data.table(), keys))
+                    && placement.is_away_from(world_mouse_x, world_mouse_y)
+                {
+                    continue;
+                }
                 let entity = match self.lua.registry_value::<Table>(&entity_data.luau_key) {
                     Ok(entity) => entity,
                     Err(_) => continue,
@@ -7888,19 +7909,27 @@ mod tests {
             "#,
             )
             .eval()?;
+        let keys = PlacementKeys::of(&lua)?;
+        let mut placed = PlacedParents::default();
+        let mut skipped = 0;
         let mut cache = HashMap::new();
         for y in 2..25 {
             for x in 2..35 {
                 let (x, y) = ((x * 5) as f32, (y * 5) as f32);
                 for entity in [&first, &second] {
-                    assert_eq!(
-                        pointer_hits_entity(entity, x, y, &mut cache)?,
-                        point_hits_entity(entity, x, y)?,
-                    );
+                    let hit = pointer_hits_entity(entity, x, y, &mut cache)?;
+                    assert_eq!(hit, point_hits_entity(entity, x, y)?);
+                    let placement = placed
+                        .place(RawTable::new(entity), &keys)
+                        .expect("plain entities");
+                    let away = placement.is_away_from(x, y);
+                    assert!(!(away && hit), "({x}, {y}) is inside");
+                    skipped += usize::from(away);
                 }
             }
         }
         assert_eq!(cache.len(), 3);
+        assert!(skipped > 900, "only {skipped} hit tests were skipped");
         Ok(())
     }
 
