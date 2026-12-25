@@ -3,7 +3,9 @@ local Spin = {
 	-- Degrees in a second.
 	speed = Inspector(90),
 }
-IComponentPicker(Spin)
+if IComponentPicker then
+	IComponentPicker(Spin)
+end
 
 function Spin.update(entity, self, dt)
 	entity.rotation = (entity.rotation + self.speed * dt) % 360

@@ -126,3 +126,6 @@ for (let i = 1; i <= 3; i += 1) {
 let redPanel = prefabs.component(core.Panel, {"backgroundColor": Color4(120, 24, 32)});
 ```
 :::
+
+To use a prefab in several projects, with its scripts and assets, put it in a
+[package](packages.md#make-a-package-from-your-project).

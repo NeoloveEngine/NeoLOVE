@@ -12,7 +12,9 @@ local Collectible = {
 	radius = Inspector(48),
 	sound = Inspector(IAudio),
 }
-IComponentPicker(Collectible)
+if IComponentPicker then
+	IComponentPicker(Collectible)
+end
 
 function Collectible.update(entity, self)
 	local collector, distance = toolbox.nearest(entity, self.collector)

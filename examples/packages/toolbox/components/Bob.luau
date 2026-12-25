@@ -4,7 +4,9 @@ local Bob = {
 	-- How long it takes to go up and down once.
 	seconds = Inspector(2),
 }
-IComponentPicker(Bob)
+if IComponentPicker then
+	IComponentPicker(Bob)
+end
 
 function Bob.awake(_, self)
 	self.time = 0

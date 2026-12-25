@@ -2,7 +2,9 @@
 local Lifetime = {
 	seconds = Inspector(3),
 }
-IComponentPicker(Lifetime)
+if IComponentPicker then
+	IComponentPicker(Lifetime)
+end
 
 function Lifetime.awake(_, self)
 	self.left = self.seconds

@@ -9,7 +9,9 @@ local Follow = {
 	-- It stays this far away.
 	distance = Inspector(0),
 }
-IComponentPicker(Follow)
+if IComponentPicker then
+	IComponentPicker(Follow)
+end
 
 function Follow.update(entity, self, dt)
 	local target = self.target or toolbox.nearest(entity, self.tag)
