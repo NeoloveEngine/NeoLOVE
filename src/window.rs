@@ -5081,7 +5081,14 @@ impl Runtime {
                         }
                         component.set("entity", Value::Nil)?;
 
-                        table_remove_component.call::<()>((&components, index))?;
+                        // The hook may have removed components before this one.
+                        let Some(index) = components
+                            .sequence_values::<Table>()
+                            .position(|other| other.is_ok_and(|other| other == component))
+                        else {
+                            return Ok(true);
+                        };
+                        table_remove_component.call::<()>((&components, index + 1))?;
                         if removed_physics_component {
                             let current = entity
                                 .raw_get::<i64>("__neolove_physics_component_count")
@@ -8920,6 +8927,30 @@ public class Behaviour : MovingComponent {
                 assert(copy and #ecs.root.children == 1)
                 ecs.deleteEntity(copy)
                 assert(#ecs.root.children == 0, "the copy is still there")
+                "#,
+            )
+            .exec()?;
+        drop_test_runtime(runtime, root)
+    }
+
+    #[test]
+    fn a_destroy_hook_may_remove_another_component() -> mlua::Result<()> {
+        let (runtime, root) = start_test_runtime("remove_in_hook")?;
+        runtime
+            .lua
+            .load(
+                r#"
+                local entity = ecs.newEntity("entity", ecs.root)
+                local function idle() end
+                local helper = entity:AddComponent({ name = "helper", update = idle })
+                local owner = entity:AddComponent({
+                    name = "owner", update = idle,
+                    destroy = function() helper:remove() end,
+                })
+                entity:AddComponent({ name = "bystander", update = idle })
+                assert(owner:remove())
+                assert(#entity.components == 1, #entity.components)
+                assert(entity.components[1].name == "bystander", entity.components[1].name)
                 "#,
             )
             .exec()?;
