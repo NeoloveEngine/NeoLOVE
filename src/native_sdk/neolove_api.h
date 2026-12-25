@@ -422,6 +422,7 @@ typedef struct NeoApiFsWalkEntry {
     bool is_dir;
 } NeoApiFsWalkEntry;
 typedef struct NeoApiFsModule { NeoValue raw; } NeoApiFsModule;
+typedef struct NeoApiSavesModule { NeoValue raw; } NeoApiSavesModule;
 typedef struct NeoApiAndroidModule { NeoValue raw; } NeoApiAndroidModule;
 typedef struct NeoApiMobileModule { NeoValue raw; } NeoApiMobileModule;
 typedef struct NeoApiAsyncTask { NeoValue raw; } NeoApiAsyncTask;
@@ -606,6 +607,8 @@ typedef enum NeoApiEasingDirection {
 } NeoApiEasingDirection;
 typedef struct NeoApiTweenHandle { NeoValue raw; } NeoApiTweenHandle;
 typedef struct NeoApiTweeningModule { NeoValue raw; } NeoApiTweeningModule;
+typedef struct NeoApiTimerHandle { NeoValue raw; } NeoApiTimerHandle;
+typedef struct NeoApiTimersModule { NeoValue raw; } NeoApiTimersModule;
 typedef struct NeoApiAnimationKeyframe {
     double time;
     double value;
@@ -3548,6 +3551,15 @@ static inline bool neo_api_fs_module_is_nil(NeoApiFsModule value) { return neo_i
 static inline NeoApiFsModule neo_api_fs_module_keep(NeoApiFsModule value) { return neo_api_fs_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_fs_module_release(NeoApiFsModule value) { neo_release(value.raw); }
 
+static inline NeoApiSavesModule neo_api_saves_module_from_value(NeoValue value) {
+    return (NeoApiSavesModule){value};
+}
+static inline NeoValue neo_api_saves_module_to_value(NeoApiSavesModule value) { return value.raw; }
+static inline NeoApiSavesModule neo_api_saves_module_none(void) { return neo_api_saves_module_from_value(neo_nil()); }
+static inline bool neo_api_saves_module_is_nil(NeoApiSavesModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiSavesModule neo_api_saves_module_keep(NeoApiSavesModule value) { return neo_api_saves_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_saves_module_release(NeoApiSavesModule value) { neo_release(value.raw); }
+
 static inline NeoApiAndroidModule neo_api_android_module_from_value(NeoValue value) {
     return (NeoApiAndroidModule){value};
 }
@@ -4593,6 +4605,24 @@ static inline NeoApiTweeningModule neo_api_tweening_module_none(void) { return n
 static inline bool neo_api_tweening_module_is_nil(NeoApiTweeningModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiTweeningModule neo_api_tweening_module_keep(NeoApiTweeningModule value) { return neo_api_tweening_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_tweening_module_release(NeoApiTweeningModule value) { neo_release(value.raw); }
+
+static inline NeoApiTimerHandle neo_api_timer_handle_from_value(NeoValue value) {
+    return (NeoApiTimerHandle){value};
+}
+static inline NeoValue neo_api_timer_handle_to_value(NeoApiTimerHandle value) { return value.raw; }
+static inline NeoApiTimerHandle neo_api_timer_handle_none(void) { return neo_api_timer_handle_from_value(neo_nil()); }
+static inline bool neo_api_timer_handle_is_nil(NeoApiTimerHandle value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiTimerHandle neo_api_timer_handle_keep(NeoApiTimerHandle value) { return neo_api_timer_handle_from_value(neo_keep(value.raw)); }
+static inline void neo_api_timer_handle_release(NeoApiTimerHandle value) { neo_release(value.raw); }
+
+static inline NeoApiTimersModule neo_api_timers_module_from_value(NeoValue value) {
+    return (NeoApiTimersModule){value};
+}
+static inline NeoValue neo_api_timers_module_to_value(NeoApiTimersModule value) { return value.raw; }
+static inline NeoApiTimersModule neo_api_timers_module_none(void) { return neo_api_timers_module_from_value(neo_nil()); }
+static inline bool neo_api_timers_module_is_nil(NeoApiTimersModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiTimersModule neo_api_timers_module_keep(NeoApiTimersModule value) { return neo_api_timers_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_timers_module_release(NeoApiTimersModule value) { neo_release(value.raw); }
 
 static inline NeoApiAnimationKeyframe neo_api_animation_keyframe_from_value(NeoValue value) {
     NeoApiAnimationKeyframe result = {0};
@@ -9151,6 +9181,58 @@ static inline const char * neo_api_input_module_get_char_pressed(NeoApiInputModu
     return neo_api_string_from_value(result);
 }
 
+// Give an action the keys that trigger it, instead of those it had. Besides key
+// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+static inline void neo_api_input_module_bind_action(NeoApiInputModule object, const char * arg_0_name, NeoValue arg_1_bindings) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_bindings };
+    (void)neo_call(neo_get(object.raw, "bindAction"), fixed, 2);
+}
+
+static inline bool neo_api_input_module_unbind_action(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "unbindAction"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline NeoApiStringList neo_api_input_module_get_action_bindings(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "getActionBindings"), fixed, 1);
+    return neo_api_string_list_from_value(result);
+}
+
+// An action goes down with the first of its keys and up with the last one.
+static inline bool neo_api_input_module_is_action_down(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionDown"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_input_module_is_action_pressed(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionPressed"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_input_module_is_action_released(NeoApiInputModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "isActionReleased"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// -1, 0 or 1 for two opposite actions.
+static inline double neo_api_input_module_get_axis(NeoApiInputModule object, const char * arg_0_negative, const char * arg_1_positive) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_negative), neo_api_string_to_value(arg_1_positive) };
+    NeoValue result = neo_call(neo_get(object.raw, "getAxis"), fixed, 2);
+    return neo_api_number_from_value(result);
+}
+
+// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+static inline NeoApiResultNumberNumber neo_api_input_module_get_vector(NeoApiInputModule object, const char * arg_0_left, const char * arg_1_right, const char * arg_2_up, const char * arg_3_down) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_left), neo_api_string_to_value(arg_1_right), neo_api_string_to_value(arg_2_up), neo_api_string_to_value(arg_3_down) };
+    NeoValue result = neo_call(neo_get(object.raw, "getVector"), fixed, 4);
+    return neo_api_result_number_number_from_value(result);
+}
+
 static inline bool neo_api_input_module_show_keyboard(NeoApiInputModule object, NeoApiOptionalBoolean arg_0_implicit) {
     NeoValue fixed[] = { neo_api_optional_boolean_to_value(arg_0_implicit) };
     size_t count = 1;
@@ -9937,6 +10019,40 @@ static inline bool neo_api_fs_module_remove_file(NeoApiFsModule object, const ch
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_path) };
     NeoValue result = neo_call(neo_get(object.raw, "removeFile"), fixed, 1);
     return neo_api_boolean_from_value(result);
+}
+
+// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+static inline void neo_api_saves_module_save(NeoApiSavesModule object, const char * arg_0_name, NeoValue arg_1_data) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_data };
+    (void)neo_call(neo_get(object.raw, "save"), fixed, 2);
+}
+
+// What was saved, or `default` if there is no such save.
+static inline NeoValue neo_api_saves_module_load(NeoApiSavesModule object, const char * arg_0_name, NeoValue arg_1_default_) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_default_ };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "load"), fixed, count);
+    return result;
+}
+
+static inline bool neo_api_saves_module_exists(NeoApiSavesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "exists"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// False if there was no such save.
+static inline bool neo_api_saves_module_delete(NeoApiSavesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "delete"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// The names of all saves, sorted.
+static inline NeoApiStringList neo_api_saves_module_list(NeoApiSavesModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "list"), NULL, 0);
+    return neo_api_string_list_from_value(result);
 }
 
 static inline bool neo_api_android_module_is_android(NeoApiAndroidModule object) {
@@ -12000,6 +12116,75 @@ static inline NeoApiTweeningModuleUpdateCallback neo_api_tweening_module_update_
 
 static inline NeoApiTweeningModuleUpdateCallback neo_api_tweening_module_get_update(NeoApiTweeningModule object) { return neo_api_tweening_module_update_callback_from_value(neo_get(object.raw, "update")); }
 static inline bool neo_api_tweening_module_set_update(NeoApiTweeningModule object, NeoApiTweeningModuleUpdateCallback value) { return neo_set(object.raw, "update", neo_api_tweening_module_update_callback_to_value(value)) != 0; }
+
+// These return false if the timer is done, or already paused or running.
+static inline bool neo_api_timer_handle_cancel(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "cancel", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_timer_handle_pause(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "pause", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_timer_handle_resume(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "resume", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_timer_handle_is_done(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "isDone", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+static inline bool neo_api_timer_handle_is_paused(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "isPaused", NULL, 0);
+    return neo_api_boolean_from_value(result);
+}
+
+// Seconds until the next run, or 0 if there is none.
+static inline double neo_api_timer_handle_remaining(NeoApiTimerHandle object) {
+    NeoValue result = neo_invoke(object.raw, "remaining", NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+static inline NeoApiTimerHandle neo_api_timers_module_after(NeoApiTimersModule object, double arg_0_seconds, NeoApiTweeningModuleToOnCompleteCallback arg_1_callback, NeoApiEntity arg_2_owner) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_seconds), neo_api_tweening_module_to_on_complete_callback_to_value(arg_1_callback), neo_api_entity_to_value(arg_2_owner) };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "after"), fixed, count);
+    return neo_api_timer_handle_from_value(result);
+}
+
+// Runs `count` times, or until it is cancelled.
+static inline NeoApiTimerHandle neo_api_timers_module_every(NeoApiTimersModule object, double arg_0_seconds, NeoApiTweeningModuleToOnCompleteCallback arg_1_callback, NeoApiOptionalNumber arg_2_count, NeoApiEntity arg_3_owner) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_seconds), neo_api_tweening_module_to_on_complete_callback_to_value(arg_1_callback), neo_api_optional_number_to_value(arg_2_count), neo_api_entity_to_value(arg_3_owner) };
+    size_t count = 4;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "every"), fixed, count);
+    return neo_api_timer_handle_from_value(result);
+}
+
+static inline double neo_api_timers_module_cancel_all(NeoApiTimersModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "cancelAll"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+static inline double neo_api_timers_module_pause_all(NeoApiTimersModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "pauseAll"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+static inline double neo_api_timers_module_resume_all(NeoApiTimersModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "resumeAll"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+static inline double neo_api_timers_module_count(NeoApiTimersModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "count"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
 
 static inline NeoApiOptionalNumber neo_api_animation_clip_get_duration(NeoApiAnimationClip object) { return neo_api_optional_number_from_value(neo_get(object.raw, "duration")); }
 static inline bool neo_api_animation_clip_set_duration(NeoApiAnimationClip object, NeoApiOptionalNumber value) { return neo_set(object.raw, "duration", neo_api_optional_number_to_value(value)) != 0; }
@@ -18638,6 +18823,7 @@ static inline NeoApiAudioModule neo_api_audio(void) { return neo_api_audio_modul
 static inline NeoApiMediaModule neo_api_media(void) { return neo_api_media_module_from_value(neo_global("media")); }
 static inline NeoApiMicrophoneModule neo_api_microphone(void) { return neo_api_microphone_module_from_value(neo_global("microphone")); }
 static inline NeoApiFsModule neo_api_fs(void) { return neo_api_fs_module_from_value(neo_global("fs")); }
+static inline NeoApiSavesModule neo_api_saves(void) { return neo_api_saves_module_from_value(neo_global("saves")); }
 static inline NeoApiAndroidModule neo_api_android(void) { return neo_api_android_module_from_value(neo_global("android")); }
 static inline NeoApiMobileModule neo_api_mobile(void) { return neo_api_mobile_module_from_value(neo_global("mobile")); }
 static inline NeoApiHttpModule neo_api_http(void) { return neo_api_http_module_from_value(neo_global("http")); }
@@ -18655,6 +18841,7 @@ static inline NeoApiPrefabsModule neo_api_prefabs(void) { return neo_api_prefabs
 static inline NeoApiPrefabsModule neo_api_prefab(void) { return neo_api_prefabs_module_from_value(neo_global("prefab")); }
 static inline NeoApiTweeningModule neo_api_tweening(void) { return neo_api_tweening_module_from_value(neo_global("tweening")); }
 static inline NeoApiTweeningModule neo_api_tween(void) { return neo_api_tweening_module_from_value(neo_global("tween")); }
+static inline NeoApiTimersModule neo_api_timers(void) { return neo_api_timers_module_from_value(neo_global("timers")); }
 static inline NeoApiAnimationModule neo_api_animation(void) { return neo_api_animation_module_from_value(neo_global("animation")); }
 static inline NeoApiAnimationModule neo_api_animations(void) { return neo_api_animation_module_from_value(neo_global("animations")); }
 static inline NeoApiTransformModule neo_api_transform(void) { return neo_api_transform_module_from_value(neo_global("transform")); }

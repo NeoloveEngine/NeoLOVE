@@ -786,11 +786,9 @@ fn start_scripts(
 ) -> mlua::Result<Scripts> {
     let require = lua.create_require_function(mlua::TextRequirer::new())?;
     lua.globals().set("require", require)?;
-    crate::fs_module::add_fs_module_with_data_root(
-        lua,
-        root.to_path_buf(),
-        data_root.unwrap_or_else(|| root.to_path_buf()),
-    )?;
+    let data_root = data_root.unwrap_or_else(|| root.to_path_buf());
+    crate::saves::add_saves_module(lua, root, &data_root)?;
+    crate::fs_module::add_fs_module_with_data_root(lua, root.to_path_buf(), data_root)?;
     crate::http::add_http_module(lua)?;
     crate::websocket::add_websocket_module(lua)?;
     lua.globals().set("Rng", crate::rng::create_module(lua)?)?;

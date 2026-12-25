@@ -372,7 +372,8 @@ pub(crate) fn merge_scenes(
     conflicts = 0;
     let merged = merge_value(Some(&base), Some(&local), Some(&remote), "", &mut conflicts)
         .ok_or("missing merged scene")?;
-    let scene = Scene::from_json(&merged.to_string())?;
+    // Checked as merged, since loading would repair it.
+    let scene: Scene = serde_json::from_value(merged.clone()).map_err(|e| e.to_string())?;
     for entity in &scene.entities {
         let mut seen = HashSet::new();
         let mut parent = Some(entity.id);
@@ -389,7 +390,7 @@ pub(crate) fn merge_scenes(
         }
     }
     Ok(MergedScene {
-        scene,
+        scene: Scene::from_json(&merged.to_string())?,
         remapped_ids: remapped,
         conflicts,
     })

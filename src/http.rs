@@ -220,10 +220,13 @@ mod native {
     use super::*;
     use rustls::pki_types::ServerName;
     use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpStream;
     use std::sync::{Arc, OnceLock};
     use std::time::Duration;
+
+    const MAX_HEADER_LINE: u64 = 64 * 1024;
+    const MAX_HEADERS: usize = 1000;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum HttpScheme {
@@ -318,94 +321,116 @@ mod native {
         })
     }
 
-    fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-        haystack
-            .windows(needle.len())
-            .position(|window| window == needle)
+    /// Reads a line and strips its line break. `None` at the end of the stream.
+    fn read_header_line(reader: &mut impl BufRead) -> Result<Option<String>, String> {
+        let mut line = Vec::new();
+        reader
+            .take(MAX_HEADER_LINE)
+            .read_until(b'\n', &mut line)
+            .map_err(|err| format!("failed to read response: {err}"))?;
+        if line.is_empty() {
+            return Ok(None);
+        }
+        if line.pop() != Some(b'\n') {
+            return Err("invalid HTTP response: a line is too long or cut off".to_string());
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        Ok(Some(String::from_utf8_lossy(&line).into_owned()))
     }
 
-    fn decode_chunked_body(input: &[u8]) -> Result<Vec<u8>, String> {
+    fn read_exactly(reader: &mut impl BufRead, size: u64, out: &mut Vec<u8>) -> Result<(), String> {
+        let read = reader
+            .take(size)
+            .read_to_end(out)
+            .map_err(|err| format!("failed to read response: {err}"))?;
+        if (read as u64) < size {
+            return Err("invalid HTTP response: the body was cut off".to_string());
+        }
+        Ok(())
+    }
+
+    fn decode_chunked_body(reader: &mut impl BufRead) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
-        let mut index = 0usize;
-
         loop {
-            let line_end_rel = find_bytes(&input[index..], b"\r\n")
-                .ok_or_else(|| "invalid chunked body: missing chunk size delimiter".to_string())?;
-            let line_end = index + line_end_rel;
-            let size_line = std::str::from_utf8(&input[index..line_end])
-                .map_err(|_| "invalid chunked body: non-utf8 chunk size".to_string())?;
-            let size_hex = size_line
-                .split(';')
-                .next()
-                .map(str::trim)
-                .unwrap_or_default();
-            let size = usize::from_str_radix(size_hex, 16)
+            let size_line = read_header_line(reader)?
+                .ok_or_else(|| "invalid chunked body: missing chunk size".to_string())?;
+            let size_hex = size_line.split(';').next().unwrap_or_default().trim();
+            let size = u64::from_str_radix(size_hex, 16)
                 .map_err(|_| format!("invalid chunk size: {size_hex}"))?;
-            index = line_end + 2;
-
             if size == 0 {
                 break;
             }
-            if index + size > input.len() {
-                return Err("invalid chunked body: truncated chunk data".to_string());
-            }
-            out.extend_from_slice(&input[index..index + size]);
-            index += size;
-
-            if input.get(index..index + 2) != Some(b"\r\n") {
+            read_exactly(reader, size, &mut out)?;
+            if read_header_line(reader)?.as_deref() != Some("") {
                 return Err("invalid chunked body: missing chunk terminator".to_string());
             }
-            index += 2;
         }
-
+        // Trailers.
+        while read_header_line(reader)?.is_some_and(|line| !line.is_empty()) {}
         Ok(out)
     }
 
-    fn parse_http_response(bytes: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
-        let header_end = find_bytes(bytes, b"\r\n\r\n")
-            .ok_or_else(|| "invalid HTTP response: header/body separator not found".to_string())?;
-        let headers_raw = &bytes[..header_end];
-        let body_raw = &bytes[header_end + 4..];
-
-        let headers_text = String::from_utf8_lossy(headers_raw);
-        let mut lines = headers_text.split("\r\n");
-        let status_line = lines
-            .next()
-            .ok_or_else(|| "invalid HTTP response: missing status line".to_string())?;
-        let mut status_parts = status_line.split_whitespace();
-        let _http_version = status_parts
-            .next()
-            .ok_or_else(|| "invalid HTTP response: missing protocol".to_string())?;
-        let status = status_parts
-            .next()
-            .ok_or_else(|| "invalid HTTP response: missing status code".to_string())?
-            .parse::<u16>()
-            .map_err(|_| "invalid HTTP response: bad status code".to_string())?;
-
-        let mut headers = Vec::new();
-        for line in lines {
-            if line.is_empty() {
-                continue;
+    /// Reads one response and no further: the server may keep the connection open.
+    fn read_http_response(
+        reader: &mut impl BufRead,
+        method: &str,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+        let (status, headers) = loop {
+            let status_line = read_header_line(reader)?
+                .ok_or_else(|| "invalid HTTP response: missing status line".to_string())?;
+            let status = status_line
+                .split_whitespace()
+                .nth(1)
+                .ok_or_else(|| "invalid HTTP response: missing status code".to_string())?
+                .parse::<u16>()
+                .map_err(|_| "invalid HTTP response: bad status code".to_string())?;
+            let mut headers = Vec::new();
+            loop {
+                let line = read_header_line(reader)?.ok_or_else(|| {
+                    "invalid HTTP response: header/body separator not found".to_string()
+                })?;
+                if line.is_empty() {
+                    break;
+                }
+                if headers.len() == MAX_HEADERS {
+                    return Err("invalid HTTP response: too many headers".to_string());
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    headers.push((name.trim().to_string(), value.trim().to_string()));
+                }
             }
-            if let Some((name, value)) = line.split_once(':') {
-                headers.push((name.trim().to_string(), value.trim().to_string()));
+            // Interim responses come before the real one.
+            if !(100..200).contains(&status) || status == 101 {
+                break (status, headers);
             }
-        }
+        };
 
+        let header = |wanted: &str| {
+            headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
+                .map(|(_, value)| value)
+        };
         let is_chunked = headers.iter().any(|(name, value)| {
             name.eq_ignore_ascii_case("transfer-encoding")
                 && value
-                    .to_ascii_lowercase()
                     .split(',')
-                    .any(|part| part.trim() == "chunked")
+                    .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
         });
-
-        let body = if is_chunked {
-            decode_chunked_body(body_raw)?
+        let mut body = Vec::new();
+        if method == "HEAD" || matches!(status, 101 | 204 | 304) {
+            // Never followed by a body, whatever the headers say.
+        } else if is_chunked {
+            body = decode_chunked_body(reader)?;
+        } else if let Some(length) = header("content-length").and_then(|value| value.parse().ok()) {
+            read_exactly(reader, length, &mut body)?;
         } else {
-            body_raw.to_vec()
-        };
-
+            reader
+                .read_to_end(&mut body)
+                .map_err(|err| format!("failed to read response: {err}"))?;
+        }
         Ok((status, headers, body))
     }
 
@@ -472,12 +497,7 @@ mod native {
                 .map_err(|err| format!("failed to send request body: {err}"))?;
         }
 
-        let mut raw_response = Vec::new();
-        stream
-            .read_to_end(&mut raw_response)
-            .map_err(|err| format!("failed to read response: {err}"))?;
-
-        parse_http_response(&raw_response)
+        read_http_response(&mut BufReader::new(stream), &request.method)
     }
 
     /// Downloads `url` as raw bytes on the calling thread, for engine services
@@ -581,7 +601,6 @@ mod native {
         offset: u64,
         sink: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<Option<String>, String> {
-        use std::io::BufRead;
         let range = if offset > 0 {
             format!("Range: bytes={offset}-\r\n")
         } else {
@@ -712,6 +731,63 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Serves one response and keeps the connection open for a while.
+        fn respond(response: &'static str, open: Duration) -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let address = listener.local_addr().expect("address");
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                stream.write_all(response.as_bytes()).expect("respond");
+                std::thread::sleep(open);
+            });
+            format!("http://{address}/")
+        }
+
+        #[test]
+        fn a_response_ends_where_its_headers_say() {
+            // The server ignores `Connection: close`.
+            let open = Duration::from_secs(30);
+            for (response, status, body) in [
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+                    200,
+                    "hello",
+                ),
+                ("HTTP/1.1 204 No Content\r\n\r\n", 204, ""),
+                (
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+                    200,
+                    "abc",
+                ),
+                (
+                    "HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                    200,
+                    "ok",
+                ),
+            ] {
+                let start = std::time::Instant::now();
+                let result = fetch_bytes(&respond(response, open));
+                assert_eq!(result, Ok((status, body.as_bytes().to_vec())), "{response}");
+                assert!(start.elapsed() < Duration::from_secs(5), "{response}");
+            }
+            let cut_off = "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhello";
+            assert!(fetch_bytes(&respond(cut_off, Duration::ZERO)).is_err());
+            let to_the_end = "HTTP/1.1 200 OK\r\n\r\nhello";
+            assert_eq!(
+                fetch_bytes(&respond(to_the_end, Duration::ZERO)),
+                Ok((200, b"hello".to_vec()))
+            );
+        }
+
+        #[test]
+        fn an_impossible_chunk_size_is_an_error() {
+            assert!(
+                decode_chunked_body(&mut &b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"[..]).is_err()
+            );
+        }
 
         #[test]
         fn parse_http_url_supports_https_default_port() {
