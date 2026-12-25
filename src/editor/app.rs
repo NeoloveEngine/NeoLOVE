@@ -22358,7 +22358,7 @@ impl EditorApp {
                     document.dirty = false;
                 }
                 if self.document_kind == DocumentKind::Prefab {
-                    self.propagate_saved_prefab();
+                    self.propagate_saved_prefab(self.active_document);
                 }
                 let cleanup_error = if self.scene.kind == SceneKind::ThreeD {
                     remove_recovery_snapshot(&self.project_root, &self.scene_path).err()
@@ -22478,10 +22478,11 @@ impl EditorApp {
             .replace('\\', "/")
     }
 
-    fn propagate_saved_prefab(&mut self) {
-        let source = self.prefab_source_key(&self.scene_path);
-        let prototype = self.scene.entities.clone();
+    /// Refreshes the instances of the prefab in the document at `index`.
+    fn propagate_saved_prefab(&mut self, index: usize) {
         self.sync_active_document();
+        let source = self.prefab_source_key(&self.documents[index].path);
+        let prototype = self.documents[index].scene.entities.clone();
         let mut updated = 0usize;
         for document in &mut self.documents {
             if document.kind != DocumentKind::Scene {
@@ -22507,6 +22508,8 @@ impl EditorApp {
         self.scene = active.scene;
         self.preview_runtime = None;
         self.scene_dirty = active.dirty;
+        self.undo_pending = true;
+        self.prune_selection();
 
         let mut disk_paths = Vec::new();
         collect_files_with_extension(&self.project_root, "neoscene", &mut disk_paths);
@@ -23504,6 +23507,9 @@ impl EditorApp {
                     self.documents[index].dirty = false;
                     self.documents[index].baseline_scene = self.documents[index].scene.clone();
                     self.documents[index].disk_stamp = crate::project_changes::stamp(&path);
+                    if self.documents[index].kind == DocumentKind::Prefab {
+                        self.propagate_saved_prefab(index);
+                    }
                     if is_three_d
                         && let Err(error) = remove_recovery_snapshot(&self.project_root, &path)
                     {
@@ -23519,7 +23525,7 @@ impl EditorApp {
                 }
             }
         }
-        ok
+        ok && !self.documents[self.active_document].dirty
     }
 
     fn run_scene(&mut self) {
@@ -32889,6 +32895,39 @@ mod tests {
         assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
         assert_eq!(x(&h, "hero_2.neoprefab"), Ok(33.0));
         std::fs::remove_dir_all(&h.app.project_root).unwrap();
+    }
+
+    #[test]
+    fn a_prefab_saved_from_a_background_tab_refreshes_its_instances() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let prefab = root.join("hero.neoprefab");
+        let mut hero = Entity::new(1, "Hero", 0.0, 0.0);
+        save_prefab_file(&prefab, std::slice::from_ref(&hero)).unwrap();
+        let instance = h
+            .app
+            .scene
+            .instantiate_linked(vec![hero.clone()], "hero.neoprefab")
+            .unwrap();
+        h.app.save();
+
+        hero.size_x = 777.0;
+        let edited = Scene::from_prefab("hero", vec![hero]);
+        h.app.documents.push(OpenDocument {
+            path: prefab.clone(),
+            baseline_scene: edited.clone(),
+            disk_stamp: crate::project_changes::stamp(&prefab),
+            scene: edited,
+            kind: DocumentKind::Prefab,
+            dirty: true,
+        });
+        assert!(h.app.save_all_open_documents());
+        assert_eq!(h.app.scene.entity(instance).unwrap().size_x, 777.0);
+        assert_eq!(h.app.document_kind, DocumentKind::Scene);
+        let saved = Scene::load(&h.app.scene_path).unwrap();
+        assert_eq!(saved.entity(instance).unwrap().size_x, 777.0);
+        assert!(!h.app.documents.iter().any(|document| document.dirty));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
