@@ -71,6 +71,8 @@ mod renderer;
 #[cfg(target_os = "android")]
 mod rng;
 #[cfg(target_os = "android")]
+mod saves;
+#[cfg(target_os = "android")]
 #[allow(dead_code)]
 #[path = "editor/scene.rs"]
 mod scene;

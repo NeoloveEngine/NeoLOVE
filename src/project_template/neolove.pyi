@@ -1446,6 +1446,23 @@ class FsModule:
     def removeFile(self, path: str, /) -> bool:
         ...
 
+class SavesModule:
+    """Save games by name: letters, digits, '-' and '_'. They also last in web builds."""
+    def save(self, name: str, data: Any, /) -> None:
+        """Saves numbers, strings, booleans and tables of them, instead of what had that name."""
+        ...
+    def load(self, name: str, default: Any | None = ..., /) -> Any:
+        """What was saved, or `default` if there is no such save."""
+        ...
+    def exists(self, name: str, /) -> bool:
+        ...
+    def delete(self, name: str, /) -> bool:
+        """False if there was no such save."""
+        ...
+    def list(self) -> EngineSequence[str]:
+        """The names of all saves, sorted."""
+        ...
+
 class AndroidModule:
     def isAndroid(self) -> bool:
         ...
@@ -5045,6 +5062,7 @@ audio: AudioModule
 media: MediaModule
 microphone: MicrophoneModule
 fs: FsModule
+saves: SavesModule
 android: AndroidModule
 mobile: MobileModule
 http: HttpModule

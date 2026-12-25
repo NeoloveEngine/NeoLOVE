@@ -4366,6 +4366,7 @@ impl Runtime {
             env_root.clone(),
             data_root.clone(),
         )?;
+        crate::saves::add_saves_module(&self.lua, &env_root, &data_root)?;
         crate::android_module::add_android_module(&self.lua)?;
         crate::mobile_module::add_mobile_module(&self.lua, self.platform.clone())?;
         crate::media::add_media_module(&self.lua)?;

@@ -422,6 +422,7 @@ typedef struct NeoApiFsWalkEntry {
     bool is_dir;
 } NeoApiFsWalkEntry;
 typedef struct NeoApiFsModule { NeoValue raw; } NeoApiFsModule;
+typedef struct NeoApiSavesModule { NeoValue raw; } NeoApiSavesModule;
 typedef struct NeoApiAndroidModule { NeoValue raw; } NeoApiAndroidModule;
 typedef struct NeoApiMobileModule { NeoValue raw; } NeoApiMobileModule;
 typedef struct NeoApiAsyncTask { NeoValue raw; } NeoApiAsyncTask;
@@ -3538,6 +3539,15 @@ static inline NeoApiFsModule neo_api_fs_module_none(void) { return neo_api_fs_mo
 static inline bool neo_api_fs_module_is_nil(NeoApiFsModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiFsModule neo_api_fs_module_keep(NeoApiFsModule value) { return neo_api_fs_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_fs_module_release(NeoApiFsModule value) { neo_release(value.raw); }
+
+static inline NeoApiSavesModule neo_api_saves_module_from_value(NeoValue value) {
+    return (NeoApiSavesModule){value};
+}
+static inline NeoValue neo_api_saves_module_to_value(NeoApiSavesModule value) { return value.raw; }
+static inline NeoApiSavesModule neo_api_saves_module_none(void) { return neo_api_saves_module_from_value(neo_nil()); }
+static inline bool neo_api_saves_module_is_nil(NeoApiSavesModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiSavesModule neo_api_saves_module_keep(NeoApiSavesModule value) { return neo_api_saves_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_saves_module_release(NeoApiSavesModule value) { neo_release(value.raw); }
 
 static inline NeoApiAndroidModule neo_api_android_module_from_value(NeoValue value) {
     return (NeoApiAndroidModule){value};
@@ -9890,6 +9900,40 @@ static inline bool neo_api_fs_module_remove_file(NeoApiFsModule object, const ch
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_path) };
     NeoValue result = neo_call(neo_get(object.raw, "removeFile"), fixed, 1);
     return neo_api_boolean_from_value(result);
+}
+
+// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+static inline void neo_api_saves_module_save(NeoApiSavesModule object, const char * arg_0_name, NeoValue arg_1_data) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_data };
+    (void)neo_call(neo_get(object.raw, "save"), fixed, 2);
+}
+
+// What was saved, or `default` if there is no such save.
+static inline NeoValue neo_api_saves_module_load(NeoApiSavesModule object, const char * arg_0_name, NeoValue arg_1_default_) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_default_ };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "load"), fixed, count);
+    return result;
+}
+
+static inline bool neo_api_saves_module_exists(NeoApiSavesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "exists"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// False if there was no such save.
+static inline bool neo_api_saves_module_delete(NeoApiSavesModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "delete"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// The names of all saves, sorted.
+static inline NeoApiStringList neo_api_saves_module_list(NeoApiSavesModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "list"), NULL, 0);
+    return neo_api_string_list_from_value(result);
 }
 
 static inline bool neo_api_android_module_is_android(NeoApiAndroidModule object) {
@@ -18550,6 +18594,7 @@ static inline NeoApiAudioModule neo_api_audio(void) { return neo_api_audio_modul
 static inline NeoApiMediaModule neo_api_media(void) { return neo_api_media_module_from_value(neo_global("media")); }
 static inline NeoApiMicrophoneModule neo_api_microphone(void) { return neo_api_microphone_module_from_value(neo_global("microphone")); }
 static inline NeoApiFsModule neo_api_fs(void) { return neo_api_fs_module_from_value(neo_global("fs")); }
+static inline NeoApiSavesModule neo_api_saves(void) { return neo_api_saves_module_from_value(neo_global("saves")); }
 static inline NeoApiAndroidModule neo_api_android(void) { return neo_api_android_module_from_value(neo_global("android")); }
 static inline NeoApiMobileModule neo_api_mobile(void) { return neo_api_mobile_module_from_value(neo_global("mobile")); }
 static inline NeoApiHttpModule neo_api_http(void) { return neo_api_http_module_from_value(neo_global("http")); }

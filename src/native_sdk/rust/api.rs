@@ -127,6 +127,7 @@ pub fn audio() -> Result<AudioModule> { FromValue::from_value(crate::global("aud
 pub fn media() -> Result<MediaModule> { FromValue::from_value(crate::global("media")?) }
 pub fn microphone() -> Result<MicrophoneModule> { FromValue::from_value(crate::global("microphone")?) }
 pub fn fs() -> Result<FsModule> { FromValue::from_value(crate::global("fs")?) }
+pub fn saves() -> Result<SavesModule> { FromValue::from_value(crate::global("saves")?) }
 pub fn android() -> Result<AndroidModule> { FromValue::from_value(crate::global("android")?) }
 pub fn mobile() -> Result<MobileModule> { FromValue::from_value(crate::global("mobile")?) }
 pub fn http() -> Result<HttpModule> { FromValue::from_value(crate::global("http")?) }
@@ -1443,6 +1444,19 @@ impl FsModule {
     pub fn rename(&self, from: &str, to: &str) -> Result<()> { FromValue::from_value(self.0.invoke("rename", trim(vec![Value::from(from), Value::from(to)]))?) }
     pub fn copy(&self, from: &str, to: &str) -> Result<()> { FromValue::from_value(self.0.invoke("copy", trim(vec![Value::from(from), Value::from(to)]))?) }
     pub fn remove_file(&self, path: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("removeFile", trim(vec![Value::from(path)]))?) }
+}
+
+handle!(#[doc = "Save games by name: letters, digits, \"-\" and \"_\". They also last in web builds."] SavesModule);
+impl SavesModule {
+    /// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+    pub fn save(&self, name: &str, data: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("save", trim(vec![Value::from(name), data.into()]))?) }
+    /// What was saved, or `default` if there is no such save.
+    pub fn load(&self, name: &str, default: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("load", trim(vec![Value::from(name), default.unwrap_or_default()]))?) }
+    pub fn exists(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("exists", trim(vec![Value::from(name)]))?) }
+    /// False if there was no such save.
+    pub fn delete(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("delete", trim(vec![Value::from(name)]))?) }
+    /// The names of all saves, sorted.
+    pub fn list(&self) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("list", trim(vec![]))?) }
 }
 
 handle!(AndroidModule);

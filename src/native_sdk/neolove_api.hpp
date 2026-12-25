@@ -475,6 +475,7 @@ class MediaStream;
 class MicrophoneModule;
 class MediaModule;
 class FsModule;
+class SavesModule;
 class AndroidModule;
 class MobileModule;
 class AsyncTask;
@@ -1326,6 +1327,22 @@ public:
     void rename(std::string_view from, std::string_view to) const;
     void copy(std::string_view from, std::string_view to) const;
     bool remove_file(std::string_view path) const;
+};
+
+/// Save games by name: letters, digits, "-" and "_". They also last in web builds.
+class SavesModule : public Value {
+public:
+    SavesModule() = default;
+    explicit SavesModule(const Value &value) : Value(value) {}
+    /// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+    void save(std::string_view name, const Value & data) const;
+    /// What was saved, or `default` if there is no such save.
+    Value load(std::string_view name, const Value & default_ = {}) const;
+    bool exists(std::string_view name) const;
+    /// False if there was no such save.
+    bool delete_(std::string_view name) const;
+    /// The names of all saves, sorted.
+    std::vector<std::string> list() const;
 };
 
 class AndroidModule : public Value {
@@ -6107,6 +6124,11 @@ inline std::vector<FsWalkEntry> FsModule::walk(std::optional<std::string_view> p
 inline void FsModule::rename(std::string_view from, std::string_view to) const { detail::invoke(*this, "rename", {Value(from), Value(to)}); }
 inline void FsModule::copy(std::string_view from, std::string_view to) const { detail::invoke(*this, "copy", {Value(from), Value(to)}); }
 inline bool FsModule::remove_file(std::string_view path) const { return detail::Convert<bool>::from(detail::invoke(*this, "removeFile", {Value(path)})); }
+inline void SavesModule::save(std::string_view name, const Value & data) const { detail::invoke(*this, "save", {Value(name), data}); }
+inline Value SavesModule::load(std::string_view name, const Value & default_) const { return detail::Convert<Value>::from(detail::invoke(*this, "load", {Value(name), default_})); }
+inline bool SavesModule::exists(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "exists", {Value(name)})); }
+inline bool SavesModule::delete_(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "delete", {Value(name)})); }
+inline std::vector<std::string> SavesModule::list() const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "list", {})); }
 inline bool AndroidModule::is_android() const { return detail::Convert<bool>::from(detail::invoke(*this, "isAndroid", {})); }
 inline std::optional<std::string> AndroidModule::get_device_id() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getDeviceId", {})); }
 inline std::optional<double> AndroidModule::get_sdk_int() const { return detail::Convert<std::optional<double>>::from(detail::invoke(*this, "getSdkInt", {})); }
@@ -8668,6 +8690,7 @@ inline AudioModule audio() { return detail::Convert<AudioModule>::from(neo::glob
 inline MediaModule media() { return detail::Convert<MediaModule>::from(neo::global("media")); }
 inline MicrophoneModule microphone() { return detail::Convert<MicrophoneModule>::from(neo::global("microphone")); }
 inline FsModule fs() { return detail::Convert<FsModule>::from(neo::global("fs")); }
+inline SavesModule saves() { return detail::Convert<SavesModule>::from(neo::global("saves")); }
 inline AndroidModule android() { return detail::Convert<AndroidModule>::from(neo::global("android")); }
 inline MobileModule mobile() { return detail::Convert<MobileModule>::from(neo::global("mobile")); }
 inline HttpModule http() { return detail::Convert<HttpModule>::from(neo::global("http")); }

@@ -23,6 +23,7 @@ public static partial class Engine
     public static dynamic @media => Global("media");
     public static dynamic @microphone => Global("microphone");
     public static dynamic @fs => Global("fs");
+    public static dynamic @saves => Global("saves");
     public static dynamic @android => Global("android");
     public static dynamic @mobile => Global("mobile");
     public static dynamic @http => Global("http");
@@ -86,6 +87,7 @@ public static partial class Engine
     public static MediaModule Media => Engine.ReadGlobal<MediaModule>("media");
     public static MicrophoneModule Microphone => Engine.ReadGlobal<MicrophoneModule>("microphone");
     public static FsModule Fs => Engine.ReadGlobal<FsModule>("fs");
+    public static SavesModule Saves => Engine.ReadGlobal<SavesModule>("saves");
     public static AndroidModule Android => Engine.ReadGlobal<AndroidModule>("android");
     public static MobileModule Mobile => Engine.ReadGlobal<MobileModule>("mobile");
     public static HttpModule Http => Engine.ReadGlobal<HttpModule>("http");
@@ -138,6 +140,7 @@ public sealed partial class GameContext
     public dynamic @media => Global("media");
     public dynamic @microphone => Global("microphone");
     public dynamic @fs => Global("fs");
+    public dynamic @saves => Global("saves");
     public dynamic @android => Global("android");
     public dynamic @mobile => Global("mobile");
     public dynamic @http => Global("http");
@@ -208,6 +211,8 @@ public sealed partial class GameContext
     public MicrophoneModule Microphone => _microphone ??= Engine.ReadGlobal<MicrophoneModule>("microphone");
     private FsModule _fs;
     public FsModule Fs => _fs ??= Engine.ReadGlobal<FsModule>("fs");
+    private SavesModule _saves;
+    public SavesModule Saves => _saves ??= Engine.ReadGlobal<SavesModule>("saves");
     private AndroidModule _android;
     public AndroidModule Android => _android ??= Engine.ReadGlobal<AndroidModule>("android");
     private MobileModule _mobile;
@@ -1271,6 +1276,21 @@ public partial class FsModule : EngineObject
     public void Rename(string from, string to) => CallVoid("rename", from, to);
     public void Copy(string from, string to) => CallVoid("copy", from, to);
     public bool RemoveFile(string path) => Call<bool>("removeFile", path);
+}
+
+/// <summary>Save games by name: letters, digits, "-" and "_". They also last in web builds.</summary>
+public partial class SavesModule : EngineObject
+{
+    public SavesModule(EngineValue handle) : base(handle) { }
+    /// <summary>Saves numbers, strings, booleans and tables of them, instead of what had that name.</summary>
+    public void Save(string name, object data) => CallVoid("save", name, data);
+    /// <summary>What was saved, or `default` if there is no such save.</summary>
+    public dynamic Load(string name, object @default = null) => Call<dynamic>("load", name, @default);
+    public bool Exists(string name) => Call<bool>("exists", name);
+    /// <summary>False if there was no such save.</summary>
+    public bool Delete(string name) => Call<bool>("delete", name);
+    /// <summary>The names of all saves, sorted.</summary>
+    public string[] List() => Call<string[]>("list");
 }
 
 public partial class AndroidModule : EngineObject

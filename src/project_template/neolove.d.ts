@@ -761,6 +761,14 @@ type FsModule = {
     removeFile: (path: string) => boolean;
 };
 
+type SavesModule = {
+    save: (name: string, data: any) => void;
+    load: (name: string, default?: (any | null | undefined)) => any;
+    exists: (name: string) => boolean;
+    delete: (name: string) => boolean;
+    list: () => EngineSequence<string>;
+};
+
 type AndroidModule = {
     isAndroid: () => boolean;
     getDeviceId: () => (string | null | undefined);
@@ -3105,6 +3113,8 @@ declare const microphone: MicrophoneModule;
 
 declare const fs: FsModule;
 
+declare const saves: SavesModule;
+
 declare const android: AndroidModule;
 
 declare const mobile: MobileModule;
@@ -3361,6 +3371,7 @@ declare const neolove: {
     readonly media: typeof media;
     readonly microphone: typeof microphone;
     readonly fs: typeof fs;
+    readonly saves: typeof saves;
     readonly android: typeof android;
     readonly mobile: typeof mobile;
     readonly http: typeof http;

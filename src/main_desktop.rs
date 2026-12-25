@@ -89,6 +89,7 @@ mod raw_table;
 mod scene;
 mod servers;
 mod shader;
+mod saves;
 mod timers;
 mod tweening;
 #[cfg(not(neolove_packaged))]

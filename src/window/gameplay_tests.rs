@@ -1,4 +1,4 @@
-//! Runs the manual's examples of timers in every
+//! Runs the manual's examples of timers and saves in every
 //! language that is installed.
 use super::Runtime;
 use crate::project_language::ProjectLanguage;
@@ -106,6 +106,29 @@ fn timers_example_runs_in_every_language() -> mlua::Result<()> {
             .lua
             .load("assert(ecs.findFirstChild(ecs.root, 'Enemy') == nil and timers.count() == 0)")
             .exec()
+    })
+}
+
+#[test]
+fn saves_example_runs_in_every_language() -> mlua::Result<()> {
+    in_every_language(include_str!("../../docs/manual/saves.md"), |project| {
+        for launch in 1..=3 {
+            let runtime = start(&project.0)?;
+            runtime
+                .lua
+                .load(
+                    r#"
+                    local progress = saves.load("progress")
+                    assert(progress.launches == ..., progress.launches)
+                    assert(#progress.levels == 1 and progress.levels[1] == "forest")
+                    local fields = 0
+                    for _ in progress do fields += 1 end
+                    assert(fields == 2, fields)
+                    "#,
+                )
+                .call::<()>(launch)?;
+        }
+        Ok(())
     })
 }
 

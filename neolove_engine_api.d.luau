@@ -849,6 +849,19 @@ export type FsModule = {
 	removeFile: (path: string) -> boolean,
 }
 
+-- Save games by name: letters, digits, "-" and "_". They also last in web builds.
+export type SavesModule = {
+	-- Saves numbers, strings, booleans and tables of them, instead of what had that name.
+	save: (name: string, data: any) -> (),
+	-- What was saved, or `default` if there is no such save.
+	load: (name: string, default: any?) -> any,
+	exists: (name: string) -> boolean,
+	-- False if there was no such save.
+	delete: (name: string) -> boolean,
+	-- The names of all saves, sorted.
+	list: () -> { string },
+}
+
 export type AndroidModule = {
 	isAndroid: () -> boolean,
 	getDeviceId: () -> string?,
@@ -3486,6 +3499,7 @@ declare audio: AudioModule
 declare media: MediaModule
 declare microphone: MicrophoneModule
 declare fs: FsModule
+declare saves: SavesModule
 declare android: AndroidModule
 declare mobile: MobileModule
 declare http: HttpModule
