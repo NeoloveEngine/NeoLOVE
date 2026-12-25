@@ -284,8 +284,11 @@ impl EditorApp {
     pub(super) fn open_assets(&mut self, kind: Option<AssetType>) {
         let browser = &mut self.assets;
         browser.libraries = libraries::libraries(&self.project_root);
-        if let Some(kind) = kind {
+        if let Some(kind) = kind
+            && kind != browser.kind
+        {
             browser.kind = kind;
+            browser.opened = None;
         }
         browser.choosing_license = false;
         browser.files = None;
@@ -853,7 +856,15 @@ impl EditorApp {
         if ui.dropdown_button(licenses, self.assets.license.title()) && interactive {
             self.assets.choosing_license = true;
         }
-        let field = Rect::new(left, top, licenses.x - left - 8.0, 26.0);
+        let mut field = Rect::new(left, top, licenses.x - left - 8.0, 26.0);
+        let clear = Rect::new(field.right() - 23.0, field.y + 3.0, 20.0, 20.0);
+        if !query.is_empty() && interactive && ui.icon_toggle(clear, icon::CLOSE, false, theme.text) {
+            query.clear();
+            ui.clear_focus();
+        }
+        if !query.is_empty() {
+            field.w -= 27.0;
+        }
         let edit = ui.text_field("asset_search", field, query);
         if edit.changed {
             *query = edit.text;
@@ -954,7 +965,8 @@ impl EditorApp {
 
         let clip = ui.painter.push_clip(grid);
         let mut clicked = None;
-        for index in 0..count {
+        // Backwards, because the preview that was wanted last loads first.
+        for index in (0..count).rev() {
             let tile = Rect::new(
                 grid.x + (index % columns) as f32 * (tile_w + GAP),
                 grid.y + (index / columns) as f32 * (tile_h + GAP) - *scroll,

@@ -606,6 +606,11 @@ fn openverse_sounds_and_fontsource_fonts_install() {
         .install("Fontsource", AssetType::Font, &font, "all")
         .expect("installed");
     assert_eq!(path, "assets/fonts/fontsource/roboto/roboto-Regular.ttf");
+    let credits = project.read(CREDITS);
+    assert!(
+        credits.contains("- \"Roboto\" from Fontsource (OFL-1.1), "),
+        "{credits}"
+    );
     assert_eq!(project.names("assets/fonts/fontsource/roboto").len(), 2);
 }
 

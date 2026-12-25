@@ -685,10 +685,14 @@ fn source_text(asset: &Asset, library: &str) -> String {
     };
     let terms = asset.terms();
     let credit = or(&asset.credit, &{
-        let author = or(&asset.author, library);
+        // A site did not make what it has.
+        let author = match line(&asset.author) {
+            author if author.is_empty() => format!("from {library}"),
+            author => format!("by {author}"),
+        };
         let license = or(&asset.license, "unknown license");
         format!(
-            "\"{}\" by {author} ({license}), {}",
+            "\"{}\" {author} ({license}), {}",
             line(&asset.name),
             or(&asset.page, library)
         )

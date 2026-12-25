@@ -112,6 +112,27 @@ fn it_searches_the_library_and_shows_more_when_scrolled() {
 }
 
 #[test]
+fn enter_searches_and_the_cross_starts_over() {
+    let mut harness = harness(SceneKind::TwoD, 1280, 760);
+    open(&mut harness, AssetType::Sprite);
+    harness.app.popup = Some(Popup::Assets {
+        query: "tree".into(),
+        scroll: 0.0,
+    });
+    let query = |harness: &Harness| harness.app.assets.search.as_ref().map(|s| s.query.clone());
+    harness.click(500.0, 127.0);
+    assert_eq!(query(&harness).as_deref(), Some(""), "not while it is typed");
+    harness.frame(FrameInput {
+        enter: true,
+        ..Default::default()
+    });
+    assert_eq!(query(&harness).as_deref(), Some("tree"));
+    harness.click(957.0, 127.0);
+    harness.frame(FrameInput::default());
+    assert_eq!(query(&harness).as_deref(), Some(""));
+}
+
+#[test]
 fn the_license_filter_hides_assets_but_not_unknown_ones() {
     let mut harness = harness(SceneKind::TwoD, 1280, 760);
     harness.app.assets.license = LicenseFilter::Credit;
