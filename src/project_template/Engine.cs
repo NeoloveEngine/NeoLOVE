@@ -23,6 +23,7 @@ public static partial class Engine
     public static dynamic @media => Global("media");
     public static dynamic @microphone => Global("microphone");
     public static dynamic @fs => Global("fs");
+    public static dynamic @saves => Global("saves");
     public static dynamic @android => Global("android");
     public static dynamic @mobile => Global("mobile");
     public static dynamic @http => Global("http");
@@ -39,6 +40,7 @@ public static partial class Engine
     public static dynamic @prefab => Global("prefab");
     public static dynamic @tweening => Global("tweening");
     public static dynamic @tween => Global("tween");
+    public static dynamic @timers => Global("timers");
     public static dynamic @animation => Global("animation");
     public static dynamic @animations => Global("animations");
     public static dynamic @transform => Global("transform");
@@ -85,6 +87,7 @@ public static partial class Engine
     public static MediaModule Media => Engine.ReadGlobal<MediaModule>("media");
     public static MicrophoneModule Microphone => Engine.ReadGlobal<MicrophoneModule>("microphone");
     public static FsModule Fs => Engine.ReadGlobal<FsModule>("fs");
+    public static SavesModule Saves => Engine.ReadGlobal<SavesModule>("saves");
     public static AndroidModule Android => Engine.ReadGlobal<AndroidModule>("android");
     public static MobileModule Mobile => Engine.ReadGlobal<MobileModule>("mobile");
     public static HttpModule Http => Engine.ReadGlobal<HttpModule>("http");
@@ -98,6 +101,7 @@ public static partial class Engine
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
+    public static TimersModule Timers => Engine.ReadGlobal<TimersModule>("timers");
     public static AnimationModule Animation => Engine.ReadGlobal<AnimationModule>("animation");
     public static TransformModule Transform => Engine.ReadGlobal<TransformModule>("transform");
     public static CoreModule Core => Engine.ReadGlobal<CoreModule>("core");
@@ -136,6 +140,7 @@ public sealed partial class GameContext
     public dynamic @media => Global("media");
     public dynamic @microphone => Global("microphone");
     public dynamic @fs => Global("fs");
+    public dynamic @saves => Global("saves");
     public dynamic @android => Global("android");
     public dynamic @mobile => Global("mobile");
     public dynamic @http => Global("http");
@@ -152,6 +157,7 @@ public sealed partial class GameContext
     public dynamic @prefab => Global("prefab");
     public dynamic @tweening => Global("tweening");
     public dynamic @tween => Global("tween");
+    public dynamic @timers => Global("timers");
     public dynamic @animation => Global("animation");
     public dynamic @animations => Global("animations");
     public dynamic @transform => Global("transform");
@@ -205,6 +211,8 @@ public sealed partial class GameContext
     public MicrophoneModule Microphone => _microphone ??= Engine.ReadGlobal<MicrophoneModule>("microphone");
     private FsModule _fs;
     public FsModule Fs => _fs ??= Engine.ReadGlobal<FsModule>("fs");
+    private SavesModule _saves;
+    public SavesModule Saves => _saves ??= Engine.ReadGlobal<SavesModule>("saves");
     private AndroidModule _android;
     public AndroidModule Android => _android ??= Engine.ReadGlobal<AndroidModule>("android");
     private MobileModule _mobile;
@@ -231,6 +239,8 @@ public sealed partial class GameContext
     public PrefabsModule Prefabs => _prefabs ??= Engine.ReadGlobal<PrefabsModule>("prefabs");
     private TweeningModule _tweening;
     public TweeningModule Tweening => _tweening ??= Engine.ReadGlobal<TweeningModule>("tweening");
+    private TimersModule _timers;
+    public TimersModule Timers => _timers ??= Engine.ReadGlobal<TimersModule>("timers");
     private AnimationModule _animation;
     public AnimationModule Animation => _animation ??= Engine.ReadGlobal<AnimationModule>("animation");
     private TransformModule _transform;
@@ -941,6 +951,26 @@ public partial class InputModule : EngineObject
     public (bool, bool) GetInvertMouse() => Call<(bool, bool)>("getInvertMouse");
     public string GetLastKeyPressed() => Call<string>("getLastKeyPressed");
     public string GetCharPressed() => Call<string>("getCharPressed");
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string bindings) => CallVoid("bindAction", name, bindings);
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string[] bindings) => CallVoid("bindAction", name, bindings);
+    public bool UnbindAction(string name) => Call<bool>("unbindAction", name);
+    public string[] GetActionBindings(string name) => Call<string[]>("getActionBindings", name);
+    /// <summary>An action goes down with the first of its keys and up with the last one.</summary>
+    public bool IsActionDown(string name) => Call<bool>("isActionDown", name);
+    public bool IsActionPressed(string name) => Call<bool>("isActionPressed", name);
+    public bool IsActionReleased(string name) => Call<bool>("isActionReleased", name);
+    /// <summary>-1, 0 or 1 for two opposite actions.</summary>
+    public double GetAxis(string negative, string positive) => Call<double>("getAxis", negative, positive);
+    /// <summary>A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.</summary>
+    public (double, double) GetVector(string left, string right, string up, string down) => Call<(double, double)>("getVector", left, right, up, down);
     public bool ShowKeyboard(bool? @implicit = null) => Call<bool>("showKeyboard", @implicit);
     public bool OpenKeyboard(bool? @implicit = null) => Call<bool>("openKeyboard", @implicit);
     public bool HideKeyboard(bool? implicitOnly = null) => Call<bool>("hideKeyboard", implicitOnly);
@@ -1266,6 +1296,21 @@ public partial class FsModule : EngineObject
     public void Rename(string from, string to) => CallVoid("rename", from, to);
     public void Copy(string from, string to) => CallVoid("copy", from, to);
     public bool RemoveFile(string path) => Call<bool>("removeFile", path);
+}
+
+/// <summary>Save games by name: letters, digits, "-" and "_". They also last in web builds.</summary>
+public partial class SavesModule : EngineObject
+{
+    public SavesModule(EngineValue handle) : base(handle) { }
+    /// <summary>Saves numbers, strings, booleans and tables of them, instead of what had that name.</summary>
+    public void Save(string name, object data) => CallVoid("save", name, data);
+    /// <summary>What was saved, or `default` if there is no such save.</summary>
+    public dynamic Load(string name, object @default = null) => Call<dynamic>("load", name, @default);
+    public bool Exists(string name) => Call<bool>("exists", name);
+    /// <summary>False if there was no such save.</summary>
+    public bool Delete(string name) => Call<bool>("delete", name);
+    /// <summary>The names of all saves, sorted.</summary>
+    public string[] List() => Call<string[]>("list");
 }
 
 public partial class AndroidModule : EngineObject
@@ -1777,6 +1822,29 @@ public partial class EditorModule : EngineObject
     public void RemoveComponent(double entity, double index) => CallVoid("removeComponent", entity, index);
     /// <summary>Shows a line in the editor's status bar when the command is done.</summary>
     public void Message(string text) => CallVoid("message", text);
+    /// <summary>
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    /// </summary>
+    public dynamic FetchJson(string url, object options = null) => Call<dynamic>("fetchJson", url, options);
+    /// <summary>Downloads a text, such as a web page.</summary>
+    public string FetchText(string url, object options = null) => Call<string>("fetchText", url, options);
+    /// <summary>Downloads a file to a path in the project.</summary>
+    public void Download(string url, string path, object options = null) => CallVoid("download", url, path, options);
+    /// <summary>
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    /// </summary>
+    public string[] Unzip(string path, string folder) => Call<string[]>("unzip", path, folder);
+    /// <summary>
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    /// </summary>
+    public void PackImage(string path, object channels) => CallVoid("packImage", path, channels);
+    /// <summary>Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.</summary>
+    public void ConvertImage(string path, string target) => CallVoid("convertImage", path, target);
+    /// <summary>A folder of the project that is deleted when the command is done.</summary>
+    public string TemporaryFolder() => Call<string>("temporaryFolder");
 }
 
 public partial class TransformModule : EngineObject
@@ -1919,6 +1987,32 @@ public partial class TweeningModule : EngineObject
     public double Count() => Call<double>("count");
     public double Ease(double t, string style = null, string direction = null) => Call<double>("ease", t, style, direction);
     public Action<double> Update { set => Set("update", value); }
+}
+
+public partial class TimerHandle : EngineObject
+{
+    public TimerHandle(EngineValue handle) : base(handle) { }
+    /// <summary>These return false if the timer is done, or already paused or running.</summary>
+    public bool Cancel() => Call<bool>("cancel");
+    public bool Pause() => Call<bool>("pause");
+    public bool Resume() => Call<bool>("resume");
+    public bool IsDone() => Call<bool>("isDone");
+    public bool IsPaused() => Call<bool>("isPaused");
+    /// <summary>Seconds until the next run, or 0 if there is none.</summary>
+    public double Remaining() => Call<double>("remaining");
+}
+
+/// <summary>Callbacks in game time. A timer with an owner ends when that entity is deleted.</summary>
+public partial class TimersModule : EngineObject
+{
+    public TimersModule(EngineValue handle) : base(handle) { }
+    public TimerHandle After(double seconds, Action callback, Entity owner = null) => Call<TimerHandle>("after", seconds, callback, owner);
+    /// <summary>Runs `count` times, or until it is cancelled.</summary>
+    public TimerHandle Every(double seconds, Action callback, double? count = null, Entity owner = null) => Call<TimerHandle>("every", seconds, callback, count, owner);
+    public double CancelAll() => Call<double>("cancelAll");
+    public double PauseAll() => Call<double>("pauseAll");
+    public double ResumeAll() => Call<double>("resumeAll");
+    public double Count() => Call<double>("count");
 }
 
 public partial class AnimationKeyframe : IEngineRecord

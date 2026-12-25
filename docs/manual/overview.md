@@ -42,6 +42,7 @@ contract.
 - [Save and load progress](recipe-save-load.md)
 - [Switch between scenes](recipe-scene-switching.md)
 - [Plugins](plugins.md): install them, write them and publish them
+- [Get assets](get-assets.md): free art, sounds, models, skies and fonts
 
 ## Runtime globals at a glance
 
@@ -51,9 +52,9 @@ contract.
 | Input and platform | `input`, `userInput`, `android`, `mobile` |
 | Entities and transforms | `ecs`, `core`, `transform`, `transforms` |
 | Assets, sound, and capture | `assets`, `audio`, `media`, `microphone` |
-| Files and processes | `fs`, `commands`, `command` |
+| Files and processes | `fs`, `saves`, `commands`, `command` |
 | Networking | `http`, `servers` |
-| Gameplay helpers | `async`, `prefabs`, `prefab`, `tweening`, `tween`, `animation`, `animations` |
+| Gameplay helpers | `async`, `prefabs`, `prefab`, `tweening`, `tween`, `timers`, `animation`, `animations` |
 | Rendering | `shaders`, `gpu`, `lighting`, `postprocess`, `postProcess`, `environment3d`, `environment3D`, `skybox` |
 | 2D physics | `physics2d`, `physics2D` |
 | 3D physics | `physics3d`, `physics3D` |

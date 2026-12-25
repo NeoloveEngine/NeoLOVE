@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use serde_json::Value as Json;
 
 use super::*;
-use crate::plugins::commands::{self, Job, Outcome};
+use crate::plugins::commands::{self, Job, Outcome, Task};
 use crate::plugins::packages::{self, Listing};
 use crate::plugins::{self, Plugin};
 use crate::scene::Scene;
@@ -156,9 +156,7 @@ impl EditorApp {
         let job = Job {
             root: self.project_root.clone(),
             plugin: plugin.to_owned(),
-            command,
-            options,
-            selection: self.selection_ids_ordered(),
+            task: Task::Command { command, options, selection: self.selection_ids_ordered() },
         };
         self.plugins.before = Some(before);
         self.plugins.cancel = Arc::default();
@@ -480,6 +478,17 @@ impl EditorApp {
                 self.search_plugins(query.trim());
             }
         } else {
+            let file = Rect::new(side.right() - 268.0, side.y, 136.0, 26.0);
+            if interactive
+                && ui.icon_button(file, icon::FOLDER_OPEN, "Install a file…")
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose a plugin package")
+                    .add_filter("NeoLOVE plugin", &[packages::EXTENSION])
+                    .pick_file()
+            {
+                self.install_plugin(&path.to_string_lossy());
+            }
+            ui.tooltip(file, packages::WARNING);
             let new = Rect::new(side.right() - 126.0, side.y, 126.0, 26.0);
             if interactive && ui.icon_button(new, icon::ADD, "New plugin") {
                 self.open_prompt("Name of the plugin, such as screen-shake", Pending::CreatePlugin, "");

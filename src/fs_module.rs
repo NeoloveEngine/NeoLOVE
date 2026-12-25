@@ -29,6 +29,38 @@ pub(crate) fn is_inside(root: &Path, path: &Path) -> bool {
     }
 }
 
+/// Writes a file so that it has its old or its new content, whenever the
+/// computer stops or the disk is full.
+pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // A link stays a link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut name = std::ffi::OsString::from(".");
+    name.push(target.file_name().unwrap_or_default());
+    name.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let temporary = target.with_file_name(name);
+    let mut file = match fs::File::create_new(&temporary) {
+        Ok(file) => file,
+        // The file may be writable although its folder is not.
+        Err(_) => return fs::write(&target, bytes),
+    };
+    let result = file.write_all(bytes).and_then(|()| {
+        if let Ok(old) = fs::metadata(&target) {
+            if old.permissions().readonly() {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+            file.set_permissions(old.permissions())?;
+        }
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &target)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 fn resolve_path(root: &Path, input: &str) -> mlua::Result<PathBuf> {
     let path = PathBuf::from(input);
     let candidate = if path.is_absolute() {
@@ -617,6 +649,35 @@ mod tests {
         )
         .exec()?;
         fs::remove_dir_all(root).map_err(mlua::Error::external)
+    }
+
+    #[test]
+    fn replaced_files_are_whole_and_leave_nothing_behind() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("neolove-replace-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root)?;
+        let path = root.join("a.neoscene");
+        replace_file(&path, b"one")?;
+        replace_file(&path, b"two")?;
+        assert_eq!(fs::read(&path)?, b"two");
+        #[cfg(unix)]
+        {
+            let link = root.join("link.neoscene");
+            std::os::unix::fs::symlink(&path, &link)?;
+            replace_file(&link, b"three")?;
+            assert!(fs::symlink_metadata(&link)?.is_symlink());
+            assert_eq!(fs::read(&path)?, b"three");
+            fs::remove_file(link)?;
+        }
+        let mut permissions = fs::metadata(&path)?.permissions();
+        let writable = permissions.clone();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions)?;
+        assert!(replace_file(&path, b"four").is_err());
+        fs::set_permissions(&path, writable)?;
+        assert_ne!(fs::read(&path)?, b"four");
+        assert!(replace_file(&root.join("missing/a"), b"x").is_err());
+        assert_eq!(fs::read_dir(&root)?.count(), 1);
+        fs::remove_dir_all(root)
     }
 
     #[test]

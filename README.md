@@ -164,6 +164,7 @@ export to these, too:
 Run any of them from this folder, for example `neolove run examples/shader-gallery`.
 
 - [3D lighting](examples/3d-lighting): three kinds of light and their shadows
+- [Free Assets](examples/plugins/assets): a plugin that adds online libraries of art, sounds, models, skies and fonts to the editor
 - [CSG and HUD](examples/csg-hud): a hole cut out of a cube, a bouncing ball and a button that launches it
 - [2D physics](examples/physics-2d): stacks, moving platforms and compound bodies
 - Dodge, a small complete game, in [Python](examples/dodge-python) and [C#](examples/dodge-csharp)
@@ -175,7 +176,7 @@ Run any of them from this folder, for example `neolove run examples/shader-galle
 - Guides: [2D platformer](docs/manual/recipe-platformer-2d.md),
   [first-person controller](docs/manual/recipe-fps-controller.md),
   [pathfinding](docs/manual/recipe-pathfinding.md),
-  [saving and loading](docs/manual/recipe-save-load.md)
+  [saving and loading](docs/manual/saves.md)
 - [Languages](docs/programming-languages.md): setup, and how the API looks in each one
 - [MCP server](docs/mcp.md): let a coding agent edit scenes and test your game
 - [Troubleshooting](docs/manual/troubleshooting.md)

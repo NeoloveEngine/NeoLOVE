@@ -9,9 +9,9 @@ tooling declarations are deliberately not reproduced in this manual.
 
 `Color4`, `Inspector`, `IComponentPicker`, `IEntity`, `IComponent`, `IImage`,
 `IAudio`, `IShader`, `IAnimation`, `die`, `softrequire`, `print`, `require`,
-`app`, `input`, `userInput`, `assets`, `audio`, `media`, `fs`, `android`, `mobile`,
+`app`, `input`, `userInput`, `assets`, `audio`, `media`, `fs`, `saves`, `android`, `mobile`,
 `http`, `commands`, `command`, `servers`, `shaders`, `ecs`, `prefabs`, `prefab`,
-`tweening`, `tween`, `animation`, `animations`, `transform`, `transforms`,
+`tweening`, `tween`, `timers`, `animation`, `animations`, `transform`, `transforms`,
 `core`, `lighting`, `Rng`, `async`, `mouse`, and `window`.
 
 ## Handle and record types
@@ -25,7 +25,7 @@ tooling declarations are deliberately not reproduced in this manual.
 `RngInstance`, `AsyncTask`, `HttpRequestOptions`, `HttpResponse`, `CommandRunResult`,
 `CommandDetachedResult`, `ServerClientHandle`, `HostedServerHandle`,
 `ServerPeer`, `ServerService`, `RaycastHit`, `RaycastOptions`, `PrefabTemplate`,
-`TweenHandle`, `AnimationKeyframe`, `AnimationTrack`, `AnimationClip`, and
+`TweenHandle`, `TimerHandle`, `AnimationKeyframe`, `AnimationTrack`, `AnimationClip`, and
 `AnimationHandle`.
 
 ## Core prototypes

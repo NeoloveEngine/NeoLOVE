@@ -764,16 +764,15 @@ repeats rather than stretching them. Both renderers support it.
   "box_mapping": { "tile": [2.5, 2.5] } }
 ```
 
-### Materials from ambientCG
+### The material picker
 
-The material swatch on the tool strip opens the material picker. **Project**
-lists the project's materials. **ambientCG** searches the free CC0 library at
-ambientcg.com and shows previews; scroll to load more. Click a material to
-download it and apply it to the selected parts. Downloads land in
-`assets/materials/ambientcg/<id>/`: the colour, normal and roughness/AO maps,
-a `.neomaterial` with box mapping sized from the scan's real dimensions, and a
-`SOURCE.txt` crediting ambientCG. They are ordinary project files after that,
-so games ship them like any other asset.
+The material swatch on the tool strip opens the material picker, which lists the
+materials of the project. Click one to apply it to the selected parts.
+
+**Get more…** opens the [Get assets](get-assets.md) window on materials. If parts are
+selected, the material that you download there is applied to them. Its folder has the
+color, normal and roughness/AO textures, and a `.neomaterial` with box mapping that is as
+large as the scanned surface was.
 
 ### Coming from Roblox Studio
 

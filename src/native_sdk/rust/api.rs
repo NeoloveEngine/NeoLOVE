@@ -127,6 +127,7 @@ pub fn audio() -> Result<AudioModule> { FromValue::from_value(crate::global("aud
 pub fn media() -> Result<MediaModule> { FromValue::from_value(crate::global("media")?) }
 pub fn microphone() -> Result<MicrophoneModule> { FromValue::from_value(crate::global("microphone")?) }
 pub fn fs() -> Result<FsModule> { FromValue::from_value(crate::global("fs")?) }
+pub fn saves() -> Result<SavesModule> { FromValue::from_value(crate::global("saves")?) }
 pub fn android() -> Result<AndroidModule> { FromValue::from_value(crate::global("android")?) }
 pub fn mobile() -> Result<MobileModule> { FromValue::from_value(crate::global("mobile")?) }
 pub fn http() -> Result<HttpModule> { FromValue::from_value(crate::global("http")?) }
@@ -143,6 +144,7 @@ pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global(
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
 pub fn tweening() -> Result<TweeningModule> { FromValue::from_value(crate::global("tweening")?) }
 pub fn tween() -> Result<TweeningModule> { FromValue::from_value(crate::global("tween")?) }
+pub fn timers() -> Result<TimersModule> { FromValue::from_value(crate::global("timers")?) }
 pub fn animation() -> Result<AnimationModule> { FromValue::from_value(crate::global("animation")?) }
 pub fn animations() -> Result<AnimationModule> { FromValue::from_value(crate::global("animations")?) }
 pub fn transform() -> Result<TransformModule> { FromValue::from_value(crate::global("transform")?) }
@@ -987,6 +989,19 @@ impl InputModule {
     pub fn get_invert_mouse(&self) -> Result<(bool, bool)> { FromValue::from_value(self.0.invoke("getInvertMouse", trim(vec![]))?) }
     pub fn get_last_key_pressed(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("getLastKeyPressed", trim(vec![]))?) }
     pub fn get_char_pressed(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("getCharPressed", trim(vec![]))?) }
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    pub fn bind_action(&self, name: &str, bindings: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("bindAction", trim(vec![Value::from(name), bindings.into()]))?) }
+    pub fn unbind_action(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("unbindAction", trim(vec![Value::from(name)]))?) }
+    pub fn get_action_bindings(&self, name: &str) -> Result<Option<Vec<String>>> { FromValue::from_value(self.0.invoke("getActionBindings", trim(vec![Value::from(name)]))?) }
+    /// An action goes down with the first of its keys and up with the last one.
+    pub fn is_action_down(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionDown", trim(vec![Value::from(name)]))?) }
+    pub fn is_action_pressed(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionPressed", trim(vec![Value::from(name)]))?) }
+    pub fn is_action_released(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isActionReleased", trim(vec![Value::from(name)]))?) }
+    /// -1, 0 or 1 for two opposite actions.
+    pub fn get_axis(&self, negative: &str, positive: &str) -> Result<f64> { FromValue::from_value(self.0.invoke("getAxis", trim(vec![Value::from(negative), Value::from(positive)]))?) }
+    /// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+    pub fn get_vector(&self, left: &str, right: &str, up: &str, down: &str) -> Result<(f64, f64)> { FromValue::from_value(self.0.invoke("getVector", trim(vec![Value::from(left), Value::from(right), Value::from(up), Value::from(down)]))?) }
     pub fn show_keyboard(&self, implicit: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("showKeyboard", trim(vec![implicit.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn open_keyboard(&self, implicit: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("openKeyboard", trim(vec![implicit.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn hide_keyboard(&self, implicit_only: Option<bool>) -> Result<bool> { FromValue::from_value(self.0.invoke("hideKeyboard", trim(vec![implicit_only.map(|v| Value::from(v)).unwrap_or_default()]))?) }
@@ -1442,6 +1457,19 @@ impl FsModule {
     pub fn rename(&self, from: &str, to: &str) -> Result<()> { FromValue::from_value(self.0.invoke("rename", trim(vec![Value::from(from), Value::from(to)]))?) }
     pub fn copy(&self, from: &str, to: &str) -> Result<()> { FromValue::from_value(self.0.invoke("copy", trim(vec![Value::from(from), Value::from(to)]))?) }
     pub fn remove_file(&self, path: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("removeFile", trim(vec![Value::from(path)]))?) }
+}
+
+handle!(#[doc = "Save games by name: letters, digits, \"-\" and \"_\". They also last in web builds."] SavesModule);
+impl SavesModule {
+    /// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+    pub fn save(&self, name: &str, data: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("save", trim(vec![Value::from(name), data.into()]))?) }
+    /// What was saved, or `default` if there is no such save.
+    pub fn load(&self, name: &str, default: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("load", trim(vec![Value::from(name), default.unwrap_or_default()]))?) }
+    pub fn exists(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("exists", trim(vec![Value::from(name)]))?) }
+    /// False if there was no such save.
+    pub fn delete(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("delete", trim(vec![Value::from(name)]))?) }
+    /// The names of all saves, sorted.
+    pub fn list(&self) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("list", trim(vec![]))?) }
 }
 
 handle!(AndroidModule);
@@ -2098,6 +2126,23 @@ impl EditorModule {
     pub fn remove_component(&self, entity: f64, index: f64) -> Result<()> { FromValue::from_value(self.0.invoke("removeComponent", trim(vec![Value::from(entity), Value::from(index)]))?) }
     /// Shows a line in the editor's status bar when the command is done.
     pub fn message(&self, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("message", trim(vec![Value::from(text)]))?) }
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    pub fn fetch_json(&self, url: &str, options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("fetchJson", trim(vec![Value::from(url), options.unwrap_or_default()]))?) }
+    /// Downloads a text, such as a web page.
+    pub fn fetch_text(&self, url: &str, options: Option<Value>) -> Result<String> { FromValue::from_value(self.0.invoke("fetchText", trim(vec![Value::from(url), options.unwrap_or_default()]))?) }
+    /// Downloads a file to a path in the project.
+    pub fn download(&self, url: &str, path: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("download", trim(vec![Value::from(url), Value::from(path), options.unwrap_or_default()]))?) }
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    pub fn unzip(&self, path: &str, folder: &str) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("unzip", trim(vec![Value::from(path), Value::from(folder)]))?) }
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    pub fn pack_image(&self, path: &str, channels: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("packImage", trim(vec![Value::from(path), channels.into()]))?) }
+    /// Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+    pub fn convert_image(&self, path: &str, target: &str) -> Result<()> { FromValue::from_value(self.0.invoke("convertImage", trim(vec![Value::from(path), Value::from(target)]))?) }
+    /// A folder of the project that is deleted when the command is done.
+    pub fn temporary_folder(&self) -> Result<String> { FromValue::from_value(self.0.invoke("temporaryFolder", trim(vec![]))?) }
 }
 
 handle!(TransformModule);
@@ -2257,6 +2302,29 @@ impl TweeningModule {
     pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
     pub fn ease(&self, t: f64, style: Option<&str>, direction: Option<&str>) -> Result<f64> { FromValue::from_value(self.0.invoke("ease", trim(vec![Value::from(t), style.map(|v| Value::from(v)).unwrap_or_default(), direction.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     pub fn set_update(&self, callback: impl FnMut(f64) -> Result<()> + 'static) -> Result<()> { self.0.set("update", { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: f64 = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }) }
+}
+
+handle!(TimerHandle);
+impl TimerHandle {
+    /// These return false if the timer is done, or already paused or running.
+    pub fn cancel(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("cancel", trim(vec![]))?) }
+    pub fn pause(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("pause", trim(vec![]))?) }
+    pub fn resume(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("resume", trim(vec![]))?) }
+    pub fn is_done(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isDone", trim(vec![]))?) }
+    pub fn is_paused(&self) -> Result<bool> { FromValue::from_value(self.0.invoke("isPaused", trim(vec![]))?) }
+    /// Seconds until the next run, or 0 if there is none.
+    pub fn remaining(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("remaining", trim(vec![]))?) }
+}
+
+handle!(#[doc = "Callbacks in game time. A timer with an owner ends when that entity is deleted."] TimersModule);
+impl TimersModule {
+    pub fn after(&self, seconds: f64, callback: impl FnMut() -> Result<()> + 'static, owner: Option<&Entity>) -> Result<TimerHandle> { FromValue::from_value(self.0.invoke("after", trim(vec![Value::from(seconds), { let mut callback = callback; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, owner.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Runs `count` times, or until it is cancelled.
+    pub fn every(&self, seconds: f64, callback: impl FnMut() -> Result<()> + 'static, count: Option<f64>, owner: Option<&Entity>) -> Result<TimerHandle> { FromValue::from_value(self.0.invoke("every", trim(vec![Value::from(seconds), { let mut callback = callback; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, count.map(|v| Value::from(v)).unwrap_or_default(), owner.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn cancel_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("cancelAll", trim(vec![]))?) }
+    pub fn pause_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("pauseAll", trim(vec![]))?) }
+    pub fn resume_all(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("resumeAll", trim(vec![]))?) }
+    pub fn count(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("count", trim(vec![]))?) }
 }
 
 #[derive(Clone, Debug, Default)]

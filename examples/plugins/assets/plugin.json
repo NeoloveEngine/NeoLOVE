@@ -1,0 +1,41 @@
+{
+  "name": "assets",
+  "version": "1.0.0",
+  "title": "Free Assets",
+  "description": "Materials, skies, models, 2D art, sounds, music and fonts from free libraries, in the editor's asset browser.",
+  "author": "NeoLOVE",
+  "license": "MIT",
+  "neolove": "0.1.0",
+  "libraries": [
+    {
+      "title": "OpenGameArt",
+      "script": "opengameart.luau",
+      "types": ["sprite", "texture", "model", "sound", "music"],
+      "website": "https://opengameart.org"
+    },
+    {
+      "title": "ambientCG",
+      "script": "ambientcg.luau",
+      "types": ["material", "texture", "hdri"],
+      "website": "https://ambientcg.com"
+    },
+    {
+      "title": "Poly Haven",
+      "script": "polyhaven.luau",
+      "types": ["hdri", "material", "texture", "model"],
+      "website": "https://polyhaven.com"
+    },
+    {
+      "title": "Openverse",
+      "script": "openverse.luau",
+      "types": ["sound", "music"],
+      "website": "https://openverse.org"
+    },
+    {
+      "title": "Fontsource",
+      "script": "fontsource.luau",
+      "types": ["font"],
+      "website": "https://fontsource.org"
+    }
+  ]
+}

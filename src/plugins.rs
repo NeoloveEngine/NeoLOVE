@@ -3,12 +3,13 @@
 //!
 //! A plugin is described by its `plugin.json` ([`Manifest`]). Its files are part
 //! of the project like any others, so components, scenes, images and shaders
-//! work without being declared. Three things are declared:
+//! work without being declared. Four things are declared:
 //!
 //! * `main`: a script that runs before the game does. What it returns is what
 //!   `plugins.require(name)` gives to the rest of the game.
 //! * `commands`: functions that the editor lists in its Plugins window. They change
 //!   the open scene through the `editor` module (see [`commands`]).
+//! * `libraries`: online libraries for the editor's asset browser (see [`libraries`]).
 //! * `requires`: other plugins, installed along with this one.
 //!
 //! `plugins/plugins.json` ([`Record`]) says where each installed plugin came
@@ -30,6 +31,8 @@ use crate::project_language::ProjectLanguage;
     not(target_os = "android")
 ))]
 pub(crate) mod commands;
+#[cfg(not(any(neolove_packaged, target_arch = "wasm32", target_os = "android")))]
+pub(crate) mod libraries;
 #[cfg(all(
     not(neolove_packaged),
     not(target_arch = "wasm32"),
@@ -67,6 +70,8 @@ pub(crate) struct Manifest {
     pub(crate) main: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) commands: Vec<Command>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) libraries: Vec<Library>,
     /// Plugins this one uses: their names, and the repositories they are in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) requires: BTreeMap<String, String>,
@@ -86,6 +91,36 @@ pub(crate) struct Command {
     /// What the editor asks for first, with the values it starts from.
     #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
     pub(crate) options: serde_json::Map<String, serde_json::Value>,
+}
+
+/// What a library can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AssetType {
+    /// Has a `.neomaterial`, for 3D.
+    Material,
+    /// A picture that repeats.
+    Texture,
+    /// Characters, tiles, icons and other pictures for 2D.
+    Sprite,
+    Model,
+    /// A `.hdr` for the sky.
+    Hdri,
+    Sound,
+    Music,
+    Font,
+}
+
+/// An online library that the editor's asset browser shows. Its script has the
+/// functions `search` and `install`, and may have `details`.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Library {
+    pub(crate) title: String,
+    pub(crate) script: String,
+    pub(crate) types: Vec<AssetType>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) website: String,
 }
 
 /// An entry of `plugins/plugins.json`.
@@ -147,8 +182,15 @@ fn stays_inside(path: &str) -> bool {
 
 impl Manifest {
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let manifest: Self =
-            serde_json::from_str(text).map_err(|error| format!("{MANIFEST}: {error}"))?;
+        let manifest: Self = serde_json::from_str(text).map_err(|error| {
+            // The first plugins with materials, before there were other assets.
+            if error.to_string().contains("unknown field `materials`") {
+                return format!(
+                    "{MANIFEST}: this plugin is for an older NeoLOVE; get its newest version, with \"libraries\""
+                );
+            }
+            format!("{MANIFEST}: {error}")
+        })?;
         manifest
             .check()
             .map_err(|error| format!("{MANIFEST}: {error}"))?;
@@ -184,6 +226,7 @@ impl Manifest {
         for script in std::iter::once(&self.main)
             .filter(|main| !main.is_empty())
             .chain(self.commands.iter().map(|command| &command.script))
+            .chain(self.libraries.iter().map(|library| &library.script))
         {
             if script != NATIVE && (!stays_inside(script) || script_language(script).is_none()) {
                 return Err(format!(
@@ -197,6 +240,17 @@ impl Manifest {
             .any(|command| command.title.trim().is_empty())
         {
             return Err("every command needs a title".into());
+        }
+        for library in &self.libraries {
+            if library.title.trim().is_empty() {
+                return Err("every library needs a title".into());
+            }
+            if library.types.is_empty() {
+                return Err(format!(
+                    "the library {:?} needs types, such as [\"sound\", \"music\"]",
+                    library.title
+                ));
+            }
         }
         if let Some(name) = self.requires.keys().find(|name| !valid_name(name)) {
             return Err(format!("requires {name:?}, which is not a plugin's name"));
@@ -347,13 +401,17 @@ pub(crate) fn switched_off(root: &Path, relative: &Path) -> bool {
 /// Loads a script of any language: what `require` and its siblings return.
 pub(crate) fn load_script(lua: &Lua, root: &Path, path: &str) -> mlua::Result<Value> {
     let loader = match script_language(path) {
-        // `require` is relative to the script that calls it: as from main.luau.
+        // `require` is relative to a script that exists. The project may have
+        // none in Luau, so the script requires itself.
         Some(ProjectLanguage::Luau) => {
             let module = path.rsplit_once('.').map_or(path, |(module, _)| module);
+            // `init` stands for its folder.
+            let module = module.strip_suffix("/init").unwrap_or(module);
+            let name = module.rsplit('/').next().unwrap_or(module);
             return lua
                 .load("return require(...)")
-                .set_name(format!("@{}", root.join("main").display()))
-                .call(format!("./{module}"));
+                .set_name(format!("@{}", root.join(module).display()))
+                .call(format!("./{name}"));
         }
         Some(ProjectLanguage::Python) => "requirePython",
         Some(ProjectLanguage::CSharp) => "requireCSharp",

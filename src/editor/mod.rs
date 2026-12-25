@@ -12,7 +12,6 @@
 //! font, tooltip, overlay, and autosave preferences, and defaults to a Visual
 //! Studio Code "Dark+" palette.
 
-mod ambientcg;
 mod app;
 mod docs;
 mod frame_pacer;

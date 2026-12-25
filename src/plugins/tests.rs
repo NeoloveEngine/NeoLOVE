@@ -137,6 +137,14 @@ fn manifests_say_what_is_wrong_with_them() {
         (r#", "main": "/x.luau""#, "in the plugin's folder"),
         (r#", "main": "x.txt""#, "must be a script"),
         (r#", "commands": [{"script": "x.luau"}]"#, "needs a title"),
+        (
+            r#", "libraries": [{"script": "x.luau", "types": ["font"]}]"#,
+            "needs a title",
+        ),
+        (
+            r#", "libraries": [{"title": "X", "types": ["font"], "script": "../x.luau"}]"#,
+            "in the plugin's folder",
+        ),
         (r#", "requires": {"../x": "a/b"}"#, "not a plugin's name"),
         (r#", "neolove": "soon""#, "three numbers"),
     ] {
@@ -205,6 +213,29 @@ fn plugins_start_before_the_game_and_can_use_each_other() {
     assert!(
         error.contains("plugin first: ") && error.contains("wait for each other"),
         "{error}"
+    );
+}
+
+#[test]
+fn luau_plugins_work_in_projects_without_luau() {
+    let project = Project::new();
+    project.write("neolove.toml", "[project]\nlanguage = \"c\"\n");
+    project.plugin("part", "1.0.0", r#", "main": "main.luau""#);
+    project.write("plugins/part/main.luau", "return require('./more/other')");
+    project.write("plugins/part/more/other.luau", "return 5");
+    project.plugin("folder", "1.0.0", r#", "main": "init.luau""#);
+    project.write("plugins/folder/init.luau", "return { 6 }");
+    let lua = mlua::Lua::new();
+    let plugins = Plugins::install(&lua, &project.0).expect("plugins");
+    plugins.start(&lua).expect("started");
+    assert_eq!(
+        plugins.get(&lua, "part").expect("its value").as_i64(),
+        Some(5)
+    );
+    let folder = plugins.get(&lua, "folder").expect("its value");
+    assert_eq!(
+        folder.as_table().expect("a table").get::<i64>(1).ok(),
+        Some(6)
     );
 }
 
@@ -278,7 +309,7 @@ fn packages_hold_the_plugin_and_unpack_only_into_it() {
         std::fs::write(&file, archive.finish().expect("an archive").into_inner()).expect("a file");
         let error = packages::add(&project.0, &source, false).expect_err(name);
         assert!(
-            error.contains("not a path in the plugin"),
+            error.contains("not a path in the archive"),
             "{name}: {error}"
         );
     }

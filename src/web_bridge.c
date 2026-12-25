@@ -1633,6 +1633,63 @@ EM_JS(int, neolove_js_http_copy_field, (int field, char* buffer, int capacity), 
   return required - 1;
 });
 
+// Saves. A game without a package name is told apart by its address.
+EM_JS(void, neolove_js_storage_bootstrap, (), {
+  Module.neoloveStorageKey = (key) =>
+    UTF8ToString(key).replace(/^neolove-save::/, () => `neolove-save:${location.pathname}:`);
+  Module.neoloveStorageText = (value, buffer, capacity) => {
+    const required = lengthBytesUTF8(value) + 1;
+    if (required > capacity) {
+      return -required;
+    }
+    stringToUTF8(value, buffer, capacity);
+    return required - 1;
+  };
+});
+
+EM_JS(int, neolove_js_storage_set, (const char* key, const char* value), {
+  try {
+    localStorage.setItem(Module.neoloveStorageKey(key), UTF8ToString(value));
+    return 1;
+  } catch (_error) {
+    return 0;
+  }
+});
+
+EM_JS(int, neolove_js_storage_remove, (const char* key), {
+  try {
+    const name = Module.neoloveStorageKey(key);
+    if (localStorage.getItem(name) === null) {
+      return 0;
+    }
+    localStorage.removeItem(name);
+    return 1;
+  } catch (_error) {
+    return 0;
+  }
+});
+
+EM_JS(int, neolove_js_storage_get, (const char* key, char* buffer, int capacity), {
+  try {
+    const value = localStorage.getItem(Module.neoloveStorageKey(key));
+    return value === null ? 0 : Module.neoloveStorageText(value, buffer, capacity);
+  } catch (_error) {
+    return 0;
+  }
+});
+
+EM_JS(int, neolove_js_storage_names, (const char* prefix_ptr, char* buffer, int capacity), {
+  try {
+    const prefix = Module.neoloveStorageKey(prefix_ptr);
+    const names = Object.keys(localStorage)
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length));
+    return Module.neoloveStorageText(names.join("\n"), buffer, capacity);
+  } catch (_error) {
+    return 0;
+  }
+});
+
 EM_JS(int, neolove_js_ws_open, (int id, const char* url_ptr), {
   const state = Module.neoloveState || (Module.neoloveState = {});
   const sockets = state.sockets || (state.sockets = { open: {}, queues: {}, current: null });
@@ -2927,6 +2984,26 @@ int neolove_web_http_poll(int* request_id, int* status, int* ok) {
 
 int neolove_web_http_copy_field(int field, char* buffer, int capacity) {
   return neolove_js_http_copy_field(field, buffer, capacity);
+}
+
+int neolove_web_storage_set(const char* key, const char* value) {
+  neolove_js_storage_bootstrap();
+  return neolove_js_storage_set(key, value);
+}
+
+int neolove_web_storage_remove(const char* key) {
+  neolove_js_storage_bootstrap();
+  return neolove_js_storage_remove(key);
+}
+
+int neolove_web_storage_get(const char* key, char* buffer, int capacity) {
+  neolove_js_storage_bootstrap();
+  return neolove_js_storage_get(key, buffer, capacity);
+}
+
+int neolove_web_storage_names(const char* prefix, char* buffer, int capacity) {
+  neolove_js_storage_bootstrap();
+  return neolove_js_storage_names(prefix, buffer, capacity);
 }
 
 int neolove_web_ws_open(int id, const char* url) { return neolove_js_ws_open(id, url); }

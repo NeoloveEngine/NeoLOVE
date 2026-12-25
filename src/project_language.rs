@@ -141,21 +141,7 @@ impl ProjectLanguage {
         };
         let mut project = false;
         for line in text.lines() {
-            let mut quoted = None;
-            let mut comment = line.len();
-            for (index, c) in line.char_indices() {
-                if c == '\"' || c == '\'' {
-                    if quoted == Some(c) {
-                        quoted = None;
-                    } else if quoted.is_none() {
-                        quoted = Some(c);
-                    }
-                } else if c == '#' && quoted.is_none() {
-                    comment = index;
-                    break;
-                }
-            }
-            let line = line[..comment].trim();
+            let line = without_comment(line).trim();
             if line.starts_with('[') {
                 project = line == "[project]";
             }
@@ -206,4 +192,47 @@ impl ProjectLanguage {
             ),
         }
     }
+}
+/// A line of `neolove.toml` up to its comment. A `#` in a string starts none.
+pub(crate) fn without_comment(line: &str) -> &str {
+    let mut quoted = None;
+    let mut escaped = false;
+    for (index, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quoted == Some('"') {
+            escaped = true;
+        } else if c == '"' || c == '\'' {
+            if quoted == Some(c) {
+                quoted = None;
+            } else if quoted.is_none() {
+                quoted = Some(c);
+            }
+        } else if c == '#' && quoted.is_none() {
+            return &line[..index];
+        }
+    }
+    line
+}
+
+/// The text of a TOML string in double quotes.
+pub(crate) fn parse_toml_string(value: &str) -> Option<String> {
+    let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+    let mut text = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => text.push('\n'),
+            'r' => text.push('\r'),
+            't' => text.push('\t'),
+            c @ ('"' | '\\') => text.push(c),
+            // Not an escape. Paths have been written with single backslashes.
+            c => text.extend(['\\', c]),
+        }
+    }
+    Some(text)
 }

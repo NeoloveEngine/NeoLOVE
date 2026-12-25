@@ -475,6 +475,7 @@ class MediaStream;
 class MicrophoneModule;
 class MediaModule;
 class FsModule;
+class SavesModule;
 class AndroidModule;
 class MobileModule;
 class AsyncTask;
@@ -504,6 +505,8 @@ class PrefabUiModule;
 class PrefabsModule;
 class TweenHandle;
 class TweeningModule;
+class TimerHandle;
+class TimersModule;
 class AnimationClip;
 class AnimationHandle;
 class AnimationModule;
@@ -1096,6 +1099,19 @@ public:
     std::tuple<bool, bool> get_invert_mouse() const;
     std::optional<std::string> get_last_key_pressed() const;
     std::optional<std::string> get_char_pressed() const;
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    void bind_action(std::string_view name, const Value & bindings) const;
+    bool unbind_action(std::string_view name) const;
+    std::optional<std::vector<std::string>> get_action_bindings(std::string_view name) const;
+    /// An action goes down with the first of its keys and up with the last one.
+    bool is_action_down(std::string_view name) const;
+    bool is_action_pressed(std::string_view name) const;
+    bool is_action_released(std::string_view name) const;
+    /// -1, 0 or 1 for two opposite actions.
+    double get_axis(std::string_view negative, std::string_view positive) const;
+    /// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+    std::tuple<double, double> get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const;
     bool show_keyboard(std::optional<bool> implicit = {}) const;
     bool open_keyboard(std::optional<bool> implicit = {}) const;
     bool hide_keyboard(std::optional<bool> implicit_only = {}) const;
@@ -1324,6 +1340,22 @@ public:
     void rename(std::string_view from, std::string_view to) const;
     void copy(std::string_view from, std::string_view to) const;
     bool remove_file(std::string_view path) const;
+};
+
+/// Save games by name: letters, digits, "-" and "_". They also last in web builds.
+class SavesModule : public Value {
+public:
+    SavesModule() = default;
+    explicit SavesModule(const Value &value) : Value(value) {}
+    /// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+    void save(std::string_view name, const Value & data) const;
+    /// What was saved, or `default` if there is no such save.
+    Value load(std::string_view name, const Value & default_ = {}) const;
+    bool exists(std::string_view name) const;
+    /// False if there was no such save.
+    bool delete_(std::string_view name) const;
+    /// The names of all saves, sorted.
+    std::vector<std::string> list() const;
 };
 
 class AndroidModule : public Value {
@@ -1708,6 +1740,23 @@ public:
     void remove_component(double entity, double index) const;
     /// Shows a line in the editor's status bar when the command is done.
     void message(std::string_view text) const;
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    Value fetch_json(std::string_view url, const Value & options = {}) const;
+    /// Downloads a text, such as a web page.
+    std::string fetch_text(std::string_view url, const Value & options = {}) const;
+    /// Downloads a file to a path in the project.
+    void download(std::string_view url, std::string_view path, const Value & options = {}) const;
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    std::vector<std::string> unzip(std::string_view path, std::string_view folder) const;
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    void pack_image(std::string_view path, const Value & channels) const;
+    /// Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+    void convert_image(std::string_view path, std::string_view target) const;
+    /// A folder of the project that is deleted when the command is done.
+    std::string temporary_folder() const;
 };
 
 struct RaycastOptions {
@@ -1862,6 +1911,34 @@ public:
     double count() const;
     double ease(double t, std::optional<std::string_view> style = {}, std::optional<std::string_view> direction = {}) const;
     void set_update(std::function<void(double)> callback) const;
+};
+
+class TimerHandle : public Value {
+public:
+    TimerHandle() = default;
+    explicit TimerHandle(const Value &value) : Value(value) {}
+    /// These return false if the timer is done, or already paused or running.
+    bool cancel() const;
+    bool pause() const;
+    bool resume() const;
+    bool is_done() const;
+    bool is_paused() const;
+    /// Seconds until the next run, or 0 if there is none.
+    double remaining() const;
+};
+
+/// Callbacks in game time. A timer with an owner ends when that entity is deleted.
+class TimersModule : public Value {
+public:
+    TimersModule() = default;
+    explicit TimersModule(const Value &value) : Value(value) {}
+    TimerHandle after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner = {}) const;
+    /// Runs `count` times, or until it is cancelled.
+    TimerHandle every(double seconds, std::function<void()> callback, std::optional<double> count = {}, const std::optional<Entity> & owner = {}) const;
+    double cancel_all() const;
+    double pause_all() const;
+    double resume_all() const;
+    double count() const;
 };
 
 class AnimationClip : public Value {
@@ -5978,6 +6055,14 @@ inline void InputModule::set_invert_mouse(bool invert_x, bool invert_y) const { 
 inline std::tuple<bool, bool> InputModule::get_invert_mouse() const { return detail::Convert<std::tuple<bool, bool>>::from(detail::invoke(*this, "getInvertMouse", {})); }
 inline std::optional<std::string> InputModule::get_last_key_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getLastKeyPressed", {})); }
 inline std::optional<std::string> InputModule::get_char_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getCharPressed", {})); }
+inline void InputModule::bind_action(std::string_view name, const Value & bindings) const { detail::invoke(*this, "bindAction", {Value(name), bindings}); }
+inline bool InputModule::unbind_action(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "unbindAction", {Value(name)})); }
+inline std::optional<std::vector<std::string>> InputModule::get_action_bindings(std::string_view name) const { return detail::Convert<std::optional<std::vector<std::string>>>::from(detail::invoke(*this, "getActionBindings", {Value(name)})); }
+inline bool InputModule::is_action_down(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionDown", {Value(name)})); }
+inline bool InputModule::is_action_pressed(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionPressed", {Value(name)})); }
+inline bool InputModule::is_action_released(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionReleased", {Value(name)})); }
+inline double InputModule::get_axis(std::string_view negative, std::string_view positive) const { return detail::Convert<double>::from(detail::invoke(*this, "getAxis", {Value(negative), Value(positive)})); }
+inline std::tuple<double, double> InputModule::get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getVector", {Value(left), Value(right), Value(up), Value(down)})); }
 inline bool InputModule::show_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "showKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::open_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "openKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::hide_keyboard(std::optional<bool> implicit_only) const { return detail::Convert<bool>::from(detail::invoke(*this, "hideKeyboard", {detail::Convert<std::optional<bool>>::to(implicit_only)})); }
@@ -6077,6 +6162,11 @@ inline std::vector<FsWalkEntry> FsModule::walk(std::optional<std::string_view> p
 inline void FsModule::rename(std::string_view from, std::string_view to) const { detail::invoke(*this, "rename", {Value(from), Value(to)}); }
 inline void FsModule::copy(std::string_view from, std::string_view to) const { detail::invoke(*this, "copy", {Value(from), Value(to)}); }
 inline bool FsModule::remove_file(std::string_view path) const { return detail::Convert<bool>::from(detail::invoke(*this, "removeFile", {Value(path)})); }
+inline void SavesModule::save(std::string_view name, const Value & data) const { detail::invoke(*this, "save", {Value(name), data}); }
+inline Value SavesModule::load(std::string_view name, const Value & default_) const { return detail::Convert<Value>::from(detail::invoke(*this, "load", {Value(name), default_})); }
+inline bool SavesModule::exists(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "exists", {Value(name)})); }
+inline bool SavesModule::delete_(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "delete", {Value(name)})); }
+inline std::vector<std::string> SavesModule::list() const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "list", {})); }
 inline bool AndroidModule::is_android() const { return detail::Convert<bool>::from(detail::invoke(*this, "isAndroid", {})); }
 inline std::optional<std::string> AndroidModule::get_device_id() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getDeviceId", {})); }
 inline std::optional<double> AndroidModule::get_sdk_int() const { return detail::Convert<std::optional<double>>::from(detail::invoke(*this, "getSdkInt", {})); }
@@ -6287,6 +6377,13 @@ inline double EditorModule::add_component(double entity, std::string_view compon
 inline void EditorModule::set_component(double entity, double index, const Value & properties) const { detail::invoke(*this, "setComponent", {Value(entity), Value(index), properties}); }
 inline void EditorModule::remove_component(double entity, double index) const { detail::invoke(*this, "removeComponent", {Value(entity), Value(index)}); }
 inline void EditorModule::message(std::string_view text) const { detail::invoke(*this, "message", {Value(text)}); }
+inline Value EditorModule::fetch_json(std::string_view url, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "fetchJson", {Value(url), options})); }
+inline std::string EditorModule::fetch_text(std::string_view url, const Value & options) const { return detail::Convert<std::string>::from(detail::invoke(*this, "fetchText", {Value(url), options})); }
+inline void EditorModule::download(std::string_view url, std::string_view path, const Value & options) const { detail::invoke(*this, "download", {Value(url), Value(path), options}); }
+inline std::vector<std::string> EditorModule::unzip(std::string_view path, std::string_view folder) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "unzip", {Value(path), Value(folder)})); }
+inline void EditorModule::pack_image(std::string_view path, const Value & channels) const { detail::invoke(*this, "packImage", {Value(path), channels}); }
+inline void EditorModule::convert_image(std::string_view path, std::string_view target) const { detail::invoke(*this, "convertImage", {Value(path), Value(target)}); }
+inline std::string EditorModule::temporary_folder() const { return detail::Convert<std::string>::from(detail::invoke(*this, "temporaryFolder", {})); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }
@@ -6389,6 +6486,18 @@ inline double TweeningModule::cancel_all() const { return detail::Convert<double
 inline double TweeningModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline double TweeningModule::ease(double t, std::optional<std::string_view> style, std::optional<std::string_view> direction) const { return detail::Convert<double>::from(detail::invoke(*this, "ease", {Value(t), (style ? Value(*style) : Value()), (direction ? Value(*direction) : Value())})); }
 inline void TweeningModule::set_update(std::function<void(double)> callback) const { Value::set("update", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<double>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
+inline bool TimerHandle::cancel() const { return detail::Convert<bool>::from(detail::invoke(*this, "cancel", {})); }
+inline bool TimerHandle::pause() const { return detail::Convert<bool>::from(detail::invoke(*this, "pause", {})); }
+inline bool TimerHandle::resume() const { return detail::Convert<bool>::from(detail::invoke(*this, "resume", {})); }
+inline bool TimerHandle::is_done() const { return detail::Convert<bool>::from(detail::invoke(*this, "isDone", {})); }
+inline bool TimerHandle::is_paused() const { return detail::Convert<bool>::from(detail::invoke(*this, "isPaused", {})); }
+inline double TimerHandle::remaining() const { return detail::Convert<double>::from(detail::invoke(*this, "remaining", {})); }
+inline TimerHandle TimersModule::after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "after", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline TimerHandle TimersModule::every(double seconds, std::function<void()> callback, std::optional<double> count, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "every", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<double>>::to(count), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline double TimersModule::cancel_all() const { return detail::Convert<double>::from(detail::invoke(*this, "cancelAll", {})); }
+inline double TimersModule::pause_all() const { return detail::Convert<double>::from(detail::invoke(*this, "pauseAll", {})); }
+inline double TimersModule::resume_all() const { return detail::Convert<double>::from(detail::invoke(*this, "resumeAll", {})); }
+inline double TimersModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline std::optional<double> AnimationClip::duration() const { return detail::Convert<std::optional<double>>::from(Value::get("duration")); }
 inline void AnimationClip::set_duration(std::optional<double> value) const { Value::set("duration", detail::Convert<std::optional<double>>::to(value)); }
 inline std::optional<bool> AnimationClip::looping() const { return detail::Convert<std::optional<bool>>::from(Value::get("looping")); }
@@ -8626,6 +8735,7 @@ inline AudioModule audio() { return detail::Convert<AudioModule>::from(neo::glob
 inline MediaModule media() { return detail::Convert<MediaModule>::from(neo::global("media")); }
 inline MicrophoneModule microphone() { return detail::Convert<MicrophoneModule>::from(neo::global("microphone")); }
 inline FsModule fs() { return detail::Convert<FsModule>::from(neo::global("fs")); }
+inline SavesModule saves() { return detail::Convert<SavesModule>::from(neo::global("saves")); }
 inline AndroidModule android() { return detail::Convert<AndroidModule>::from(neo::global("android")); }
 inline MobileModule mobile() { return detail::Convert<MobileModule>::from(neo::global("mobile")); }
 inline HttpModule http() { return detail::Convert<HttpModule>::from(neo::global("http")); }
@@ -8642,6 +8752,7 @@ inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }
 inline TweeningModule tweening() { return detail::Convert<TweeningModule>::from(neo::global("tweening")); }
 inline TweeningModule tween() { return detail::Convert<TweeningModule>::from(neo::global("tween")); }
+inline TimersModule timers() { return detail::Convert<TimersModule>::from(neo::global("timers")); }
 inline AnimationModule animation() { return detail::Convert<AnimationModule>::from(neo::global("animation")); }
 inline AnimationModule animations() { return detail::Convert<AnimationModule>::from(neo::global("animations")); }
 inline TransformModule transform() { return detail::Convert<TransformModule>::from(neo::global("transform")); }
