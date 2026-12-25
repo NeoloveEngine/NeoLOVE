@@ -2895,7 +2895,7 @@ impl Scene {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        std::fs::write(path, self.to_bytes()?)
+        crate::fs_module::replace_file(path, &self.to_bytes()?)
             .map_err(|e| format!("failed to write {}: {e}", path.display()))
     }
 
@@ -3512,7 +3512,7 @@ pub fn load_prefab(path: &Path) -> Result<Vec<Entity>, String> {
 }
 
 pub fn save_prefab(path: &Path, entities: &[Entity]) -> Result<(), String> {
-    std::fs::write(path, prefab_to_bytes(entities)?)
+    crate::fs_module::replace_file(path, &prefab_to_bytes(entities)?)
         .map_err(|e| format!("failed to write {}: {e}", path.display()))
 }
 
