@@ -1,0 +1,8 @@
+# Written by NeoLOVE for every build.
+/native/sdk/
+/native/src/neolove_components.rs
+/native/target/
+/native/build/
+/native/Cargo.lock
+# Built for each system before packing.
+/native/lib/
