@@ -7,7 +7,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{
     ElementState, Event, KeyboardInput, MouseButton, VirtualKeyCode, WindowEvent,
 };
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event_loop::ControlFlow;
 use winit::window::Window;
 
 use super::app::{self, EditorConfig};
@@ -50,7 +50,7 @@ pub fn run_hub() -> Result<(), String> {
     let mut fonts = load_hub_fonts(&config)?;
     let mut hub = HubApp::new(config, config_path);
 
-    let event_loop = EventLoop::new();
+    let event_loop = super::trackpad::event_loop();
     let window_builder = super::editor_window_builder()
         .with_title("NeoLOVE Hub")
         .with_inner_size(LogicalSize::new(HUB_W, HUB_H))

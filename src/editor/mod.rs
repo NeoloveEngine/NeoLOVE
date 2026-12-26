@@ -31,6 +31,7 @@ mod parity3d;
 mod shader_library;
 mod theme;
 mod theme_editor;
+mod trackpad;
 mod ui;
 pub(crate) mod visual_regression3d;
 
@@ -45,7 +46,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{
     DeviceEvent, ElementState, Event, KeyboardInput, MouseButton, MouseScrollDelta, VirtualKeyCode, WindowEvent,
 };
-use winit::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
+use winit::event_loop::{ControlFlow, EventLoopWindowTarget};
 use winit::window::{Window, WindowBuilder};
 
 use crate::scene::{Scene, SceneKind};
@@ -375,7 +376,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
         editor.start_update_check();
     }
 
-    let event_loop = EventLoop::new();
+    let event_loop = trackpad::event_loop();
     let window = editor_window_builder()
         .with_title(editor.title())
         .with_inner_size(LogicalSize::new(WINDOW_W, WINDOW_H))
@@ -516,6 +517,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                     WindowEvent::MouseWheel { delta, .. } => {
                         input.turn_wheel(delta, &window);
                     }
+                    WindowEvent::TouchpadMagnify { delta, .. } => input.trackpad.magnify(delta),
                     WindowEvent::ReceivedCharacter(ch) => {
                         if !ch.is_control() {
                             input.typed.push(ch);
@@ -852,6 +854,9 @@ struct PendingInput {
     double_click: bool,
     scroll: f32,
     wheel: ui::Wheel,
+    /// Sideways wheel steps, for games.
+    wheel_x: f32,
+    trackpad: trackpad::Trackpad,
     typed: String,
     backspace: bool,
     enter: bool,
@@ -938,6 +943,8 @@ impl Default for PendingInput {
             double_click: false,
             scroll: 0.0,
             wheel: ui::Wheel::default(),
+            wheel_x: 0.0,
+            trackpad: trackpad::Trackpad::default(),
             typed: String::new(),
             backspace: false,
             enter: false,
@@ -1007,18 +1014,21 @@ impl PendingInput {
     }
 
     fn turn_wheel(&mut self, delta: MouseScrollDelta, window: &Window) {
-        match delta {
-            MouseScrollDelta::LineDelta(_, y) => self.wheel.turn(y),
-            MouseScrollDelta::PixelDelta(position) => {
-                self.scroll += position.y as f32 / (32.0 * window.scale_factor().max(1.0) as f32);
-            }
+        if self.trackpad.pinched_wheel(delta)
+            || self.trackpad.scroll(delta, window.scale_factor(), self.ctrl, Instant::now())
+        {
+            return;
+        }
+        if let MouseScrollDelta::LineDelta(x, y) = delta {
+            self.wheel.turn(y);
+            self.wheel_x += x;
         }
     }
 
     /// Build the frame's input snapshot and clear the one-shot edge events.
     fn take_frame(&mut self) -> FrameInput {
         let (glide, steps) = self.wheel.take();
-        let frame = FrameInput {
+        let mut frame = FrameInput {
             mouse_x: self.mouse_x,
             mouse_y: self.mouse_y,
             mouse_pressed: self.mouse_pressed,
@@ -1033,7 +1043,10 @@ impl PendingInput {
             back_pressed: self.back_pressed,
             forward_pressed: self.forward_pressed,
             scroll: self.scroll + glide,
-            wheel: self.scroll + steps,
+            wheel: [std::mem::take(&mut self.wheel_x), self.scroll + steps],
+            trackpad: [0.0; 2],
+            trackpad_zooms: false,
+            pinch: 0.0,
             scroll_gliding: self.wheel.gliding(),
             typed: std::mem::take(&mut self.typed),
             backspace: self.backspace,
@@ -1085,6 +1098,7 @@ impl PendingInput {
             locked_motion: self.locked_motion.take(),
             display_scale: 1.0,
         };
+        self.trackpad.drain_into(&mut frame);
         self.mouse_pressed = false;
         self.middle_pressed = false;
         self.right_pressed = false;

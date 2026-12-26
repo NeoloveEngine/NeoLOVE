@@ -1844,7 +1844,7 @@ pub(crate) mod motion {
 }
 
 /// Mouse wheel steps, handed to widgets over a few frames so that everything
-/// that scrolls or zooms glides. Touchpads report small movements already.
+/// that scrolls or zooms glides. Trackpads report small movements already.
 #[derive(Default)]
 pub(crate) struct Wheel {
     /// Movement widgets haven't seen yet.
@@ -1939,11 +1939,18 @@ pub struct FrameInput {
     pub back_pressed: bool,
     /// Forward (mouse 5) pressed this frame.
     pub forward_pressed: bool,
-    /// Accumulated vertical scroll for this frame (positive = scroll up).
+    /// Wheel steps and two-finger scrolling this frame (positive = scroll up).
     pub scroll: f32,
-    /// Wheel steps turned since the last frame, before [`Wheel`] spreads them
-    /// out. Games being played get these.
-    pub wheel: f32,
+    /// Steps scrolled since the last frame, sideways and up, before [`Wheel`]
+    /// spreads them out. Games being played get these.
+    pub wheel: [f32; 2],
+    /// Points two fingers scrolled on a trackpad, right and down. The second is
+    /// part of `scroll` too. Views use [`FrameInput::view_gesture`].
+    pub trackpad: [f32; 2],
+    /// The two-finger scroll began with Ctrl or Command held.
+    pub trackpad_zooms: bool,
+    /// Logarithm of the scale a pinch zooms in by.
+    pub pinch: f32,
     /// More scrolling follows without further input.
     pub scroll_gliding: bool,
     /// Printable characters typed this frame.

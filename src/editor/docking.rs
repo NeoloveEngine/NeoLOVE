@@ -669,12 +669,15 @@ impl EditorApp {
         let floats = self.floating_panels(body);
 
         let pointer = (ui.input.mouse_x, ui.input.mouse_y);
-        let scroll = ui.input.scroll;
+        let (scroll, trackpad, pinch) = (ui.input.scroll, ui.input.trackpad, ui.input.pinch);
         let pressed = ui.input.mouse_pressed;
         let layer = self.pointer_layer(ui, &floats);
         let point = |ui: &mut Ui, here: bool| {
             (ui.input.mouse_x, ui.input.mouse_y) = if here { pointer } else { (ELSEWHERE, ELSEWHERE) };
-            ui.input.scroll = if here { scroll } else { 0.0 };
+            (ui.input.scroll, ui.input.trackpad, ui.input.pinch) = (scroll, trackpad, pinch);
+            if !here {
+                ui.input.clear_scroll();
+            }
         };
 
         point(ui, layer.is_none());

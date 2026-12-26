@@ -717,7 +717,6 @@ fn setup_path_for_neolove() -> Result<bool, String> {
     ensure_path_contains_self_dir(binary_dir)
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
 fn write_text_if_changed(path: &Path, contents: &str) -> std::io::Result<bool> {
     let existing = fs::read_to_string(path).ok();
     if existing.as_deref() == Some(contents) {
