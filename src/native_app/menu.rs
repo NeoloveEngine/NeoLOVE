@@ -174,6 +174,12 @@ impl std::fmt::Display for Shortcut {
     }
 }
 
+/// A title without the "&" that marks its access key.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn plain_text(text: &str) -> String {
+    text.replace("&&", "\0").replace('&', "").replace('\0', "&")
+}
+
 /// One line of a menu as toolkits get it: entries in order, each with the
 /// index of the entry whose submenu it is in.
 #[derive(Clone, Debug, PartialEq)]
