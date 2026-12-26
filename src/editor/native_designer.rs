@@ -18,7 +18,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{
     ElementState, Event, KeyboardInput, MouseButton, VirtualKeyCode, WindowEvent,
 };
-use winit::event_loop::{ControlFlow, EventLoop};
+use winit::event_loop::ControlFlow;
 use winit::window::Window;
 
 use super::app::{self, EditorConfig};
@@ -52,7 +52,7 @@ pub(super) fn run(project_root: PathBuf) -> Result<(), String> {
     let mut designer = Designer::open(project_root, config)?;
     let smoke = std::env::var_os("NEOLOVE_EDITOR_SMOKE").map(PathBuf::from);
 
-    let event_loop = EventLoop::new();
+    let event_loop = super::trackpad::event_loop();
     let window = super::editor_window_builder()
         .with_title(designer.title())
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
@@ -240,6 +240,10 @@ fn handle_event(
         }
         WindowEvent::MouseWheel { delta, .. } => {
             input.turn_wheel(delta, window);
+            *redraw_pending = true;
+        }
+        WindowEvent::TouchpadMagnify { delta, .. } => {
+            input.trackpad.magnify(delta);
             *redraw_pending = true;
         }
         WindowEvent::ReceivedCharacter(ch) => {
@@ -1660,20 +1664,37 @@ impl Designer {
         if ui.input.reset_view && !ui.has_focus() {
             self.reset_zoom();
         }
-        if ui.input.scroll != 0.0 && (over_canvas || ui.input.ctrl) {
-            if ui.input.ctrl {
+        let gesture = ui.input.view_gesture(true);
+        if gesture.pinch != 0.0 && over_canvas {
+            self.zoom_to(canvas, self.zoom * gesture.pinch.exp(), mouse);
+        }
+        if over_canvas {
+            for (points, sideways) in [(gesture.pan[0], true), (gesture.pan[1], false)] {
+                if points == 0.0 || self.wheel_scrolls_box(canvas, mouse, points / 40.0, sideways) {
+                    continue;
+                }
+                if sideways {
+                    self.pan.0 -= points;
+                } else {
+                    self.pan.1 -= points;
+                }
+            }
+        }
+        let zooms = ui.input.ctrl || ui.input.trackpad_zooms && ui.input.trackpad != [0.0; 2];
+        if gesture.steps != 0.0 && (over_canvas || zooms) {
+            if zooms {
                 // Zoom around the mouse (or the canvas centre for Ctrl +/-).
                 let at = if over_canvas {
                     mouse
                 } else {
                     (canvas.x + canvas.w * 0.5, canvas.y + canvas.h * 0.5)
                 };
-                let factor = 1.15f32.powf(ui.input.scroll);
+                let factor = 1.15f32.powf(gesture.steps);
                 self.zoom_to(canvas, self.zoom * factor, at);
-            } else if over_canvas && self.wheel_scrolls_box(canvas, mouse, ui.input.scroll, ui.input.shift) {
+            } else if over_canvas && self.wheel_scrolls_box(canvas, mouse, gesture.steps, ui.input.shift) {
                 // A scroll box under the mouse took the wheel.
             } else {
-                let delta = ui.input.scroll * 40.0;
+                let delta = gesture.steps * 40.0;
                 if ui.input.shift {
                     self.pan.0 -= delta;
                 } else {

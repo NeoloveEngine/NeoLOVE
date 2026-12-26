@@ -51,7 +51,8 @@ Designer** instead of the scene editor.
   window. Arrow keys nudge the selection by one pixel (Shift: eight).
 - **Zoom and move the view**: `Ctrl` + mouse wheel zooms around the
   pointer (25% to 600%), as do `Ctrl+=` / `Ctrl+-`; `Ctrl+0` returns to 100%.
-  The wheel scrolls (`Shift` for sideways). Drag empty space around the
+  The wheel scrolls (`Shift` for sideways). On a trackpad, scroll with two
+  fingers to move the view and pinch to zoom. Drag empty space around the
   window, or drag with the middle button, to move it around. The buttons in
   the bottom-right corner zoom out, show the zoom (click it for 100%), zoom in
   and **Fit** the whole window.

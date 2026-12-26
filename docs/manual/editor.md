@@ -159,7 +159,8 @@ remapped when a prefab is instantiated or an entity subtree is duplicated.
 
 - Move, scale, rotate, and combined transform gizmos.
 - Grid display and snapping.
-- Mouse-wheel zoom and panning.
+- Zoom with the mouse wheel, pan with the middle button. See
+  [trackpads](#trackpads) for two-finger scrolling and pinching.
 - Frame selected, frame all, reset view, and 100% zoom.
 - Multi-selection, grouping, visibility isolation, locking, alignment, z-order,
   size normalization, and window-fit operations.
@@ -330,6 +331,23 @@ retain their established Run behavior.
 Holding `Ctrl` while moving a parent preserves descendant world positions.
 Holding `Ctrl` during corner resize preserves aspect ratio. Arrow-key nudging
 uses one pixel, or the grid step while `Shift` is held.
+
+### Trackpads
+
+| Gesture | 2D scene | 3D scene |
+| --- | --- | --- |
+| Two-finger scroll | Pan | Orbit around the selection or the last framed target |
+| Shift + two-finger scroll | Pan | Pan |
+| Ctrl or Command + two-finger scroll | Zoom | Zoom |
+| Pinch | Zoom | Zoom |
+
+Zooming keeps the point under the pointer in place. Settings → Camera →
+**Two-finger scroll moves the view** turns panning and orbiting off, so that
+scrolling zooms as a mouse wheel does. Pinching works on macOS and Windows. On
+Linux, hold Ctrl and scroll with two fingers instead.
+
+On Windows and X11 the editor recognizes a trackpad by its fine steps. Turn the
+setting off if a mouse with a high-resolution wheel moves the view.
 
 ## Themes
 

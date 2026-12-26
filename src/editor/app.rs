@@ -47,6 +47,7 @@ use super::inspector::{parse_inspector_variables, script_registers_component_pic
 use super::{shader_library, theme};
 use super::parity3d::{ParityMismatch, ParityReport};
 use super::ui::{self, INSET_RADIUS, PANEL_RADIUS, Painter, Rect, Rgba, Theme, Ui, icon};
+use super::trackpad::ZOOM_PER_STEP;
 use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, comparison_tolerance};
 
 const TOOLBAR_H: f32 = 40.0;
@@ -1104,6 +1105,8 @@ pub struct EditorSettings {
     /// Allow WASD/QE fly translation while the 3D viewport is hovered instead
     /// of requiring the right mouse button to be held.
     pub viewport_fly_without_mouse_hold: bool,
+    /// A two-finger scroll pans 2D views and orbits 3D ones instead of zooming.
+    pub viewport_trackpad_moves: bool,
     /// Show the slim tool strip above 3D scenes.
     pub studio_ribbon: bool,
     /// Show the hotkey help card while dragging in the 3D Scene view.
@@ -1150,6 +1153,7 @@ impl Default for EditorSettings {
             viewport_invert_mouse_x: false,
             viewport_invert_mouse_look: false,
             viewport_fly_without_mouse_hold: true,
+            viewport_trackpad_moves: true,
             studio_ribbon: true,
             hotkey_help: true,
             shift_slows_camera: true,
@@ -3631,6 +3635,39 @@ impl EditorApp {
                     scale_vec3(camera_forward(self.viewport_camera_3d.euler), 6.0),
                 )
             })
+    }
+
+    /// How far the 3D camera moves for what is in view to follow the pointer.
+    fn pan_offset_3d(&self, area: Rect, dx: f32, dy: f32) -> Vec3 {
+        let camera = self.viewport_camera_3d;
+        let half_height = match camera.projection {
+            Projection3D::Orthographic => camera.orthographic_size,
+            Projection3D::Perspective => {
+                let depth = dot_vec3(
+                    sub_vec3(self.navigation_target_3d(), camera.position),
+                    camera_forward(camera.euler),
+                );
+                let depth = if depth > camera.near_clip { depth } else { 6.0 };
+                depth * (camera.fov.to_radians() * 0.5).tan()
+            }
+        };
+        viewport_plane_offset(camera, area, -dx, -dy, half_height)
+    }
+
+    /// Turn what is in view around the navigation target, in degrees to the
+    /// right and down. The target keeps its place on the screen.
+    fn orbit_by_3d(&mut self, right: f32, down: f32) {
+        let target = self.navigation_target_3d();
+        let camera = &mut self.viewport_camera_3d;
+        let local_offset = Mat4::view(Vec3::ZERO, camera.euler)
+            .transform_direction(sub_vec3(camera.position, target));
+        camera.euler.x = (camera.euler.x - down).clamp(-89.0, 89.0);
+        camera.euler.y -= right;
+        camera.position = add_vec3(
+            target,
+            Mat4::rotation_euler_degrees(camera.euler).transform_direction(local_offset),
+        );
+        self.viewport_3d_orbit_target = Some(target);
     }
 
     /// Center the viewport on the selected entity at a comfortable zoom.
@@ -6485,8 +6522,8 @@ impl EditorApp {
                     mouse_y,
                     mouse_buttons,
                     keys: ui.input.runtime_keys_down.clone(),
-                    wheel_x: 0.0,
-                    wheel_y: if inside_image { ui.input.wheel } else { 0.0 },
+                    wheel_x: if inside_image { ui.input.wheel[0] } else { 0.0 },
+                    wheel_y: if inside_image { ui.input.wheel[1] } else { 0.0 },
                     text: ui.input.typed.clone(),
                     motion_x: ui.input.locked_motion[0],
                     motion_y: ui.input.locked_motion[1],
@@ -7103,12 +7140,19 @@ impl EditorApp {
         } else {
             self.pan_anchor = None;
         }
-        // Scroll-wheel zoom, anchored at the cursor.
-        if inside && ui.input.scroll != 0.0 {
+        let gesture = ui.input.view_gesture(self.config.settings.viewport_trackpad_moves);
+        // The middle-mouse pan is anchored, so it would undo this one.
+        if inside && gesture.pan != [0.0; 2] && self.pan_anchor.is_none() {
+            self.cam_x += gesture.pan[0] * camera_sensitivity;
+            self.cam_y += gesture.pan[1] * camera_sensitivity;
+            ui.wants_redraw = true;
+        }
+        // Wheel and pinch zoom, anchored at the cursor.
+        if inside && (gesture.steps != 0.0 || gesture.pinch != 0.0) {
             let old = self.cam_zoom;
-            let zoom_delta = (ui.input.scroll * 0.12 * camera_sensitivity).clamp(-0.9, 4.0);
+            let steps = (gesture.steps * ZOOM_PER_STEP * camera_sensitivity).clamp(-0.9, 4.0);
             let minimum = if self.editing_hud_layout() { Self::hud_min_zoom(area) } else { 0.2 };
-            let new = (old * (1.0 + zoom_delta)).clamp(minimum, 5.0);
+            let new = (old * (1.0 + steps) * gesture.pinch.exp()).clamp(minimum, 5.0);
             let wx = (ui.input.mouse_x - (area.x + self.cam_x)) / old;
             let wy = (ui.input.mouse_y - (area.y + self.cam_y)) / old;
             self.cam_x = ui.input.mouse_x - area.x - wx * new;
@@ -7550,19 +7594,7 @@ impl EditorApp {
                 ));
             let dx = ui.input.mouse_x - start_x;
             let dy = ui.input.mouse_y - start_y;
-            let camera = self.viewport_camera_3d;
-            let half_height = match camera.projection {
-                Projection3D::Orthographic => camera.orthographic_size,
-                Projection3D::Perspective => {
-                    let depth = dot_vec3(
-                        sub_vec3(self.navigation_target_3d(), camera.position),
-                        camera_forward(camera.euler),
-                    );
-                    let depth = if depth > camera.near_clip { depth } else { 6.0 };
-                    depth * (camera.fov.to_radians() * 0.5).tan()
-                }
-            };
-            let offset = viewport_plane_offset(camera, area, -dx, -dy, half_height);
+            let offset = self.pan_offset_3d(area, dx, dy);
             self.viewport_camera_3d.position = add_vec3(start_position, offset);
             if let Some(target) = start_target {
                 self.viewport_3d_orbit_target = Some(add_vec3(target, offset));
@@ -7572,14 +7604,30 @@ impl EditorApp {
             self.viewport_3d_pan_anchor = None;
         }
 
-        // Wheel dolly is useful without entering fly-look mode.
-        if inside && self.box_select.is_none() && ui.input.scroll != 0.0 && !ui.input.right_down
-            && self.viewport_3d_pan_anchor.is_none() && self.viewport_3d_orbit.is_none()
-        {
+        // Trackpads and the wheel work without entering fly-look mode.
+        let gesture = ui.input.view_gesture(self.config.settings.viewport_trackpad_moves);
+        let zoom = gesture.steps * ZOOM_PER_STEP + gesture.pinch;
+        let free = inside && self.box_select.is_none() && !ui.input.right_down
+            && self.viewport_3d_pan_anchor.is_none() && self.viewport_3d_orbit.is_none();
+        if free && gesture.pan != [0.0; 2] {
+            let [dx, dy] = gesture.pan.map(|points| points * sensitivity);
+            if ui.input.shift {
+                let offset = self.pan_offset_3d(area, dx, dy);
+                self.viewport_camera_3d.position =
+                    add_vec3(self.viewport_camera_3d.position, offset);
+                if let Some(target) = self.viewport_3d_orbit_target.as_mut() {
+                    *target = add_vec3(*target, offset);
+                }
+            } else {
+                self.orbit_by_3d(dx * 0.2, dy * 0.2);
+            }
+            ui.wants_redraw = true;
+        }
+        if free && zoom != 0.0 {
             if self.config.layout.viewport_orthographic_3d {
                 self.config.layout.viewport_orthographic_size_3d =
                     (self.config.layout.viewport_orthographic_size_3d
-                        * (-ui.input.scroll * 0.12).exp())
+                        * (-zoom).exp())
                     .clamp(0.01, 100_000.0);
                 // Keep the point under the cursor fixed as the visible span changes.
                 let camera = self.viewport_camera_3d;
@@ -7605,7 +7653,7 @@ impl EditorApp {
                 ).map(|hit| hit.position).unwrap_or_else(|| self.navigation_target_3d());
                 let depth = dot_vec3(sub_vec3(focus, camera.position), forward);
                 let depth = if depth > camera.near_clip { depth } else { 6.0 };
-                let travel = depth * (1.0 - (-ui.input.scroll * 0.12).clamp(-1.0, 1.0).exp());
+                let travel = depth * (1.0 - (-zoom).clamp(-1.0, 1.0).exp());
                 let offset = viewport_plane_offset(
                     camera, area,
                     ui.input.mouse_x - area.x - area.w * 0.5,
@@ -31483,6 +31531,84 @@ mod tests {
             "cam_x was {}",
             h.app.cam_x
         );
+    }
+
+    #[test]
+    fn trackpad_pans_and_pinches_the_2d_view() {
+        let mut h = Harness::new(Scene::default());
+        let over = FrameInput { mouse_x: 900.0, mouse_y: 300.0, ..Default::default() };
+        h.frame(over.clone());
+        let fingers = FrameInput { scroll: 1.0, trackpad: [-12.0, 32.0], ..over.clone() };
+        h.frame(fingers.clone());
+        assert_eq!((h.app.cam_x, h.app.cam_y, h.app.cam_zoom), (-12.0, 32.0, 1.0));
+
+        let area = h.app.last_viewport;
+        let under = |app: &EditorApp| {
+            ((900.0 - area.x - app.cam_x) / app.cam_zoom, (300.0 - area.y - app.cam_y) / app.cam_zoom)
+        };
+        let before = under(&h.app);
+        h.frame(FrameInput { pinch: 1.5f32.ln(), ..over.clone() });
+        assert!((h.app.cam_zoom - 1.5).abs() < 1e-4);
+        let after = under(&h.app);
+        assert!((before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01);
+
+        // With Ctrl, or the setting off, it zooms.
+        h.frame(FrameInput { trackpad_zooms: true, ..fingers.clone() });
+        assert!(h.app.cam_zoom > 1.6);
+        let zoom = h.app.cam_zoom;
+        h.app.config.settings.viewport_trackpad_moves = false;
+        h.frame(fingers.clone());
+        assert!(h.app.cam_zoom > zoom);
+
+        // Panels beside the view scroll without moving it.
+        h.app.config.settings.viewport_trackpad_moves = true;
+        let camera = (h.app.cam_x, h.app.cam_y);
+        h.frame(FrameInput { mouse_x: 20.0, pinch: 0.5, ..fingers });
+        assert_eq!((h.app.cam_x, h.app.cam_y), camera);
+    }
+
+    #[test]
+    fn trackpad_orbits_pans_and_pinches_the_3d_view() {
+        let mut h = Harness::new(Scene::new_for_kind(SceneKind::ThreeD));
+        h.frame(FrameInput::default());
+        let area = h.app.last_viewport;
+        let over = FrameInput {
+            mouse_x: area.x + area.w * 0.5,
+            mouse_y: area.y + area.h * 0.5,
+            ..Default::default()
+        };
+        let target = h.app.navigation_target_3d();
+        let distance = |app: &EditorApp| {
+            length_vec3(sub_vec3(app.viewport_camera_3d.position, target))
+        };
+        let project = |app: &EditorApp, point| {
+            project_world_point(app.viewport_camera_3d.view_projection(area.w / area.h), point, area)
+                .unwrap()
+        };
+        let (start, away) = (h.app.viewport_camera_3d, distance(&h.app));
+        let near = add_vec3(target, scale_vec3(camera_forward(start.euler), -1.0));
+        let (target_at, near_at) = (project(&h.app, target), project(&h.app, near));
+
+        // Orbiting: the near side follows the fingers around the target.
+        let fingers = FrameInput { scroll: 0.625, trackpad: [40.0, 20.0], ..over.clone() };
+        h.frame(fingers.clone());
+        assert!((distance(&h.app) - away).abs() < 0.01);
+        let (target_now, near_now) = (project(&h.app, target), project(&h.app, near));
+        assert!((target_now.0 - target_at.0).abs() < 0.1 && (target_now.1 - target_at.1).abs() < 0.1);
+        assert!(near_now.0 > near_at.0 + 1.0 && near_now.1 > near_at.1 + 1.0);
+
+        // Panning: with Shift, everything follows them.
+        let euler = h.app.viewport_camera_3d.euler;
+        h.frame(FrameInput { shift: true, ..fingers });
+        assert_eq!(h.app.viewport_camera_3d.euler, euler);
+        let moved = project(&h.app, target);
+        assert!((moved.0 - target_now.0 - 40.0).abs() < 0.5, "{moved:?} {target_now:?}");
+        assert!((moved.1 - target_now.1 - 20.0).abs() < 0.5, "{moved:?} {target_now:?}");
+
+        let away = distance(&h.app);
+        h.frame(FrameInput { pinch: 0.3, ..over });
+        assert!(distance(&h.app) < away);
+        assert_eq!(h.app.viewport_camera_3d.euler, euler);
     }
 
     #[test]

@@ -701,7 +701,7 @@ impl EditorApp {
                 ui.input.mouse_x = -1.0e6;
                 ui.input.mouse_y = -1.0e6;
                 ui.input.mouse_pressed = false;
-                ui.input.scroll = 0.0;
+                ui.input.clear_scroll();
                 covered
             });
             let licenses = self.draw_asset_search(ui, panel, &mut query, &mut scroll, interactive);
