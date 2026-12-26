@@ -10,10 +10,11 @@
 #![allow(non_upper_case_globals)]
 
 use super::bitmap::Bitmap;
-use super::form::{Control, ControlKind, Form, Look};
-use super::{Backend, Event, EventKind, EventSink, Prop, Rect, TICK_CONTROL, TICK_MS};
+use super::form::{Align, Column, Control, ControlKind, Form, Look, WindowState};
+use super::menu::Entry as MenuEntry;
+use super::{Backend, Event, EventKind, EventSink, Frame, Prop, Rect, TICK_CONTROL, TICK_MS, TRAY_CONTROL, Tray};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 
@@ -86,6 +87,11 @@ macro_rules! send {
     }};
 }
 
+// After the macro they use.
+mod data;
+mod input;
+mod menus;
+
 fn ns_string(text: &str) -> Id {
     // SAFETY: NSString copies the UTF-8 bytes.
     unsafe {
@@ -117,21 +123,38 @@ fn rust_string(string: Id) -> String {
     }
 }
 
-/// The `bounds` of a view. Intel Macs return a struct of this size through
-/// another function than anything else.
 fn bounds(view: Id) -> NSRect {
-    // SAFETY: a view's property, with the calling convention of each processor.
+    rect_of(view, "bounds")
+}
+
+/// A rectangle property. Intel Macs return a struct of this size through
+/// another function than anything else.
+fn rect_of(view: Id, property: &str) -> NSRect {
+    // SAFETY: a property that is an NSRect, with the calling convention of each processor.
     unsafe {
         #[cfg(target_arch = "x86_64")]
         {
             let function: unsafe extern "C" fn(Id, Sel) -> NSRect =
                 std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
-            function(view, sel("bounds"))
+            function(view, sel(property))
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
-            send!(view, "bounds"; NSRect)
+            let function: unsafe extern "C" fn(Id, Sel) -> NSRect =
+                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            function(view, sel(property))
         }
+    }
+}
+
+/// The screens' rectangles; positions count from the first one's.
+fn screens() -> Vec<NSRect> {
+    // SAFETY: plain queries.
+    unsafe {
+        let screens: Id = send!(class("NSScreen"), "screens"; Id);
+        (0..send!(screens, "count"; usize))
+            .map(|index| rect_of(send!(screens, "objectAtIndex:", index => usize; Id), "frame"))
+            .collect()
     }
 }
 
@@ -148,13 +171,39 @@ struct Entry {
     control: Id,
     /// Text view, table view or stepper, when the kind has one.
     extra: Id,
+    more: More,
+}
+
+/// What some controls need besides their views.
+struct More {
+    color: Option<[u8; 4]>,
+    underline: bool,
+    align: Align,
+    /// One of the system's cursors, or nil.
+    cursor: Id,
+    /// A font we retain for the cells of a table.
+    font: Id,
+    max_length: usize,
+    decimals: usize,
+    /// The user may type in a table's cells.
+    editable: bool,
+    columns: Vec<Column>,
+    rows: Vec<Vec<String>>,
+    /// A tree's items in the order of the control's `items`.
+    nodes: Vec<Node>,
+}
+
+struct Node {
+    text: String,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    /// The retained NSNumber that stands for it.
+    object: Id,
 }
 
 struct Window {
     window: Id,
     content: Id,
-    width: f64,
-    height: f64,
 }
 
 #[derive(Default)]
@@ -173,6 +222,25 @@ struct MacState {
     /// The shared color panel while `pick_color` runs it modally.
     color_panel: Option<usize>,
     sink: Option<EventSink>,
+    /// Events to report once the current one is done.
+    posted: Vec<Event>,
+    /// What the left mouse button was pressed on, until it is let go.
+    down: Option<input::Target>,
+    hover: Option<usize>,
+    focus: Option<usize>,
+    menus: HashMap<usize, Vec<MenuEntry>>,
+    /// The items in the menu bar by entry id.
+    menu_items: HashMap<usize, Id>,
+    /// Set while a context menu is open: what the user chose in it.
+    popup: Option<Option<usize>>,
+    tray: Option<Id>,
+    tray_menu: Vec<MenuEntry>,
+    /// States asked for before the windows were shown.
+    pending: HashMap<usize, WindowState>,
+    /// Windows a script gave a position.
+    placed: HashSet<usize>,
+    /// The script hid the main window before the app ran.
+    start_hidden: bool,
 }
 
 thread_local! {
@@ -205,13 +273,29 @@ fn emit(id: usize, kind: EventKind) {
     send_event(Event::new(id, kind));
 }
 
-fn send_event(event: Event) {
+/// Report an event; false when a script cancelled it.
+fn send_event(event: Event) -> bool {
     if QUIET.with(Cell::get) {
-        return;
+        return true;
     }
-    if let Some(sink) = STATE.with(|state| state.borrow().sink.clone()) {
-        sink(event);
+    let sink = STATE.with(|state| state.borrow().sink.clone());
+    sink.is_none_or(|sink| sink(event))
+}
+
+/// Report an event after the current one, when it is safe for a handler to
+/// remove the control.
+fn post(event: Event) {
+    if !QUIET.with(Cell::get) {
+        STATE.with(|state| state.borrow_mut().posted.push(event));
     }
+}
+
+fn handles_of(id: usize) -> Option<(ControlKind, Id, Id, Id)> {
+    STATE.with(|state| {
+        let state = state.borrow();
+        let entry = state.controls.get(&id)?;
+        Some((entry.kind, entry.outer, entry.control, entry.extra))
+    })
 }
 
 fn window_of(window: Id) -> Option<usize> {
@@ -239,7 +323,7 @@ fn hide_window(index: usize) {
     let main = main_window();
     // SAFETY: our own windows.
     unsafe {
-        if !main.is_null() {
+        if !main.is_null() && index != 0 {
             send!(main, "removeChildWindow:", window => Id; ());
             if was_modal {
                 send!(main, "setIgnoresMouseEvents:", 0i8 => i8; ());
@@ -256,24 +340,22 @@ fn guarded(body: impl FnOnce()) {
 
 extern "C" fn fire(_this: Id, _cmd: Sel, sender: Id) {
     guarded(|| {
-        let Some((id, kind, control, extra)) = lookup(sender) else {
+        let Some((id, kind, _, extra)) = lookup(sender) else {
             return;
         };
         match kind {
-            ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton => {
-                emit(id, EventKind::Click)
-            }
+            ControlKind::Button
+            | ControlKind::CheckBox
+            | ControlKind::RadioButton
+            | ControlKind::Toggle
+            | ControlKind::Link => emit(id, EventKind::Click),
             // Browse...: the runtime shows the dialog.
             ControlKind::FilePicker => emit(id, EventKind::Click),
             ControlKind::NumberBox => {
                 // The stepper moved: show its value in the text field.
                 if sender == extra {
                     let _quiet = Quiet::new();
-                    // SAFETY: both objects belong to this number box.
-                    unsafe {
-                        let value: isize = send!(extra, "integerValue"; isize);
-                        send!(control, "setStringValue:", ns_string(&value.to_string()) => Id; ());
-                    }
+                    data::show_number(id);
                 }
                 emit(id, EventKind::Change)
             }
@@ -286,23 +368,33 @@ extern "C" fn text_changed(_this: Id, _cmd: Sel, notification: Id) {
     guarded(|| {
         // SAFETY: NSNotification's object is the edited control.
         let object: Id = unsafe { send!(notification, "object"; Id) };
-        let Some((id, kind, control, extra)) = lookup(object) else {
+        let Some((id, kind, control, _)) = lookup(object) else {
             return;
         };
         if kind == ControlKind::NumberBox {
             // Typing a number moves the stepper too.
-            // SAFETY: both objects belong to this number box.
-            unsafe {
-                let value: isize = send!(control, "integerValue"; isize);
-                send!(extra, "setIntegerValue:", value => isize; ());
-            }
+            data::read_number(id);
+        } else {
+            data::limit_text(id, control);
         }
         emit(id, EventKind::Change);
     });
 }
 
+/// A number box shows what it understood.
+extern "C" fn text_ended(_this: Id, _cmd: Sel, notification: Id) {
+    guarded(|| {
+        // SAFETY: NSNotification's object is the edited control.
+        let object: Id = unsafe { send!(notification, "object"; Id) };
+        if let Some((id, ControlKind::NumberBox, ..)) = lookup(object) {
+            data::tidy_number(id);
+        }
+    });
+}
+
 extern "C" fn tick(_this: Id, _cmd: Sel, _timer: Id) {
     guarded(|| {
+        input::after();
         if let Some(sink) = STATE.with(|state| state.borrow().sink.clone()) {
             sink(Event::new(TICK_CONTROL, EventKind::Tick));
         }
@@ -316,15 +408,46 @@ extern "C" fn window_should_close(_this: Id, _cmd: Sel, window: Id) -> i8 {
     if is_color_panel(window) {
         return close;
     }
-    guarded(|| match window_of(window) {
-        Some(0) | None => send_event(Event::new(0, EventKind::Close)),
-        Some(index) => {
+    guarded(|| {
+        let index = window_of(window).unwrap_or(0);
+        if !send_event(Event::window(index, EventKind::Closing)) {
+            close = 0;
+            return;
+        }
+        if index != 0 {
             close = 0;
             hide_window(index);
-            send_event(Event::new(index, EventKind::Close));
         }
+        send_event(Event::window(index, EventKind::Close));
     });
     close
+}
+
+extern "C" fn window_did_resize(_this: Id, _cmd: Sel, notification: Id) {
+    guarded(|| {
+        // SAFETY: NSNotification's object is the window.
+        let window: Id = unsafe { send!(notification, "object"; Id) };
+        let Some(index) = window_of(window) else {
+            return;
+        };
+        let content = STATE.with(|state| state.borrow().windows.get(&index).map(|window| window.content));
+        if let Some(content) = content {
+            let size = bounds(content);
+            send_event(Event::window(index, EventKind::Resize).at(size.width, size.height));
+        }
+    });
+}
+
+/// The bar at the top of the screen shows the front window's menus.
+extern "C" fn window_became_key(this: Id, _cmd: Sel, notification: Id) {
+    guarded(|| {
+        // SAFETY: NSNotification's object is the window.
+        let window: Id = unsafe { send!(notification, "object"; Id) };
+        let several = STATE.with(|state| state.borrow().windows.len()) > 1;
+        if let Some(index) = window_of(window).filter(|_| several) {
+            menus::show_bar(this, index);
+        }
+    });
 }
 
 extern "C" fn window_will_close(_this: Id, _cmd: Sel, notification: Id) {
@@ -335,7 +458,7 @@ extern "C" fn window_will_close(_this: Id, _cmd: Sel, notification: Id) {
             // Closing the color panel ends `pick_color`'s modal session.
             // SAFETY: plain NSApplication call.
             unsafe {
-                let app: Id = send!(class("NSApplication"), "sharedApplication"; Id);
+                let app = input::application();
                 send!(app, "stopModal"; ());
             }
         } else if matches!(window_of(window), Some(0) | None) {
@@ -397,20 +520,20 @@ fn pointer_event(view: Id, event: Id, kind: EventKind) {
     match kind {
         EventKind::MouseDown => {
             STATE.with(|state| state.borrow_mut().pressed = Some(id));
-            send_event(Event { control: id, kind, x, y });
+            send_event(Event::new(id, kind).at(x, y));
         }
         EventKind::MouseMove => {
             if control_kind == ControlKind::Canvas {
-                send_event(Event { control: id, kind, x, y });
+                send_event(Event::new(id, kind).at(x, y));
             }
         }
         _ => {
             let pressed = STATE.with(|state| state.borrow_mut().pressed.take()) == Some(id);
-            send_event(Event { control: id, kind: EventKind::MouseUp, x, y });
+            send_event(Event::new(id, EventKind::MouseUp).at(x, y));
             // SAFETY: our own view.
             let bounds: NSRect = bounds(view);
             if pressed && x >= 0.0 && y >= 0.0 && x < bounds.width && y < bounds.height {
-                send_event(Event { control: id, kind: EventKind::Click, x, y });
+                send_event(Event::new(id, EventKind::Click).at(x, y));
             }
         }
     }
@@ -430,14 +553,24 @@ extern "C" fn mouse_up(this: Id, _cmd: Sel, event: Id) {
 
 extern "C" fn table_rows(_this: Id, _cmd: Sel, table: Id) -> isize {
     lookup(table)
-        .and_then(|(id, ..)| {
-            STATE.with(|state| state.borrow().items.get(&id).map(|items| items.len() as isize))
+        .and_then(|(id, kind, ..)| {
+            STATE.with(|state| {
+                let state = state.borrow();
+                let count = match kind {
+                    ControlKind::Table => state.controls.get(&id)?.more.rows.len(),
+                    _ => state.items.get(&id)?.len(),
+                };
+                Some(count as isize)
+            })
         })
         .unwrap_or(0)
 }
 
-extern "C" fn table_value(_this: Id, _cmd: Sel, table: Id, _column: Id, row: isize) -> Id {
-    let text = lookup(table).and_then(|(id, ..)| {
+extern "C" fn table_value(_this: Id, _cmd: Sel, table: Id, column: Id, row: isize) -> Id {
+    let text = lookup(table).and_then(|(id, kind, ..)| {
+        if kind == ControlKind::Table {
+            return data::cell_text(id, column, row);
+        }
         STATE.with(|state| {
             state
                 .borrow()
@@ -467,6 +600,9 @@ fn helper_classes() -> (Id, Id, Id) {
     unsafe {
         let view = objc_allocateClassPair(class("NSView"), c"NeoLOVEFlippedView".as_ptr(), 0);
         class_addMethod(view, sel("isFlipped"), is_flipped as *const c_void, c"c@:".as_ptr());
+        // Contents of windows take files dropped on them.
+        class_addMethod(view, sel("draggingEntered:"), input::dragging_entered as *const c_void, c"Q@:@".as_ptr());
+        class_addMethod(view, sel("performDragOperation:"), input::perform_drag as *const c_void, c"c@:@".as_ptr());
         objc_registerClassPair(view);
 
         let bitmap = objc_allocateClassPair(class("NSView"), c"NeoLOVEBitmapView".as_ptr(), 0);
@@ -485,7 +621,7 @@ fn helper_classes() -> (Id, Id, Id) {
         objc_registerClassPair(bitmap);
 
         let target = objc_allocateClassPair(class("NSObject"), c"NeoLOVEFormsTarget".as_ptr(), 0);
-        let methods: [(&str, *const c_void, &CStr); 8] = [
+        let methods: [(&str, *const c_void, &CStr); 24] = [
             ("fire:", fire as *const c_void, c"v@:@"),
             ("windowShouldClose:", window_should_close as *const c_void, c"c@:@"),
             ("tick:", tick as *const c_void, c"v@:@"),
@@ -494,6 +630,26 @@ fn helper_classes() -> (Id, Id, Id) {
             ("tableViewSelectionDidChange:", text_changed as *const c_void, c"v@:@"),
             ("windowWillClose:", window_will_close as *const c_void, c"v@:@"),
             ("numberOfRowsInTableView:", table_rows as *const c_void, c"q@:@"),
+            ("windowDidResize:", window_did_resize as *const c_void, c"v@:@"),
+            ("windowDidBecomeKey:", window_became_key as *const c_void, c"v@:@"),
+            ("menuChosen:", menus::menu_chosen as *const c_void, c"v@:@"),
+            ("trayClicked:", menus::tray_clicked as *const c_void, c"v@:@"),
+            ("comboBoxSelectionDidChange:", data::combo_selected as *const c_void, c"v@:@"),
+            ("outlineViewSelectionDidChange:", text_changed as *const c_void, c"v@:@"),
+            ("tabView:didSelectTabViewItem:", data::tab_selected as *const c_void, c"v@:@@"),
+            ("tableView:didClickTableColumn:", data::column_clicked as *const c_void, c"v@:@@"),
+            ("tableView:shouldEditTableColumn:row:", data::should_edit as *const c_void, c"c@:@@q"),
+            ("tableView:setObjectValue:forTableColumn:row:", data::cell_edited as *const c_void, c"v@:@@@q"),
+            ("outlineView:numberOfChildrenOfItem:", data::tree_count as *const c_void, c"q@:@@"),
+            ("outlineView:child:ofItem:", data::tree_child as *const c_void, c"@@:@q@"),
+            ("outlineView:isItemExpandable:", data::tree_expandable as *const c_void, c"c@:@@"),
+            (
+                "outlineView:objectValueForTableColumn:byItem:",
+                data::tree_value as *const c_void,
+                c"@@:@@@",
+            ),
+            ("outlineView:shouldEditTableColumn:item:", data::tree_should_edit as *const c_void, c"c@:@@@"),
+            ("controlTextDidEndEditing:", text_ended as *const c_void, c"v@:@"),
         ];
         for (name, imp, types) in methods {
             class_addMethod(target, sel(name), imp, types.as_ptr());
@@ -513,7 +669,7 @@ fn helper_classes() -> (Id, Id, Id) {
 fn stop_application() {
     // SAFETY: stopping the shared application and waking its run loop.
     unsafe {
-        let app: Id = send!(class("NSApplication"), "sharedApplication"; Id);
+        let app = input::application();
         send!(app, "stop:", NIL => Id; ());
         let event: Id = send!(
             class("NSEvent"),
@@ -553,6 +709,46 @@ fn picker_frames(width: f64, height: f64) -> (NSRect, NSRect) {
     )
 }
 
+/// An autoreleased image of the given size, from pixels.
+fn make_image(image: &Bitmap, width: f64, height: f64) -> Id {
+    if image.width == 0 || image.height == 0 {
+        return NIL;
+    }
+    // SAFETY: an NSBitmapImageRep that allocates its own buffer, filled with
+    // exactly width * height * 4 bytes.
+    unsafe {
+        let rep: Id = send!(class("NSBitmapImageRep"), "alloc"; Id);
+        let rep: Id = send!(
+            rep,
+            "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
+            std::ptr::null_mut::<*mut u8>() => *mut *mut u8,
+            image.width as isize => isize,
+            image.height as isize => isize,
+            8isize => isize,
+            4isize => isize,
+            1i8 => i8,
+            0i8 => i8,
+            ns_string("NSDeviceRGBColorSpace") => Id,
+            2usize => usize, // non-premultiplied alpha
+            (image.width as isize) * 4 => isize,
+            32isize => isize;
+            Id
+        );
+        if rep.is_null() {
+            return NIL;
+        }
+        let data: *mut u8 = send!(rep, "bitmapData"; *mut u8);
+        if !data.is_null() {
+            std::ptr::copy_nonoverlapping(image.rgba.as_ptr(), data, image.rgba.len());
+        }
+        let picture: Id = send!(class("NSImage"), "alloc"; Id);
+        let picture: Id = send!(picture, "initWithSize:", NSPoint { x: width, y: height } => NSPoint; Id);
+        send!(picture, "addRepresentation:", rep => Id; ());
+        send!(rep, "release"; ());
+        send!(picture, "autorelease"; Id)
+    }
+}
+
 fn color(rgba: [u8; 4]) -> Id {
     // SAFETY: class method returning an autoreleased color.
     unsafe {
@@ -574,7 +770,7 @@ impl AppKitBackend {
         // SAFETY: AppKit calls on the main thread with valid objects.
         unsafe {
             let pool = objc_autoreleasePoolPush();
-            let app: Id = send!(class("NSApplication"), "sharedApplication"; Id);
+            let app = input::application();
             send!(app, "setActivationPolicy:", 0isize => isize; i8);
             let target: Id = send!(target_class, "new"; Id);
             let (font, text_color, background) = match look {
@@ -608,24 +804,25 @@ impl AppKitBackend {
         }
     }
 
-    fn window(&self, index: usize) -> Option<(Id, Id, f64, f64)> {
+    fn window(&self, index: usize) -> Option<(Id, Id)> {
         STATE.with(|state| {
             state
                 .borrow()
                 .windows
                 .get(&index)
-                .map(|window| (window.window, window.content, window.width, window.height))
+                .map(|window| (window.window, window.content))
         })
     }
 
     fn handles(&self, id: usize) -> Option<(ControlKind, Id, Id, Id)> {
-        STATE.with(|state| {
-            state
-                .borrow()
-                .controls
-                .get(&id)
-                .map(|entry| (entry.kind, entry.outer, entry.control, entry.extra))
-        })
+        handles_of(id)
+    }
+
+    /// Give a window the state it was asked for before it was shown.
+    fn apply_pending(&self, index: usize) {
+        if let Some(state) = STATE.with(|state| state.borrow_mut().pending.remove(&index)) {
+            self.set_window_state(index, state);
+        }
     }
 
     /// Unify UI: apply the shared font and text color where supported.
@@ -685,6 +882,9 @@ impl Backend for AppKitBackend {
             let content: Id = send!(self.flipped, "alloc"; Id);
             let content: Id = send!(content, "initWithFrame:", bounds => NSRect; Id);
             send!(window, "setContentView:", content => Id; ());
+            send!(window, "setAcceptsMouseMovedEvents:", 1i8 => i8; ());
+            let files: Id = send!(class("NSArray"), "arrayWithObject:", ns_string("public.file-url") => Id; Id);
+            send!(content, "registerForDraggedTypes:", files => Id; ());
             send!(window, "center"; ());
             objc_autoreleasePoolPop(pool);
             STATE.with(|state| {
@@ -694,8 +894,6 @@ impl Backend for AppKitBackend {
                     Window {
                         window,
                         content,
-                        width: form.width as f64,
-                        height: form.height as f64,
                     },
                 );
                 state.window_index.insert(window as usize, index);
@@ -706,20 +904,30 @@ impl Backend for AppKitBackend {
 
     fn show_window(&self, index: usize, visible: bool, modal: bool) {
         if index == 0 {
-            return;
+            // Before the app runs, this says whether it starts with a window.
+            let running = STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                state.start_hidden = !visible && state.sink.is_none();
+                state.sink.is_some()
+            });
+            if !running {
+                return;
+            }
         }
         if !visible {
             hide_window(index);
             return;
         }
-        let Some((window, ..)) = self.window(index) else {
+        let Some((window, _)) = self.window(index) else {
             return;
         };
         let main = main_window();
         // SAFETY: our own windows.
         unsafe {
-            send!(window, "center"; ());
-            if !main.is_null() {
+            if index != 0 && !STATE.with(|state| state.borrow().placed.contains(&index)) {
+                send!(window, "center"; ());
+            }
+            if index != 0 && !main.is_null() {
                 // Attached dialogs stay above the main window and move with it.
                 send!(main, "addChildWindow:ordered:", window => Id, 1isize => isize; ());
                 if modal {
@@ -731,6 +939,7 @@ impl Backend for AppKitBackend {
             }
             send!(window, "makeKeyAndOrderFront:", NIL => Id; ());
         }
+        self.apply_pending(index);
     }
 
     fn add(
@@ -741,7 +950,7 @@ impl Backend for AppKitBackend {
         area: Rect,
         host: Option<usize>,
     ) -> Result<(), String> {
-        let (_, mut content, ..) = self
+        let (_, mut content) = self
             .window(window)
             .ok_or_else(|| format!("window {window} does not exist"))?;
         if let Some(host) = host {
@@ -781,7 +990,8 @@ impl Backend for AppKitBackend {
                     (button, button, NIL)
                 }
                 ControlKind::TextBox => {
-                    let field: Id = send!(class("NSTextField"), "textFieldWithString:", text => Id; Id);
+                    let name = if control.password { "NSSecureTextField" } else { "NSTextField" };
+                    let field: Id = send!(class(name), "textFieldWithString:", text => Id; Id);
                     send!(field, "setDelegate:", self.target => Id; ());
                     (field, field, NIL)
                 }
@@ -819,6 +1029,7 @@ impl Backend for AppKitBackend {
                     send!(holder, "addSubview:", button => Id; ());
                     (holder, button, NIL)
                 }
+                ControlKind::ComboBox if control.editable => self.make(control, frame),
                 ControlKind::ComboBox => {
                     let popup: Id = send!(class("NSPopUpButton"), "alloc"; Id);
                     let popup: Id = send!(popup, "initWithFrame:pullsDown:", frame => NSRect, 0i8 => i8; Id);
@@ -963,6 +1174,17 @@ impl Backend for AppKitBackend {
                     }
                     (view, view, NIL)
                 }
+                ControlKind::Tabs
+                | ControlKind::Table
+                | ControlKind::Tree
+                | ControlKind::DatePicker
+                | ControlKind::TimePicker
+                | ControlKind::Link
+                | ControlKind::Separator
+                | ControlKind::Toggle
+                // The runtime makes these two of other controls.
+                | ControlKind::Split
+                | ControlKind::ColorButton => self.make(control, frame),
             };
             let (outer, main, extra) = made;
             if !matches!(
@@ -991,6 +1213,7 @@ impl Backend for AppKitBackend {
         };
         STATE.with(|state| {
             let mut state = state.borrow_mut();
+            state.by_object.insert(outer as usize, id);
             state.by_object.insert(main as usize, id);
             if !extra.is_null() {
                 state.by_object.insert(extra as usize, id);
@@ -1002,10 +1225,27 @@ impl Backend for AppKitBackend {
                     outer,
                     control: main,
                     extra,
+                    more: More {
+                        color: None,
+                        underline: false,
+                        align: Align::Default,
+                        cursor: NIL,
+                        font: NIL,
+                        max_length: 0,
+                        decimals: control.decimals as usize,
+                        editable: false,
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                        nodes: Vec::new(),
+                    },
                 },
             );
         });
         let _quiet = Quiet::new();
+        if matches!(control.kind, ControlKind::DatePicker | ControlKind::TimePicker) {
+            data::set_when(control.kind, main, &control.text);
+        }
+        self.dress_title(id);
         if control.kind.has_range() {
             self.set_number(id, Prop::Min, control.min);
             self.set_number(id, Prop::Max, control.max);
@@ -1024,22 +1264,40 @@ impl Backend for AppKitBackend {
     }
 
     fn remove(&self, id: usize) {
+        let _quiet = Quiet::new();
         let removed = STATE.with(|state| {
             let mut state = state.borrow_mut();
             let entry = state.controls.remove(&id)?;
+            state.by_object.remove(&(entry.outer as usize));
             state.by_object.remove(&(entry.control as usize));
             state.by_object.remove(&(entry.extra as usize));
             state.items.remove(&id);
             let picture = state.pictures.remove(&id);
-            Some((entry.outer, picture))
+            state.down = state.down.filter(|down| down.window || down.id != id);
+            state.hover = state.hover.filter(|hover| *hover != id);
+            state.focus = state.focus.filter(|focus| *focus != id);
+            Some((entry, picture))
         });
-        if let Some((outer, picture)) = removed {
-            // SAFETY: our retained view and image.
+        if let Some((entry, picture)) = removed {
+            let outer = entry.outer;
+            // SAFETY: our retained views, images, fonts and tree items.
             unsafe {
+                // Views may outlive this by a moment, and must not ask then.
+                for view in [entry.control, entry.extra] {
+                    if !view.is_null() && responds(view, "setDataSource:") {
+                        send!(view, "setDataSource:", NIL => Id; ());
+                    }
+                }
                 send!(outer, "removeFromSuperview"; ());
                 send!(outer, "release"; ());
                 if let Some(picture) = picture {
                     send!(picture, "release"; ());
+                }
+                if !entry.more.font.is_null() {
+                    send!(entry.more.font, "release"; ());
+                }
+                for node in entry.more.nodes {
+                    send!(node.object, "release"; ());
                 }
             }
         }
@@ -1087,51 +1345,29 @@ impl Backend for AppKitBackend {
     }
 
     fn set_image(&self, id: usize, image: &Bitmap) {
-        let Some((_, outer, ..)) = self.handles(id) else {
+        let Some((kind, outer, control, _)) = self.handles(id) else {
             return;
         };
-        if image.width == 0 || image.height == 0 {
-            return;
-        }
-        // SAFETY: an NSBitmapImageRep that allocates its own buffer, filled
-        // with exactly width * height * 4 bytes.
+        // SAFETY: our own views, and an image we keep one reference to.
         unsafe {
             let pool = objc_autoreleasePoolPush();
-            let rep: Id = send!(class("NSBitmapImageRep"), "alloc"; Id);
-            let rep: Id = send!(
-                rep,
-                "initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
-                std::ptr::null_mut::<*mut u8>() => *mut *mut u8,
-                image.width as isize => isize,
-                image.height as isize => isize,
-                8isize => isize,
-                4isize => isize,
-                1i8 => i8,
-                0i8 => i8,
-                ns_string("NSDeviceRGBColorSpace") => Id,
-                2usize => usize, // non-premultiplied alpha
-                (image.width as isize) * 4 => isize,
-                32isize => isize;
-                Id
-            );
-            if rep.is_null() {
+            if kind == ControlKind::Button {
+                // Pictures come at twice the size they are shown at.
+                let picture = make_image(image, image.width as f64 / 2.0, image.height as f64 / 2.0);
+                let title: Id = send!(control, "title"; Id);
+                let position = if rust_string(title).is_empty() { 1usize } else { 2 };
+                send!(control, "setImage:", picture => Id; ());
+                send!(control, "setImagePosition:", position => usize; ());
                 objc_autoreleasePoolPop(pool);
                 return;
             }
-            let data: *mut u8 = send!(rep, "bitmapData"; *mut u8);
-            if !data.is_null() {
-                std::ptr::copy_nonoverlapping(image.rgba.as_ptr(), data, image.rgba.len());
-            }
             let bounds: NSRect = bounds(outer);
-            let picture: Id = send!(class("NSImage"), "alloc"; Id);
-            let picture: Id = send!(
-                picture,
-                "initWithSize:",
-                NSPoint { x: bounds.width, y: bounds.height } => NSPoint;
-                Id
-            );
-            send!(picture, "addRepresentation:", rep => Id; ());
-            send!(rep, "release"; ());
+            let picture = make_image(image, bounds.width, bounds.height);
+            if picture.is_null() {
+                objc_autoreleasePoolPop(pool);
+                return;
+            }
+            send!(picture, "retain"; Id);
             let old = STATE.with(|state| state.borrow_mut().pictures.insert(id, picture));
             if let Some(old) = old {
                 send!(old, "release"; ());
@@ -1147,26 +1383,34 @@ impl Backend for AppKitBackend {
         };
         let _quiet = Quiet::new();
         let value = ns_string(text);
+        if matches!(kind, ControlKind::DatePicker | ControlKind::TimePicker) {
+            data::set_when(kind, control, text);
+            return;
+        }
         // SAFETY: setters documented for each class.
         unsafe {
             match kind {
                 ControlKind::Label | ControlKind::TextBox | ControlKind::FilePicker => {
                     send!(control, "setStringValue:", value => Id; ())
                 }
-                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton => {
+                ControlKind::ComboBox if data::is_combo(control) => {
+                    send!(control, "setStringValue:", value => Id; ())
+                }
+                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton | ControlKind::Link => {
                     send!(control, "setTitle:", value => Id; ())
                 }
                 ControlKind::GroupBox => send!(control, "setTitle:", value => Id; ()),
                 ControlKind::TextArea => send!(control, "setString:", value => Id; ()),
                 ControlKind::NumberBox => {
-                    if let Ok(number) = text.trim().parse::<isize>() {
-                        send!(extra, "setIntegerValue:", number => isize; ());
-                        send!(control, "setStringValue:", ns_string(&number.to_string()) => Id; ());
+                    if let Ok(number) = text.trim().parse::<f64>() {
+                        send!(extra, "setDoubleValue:", number => f64; ());
+                        data::show_number(id);
                     }
                 }
                 _ => {}
             }
         }
+        self.dress_title(id);
     }
 
     fn text(&self, id: usize) -> String {
@@ -1187,6 +1431,9 @@ impl Backend for AppKitBackend {
                 | ControlKind::RadioButton
                 | ControlKind::GroupBox => rust_string(send!(control, "title"; Id)),
                 ControlKind::TextArea => rust_string(send!(control, "string"; Id)),
+                ControlKind::Link => rust_string(send!(control, "title"; Id)),
+                ControlKind::DatePicker | ControlKind::TimePicker => data::when(kind, control),
+                ControlKind::ComboBox if data::is_combo(control) => rust_string(send!(control, "stringValue"; Id)),
                 ControlKind::ComboBox => rust_string(send!(control, "titleOfSelectedItem"; Id)),
                 ControlKind::ListBox => {
                     let row = self.number(id, Prop::Selected);
@@ -1202,9 +1449,7 @@ impl Backend for AppKitBackend {
                 ControlKind::ProgressBar | ControlKind::Slider => {
                     self.number(id, Prop::Value).to_string()
                 }
-                ControlKind::Image | ControlKind::Canvas | ControlKind::Panel | ControlKind::ScrollBox => {
-                    String::new()
-                }
+                _ => String::new(),
             }
         }
     }
@@ -1246,6 +1491,7 @@ impl Backend for AppKitBackend {
                     send!(control, "setState:", on as isize => isize; ())
                 }
                 Prop::Selected => match kind {
+                    ControlKind::ComboBox if data::is_combo(control) => self.select(id, value as isize),
                     ControlKind::ComboBox => {
                         send!(control, "selectItemAtIndex:", value as isize => isize; ())
                     }
@@ -1257,7 +1503,7 @@ impl Backend for AppKitBackend {
                             send!(control, "selectRowIndexes:byExtendingSelection:", rows => Id, 0i8 => i8; ());
                         }
                     }
-                    _ => {}
+                    _ => self.select(id, value as isize),
                 },
                 Prop::Value | Prop::Min | Prop::Max => {
                     let target = if kind == ControlKind::NumberBox { extra } else { control };
@@ -1273,9 +1519,8 @@ impl Backend for AppKitBackend {
                             _ => send!(target, "setMaxValue:", value => f64; ()),
                         }
                     }
-                    if kind == ControlKind::NumberBox && prop == Prop::Value {
-                        let shown = (value.round() as isize).to_string();
-                        send!(control, "setStringValue:", ns_string(&shown) => Id; ());
+                    if kind == ControlKind::NumberBox {
+                        data::show_number(id);
                     }
                 }
                 _ => {}
@@ -1311,7 +1556,7 @@ impl Backend for AppKitBackend {
                 Prop::Selected => match kind {
                     ControlKind::ComboBox => send!(control, "indexOfSelectedItem"; isize) as f64,
                     ControlKind::ListBox => send!(control, "selectedRow"; isize) as f64,
-                    _ => -1.0,
+                    _ => data::selected(id) as f64,
                 },
                 Prop::Value | Prop::Min | Prop::Max => {
                     let target = if kind == ControlKind::NumberBox { extra } else { control };
@@ -1343,14 +1588,14 @@ impl Backend for AppKitBackend {
         // SAFETY: documented NSPopUpButton / NSTableView calls.
         unsafe {
             match kind {
-                ControlKind::ComboBox => {
+                ControlKind::ComboBox if !data::is_combo(control) => {
                     send!(control, "removeAllItems"; ());
                     for item in items {
                         send!(control, "addItemWithTitle:", ns_string(item) => Id; ());
                     }
                 }
                 ControlKind::ListBox => send!(control, "reloadData"; ()),
-                _ => {}
+                _ => self.show_items(id, items),
             }
         }
     }
@@ -1359,7 +1604,11 @@ impl Backend for AppKitBackend {
         if let Some((kind, _, control, _)) = self.handles(id)
             && matches!(
                 kind,
-                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton
+                ControlKind::Button
+                    | ControlKind::CheckBox
+                    | ControlKind::RadioButton
+                    | ControlKind::Link
+                    | ControlKind::Toggle
             )
         {
             // SAFETY: performClick: on an NSButton.
@@ -1367,8 +1616,262 @@ impl Backend for AppKitBackend {
         }
     }
 
+    fn set_option(&self, id: usize, name: &str, value: &str) -> bool {
+        let _quiet = Quiet::new();
+        // SAFETY: a pool around autoreleased helpers.
+        let pool = unsafe { objc_autoreleasePoolPush() };
+        let done = self.option_set(id, name, value);
+        // SAFETY: the pool made above.
+        unsafe { objc_autoreleasePoolPop(pool) };
+        done
+    }
+
+    fn option(&self, id: usize, name: &str) -> String {
+        if name == "selection" { data::selection(id) } else { String::new() }
+    }
+
+    fn set_rows(&self, id: usize, columns: &[Column], rows: &[Vec<String>]) {
+        let _quiet = Quiet::new();
+        self.show_rows(id, columns, rows);
+    }
+
+    fn natural_width(&self, id: usize) -> Option<f32> {
+        let (_, _, control, _) = handles_of(id)?;
+        // SAFETY: every NSView has an intrinsic size.
+        let size: NSPoint = unsafe { send!(control, "intrinsicContentSize"; NSPoint) };
+        // -1 means it has none.
+        (size.x > 0.0).then_some(size.x as f32 + 8.0)
+    }
+
+    fn focus(&self, id: usize) {
+        let _quiet = Quiet::new();
+        if let Some((_, outer, control, _)) = handles_of(id) {
+            // SAFETY: a view in one of our windows.
+            unsafe {
+                let window: Id = send!(outer, "window"; Id);
+                send!(window, "makeFirstResponder:", control => Id; i8);
+                // The window gives it the keyboard when it opens, too.
+                send!(window, "setInitialFirstResponder:", control => Id; ());
+            }
+        }
+    }
+
+    fn focused(&self) -> Option<usize> {
+        input::focused()
+    }
+
+    fn set_tab_order(&self, window: usize, order: &[usize]) {
+        let Some((window, _)) = self.window(window) else {
+            return;
+        };
+        let views: Vec<Id> = order.iter().filter_map(|id| handles_of(*id)).map(|(_, _, control, _)| control).collect();
+        // SAFETY: views in our own window.
+        unsafe {
+            send!(window, "setAutorecalculatesKeyViewLoop:", 0i8 => i8; ());
+            for (index, view) in views.iter().enumerate() {
+                let next = views[(index + 1) % views.len()];
+                send!(*view, "setNextKeyView:", next => Id; ());
+            }
+        }
+    }
+
+    fn stack(&self, _window: usize, containers: &[usize]) {
+        for (_, outer, ..) in containers.iter().filter_map(|id| handles_of(*id)) {
+            // SAFETY: moves our own view behind its siblings; we hold a
+            // reference meanwhile.
+            unsafe {
+                let parent: Id = send!(outer, "superview"; Id);
+                send!(
+                    parent,
+                    "addSubview:positioned:relativeTo:",
+                    outer => Id, -1isize => isize, NIL => Id;
+                    ()
+                );
+            }
+        }
+    }
+
+    fn set_window_option(&self, window: usize, name: &str, value: &str) {
+        let Some((handle, _)) = self.window(window) else {
+            return;
+        };
+        let _quiet = Quiet::new();
+        let on = value == "1";
+        // SAFETY: documented NSWindow and NSImage calls.
+        unsafe {
+            match name {
+                "limits" => {
+                    let limits: Vec<f64> = value.split(' ').map(|text| text.parse().unwrap_or(0.0)).collect();
+                    let limit = |index: usize, none: f64| match limits.get(index) {
+                        Some(limit) if *limit > 0.0 => *limit,
+                        _ => none,
+                    };
+                    let least = NSPoint { x: limit(0, 1.0), y: limit(1, 1.0) };
+                    let most = NSPoint { x: limit(2, 1.0e6), y: limit(3, 1.0e6) };
+                    send!(handle, "setContentMinSize:", least => NSPoint; ());
+                    send!(handle, "setContentMaxSize:", most => NSPoint; ());
+                }
+                "resizable" => {
+                    let style: usize = send!(handle, "styleMask"; usize);
+                    let wanted = if on { style | 8 } else { style & !8 };
+                    if wanted != style {
+                        send!(handle, "setStyleMask:", wanted => usize; ());
+                    }
+                }
+                "topmost" => send!(handle, "setLevel:", if on { 3isize } else { 0 } => isize; ()),
+                // Only the app has an icon, in the Dock.
+                "icon" if window == 0 => {
+                    let image: Id = send!(class("NSImage"), "alloc"; Id);
+                    let image: Id = send!(image, "initWithContentsOfFile:", ns_string(value) => Id; Id);
+                    if !image.is_null() {
+                        send!(input::application(), "setApplicationIconImage:", image => Id; ());
+                        send!(image, "release"; ());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn frame(&self, window: usize) -> Option<Frame> {
+        let (handle, content) = self.window(window)?;
+        let (outer, inner) = (rect_of(handle, "frame"), bounds(content));
+        let top = screens().first()?.height;
+        Some(Frame {
+            // Screens count from their bottom left corner.
+            position: Some((outer.x as f32, (top - outer.y - outer.height) as f32)),
+            width: inner.width as f32,
+            height: inner.height as f32,
+        })
+    }
+
+    fn set_frame(&self, window: usize, frame: Frame) {
+        let Some((handle, _)) = self.window(window) else {
+            return;
+        };
+        let _quiet = Quiet::new();
+        // SAFETY: documented NSWindow calls.
+        unsafe {
+            let limit = |least: f64, most: f64, size: f32| (size as f64).min(most.max(1.0)).max(least);
+            let least: NSPoint = send!(handle, "contentMinSize"; NSPoint);
+            let most: NSPoint = send!(handle, "contentMaxSize"; NSPoint);
+            let size = NSPoint { x: limit(least.x, most.x, frame.width), y: limit(least.y, most.y, frame.height) };
+            send!(handle, "setContentSize:", size => NSPoint; ());
+            let screens = screens();
+            if let (Some((x, y)), Some(first)) = (frame.position, screens.first()) {
+                let corner = NSPoint { x: x as f64, y: first.height - y as f64 };
+                // Not where a screen used to be.
+                let seen = screens.iter().any(|screen| {
+                    (screen.x..screen.x + screen.width).contains(&(corner.x + 60.0))
+                        && (screen.y..screen.y + screen.height).contains(&(corner.y - 10.0))
+                });
+                if seen {
+                    STATE.with(|state| state.borrow_mut().placed.insert(window));
+                    send!(handle, "setFrameTopLeftPoint:", corner => NSPoint; ());
+                }
+            }
+        }
+    }
+
+    fn window_state(&self, window: usize) -> WindowState {
+        let Some((handle, _)) = self.window(window) else {
+            return WindowState::Normal;
+        };
+        if let Some(pending) = STATE.with(|state| state.borrow().pending.get(&window).copied()) {
+            return pending;
+        }
+        // SAFETY: plain queries.
+        unsafe {
+            if send!(handle, "isMiniaturized"; i8) != 0 {
+                WindowState::Minimized
+            } else if send!(handle, "styleMask"; usize) & (1 << 14) != 0 {
+                WindowState::FullScreen
+            } else if send!(handle, "styleMask"; usize) & 8 != 0 && send!(handle, "isZoomed"; i8) != 0 {
+                WindowState::Maximized
+            } else {
+                WindowState::Normal
+            }
+        }
+    }
+
+    fn set_window_state(&self, window: usize, wanted: WindowState) {
+        let Some((handle, content)) = self.window(window) else {
+            return;
+        };
+        // SAFETY: plain query.
+        let (shown, small) =
+            unsafe { (send!(handle, "isVisible"; i8) != 0, send!(handle, "isMiniaturized"; i8) != 0) };
+        if !shown && !small {
+            STATE.with(|state| state.borrow_mut().pending.insert(window, wanted));
+            return;
+        }
+        let now = self.window_state(window);
+        if now == wanted {
+            return;
+        }
+        let _quiet = Quiet::new();
+        // SAFETY: documented NSWindow calls.
+        unsafe {
+            match now {
+                WindowState::Minimized => send!(handle, "deminiaturize:", NIL => Id; ()),
+                WindowState::FullScreen => send!(handle, "toggleFullScreen:", NIL => Id; ()),
+                WindowState::Maximized if wanted == WindowState::Normal => send!(handle, "zoom:", NIL => Id; ()),
+                _ => {}
+            }
+            match wanted {
+                WindowState::Minimized => send!(handle, "miniaturize:", NIL => Id; ()),
+                WindowState::FullScreen => {
+                    // Only windows that say so may fill the screen.
+                    send!(handle, "setCollectionBehavior:", 1usize << 7 => usize; ());
+                    send!(handle, "toggleFullScreen:", NIL => Id; ());
+                }
+                WindowState::Maximized if send!(handle, "isZoomed"; i8) == 0 => {
+                    send!(handle, "zoom:", NIL => Id; ());
+                }
+                _ => {}
+            }
+        }
+        drop(_quiet);
+        let size = bounds(content);
+        post(Event::window(window, EventKind::Resize).at(size.width, size.height));
+    }
+
+    fn set_menu(&self, window: usize, entries: &[MenuEntry]) {
+        let running = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.menus.insert(window, entries.to_vec());
+            state.sink.is_some()
+        });
+        if running {
+            // SAFETY: plain query.
+            let front = unsafe { send!(input::application(), "keyWindow"; Id) };
+            menus::show_bar(self.target, window_of(front).unwrap_or(0));
+        }
+    }
+
+    fn update_menu(&self, window: usize, entry: &MenuEntry) {
+        menus::update(window, entry);
+    }
+
+    fn popup(&self, _window: usize, entries: &[MenuEntry]) -> Option<usize> {
+        menus::popup(self.target, entries)
+    }
+
+    fn set_tray(&self, tray: Option<&Tray>) -> Result<(), String> {
+        menus::set_tray(self.target, tray)
+    }
+
+    fn dark(&self) -> bool {
+        // SAFETY: a string of the user's settings, or nil in light mode.
+        unsafe {
+            let settings: Id = send!(class("NSUserDefaults"), "standardUserDefaults"; Id);
+            let style: Id = send!(settings, "stringForKey:", ns_string("AppleInterfaceStyle") => Id; Id);
+            rust_string(style) == "Dark"
+        }
+    }
+
     fn set_title(&self, index: usize, title: &str) {
-        if let Some((window, ..)) = self.window(index) {
+        if let Some((window, _)) = self.window(index) {
             // SAFETY: our window.
             unsafe { send!(window, "setTitle:", ns_string(title) => Id; ()) };
         }
@@ -1391,7 +1894,7 @@ impl Backend for AppKitBackend {
         // SAFETY: AppKit calls on the main thread with valid objects.
         unsafe {
             let pool = objc_autoreleasePoolPush();
-            let app: Id = send!(class("NSApplication"), "sharedApplication"; Id);
+            let app = input::application();
             let panel: Id = send!(class("NSColorPanel"), "sharedColorPanel"; Id);
             send!(panel, "setShowsAlpha:", 0i8 => i8; ());
             send!(panel, "setTitle:", ns_string(title) => Id; ());
@@ -1419,7 +1922,8 @@ impl Backend for AppKitBackend {
     }
 
     fn snapshot(&self, index: usize, path: &Path) -> Result<(), String> {
-        let (_, content, width, height) = self.window(index).ok_or("no such window")?;
+        let (_, content) = self.window(index).ok_or("no such window")?;
+        let NSRect { width, height, .. } = bounds(content);
         // SAFETY: caching the content view's drawing into a bitmap.
         unsafe {
             let pool = objc_autoreleasePoolPush();
@@ -1451,7 +1955,7 @@ impl Backend for AppKitBackend {
         STATE.with(|state| state.borrow_mut().sink = Some(sink));
         // SAFETY: AppKit run loop on the main thread.
         unsafe {
-            let app: Id = send!(class("NSApplication"), "sharedApplication"; Id);
+            let app = input::application();
             let _timer: Id = send!(
                 class("NSTimer"),
                 "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:",
@@ -1462,8 +1966,12 @@ impl Backend for AppKitBackend {
                 1i8 => i8;
                 Id
             );
-            crate::macos::set_native_app_menu(main, &rust_string(send!(main, "title"; Id)));
-            send!(main, "makeKeyAndOrderFront:", NIL => Id; ());
+            menus::show_bar(self.target, 0);
+            // An app in the menu bar may start without its window.
+            if !STATE.with(|state| std::mem::take(&mut state.borrow_mut().start_hidden)) {
+                send!(main, "makeKeyAndOrderFront:", NIL => Id; ());
+                self.apply_pending(0);
+            }
             send!(app, "activateIgnoringOtherApps:", 1i8 => i8; ());
             send!(app, "run"; ());
         }

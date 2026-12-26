@@ -4,9 +4,17 @@
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
+mod data;
+mod ffi;
+mod input;
+mod looks;
+mod menus;
+
 use super::bitmap::Bitmap;
-use super::form::{Control, ControlKind, Form, Look};
-use super::{Backend, Event, EventKind, EventSink, Prop, Rect, TICK_CONTROL, TICK_MS};
+use super::form::{Align, Column, Control, ControlKind, Form, Look, WindowState};
+use super::menu::Entry as MenuEntry;
+use super::{Backend, Event, EventKind, EventSink, Frame, Prop, Rect, TICK_CONTROL, TICK_MS, TRAY_CONTROL, Tray};
+use ffi::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -36,7 +44,7 @@ struct WNDCLASSEXW {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct POINT {
     x: i32,
     y: i32,
@@ -172,6 +180,8 @@ unsafe extern "system" {
     fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, kind: u32) -> i32;
     fn SetTimer(hwnd: HWND, id: usize, ms: u32, callback: *const c_void) -> usize;
     fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, ex_style: u32) -> i32;
+    fn KillTimer(hwnd: HWND, id: usize) -> i32;
+    fn LoadIconW(instance: HANDLE, name: *const u16) -> HANDLE;
     fn LoadCursorW(instance: HANDLE, name: *const u16) -> HANDLE;
     fn GetSysColorBrush(index: i32) -> HANDLE;
     fn SetProcessDPIAware() -> i32;
@@ -306,10 +316,8 @@ const CBS_HASSTRINGS: u32 = 0x200;
 const LBS_NOTIFY: u32 = 1;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x100;
 const TBS_NOTICKS: u32 = 0x10;
-const UDS_SETBUDDYINT: u32 = 0x2;
 const UDS_ALIGNRIGHT: u32 = 0x4;
 const UDS_ARROWKEYS: u32 = 0x20;
-const UDS_NOTHOUSANDS: u32 = 0x80;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_CLOSE: u32 = 0x0010;
@@ -343,9 +351,6 @@ const TBM_SETPOS: u32 = 0x0405;
 const TBM_SETRANGEMIN: u32 = 0x0407;
 const TBM_SETRANGEMAX: u32 = 0x0408;
 const UDM_SETRANGE32: u32 = 0x046F;
-const UDM_GETRANGE32: u32 = 0x0470;
-const UDM_SETPOS32: u32 = 0x0471;
-const UDM_GETPOS32: u32 = 0x0472;
 const BN_CLICKED: u32 = 0;
 const EN_CHANGE: u32 = 0x0300;
 const CBN_SELCHANGE: u32 = 1;
@@ -358,8 +363,8 @@ const COLOR_BTNFACE: i32 = 15;
 const LOGPIXELSX: i32 = 88;
 const ICC_WIN95_CLASSES: u32 = 0xFF;
 const ICC_STANDARD_CLASSES: u32 = 0x4000;
+const ICC_LINK_CLASS: u32 = 0x8000;
 const ACTCTX_FLAG_RESOURCE_NAME_VALID: u32 = 0x8;
-const PW_CLIENTONLY: u32 = 0x1;
 const PW_RENDERFULLCONTENT: u32 = 0x2;
 const SWP_NOZORDER: u32 = 0x4;
 const SWP_NOSIZE: u32 = 0x1;
@@ -377,6 +382,37 @@ const GA_ROOT: u32 = 2;
 const HALFTONE: i32 = 4;
 const SRCCOPY: u32 = 0x00CC_0020;
 
+const WM_ACTIVATE: u32 = 0x0006;
+const WM_SETCURSOR: u32 = 0x0020;
+const WM_GETMINMAXINFO: u32 = 0x0024;
+const WM_DRAWITEM: u32 = 0x002B;
+const WM_NOTIFY: u32 = 0x004E;
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSKEYUP: u32 = 0x0105;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const WM_RBUTTONUP: u32 = 0x0205;
+const WM_DROPFILES: u32 = 0x0233;
+/// Ours: events that waited for a control to finish, and forms.quit().
+const WM_POSTED: u32 = 0x8001;
+const WM_TRAY: u32 = 0x8002;
+const WM_QUIT_APP: u32 = 0x8003;
+const LB_SETSEL: u32 = 0x0185;
+const LBS_EXTENDEDSEL: u32 = 0x0800;
+const CBS_DROPDOWN: u32 = 2;
+const CBN_EDITCHANGE: u32 = 5;
+const BN_DOUBLECLICKED: u32 = 5;
+const SWP_FRAMECHANGED: u32 = 0x20;
+const WS_POPUP: u32 = 0x8000_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
+const SS_NOTIFY: u32 = 0x100;
+const ES_ALIGN: u32 = 0x3;
+const CS_DBLCLKS: u32 = 0x8;
+
+const NOTIFY_TIMER: usize = 2;
 const TIMER_ID: usize = 1;
 /// `HWND_BOTTOM` for SetWindowPos.
 const HWND_BOTTOM: HWND = 1 as HWND;
@@ -397,6 +433,65 @@ struct Entry {
     spin: HWND,
     /// The scroll box this control sits in.
     host: Option<usize>,
+    extra: Extra,
+}
+
+/// What some controls need besides their window. Handles are kept as numbers.
+#[derive(Default)]
+struct Extra {
+    color: Option<u32>,
+    background: Option<u32>,
+    /// A brush of the background color.
+    brush: usize,
+    font: usize,
+    /// The font is this control's own, not the app's.
+    own_font: bool,
+    icon: usize,
+    icon_size: (i32, i32),
+    cursor: usize,
+    /// It sits on a page of a tabs control.
+    on_page: bool,
+    /// Toolbar buttons have no border until the mouse is over them.
+    flat: bool,
+    /// A switch or a toolbar button is on.
+    on: bool,
+    vertical: bool,
+    editable: bool,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    decimals: usize,
+    columns: Vec<Column>,
+    rows: Vec<Vec<String>>,
+    /// Tree items in the order of the control's `items`.
+    tree: Vec<isize>,
+    /// The date or time last seen.
+    shown: String,
+    tooltip: Vec<u16>,
+}
+
+/// What windows need besides their handle.
+#[derive(Default)]
+struct WindowExtra {
+    menu: usize,
+    commands: Vec<MenuEntry>,
+    /// Smallest and largest contents, in form pixels; 0 for no limit.
+    limits: [f32; 4],
+    tooltips: usize,
+    /// How the window was before it filled the screen.
+    windowed: Option<(u32, RECT, bool)>,
+    /// A state asked for before the window was shown.
+    pending: Option<WindowState>,
+    /// The control that had the keyboard when another window took it.
+    focus: usize,
+    icons: Vec<usize>,
+}
+
+struct TrayIcon {
+    icon: usize,
+    tooltip: String,
+    menu: Vec<MenuEntry>,
 }
 
 /// A scroll box's scrollable size and position, in device pixels.
@@ -437,6 +532,17 @@ struct WinState {
     sink: Option<EventSink>,
     colors: Option<Colors>,
     scale: f32,
+    extras: HashMap<usize, WindowExtra>,
+    tray: Option<TrayIcon>,
+    /// Events to report once the current message is done.
+    posted: Vec<Event>,
+    /// What the left mouse button was pressed on, until it is let go.
+    down: Option<input::Target>,
+    hover: Option<usize>,
+    focus: Option<usize>,
+    editing: Option<data::Editing>,
+    /// The script hid the main window before the app ran.
+    start_hidden: bool,
 }
 
 thread_local! {
@@ -457,12 +563,38 @@ impl Drop for Quiet {
     }
 }
 
-fn send(event: Event) {
+/// Report an event; false when a script cancelled it.
+fn send(event: Event) -> bool {
+    if QUIET.with(Cell::get) {
+        return true;
+    }
+    let sink = STATE.with(|state| state.borrow().sink.clone());
+    sink.is_none_or(|sink| sink(event))
+}
+
+/// Report an event after the current message, when it is safe for a handler
+/// to remove the control.
+fn post(event: Event) {
     if QUIET.with(Cell::get) {
         return;
     }
-    if let Some(sink) = STATE.with(|state| state.borrow().sink.clone()) {
-        sink(event);
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        // Lists tell of a new selection in several steps.
+        let told = state.posted.iter().any(|before| {
+            event.kind == EventKind::Change && before.kind == event.kind && before.control == event.control
+        });
+        if !told {
+            state.posted.push(event);
+        }
+    });
+    // SAFETY: a message to our own window.
+    unsafe { PostMessageW(main_window(), WM_POSTED, 0, 0) };
+}
+
+fn send_posted() {
+    for event in STATE.with(|state| std::mem::take(&mut state.borrow_mut().posted)) {
+        send(event);
     }
 }
 
@@ -505,6 +637,95 @@ fn hide_window(index: usize) {
     }
 }
 
+/// The size of a window's contents, in device pixels.
+fn client_size(hwnd: HWND) -> (i32, i32) {
+    let mut client = RECT::default();
+    // SAFETY: plain call.
+    unsafe { GetClientRect(hwnd, &mut client) };
+    (client.right, client.bottom)
+}
+
+/// The size a window needs for contents of `width` by `height`.
+fn outer_size(hwnd: HWND, width: i32, height: i32) -> (i32, i32) {
+    let menu = STATE.with(|state| {
+        let state = state.borrow();
+        let index = state.window_index.get(&(hwnd as usize));
+        index.and_then(|index| state.extras.get(index)).is_some_and(|extra| extra.menu != 0)
+    });
+    let mut rect = RECT { left: 0, top: 0, right: width, bottom: height };
+    // SAFETY: a valid rectangle.
+    unsafe { AdjustWindowRectEx(&mut rect, looks::style(hwnd), menu as i32, 0) };
+    (rect.right - rect.left, rect.bottom - rect.top)
+}
+
+fn resize_client(hwnd: HWND, width: i32, height: i32) {
+    let (width, height) = outer_size(hwnd, width, height);
+    let flags = SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    // SAFETY: our own window.
+    unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, width, height, flags) };
+}
+
+/// WM_GETMINMAXINFO.
+fn limit_size(hwnd: HWND, info: &mut MINMAXINFO) {
+    let Some((limits, scale)) = STATE.with(|state| {
+        let state = state.borrow();
+        let index = state.window_index.get(&(hwnd as usize))?;
+        Some((state.extras.get(index)?.limits, state.scale))
+    }) else {
+        return;
+    };
+    let size = |size: f32| (size * scale).round() as i32;
+    let (least, most) = (
+        outer_size(hwnd, size(limits[0]), size(limits[1])),
+        outer_size(hwnd, size(limits[2]), size(limits[3])),
+    );
+    if limits[0] > 0.0 {
+        info.min_track.x = info.min_track.x.max(least.0);
+    }
+    if limits[1] > 0.0 {
+        info.min_track.y = info.min_track.y.max(least.1);
+    }
+    if limits[2] > 0.0 {
+        info.max_track.x = most.0;
+        info.max_size.x = info.max_size.x.min(most.0);
+    }
+    if limits[3] > 0.0 {
+        info.max_track.y = most.1;
+        info.max_size.y = info.max_size.y.min(most.1);
+    }
+}
+
+/// Windows forgets which control had the keyboard when the user switches to
+/// another window and back.
+fn activated(hwnd: HWND, active: bool) {
+    let index = STATE.with(|state| state.borrow().window_index.get(&(hwnd as usize)).copied());
+    let Some(index) = index else {
+        return;
+    };
+    // A tree selects its first item when it gets the keyboard.
+    let _quiet = Quiet::new();
+    // SAFETY: plain calls on our own windows.
+    unsafe {
+        if !active {
+            let focus = GetFocus();
+            STATE.with(|state| {
+                if let Some(extra) = state.borrow_mut().extras.get_mut(&index) {
+                    extra.focus = focus as usize;
+                }
+            });
+            return;
+        }
+        let before = STATE.with(|state| state.borrow().extras.get(&index).map_or(0, |extra| extra.focus)) as HWND;
+        let known = input::target_of(before).is_some_and(|target| !target.window);
+        if known && GetAncestor(before, GA_ROOT) == hwnd && IsWindowVisible(before) != 0 {
+            SetFocus(before);
+        } else {
+            let first = GetNextDlgTabItem(hwnd, std::ptr::null_mut(), 0);
+            SetFocus(if first.is_null() { hwnd } else { first });
+        }
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -516,21 +737,41 @@ unsafe extern "system" fn window_proc(
         WM_COMMAND => {
             let code = ((wparam >> 16) & 0xffff) as u32;
             let control = lparam as HWND;
+            if lparam == 0 && menus::chosen(hwnd, (wparam & 0xffff) as u32) {
+                return Some(0);
+            }
             let kind = STATE.with(|state| {
                 let state = state.borrow();
                 let id = state.by_hwnd.get(&(control as usize))?;
                 state.controls.get(id).map(|entry| entry.kind)
             });
             match (kind, code) {
-                (
-                    Some(ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton),
-                    BN_CLICKED,
-                ) => emit(control, EventKind::Click),
+                // Buttons drawn by us call a quick second click a double click.
+                (Some(ControlKind::Button), BN_CLICKED | BN_DOUBLECLICKED)
+                | (Some(ControlKind::CheckBox | ControlKind::RadioButton | ControlKind::Link), BN_CLICKED) => {
+                    emit(control, EventKind::Click);
+                }
+                (Some(ControlKind::Toggle), BN_CLICKED | BN_DOUBLECLICKED) => {
+                    STATE.with(|state| {
+                        let mut state = state.borrow_mut();
+                        let id = state.by_hwnd.get(&(control as usize)).copied();
+                        if let Some(entry) = id.and_then(|id| state.controls.get_mut(&id)) {
+                            entry.extra.on = !entry.extra.on;
+                        }
+                    });
+                    looks::repaint(control);
+                    emit(control, EventKind::Click);
+                }
                 (
                     Some(ControlKind::TextBox | ControlKind::TextArea | ControlKind::NumberBox),
                     EN_CHANGE,
                 ) => emit(control, EventKind::Change),
-                (Some(ControlKind::ComboBox), CBN_SELCHANGE) => emit(control, EventKind::Change),
+                // The text of an editable box follows the choice only later.
+                (Some(ControlKind::ComboBox), CBN_SELCHANGE | CBN_EDITCHANGE) => {
+                    if let Some(target) = input::target_of(control) {
+                        post(Event::new(target.id, EventKind::Change));
+                    }
+                }
                 (Some(ControlKind::ListBox), LBN_SELCHANGE) => emit(control, EventKind::Change),
                 // Browse... (the runtime shows the dialog) and typing a path.
                 (Some(ControlKind::FilePicker), BN_CLICKED) => emit(control, EventKind::Click),
@@ -539,52 +780,113 @@ unsafe extern "system" fn window_proc(
             }
             Some(0)
         }
-        WM_HSCROLL if lparam != 0 => {
-            emit(lparam as HWND, EventKind::Change);
+        WM_HSCROLL | WM_VSCROLL if lparam != 0 => {
+            // Number boxes tell of their arrows with UDN_DELTAPOS.
+            if input::target_of(lparam as HWND).and_then(|target| input::kind_of(target.id)) == Some(ControlKind::Slider) {
+                emit(lparam as HWND, EventKind::Change);
+            }
+            Some(0)
+        }
+        WM_NOTIFY => data::notified(lparam),
+        WM_DRAWITEM => {
+            // SAFETY: Windows passes a DRAWITEMSTRUCT.
+            looks::draw_item(unsafe { &*(lparam as *const DRAWITEMSTRUCT) }).then_some(1)
+        }
+        WM_SETCURSOR if lparam & 0xffff == 1 => input::set_cursor(wparam as HWND).then_some(1),
+        WM_GETMINMAXINFO => {
+            // SAFETY: Windows passes a MINMAXINFO.
+            limit_size(hwnd, unsafe { &mut *(lparam as *mut MINMAXINFO) });
+            None
+        }
+        WM_ACTIVATE => {
+            activated(hwnd, wparam & 0xffff != 0);
+            Some(0)
+        }
+        // Not when it was minimized.
+        WM_SIZE if wparam != 1 => {
+            let found = STATE.with(|state| {
+                let state = state.borrow();
+                Some((*state.window_index.get(&(hwnd as usize))?, state.scale.max(1.0) as f64))
+            });
+            if let Some((index, scale)) = found {
+                let (width, height) = client_size(hwnd);
+                send(Event::window(index, EventKind::Resize).at(width as f64 / scale, height as f64 / scale));
+            }
+            Some(0)
+        }
+        WM_DROPFILES => {
+            input::dropped(hwnd, wparam as HANDLE);
+            Some(0)
+        }
+        WM_POSTED => {
+            send_posted();
+            Some(0)
+        }
+        WM_TRAY => {
+            menus::tray_event(hwnd, (lparam & 0xffff) as u32);
+            Some(0)
+        }
+        WM_TIMER if wparam == NOTIFY_TIMER => {
+            menus::end_notification(hwnd);
             Some(0)
         }
         WM_TIMER if wparam == TIMER_ID => {
+            input::check_hover();
             if let Some(sink) = STATE.with(|state| state.borrow().sink.clone()) {
                 sink(Event::new(TICK_CONTROL, EventKind::Tick));
             }
             Some(0)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-            STATE.with(|state| {
-                let state = state.borrow();
-                let colors = state.colors.as_ref()?;
-                let dc = wparam as HANDLE;
-                let field = matches!(message, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX);
-                // SAFETY: `dc` is the device context Windows passed in.
-                unsafe {
-                    SetTextColor(dc, colors.text);
-                    SetBkColor(dc, if field { colors.field } else { colors.window });
-                }
-                Some(if field { colors.field_brush } else { colors.window_brush } as LRESULT)
-            })
+            let field = matches!(message, WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX);
+            let (text, back, brush) = looks::paint_colors(lparam as HWND, field)?;
+            let dc = wparam as HANDLE;
+            // SAFETY: `dc` is the device context Windows passed in.
+            unsafe {
+                SetTextColor(dc, text);
+                SetBkColor(dc, back);
+            }
+            Some(brush as LRESULT)
         }
         WM_CLOSE => {
             let index = STATE.with(|state| state.borrow().window_index.get(&(hwnd as usize)).copied());
+            if !send(Event::window(index.unwrap_or(0), EventKind::Closing)) {
+                return Some(0);
+            }
             match index {
                 Some(0) | None => {
-                    send(Event::new(0, EventKind::Close));
+                    send(Event::window(0, EventKind::Close));
                     // SAFETY: our own top-level window.
                     unsafe { DestroyWindow(hwnd) };
                 }
                 // Closing a dialog hides it so the script can open it again.
                 Some(index) => {
                     hide_window(index);
-                    send(Event::new(index, EventKind::Close));
+                    send(Event::window(index, EventKind::Close));
                 }
             }
             Some(0)
         }
+        // forms.quit() asks nobody whether the window may close.
+        WM_QUIT_APP => {
+            send(Event::window(0, EventKind::Close));
+            // SAFETY: our own top-level window.
+            unsafe { DestroyWindow(hwnd) };
+            Some(0)
+        }
         WM_DESTROY => {
             if hwnd == main_window() {
+                let _ = menus::set_tray(hwnd, None);
+                menus::end_notification(hwnd);
                 // SAFETY: plain call.
                 unsafe { PostQuitMessage(0) };
             }
             Some(0)
+        }
+        // Explorer started again and lost the tray.
+        _ if message == taskbar_created() => {
+            menus::show_tray(main_window(), true);
+            None
         }
         _ => None,
     });
@@ -593,6 +895,17 @@ unsafe extern "system" fn window_proc(
         // SAFETY: forwarding the original message.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+fn taskbar_created() -> u32 {
+    thread_local! {
+        static MESSAGE: u32 = {
+            let name = wide("TaskbarCreated");
+            // SAFETY: a valid string.
+            unsafe { RegisterWindowMessageW(name.as_ptr()) }
+        };
+    }
+    MESSAGE.with(|message| *message)
 }
 
 fn scroll_box_id(hwnd: HWND) -> Option<usize> {
@@ -738,7 +1051,7 @@ unsafe extern "system" fn scroll_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             }
             WM_SIZE => {
                 update_scroll_bars(id, hwnd);
-                None
+                Some(0)
             }
             _ => None,
         }
@@ -815,13 +1128,13 @@ unsafe extern "system" fn bitmap_proc(
                 }
                 Some(0)
             }
-            WM_LBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let id = id?;
                 // SAFETY: capture the mouse for our own control.
                 unsafe { SetCapture(hwnd) };
                 STATE.with(|state| state.borrow_mut().pressed = Some(id));
                 let (x, y) = pointer(lparam);
-                send(Event { control: id, kind: EventKind::MouseDown, x, y });
+                send(Event::new(id, EventKind::MouseDown).at(x, y));
                 Some(0)
             }
             WM_MOUSEMOVE => {
@@ -831,7 +1144,7 @@ unsafe extern "system" fn bitmap_proc(
                 });
                 if canvas {
                     let (x, y) = pointer(lparam);
-                    send(Event { control: id, kind: EventKind::MouseMove, x, y });
+                    send(Event::new(id, EventKind::MouseMove).at(x, y));
                 }
                 Some(0)
             }
@@ -841,7 +1154,7 @@ unsafe extern "system" fn bitmap_proc(
                 unsafe { ReleaseCapture() };
                 let pressed = STATE.with(|state| state.borrow_mut().pressed.take()) == Some(id);
                 let (x, y) = pointer(lparam);
-                send(Event { control: id, kind: EventKind::MouseUp, x, y });
+                send(Event::new(id, EventKind::MouseUp).at(x, y));
                 let mut client = RECT::default();
                 // SAFETY: our own window.
                 unsafe { GetClientRect(hwnd, &mut client) };
@@ -851,7 +1164,7 @@ unsafe extern "system" fn bitmap_proc(
                     && x * scale < client.right as f64
                     && y * scale < client.bottom as f64;
                 if pressed && inside {
-                    send(Event { control: id, kind: EventKind::Click, x, y });
+                    send(Event::new(id, EventKind::Click).at(x, y));
                 }
                 Some(0)
             }
@@ -868,6 +1181,8 @@ unsafe extern "system" fn bitmap_proc(
 pub(crate) struct Win32Backend {
     instance: HANDLE,
     font: HANDLE,
+    /// The family and size of `font`.
+    face: (&'static str, f32),
     scale: f32,
 }
 
@@ -919,7 +1234,7 @@ impl Win32Backend {
             SetProcessDPIAware();
             let init = INITCOMMONCONTROLSEX {
                 dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-                dwICC: ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES,
+                dwICC: ICC_WIN95_CLASSES | ICC_STANDARD_CLASSES | ICC_LINK_CLASS,
             };
             InitCommonControlsEx(&init);
             let screen = GetDC(std::ptr::null_mut());
@@ -947,7 +1262,7 @@ impl Win32Backend {
                 let class_name = wide(name);
                 let class = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    style: 0,
+                    style: CS_DBLCLKS,
                     lpfnWndProc: procedure,
                     cbClsExtra: 0,
                     cbWndExtra: 0,
@@ -962,27 +1277,11 @@ impl Win32Backend {
                 RegisterClassExW(&class);
             }
             // Segoe UI 9pt is the WinForms default; Unify UI uses its own font.
-            let (family, pixels) = match look {
-                Some(look) => (look.font_family, look.font_size * scale),
-                None => ("Segoe UI", 12.0 * scale),
+            let face = match look {
+                Some(look) => (look.font_family, look.font_size),
+                None => ("Segoe UI", 12.0),
             };
-            let face = wide(family);
-            let font = CreateFontW(
-                -(pixels.round() as i32),
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
-                face.as_ptr(),
-            );
+            let font = looks::font("", face, scale);
             STATE.with(|state| {
                 let mut state = state.borrow_mut();
                 state.colors = colors;
@@ -991,6 +1290,7 @@ impl Win32Backend {
             Ok(Self {
                 instance,
                 font,
+                face,
                 scale,
             })
         }
@@ -1063,6 +1363,233 @@ impl Win32Backend {
     }
 }
 
+/// What a link control shows: its text, marked as a link.
+fn link_text(text: &str) -> String {
+    format!("<a>{}</a>", text.replace('&', "&&"))
+}
+
+impl Win32Backend {
+    fn move_to(&self, hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
+        // SAFETY: our own child window.
+        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE) };
+    }
+
+    fn message(&self, hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+        // SAFETY: callers pass what the message is documented to take, to a
+        // window of ours.
+        unsafe { SendMessageW(hwnd, message, wparam, lparam) }
+    }
+
+    fn change<T>(&self, id: usize, change: impl FnOnce(&mut Entry) -> T) -> Option<T> {
+        STATE.with(|state| state.borrow_mut().controls.get_mut(&id).map(change))
+    }
+
+    fn color_table(&self, hwnd: HWND, text: u32, back: u32) {
+        self.message(hwnd, 0x1024 /* LVM_SETTEXTCOLOR */, 0, text as isize);
+        self.message(hwnd, 0x1001 /* LVM_SETBKCOLOR */, 0, back as isize);
+        self.message(hwnd, 0x1026 /* LVM_SETTEXTBKCOLOR */, 0, back as isize);
+    }
+
+    fn color_tree(&self, hwnd: HWND, text: u32, back: u32) {
+        self.message(hwnd, 0x111E /* TVM_SETTEXTCOLOR */, 0, text as isize);
+        self.message(hwnd, 0x111D /* TVM_SETBKCOLOR */, 0, back as isize);
+    }
+
+    /// Pictures come at twice the size they are shown at.
+    fn set_icon(&self, id: usize, hwnd: HWND, image: &Bitmap) {
+        let size = |pixels: u32| (pixels as f32 * self.scale / 2.0).round().max(1.0) as u32;
+        let (width, height) = (size(image.width), size(image.height));
+        let icon = looks::icon(image, width, height);
+        let old = self.change(id, |entry| {
+            entry.extra.icon_size = (width as i32, height as i32);
+            std::mem::replace(&mut entry.extra.icon, icon as usize)
+        });
+        if window_text(hwnd).is_empty() {
+            looks::set_style(hwnd, looks::style(hwnd) | 0x40 /* BS_ICON */);
+        }
+        self.message(hwnd, 0x00F7 /* BM_SETIMAGE */, 1, icon as isize);
+        if let Some(old) = old.filter(|old| *old != 0) {
+            // SAFETY: the button uses the new one now.
+            unsafe { DestroyIcon(old as HANDLE) };
+        }
+        looks::update_button(id);
+    }
+
+    fn set_colors(&self, id: usize, hwnd: HWND, kind: ControlKind) {
+        let Some((color, background)) = self.change(id, |entry| {
+            let extra = &mut entry.extra;
+            if extra.brush != 0 {
+                // SAFETY: our own brush; the control asks for a new one when it paints.
+                unsafe { DeleteObject(extra.brush as HANDLE) };
+            }
+            // SAFETY: plain call.
+            extra.brush = extra.background.map_or(0, |color| unsafe { CreateSolidBrush(color) } as usize);
+            (extra.color, extra.background)
+        }) else {
+            return;
+        };
+        let (text, field) = STATE.with(|state| {
+            let state = state.borrow();
+            // SAFETY: plain calls.
+            let system = unsafe { (GetSysColor(8), GetSysColor(5)) };
+            state.colors.as_ref().map_or(system, |colors| (colors.text, colors.field))
+        });
+        let (shown, back) = (color.unwrap_or(text), background.unwrap_or(field));
+        match kind {
+            ControlKind::Button | ControlKind::Toggle => looks::update_button(id),
+            ControlKind::Table => self.color_table(hwnd, shown, back),
+            ControlKind::Tree => self.color_tree(hwnd, shown, back),
+            ControlKind::CheckBox | ControlKind::RadioButton | ControlKind::GroupBox | ControlKind::ProgressBar => {
+                // Themed ones paint in the theme's colors only.
+                let none = [0u16];
+                let plain = color.is_some() || kind == ControlKind::ProgressBar;
+                let name = if plain { none.as_ptr() } else { std::ptr::null() };
+                // SAFETY: our own window and a valid string or null.
+                unsafe { SetWindowTheme(hwnd, name, name) };
+                if kind == ControlKind::ProgressBar {
+                    // CLR_DEFAULT gives the usual colors back.
+                    let bar = color.unwrap_or(0xff00_0000);
+                    self.message(hwnd, 0x0409 /* PBM_SETBARCOLOR */, 0, bar as isize);
+                    self.message(hwnd, 0x2001 /* PBM_SETBKCOLOR */, 0, background.unwrap_or(0xff00_0000) as isize);
+                }
+            }
+            _ => {}
+        }
+        looks::repaint(hwnd);
+    }
+
+    fn set_tooltip(&self, id: usize, hwnd: HWND, text: &str) {
+        // SAFETY: plain call.
+        let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+        let found = STATE.with(|state| {
+            let state = state.borrow();
+            let index = *state.window_index.get(&(root as usize))?;
+            Some((index, state.extras.get(&index)?.tooltips))
+        });
+        let Some((index, tooltips)) = found else {
+            return;
+        };
+        let mut tips = tooltips as HWND;
+        if tips.is_null() {
+            let class = wide("tooltips_class32");
+            // SAFETY: a popup owned by our window.
+            tips = unsafe {
+                CreateWindowExW(
+                    0x8, // topmost
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_POPUP | 0x1 | 0x2, // always, and "&" is only a character
+                    0,
+                    0,
+                    0,
+                    0,
+                    root,
+                    std::ptr::null_mut(),
+                    self.instance,
+                    std::ptr::null_mut(),
+                )
+            };
+            // Long texts wrap.
+            self.message(tips, 0x0418 /* TTM_SETMAXTIPWIDTH */, 0, (400.0 * self.scale) as isize);
+            STATE.with(|state| {
+                if let Some(extra) = state.borrow_mut().extras.get_mut(&index) {
+                    extra.tooltips = tips as usize;
+                }
+            });
+        }
+        let had = self.entry(id, |entry| !entry.extra.tooltip.is_empty()).unwrap_or_default();
+        let text = if text.is_empty() { Vec::new() } else { wide(text) };
+        let info = TOOLINFOW {
+            size: std::mem::size_of::<TOOLINFOW>() as u32,
+            flags: 0x1 | 0x10, // the id is a window, which the tooltip watches
+            window: root,
+            id: hwnd as usize,
+            rect: RECT::default(),
+            instance: std::ptr::null_mut(),
+            text: text.as_ptr(),
+            param: 0,
+            reserved: std::ptr::null_mut(),
+        };
+        let info = &info as *const TOOLINFOW as isize;
+        match (had, text.is_empty()) {
+            (true, true) => {
+                self.message(tips, 0x0433 /* TTM_DELTOOLW */, 0, info);
+            }
+            (true, false) => {
+                self.message(tips, 0x0439 /* TTM_UPDATETIPTEXTW */, 0, info);
+            }
+            (false, false) => {
+                self.message(tips, 0x0432 /* TTM_ADDTOOLW */, 0, info);
+            }
+            (false, true) => {}
+        }
+        self.change(id, |entry| entry.extra.tooltip = text);
+    }
+
+    /// Give a window the state it was asked for before it was shown.
+    fn apply_pending(&self, index: usize) {
+        let state = STATE.with(|state| {
+            state.borrow_mut().extras.get_mut(&index).and_then(|extra| extra.pending.take())
+        });
+        if let Some(state) = state {
+            self.set_window_state(index, state);
+        }
+    }
+
+    fn fill_screen(&self, index: usize, hwnd: HWND, fill: bool) {
+        let before = STATE.with(|state| {
+            state.borrow_mut().extras.get_mut(&index).and_then(|extra| extra.windowed.take())
+        });
+        let flags = SWP_FRAMECHANGED | SWP_NOZORDER;
+        // SAFETY: plain calls on our own window with valid structures.
+        unsafe {
+            if fill && before.is_none() {
+                let style = looks::style(hwnd);
+                let maximized = IsZoomed(hwnd) != 0;
+                if maximized {
+                    ShowWindow(hwnd, 9);
+                }
+                let mut rect = RECT::default();
+                GetWindowRect(hwnd, &mut rect);
+                let mut info = MONITORINFO {
+                    size: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..MONITORINFO::default()
+                };
+                GetMonitorInfoW(MonitorFromWindow(hwnd, 2), &mut info);
+                STATE.with(|state| {
+                    if let Some(extra) = state.borrow_mut().extras.get_mut(&index) {
+                        extra.windowed = Some((style, rect, maximized));
+                    }
+                });
+                looks::set_style(hwnd, style & !(WS_OVERLAPPEDWINDOW) | WS_POPUP);
+                let screen = &info.monitor;
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    screen.left,
+                    screen.top,
+                    screen.right - screen.left,
+                    screen.bottom - screen.top,
+                    flags,
+                );
+            } else if fill {
+                STATE.with(|state| {
+                    if let Some(extra) = state.borrow_mut().extras.get_mut(&index) {
+                        extra.windowed = before;
+                    }
+                });
+            } else if let Some((style, rect, maximized)) = before {
+                looks::set_style(hwnd, style | looks::style(hwnd) & WS_VISIBLE);
+                let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+                SetWindowPos(hwnd, std::ptr::null_mut(), rect.left, rect.top, width, height, flags);
+                if maximized {
+                    ShowWindow(hwnd, 3);
+                }
+            }
+        }
+    }
+}
+
 /// A file picker's edit box and Browse... button inside its rectangle.
 fn picker_parts(rect: (i32, i32, i32, i32), scale: f32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
     let (x, y, width, height) = rect;
@@ -1127,13 +1654,24 @@ impl Backend for Win32Backend {
             let mut state = state.borrow_mut();
             state.windows.insert(index, window);
             state.window_index.insert(window as usize, index);
+            state.extras.insert(index, WindowExtra::default());
         });
+        // SAFETY: our own new window.
+        unsafe { DragAcceptFiles(window, 1) };
         Ok(())
     }
 
     fn show_window(&self, index: usize, visible: bool, modal: bool) {
         if index == 0 {
-            return;
+            // Before the app runs, this says whether it starts with a window.
+            let running = STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                state.start_hidden = !visible && state.sink.is_none();
+                state.sink.is_some()
+            });
+            if !running {
+                return;
+            }
         }
         if !visible {
             hide_window(index);
@@ -1148,9 +1686,13 @@ impl Backend for Win32Backend {
                 STATE.with(|state| state.borrow_mut().modal = Some(index));
                 EnableWindow(main_window(), 0);
             }
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, 9 /* SW_RESTORE */);
+            }
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
         }
+        self.apply_pending(index);
     }
 
     fn set_title(&self, index: usize, title: &str) {
@@ -1176,6 +1718,7 @@ impl Backend for Win32Backend {
             parent = self.handles(host).ok_or("its scroll box does not exist")?.0;
         }
         let s = self.scale;
+        let unplaced = rect;
         let rect = self.place(rect, host);
         let visible = if control.visible { WS_VISIBLE } else { 0 };
         let mut spin = std::ptr::null_mut();
@@ -1185,7 +1728,7 @@ impl Backend for Win32Backend {
         let hwnd = match control.kind {
             ControlKind::Label => {
                 let center = if control.height <= 30.0 { SS_CENTERIMAGE } else { 0 };
-                child("STATIC", &control.text, visible | center, 0, rect)
+                child("STATIC", &control.text, visible | center | SS_NOTIFY, 0, rect)
             }
             ControlKind::Button => child("BUTTON", &control.text, visible | WS_TABSTOP, 0, rect),
             ControlKind::TextBox => child(
@@ -1198,7 +1741,13 @@ impl Backend for Win32Backend {
             ControlKind::TextArea => child(
                 "EDIT",
                 &control.text.replace('\n', "\r\n"),
-                visible | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+                visible
+                    | WS_TABSTOP
+                    | WS_VSCROLL
+                    | ES_MULTILINE
+                    | ES_AUTOVSCROLL
+                    | ES_WANTRETURN
+                    | if control.no_wrap { ES_AUTOHSCROLL | WS_HSCROLL } else { 0 },
                 WS_EX_CLIENTEDGE,
                 rect,
             ),
@@ -1222,7 +1771,11 @@ impl Backend for Win32Backend {
                 child(
                     "COMBOBOX",
                     "",
-                    visible | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_HASSTRINGS,
+                    visible
+                        | WS_TABSTOP
+                        | WS_VSCROLL
+                        | CBS_HASSTRINGS
+                        | if control.editable { CBS_DROPDOWN | 0x40 /* CBS_AUTOHSCROLL */ } else { CBS_DROPDOWNLIST },
                     0,
                     tall,
                 )
@@ -1230,15 +1783,22 @@ impl Backend for Win32Backend {
             ControlKind::ListBox => child(
                 "LISTBOX",
                 "",
-                visible | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                visible
+                    | WS_TABSTOP
+                    | WS_VSCROLL
+                    | LBS_NOTIFY
+                    | LBS_NOINTEGRALHEIGHT
+                    | if control.multi { LBS_EXTENDEDSEL } else { 0 },
                 WS_EX_CLIENTEDGE,
                 rect,
             ),
-            ControlKind::ProgressBar => child("msctls_progress32", "", visible, 0, rect),
+            ControlKind::ProgressBar => {
+                child("msctls_progress32", "", visible | if control.vertical { 0x4 } else { 0 }, 0, rect)
+            }
             ControlKind::Slider => child(
                 "msctls_trackbar32",
                 "",
-                visible | WS_TABSTOP | TBS_NOTICKS,
+                visible | WS_TABSTOP | TBS_NOTICKS | if control.vertical { 0x2 } else { 0 },
                 0,
                 rect,
             ),
@@ -1246,36 +1806,77 @@ impl Backend for Win32Backend {
                 let edit = child(
                     "EDIT",
                     "",
-                    visible | WS_TABSTOP | ES_NUMBER | ES_AUTOHSCROLL,
+                    visible | WS_TABSTOP | ES_AUTOHSCROLL,
                     WS_EX_CLIENTEDGE,
                     rect,
                 );
-                // Attached up-down arrows keep the edit's text in sync.
+                // Arrows attached to the edit; `data::notified` moves the value.
                 spin = child(
                     "msctls_updown32",
                     "",
-                    visible | UDS_SETBUDDYINT | UDS_ALIGNRIGHT | UDS_ARROWKEYS | UDS_NOTHOUSANDS,
+                    visible | UDS_ALIGNRIGHT | UDS_ARROWKEYS,
                     0,
                     (0, 0, 0, 0),
                 );
                 // SAFETY: both windows were just created.
-                unsafe { SendMessageW(spin, 0x0469 /* UDM_SETBUDDY */, edit as WPARAM, 0) };
+                unsafe {
+                    SendMessageW(spin, UDM_SETRANGE32, -1_000_000_isize as WPARAM, 1_000_000);
+                    SendMessageW(spin, 0x0469 /* UDM_SETBUDDY */, edit as WPARAM, 0);
+                }
                 edit
             }
             ControlKind::GroupBox => child("BUTTON", &control.text, visible | BS_GROUPBOX, 0, rect),
             ControlKind::Panel => {
                 let frame = if control.border { SS_ETCHEDFRAME } else { 0 };
-                child("STATIC", "", visible | frame, 0, rect)
+                child("STATIC", "", visible | frame | SS_NOTIFY, 0, rect)
             }
             ControlKind::Image | ControlKind::Canvas => child(BITMAP_CLASS, "", visible, 0, rect),
             ControlKind::ScrollBox => {
-                let edge = if control.border { WS_EX_CLIENTEDGE } else { 0 };
+                let edge = WS_EX_CONTROLPARENT | if control.border { WS_EX_CLIENTEDGE } else { 0 };
                 child(SCROLL_CLASS, "", visible | WS_CLIPCHILDREN | WS_VSCROLL | WS_HSCROLL, edge, rect)
             }
             ControlKind::FilePicker => {
                 let (field, button) = picker_parts(rect, s);
                 spin = child("BUTTON", "Browse...", visible | WS_TABSTOP, 0, button);
                 child("EDIT", &control.text, visible | WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, field)
+            }
+            ControlKind::Tabs => child("SysTabControl32", "", visible | WS_TABSTOP, 0, rect),
+            ControlKind::Table => {
+                // Rows are kept here and asked for as they are drawn.
+                let single = if control.multi { 0 } else { 0x4 };
+                child(
+                    "SysListView32",
+                    "",
+                    visible | WS_TABSTOP | 0x1 | 0x8 | 0x1000 | single,
+                    WS_EX_CLIENTEDGE,
+                    rect,
+                )
+            }
+            ControlKind::Tree => {
+                child("SysTreeView32", "", visible | WS_TABSTOP | 0x1 | 0x4 | 0x20, WS_EX_CLIENTEDGE, rect)
+            }
+            ControlKind::DatePicker => child("SysDateTimePick32", "", visible | WS_TABSTOP, 0, rect),
+            ControlKind::TimePicker => child("SysDateTimePick32", "", visible | WS_TABSTOP | 0x9, 0, rect),
+            ControlKind::Link => {
+                let link = child("SysLink", &link_text(&control.text), visible | WS_TABSTOP, 0, rect);
+                // Only the newer common controls have links.
+                if link.is_null() {
+                    child("BUTTON", &control.text, visible | WS_TABSTOP, 0, rect)
+                } else {
+                    link
+                }
+            }
+            ControlKind::Separator => child(
+                "STATIC",
+                "",
+                visible | if control.width >= control.height { 0x10 } else { 0x11 },
+                0,
+                rect,
+            ),
+            ControlKind::Toggle => child("BUTTON", &control.text, visible | WS_TABSTOP | 0xB, 0, rect),
+            // The runtime makes these of other controls.
+            ControlKind::Split | ControlKind::ColorButton => {
+                return Err(format!("{:?} has no window of its own", control.kind));
             }
         };
         if hwnd.is_null() {
@@ -1301,6 +1902,17 @@ impl Backend for Win32Backend {
                     kind: control.kind,
                     spin,
                     host,
+                    extra: Extra {
+                        font: self.font as usize,
+                        on: control.checked,
+                        vertical: control.vertical,
+                        min: control.min,
+                        max: control.max,
+                        value: control.value,
+                        step: if control.step > 0.0 { control.step } else { 1.0 },
+                        decimals: control.decimals as usize,
+                        ..Extra::default()
+                    },
                 },
             );
             if control.kind == ControlKind::ScrollBox {
@@ -1308,6 +1920,27 @@ impl Backend for Win32Backend {
             }
         });
         let _quiet = Quiet::new();
+        let plain = STATE.with(|state| state.borrow().colors.is_none());
+        match control.kind {
+            ControlKind::Table => data::start_table(hwnd, plain),
+            ControlKind::TimePicker => data::start_time(hwnd),
+            ControlKind::Link => self.set_rect(id, unplaced),
+            _ => {}
+        }
+        if let Some((text, field)) = STATE.with(|state| {
+            state.borrow().colors.as_ref().map(|colors| (colors.text, colors.field))
+        }) {
+            match control.kind {
+                ControlKind::Table => self.color_table(hwnd, text, field),
+                ControlKind::Tree => self.color_tree(hwnd, text, field),
+                // Only the row of tabs is Windows' own; see `place`.
+                ControlKind::Tabs => self.set_rect(id, unplaced),
+                _ => {}
+            }
+        }
+        if matches!(control.kind, ControlKind::DatePicker | ControlKind::TimePicker) {
+            data::set_when(id, &control.text);
+        }
         if control.kind.has_range() {
             self.set_number(id, Prop::Min, control.min);
             self.set_number(id, Prop::Max, control.max);
@@ -1323,9 +1956,16 @@ impl Backend for Win32Backend {
     }
 
     fn remove(&self, id: usize) {
+        let _quiet = Quiet::new();
+        if STATE.with(|state| state.borrow().editing.as_ref().is_some_and(|editing| editing.is_in(id))) {
+            data::end_edit(false);
+        }
         let entry = STATE.with(|state| {
             let mut state = state.borrow_mut();
             let entry = state.controls.remove(&id)?;
+            state.down = state.down.filter(|down| down.window || down.id != id);
+            state.hover = state.hover.filter(|hover| *hover != id);
+            state.focus = state.focus.filter(|focus| *focus != id);
             state.by_hwnd.remove(&(entry.hwnd as usize));
             state.by_hwnd.remove(&(entry.spin as usize));
             state.pictures.remove(&id);
@@ -1339,6 +1979,15 @@ impl Backend for Win32Backend {
                     DestroyWindow(entry.spin);
                 }
                 DestroyWindow(entry.hwnd);
+                if entry.extra.own_font {
+                    DeleteObject(entry.extra.font as HANDLE);
+                }
+                if entry.extra.brush != 0 {
+                    DeleteObject(entry.extra.brush as HANDLE);
+                }
+                if entry.extra.icon != 0 {
+                    DestroyIcon(entry.extra.icon as HANDLE);
+                }
             }
         }
     }
@@ -1347,8 +1996,27 @@ impl Backend for Win32Backend {
         let Some((hwnd, kind, spin)) = self.handles(id) else {
             return;
         };
+        let _quiet = Quiet::new();
         let host = self.entry(id, |entry| entry.host).flatten();
-        let (x, y, width, mut height) = self.place(rect, host);
+        let (x, mut y, mut width, mut height) = self.place(rect, host);
+        match kind {
+            // Two pixels in the middle of the control.
+            ControlKind::Separator if width >= height => (y, height) = (y + height / 2 - 1, 2),
+            ControlKind::Separator => {
+                self.move_to(hwnd, x + width / 2 - 1, y, 2, height);
+                return;
+            }
+            ControlKind::Link => {
+                // Text is not centered by itself.
+                let line = ((self.face.1 * 1.4 * self.scale) as i32).min(height);
+                (y, height) = (y + (height - line) / 2, line);
+            }
+            // With colors of our own, the window shows through the page.
+            ControlKind::Tabs if STATE.with(|state| state.borrow().colors.is_some()) => {
+                height = height.min((super::layout::TAB_HEIGHT * self.scale) as i32);
+            }
+            _ => width = width.max(1),
+        }
         if kind == ControlKind::ComboBox {
             height += (200.0 * self.scale) as i32;
         }
@@ -1391,16 +2059,12 @@ impl Backend for Win32Backend {
         let Some((hwnd, _, _)) = self.handles(id) else {
             return;
         };
-        // GDI ignores alpha here, so blend onto the window color now.
-        let background = STATE.with(|state| {
-            state
-                .borrow()
-                .colors
-                .as_ref()
-                .map(|colors| colors.window)
-                // SAFETY: plain call.
-                .unwrap_or_else(|| unsafe { GetSysColor(COLOR_BTNFACE) })
-        });
+        if self.entry(id, |entry| entry.kind) == Some(ControlKind::Button) {
+            self.set_icon(id, hwnd, image);
+            return;
+        }
+        // GDI ignores alpha here, so blend onto the color behind it now.
+        let background = looks::background(id);
         let back = [
             (background & 0xff) as u32,
             ((background >> 8) & 0xff) as u32,
@@ -1430,15 +2094,18 @@ impl Backend for Win32Backend {
         let Some((hwnd, kind, _)) = self.handles(id) else {
             return;
         };
-        if !kind.has_text() && kind != ControlKind::NumberBox {
-            return;
-        }
-        let text = if kind == ControlKind::TextArea {
-            text.replace("\r\n", "\n").replace('\n', "\r\n")
-        } else {
-            text.to_string()
-        };
         let _quiet = Quiet::new();
+        let text = match kind {
+            ControlKind::TextArea => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+            ControlKind::Link => link_text(text),
+            ControlKind::DatePicker | ControlKind::TimePicker => {
+                data::set_when(id, text);
+                return;
+            }
+            ControlKind::NumberBox | ControlKind::ComboBox => text.to_string(),
+            _ if kind.has_text() => text.to_string(),
+            _ => return,
+        };
         let text = wide(&text);
         // SAFETY: valid window and string.
         unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
@@ -1452,7 +2119,18 @@ impl Backend for Win32Backend {
             ControlKind::ProgressBar | ControlKind::Slider => {
                 self.number(id, Prop::Value).to_string()
             }
-            ControlKind::Image | ControlKind::Canvas | ControlKind::Panel | ControlKind::ScrollBox => String::new(),
+            ControlKind::Image
+            | ControlKind::Canvas
+            | ControlKind::Panel
+            | ControlKind::ScrollBox
+            | ControlKind::Table
+            | ControlKind::Separator => String::new(),
+            ControlKind::DatePicker | ControlKind::TimePicker => data::when(id),
+            ControlKind::Link => {
+                let text = window_text(hwnd);
+                let inner = text.strip_prefix("<a>").and_then(|text| text.strip_suffix("</a>"));
+                inner.unwrap_or(&text).to_string()
+            }
             _ => window_text(hwnd).replace("\r\n", "\n"),
         }
     }
@@ -1479,6 +2157,14 @@ impl Backend for Win32Backend {
                         ShowWindow(spin, command);
                     }
                 }
+                Prop::Checked if kind == ControlKind::Toggle => {
+                    STATE.with(|state| {
+                        if let Some(entry) = state.borrow_mut().controls.get_mut(&id) {
+                            entry.extra.on = value != 0.0;
+                        }
+                    });
+                    looks::repaint(hwnd);
+                }
                 Prop::Checked if kind.has_checked() => {
                     SendMessageW(hwnd, BM_SETCHECK, (value != 0.0) as WPARAM, 0);
                 }
@@ -1498,11 +2184,35 @@ impl Backend for Win32Backend {
                     ControlKind::ComboBox => {
                         SendMessageW(hwnd, CB_SETCURSEL, number as isize as WPARAM, 0);
                     }
-                    ControlKind::ListBox => {
+                    ControlKind::ListBox if !data::several(hwnd) => {
                         SendMessageW(hwnd, LB_SETCURSEL, number as isize as WPARAM, 0);
                     }
-                    _ => {}
+                    _ => data::select(id, number),
                 },
+                Prop::Value if kind == ControlKind::NumberBox => data::set_number(id, value),
+                Prop::Min | Prop::Max if kind == ControlKind::NumberBox => {
+                    STATE.with(|state| {
+                        if let Some(entry) = state.borrow_mut().controls.get_mut(&id) {
+                            let limit = if prop == Prop::Min { &mut entry.extra.min } else { &mut entry.extra.max };
+                            *limit = value;
+                        }
+                    });
+                    data::update_digits(id);
+                    data::set_number(id, data::number(id));
+                }
+                Prop::Value if kind == ControlKind::Slider => {
+                    // Upright sliders have their smallest value at the top.
+                    let turned = self.entry(id, |entry| entry.extra.vertical) == Some(true);
+                    let ends = self.number(id, Prop::Min) + self.number(id, Prop::Max);
+                    let shown = if turned { ends as i32 - number } else { number };
+                    SendMessageW(hwnd, TBM_SETPOS, 1, shown as LPARAM);
+                }
+                Prop::Min | Prop::Max if kind == ControlKind::Slider => {
+                    let position = self.number(id, Prop::Value);
+                    let message = if prop == Prop::Min { TBM_SETRANGEMIN } else { TBM_SETRANGEMAX };
+                    SendMessageW(hwnd, message, 1, number as LPARAM);
+                    self.set_number(id, Prop::Value, position);
+                }
                 Prop::Value | Prop::Min | Prop::Max => {
                     let (min, max) = (
                         self.number(id, Prop::Min) as i32,
@@ -1518,24 +2228,6 @@ impl Backend for Win32Backend {
                         (ControlKind::ProgressBar, _) => {
                             SendMessageW(hwnd, PBM_SETRANGE32, min as WPARAM, number as LPARAM);
                         }
-                        (ControlKind::Slider, Prop::Value) => {
-                            SendMessageW(hwnd, TBM_SETPOS, 1, number as LPARAM);
-                        }
-                        (ControlKind::Slider, Prop::Min) => {
-                            SendMessageW(hwnd, TBM_SETRANGEMIN, 1, number as LPARAM);
-                        }
-                        (ControlKind::Slider, _) => {
-                            SendMessageW(hwnd, TBM_SETRANGEMAX, 1, number as LPARAM);
-                        }
-                        (ControlKind::NumberBox, Prop::Value) => {
-                            SendMessageW(spin, UDM_SETPOS32, 0, number as LPARAM);
-                        }
-                        (ControlKind::NumberBox, Prop::Min) => {
-                            SendMessageW(spin, UDM_SETRANGE32, number as WPARAM, max as LPARAM);
-                        }
-                        (ControlKind::NumberBox, _) => {
-                            SendMessageW(spin, UDM_SETRANGE32, min as WPARAM, number as LPARAM);
-                        }
                         _ => {}
                     }
                 }
@@ -1545,7 +2237,7 @@ impl Backend for Win32Backend {
     }
 
     fn number(&self, id: usize, prop: Prop) -> f64 {
-        let Some((hwnd, kind, spin)) = self.handles(id) else {
+        let Some((hwnd, kind, _)) = self.handles(id) else {
             return 0.0;
         };
         // SAFETY: messages documented for these control classes.
@@ -1560,20 +2252,27 @@ impl Backend for Win32Backend {
                     let device = if prop == Prop::ScrollX { position.0 } else { position.1 };
                     (device as f64 / self.scale as f64).round()
                 }
+                Prop::Checked if kind == ControlKind::Toggle => {
+                    self.entry(id, |entry| entry.extra.on).unwrap_or_default() as i32 as f64
+                }
                 Prop::Checked if kind.has_checked() => {
                     (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == 1) as i32 as f64
                 }
                 Prop::Selected => match kind {
                     ControlKind::ComboBox => SendMessageW(hwnd, CB_GETCURSEL, 0, 0) as i32 as f64,
-                    ControlKind::ListBox => SendMessageW(hwnd, LB_GETCURSEL, 0, 0) as i32 as f64,
-                    _ => -1.0,
+                    _ => data::selected(id) as f64,
                 },
                 Prop::Value => match kind {
                     ControlKind::ProgressBar => SendMessageW(hwnd, PBM_GETPOS, 0, 0) as i32 as f64,
-                    ControlKind::Slider => SendMessageW(hwnd, TBM_GETPOS, 0, 0) as i32 as f64,
-                    ControlKind::NumberBox => {
-                        SendMessageW(spin, UDM_GETPOS32, 0, 0) as i32 as f64
+                    ControlKind::Slider => {
+                        let shown = SendMessageW(hwnd, TBM_GETPOS, 0, 0) as i32 as f64;
+                        if self.entry(id, |entry| entry.extra.vertical) == Some(true) {
+                            self.number(id, Prop::Min) + self.number(id, Prop::Max) - shown
+                        } else {
+                            shown
+                        }
                     }
+                    ControlKind::NumberBox => data::number(id),
                     _ => 0.0,
                 },
                 Prop::Min | Prop::Max => {
@@ -1588,16 +2287,9 @@ impl Backend for Win32Backend {
                             0,
                             0,
                         ) as i32 as f64,
-                        ControlKind::NumberBox => {
-                            let (mut min, mut max) = (0i32, 0i32);
-                            SendMessageW(
-                                spin,
-                                UDM_GETRANGE32,
-                                &mut min as *mut i32 as WPARAM,
-                                &mut max as *mut i32 as LPARAM,
-                            );
-                            if low { min as f64 } else { max as f64 }
-                        }
+                        ControlKind::NumberBox => self
+                            .entry(id, |entry| if low { entry.extra.min } else { entry.extra.max })
+                            .unwrap_or_default(),
                         _ => 0.0,
                     }
                 }
@@ -1613,7 +2305,11 @@ impl Backend for Win32Backend {
         let (reset, add) = match kind {
             ControlKind::ComboBox => (CB_RESETCONTENT, CB_ADDSTRING),
             ControlKind::ListBox => (LB_RESETCONTENT, LB_ADDSTRING),
-            _ => return,
+            _ => {
+                let _quiet = Quiet::new();
+                data::set_items(id, items);
+                return;
+            }
         };
         let _quiet = Quiet::new();
         // SAFETY: valid window; each string lives for its SendMessageW call.
@@ -1630,12 +2326,463 @@ impl Backend for Win32Backend {
         if let Some((hwnd, kind, _)) = self.handles(id)
             && matches!(
                 kind,
-                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton
+                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton | ControlKind::Toggle
             )
         {
             // SAFETY: valid button window.
             unsafe { SendMessageW(hwnd, BM_CLICK, 0, 0) };
+        } else if input::kind_of(id) == Some(ControlKind::Link) {
+            send(Event::new(id, EventKind::Click));
         }
+    }
+
+    fn set_option(&self, id: usize, name: &str, value: &str) -> bool {
+        let Some((hwnd, kind, spin)) = self.handles(id) else {
+            return true;
+        };
+        let _quiet = Quiet::new();
+        let on = value == "1";
+        let edits = matches!(
+            kind,
+            ControlKind::TextBox | ControlKind::TextArea | ControlKind::NumberBox | ControlKind::FilePicker
+        );
+        let restyle = |mask: u32, bits: u32| {
+            looks::set_style(hwnd, looks::style(hwnd) & !mask | bits);
+            looks::repaint(hwnd);
+        };
+        match name {
+            "tooltip" => self.set_tooltip(id, hwnd, value),
+            "placeholder" => {
+                let text = wide(value);
+                match kind {
+                    ControlKind::TextBox | ControlKind::FilePicker => {
+                        self.message(hwnd, 0x1501 /* EM_SETCUEBANNER */, 1, text.as_ptr() as isize);
+                    }
+                    ControlKind::ComboBox => {
+                        self.message(hwnd, 0x1703 /* CB_SETCUEBANNER */, 0, text.as_ptr() as isize);
+                    }
+                    _ => {}
+                }
+            }
+            "font" => {
+                let usual = value == "\n0\n0\n0\n0";
+                let font = if usual { self.font } else { looks::font(value, self.face, self.scale) };
+                let old = self.change(id, |entry| {
+                    let old = entry.extra.own_font.then_some(entry.extra.font);
+                    entry.extra.font = font as usize;
+                    entry.extra.own_font = !usual;
+                    old
+                });
+                self.message(hwnd, WM_SETFONT, font as usize, 1);
+                if kind == ControlKind::FilePicker {
+                    self.message(spin, WM_SETFONT, font as usize, 1);
+                }
+                if let Some(old) = old.flatten() {
+                    // SAFETY: the control uses the new font now.
+                    unsafe { DeleteObject(old as HANDLE) };
+                }
+            }
+            "color" => {
+                self.change(id, |entry| entry.extra.color = looks::color(value));
+                self.set_colors(id, hwnd, kind);
+            }
+            "background" => {
+                self.change(id, |entry| entry.extra.background = looks::color(value));
+                self.set_colors(id, hwnd, kind);
+            }
+            "page" => {
+                self.change(id, |entry| entry.extra.on_page = on);
+                looks::repaint(hwnd);
+            }
+            "align" => {
+                let align = Align::parse(value).unwrap_or(Align::Default);
+                let place = match align {
+                    Align::Center => 1,
+                    Align::Right => 2,
+                    _ => 0,
+                };
+                match kind {
+                    ControlKind::Label => restyle(0x3, place),
+                    _ if edits => restyle(ES_ALIGN, place),
+                    ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton => {
+                        let bits = match align {
+                            Align::Default => 0,
+                            Align::Left => 0x100,
+                            Align::Right => 0x200,
+                            Align::Center => 0x300,
+                        };
+                        restyle(0x300, bits);
+                    }
+                    _ => {}
+                }
+            }
+            "cursor" => {
+                self.change(id, |entry| entry.extra.cursor = looks::cursor(value) as usize);
+            }
+            "readonly" => {
+                if edits {
+                    self.message(hwnd, 0x00CF /* EM_SETREADONLY */, on as usize, 0);
+                }
+                // Its arrows and Browse... button change the text too.
+                if !spin.is_null() {
+                    // SAFETY: our own child windows.
+                    unsafe { EnableWindow(spin, (!on && IsWindowEnabled(hwnd) != 0) as i32) };
+                }
+            }
+            "password" => {
+                let dot = if on { '●' as usize } else { 0 };
+                if kind == ControlKind::TextBox {
+                    self.message(hwnd, 0x00CC /* EM_SETPASSWORDCHAR */, dot, 0);
+                    looks::repaint(hwnd);
+                }
+            }
+            "maxlength" => {
+                let length = value.parse::<usize>().ok().filter(|length| *length > 0);
+                if edits {
+                    self.message(hwnd, 0x00C5 /* EM_LIMITTEXT */, length.unwrap_or(0x7fff_fffe), 0);
+                } else if kind == ControlKind::ComboBox {
+                    self.message(hwnd, 0x0141 /* CB_LIMITTEXT */, length.unwrap_or(0), 0);
+                }
+            }
+            "step" => {
+                let step = value.parse::<f64>().unwrap_or(1.0);
+                self.change(id, |entry| entry.extra.step = step);
+                if kind == ControlKind::Slider {
+                    self.message(hwnd, 0x0417 /* TBM_SETLINESIZE */, 0, step.round().max(1.0) as isize);
+                }
+            }
+            "decimals" if kind == ControlKind::NumberBox => {
+                let shown = data::number(id);
+                self.change(id, |entry| entry.extra.decimals = value.parse().unwrap_or(0));
+                data::update_digits(id);
+                data::set_number(id, shown);
+            }
+            "indeterminate" if kind == ControlKind::ProgressBar => {
+                restyle(0x8, if on { 0x8 } else { 0 });
+                self.message(hwnd, 0x040A /* PBM_SETMARQUEE */, on as usize, 30);
+            }
+            "multi" if kind == ControlKind::Table => restyle(0x4, if on { 0 } else { 0x4 }),
+            "editable" if kind == ControlKind::Table => {
+                self.change(id, |entry| entry.extra.editable = on);
+            }
+            "flat" => {
+                self.change(id, |entry| entry.extra.flat = on);
+                looks::set_style(hwnd, looks::style(hwnd) & !WS_TABSTOP);
+                looks::update_button(id);
+            }
+            "pressed" => {
+                self.change(id, |entry| entry.extra.on = on);
+                looks::update_button(id);
+            }
+            "sort" if kind == ControlKind::Table => {
+                let columns = self.entry(id, |entry| entry.extra.columns.len()).unwrap_or_default();
+                data::set_sort(hwnd, value, columns);
+            }
+            "selection" => data::set_selection(id, value),
+            // Chosen when the control is made.
+            "vertical" => return !matches!(kind, ControlKind::Slider | ControlKind::ProgressBar),
+            "nowrap" => return kind != ControlKind::TextArea,
+            "multi" => return kind != ControlKind::ListBox,
+            "editable" => return kind != ControlKind::ComboBox,
+            _ => {}
+        }
+        true
+    }
+
+    fn option(&self, id: usize, name: &str) -> String {
+        if name != "selection" {
+            return String::new();
+        }
+        let rows: Vec<String> = data::selection(id).iter().map(usize::to_string).collect();
+        rows.join(",")
+    }
+
+    fn set_rows(&self, id: usize, columns: &[Column], rows: &[Vec<String>]) {
+        let _quiet = Quiet::new();
+        data::set_rows(id, columns, rows, self.scale);
+    }
+
+    fn natural_width(&self, id: usize) -> Option<f32> {
+        let (hwnd, font) = self.entry(id, |entry| (entry.hwnd, entry.extra.font))?;
+        Some(looks::natural_width(hwnd, font as HANDLE) as f32 / self.scale + 20.0)
+    }
+
+    fn focus(&self, id: usize) {
+        let _quiet = Quiet::new();
+        let Some((hwnd, ..)) = self.handles(id) else {
+            return;
+        };
+        // SAFETY: our own windows.
+        unsafe {
+            let root = GetAncestor(hwnd, GA_ROOT);
+            // A window that is not in front takes it when it comes there.
+            STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                let index = state.window_index.get(&(root as usize)).copied();
+                if let Some(extra) = index.and_then(|index| state.extras.get_mut(&index)) {
+                    extra.focus = hwnd as usize;
+                }
+            });
+            if GetActiveWindow() == root {
+                SetFocus(hwnd);
+            }
+        }
+    }
+
+    fn focused(&self) -> Option<usize> {
+        // SAFETY: plain call.
+        input::target_of(unsafe { GetFocus() })
+            .filter(|target| !target.window)
+            .map(|target| target.id)
+    }
+
+    fn set_tab_order(&self, _window: usize, order: &[usize]) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // Windows goes from front to back; containers stay behind.
+        for &id in order.iter().rev() {
+            let Some((hwnd, kind, spin)) = self.handles(id) else {
+                continue;
+            };
+            if kind.is_container() || kind == ControlKind::Canvas {
+                continue;
+            }
+            // SAFETY: our own child windows; the arrows or Browse... button
+            // follow the text.
+            unsafe {
+                if !spin.is_null() {
+                    SetWindowPos(spin, std::ptr::null_mut(), 0, 0, 0, 0, flags);
+                }
+                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
+    fn stack(&self, _window: usize, containers: &[usize]) {
+        for &id in containers {
+            if let Some((hwnd, ..)) = self.handles(id) {
+                // SAFETY: our own child window.
+                unsafe {
+                    SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+
+    fn set_window_option(&self, window: usize, name: &str, value: &str) {
+        let Some(hwnd) = self.window(window) else {
+            return;
+        };
+        let _quiet = Quiet::new();
+        let on = value == "1";
+        match name {
+            "limits" => {
+                let mut limits = [0.0f32; 4];
+                for (limit, text) in limits.iter_mut().zip(value.split(' ')) {
+                    *limit = text.parse().unwrap_or(0.0);
+                }
+                STATE.with(|state| {
+                    if let Some(extra) = state.borrow_mut().extras.get_mut(&window) {
+                        extra.limits = limits;
+                    }
+                });
+            }
+            "resizable" => {
+                let style = looks::style(hwnd);
+                let wanted = style & !(WS_THICKFRAME | WS_MAXIMIZEBOX) | if on { WS_THICKFRAME | WS_MAXIMIZEBOX } else { 0 };
+                let filled = STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    let extra = state.extras.get_mut(&window);
+                    extra.and_then(|extra| extra.windowed.as_mut()).map(|windowed| windowed.0 = wanted).is_some()
+                });
+                if wanted != style && !filled {
+                    let (width, height) = client_size(hwnd);
+                    looks::set_style(hwnd, wanted);
+                    resize_client(hwnd, width, height);
+                }
+            }
+            "topmost" => {
+                let after = if on { -1isize } else { -2 } as HWND;
+                // SAFETY: our own window.
+                unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+            }
+            "icon" => {
+                let picture = match image::open(value) {
+                    Ok(picture) => picture.to_rgba8(),
+                    Err(error) => {
+                        eprintln!("NeoLOVE: could not read the icon {value}: {error}");
+                        return;
+                    }
+                };
+                let picture = Bitmap {
+                    width: picture.width(),
+                    height: picture.height(),
+                    rgba: picture.into_raw(),
+                };
+                let mut icons = Vec::new();
+                for (kind, side) in [(0usize, 16.0), (1, 32.0)] {
+                    let side = (side * self.scale) as u32;
+                    let icon = looks::icon(&picture, side, side);
+                    self.message(hwnd, 0x0080 /* WM_SETICON */, kind, icon as isize);
+                    icons.push(icon as usize);
+                }
+                let old = STATE.with(|state| {
+                    let mut state = state.borrow_mut();
+                    state.extras.get_mut(&window).map(|extra| std::mem::replace(&mut extra.icons, icons))
+                });
+                for icon in old.unwrap_or_default() {
+                    // SAFETY: the window uses the new ones now.
+                    unsafe { DestroyIcon(icon as HANDLE) };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn frame(&self, window: usize) -> Option<Frame> {
+        let hwnd = self.window(window)?;
+        let mut rect = RECT::default();
+        // SAFETY: plain calls with valid structures.
+        let (width, height) = unsafe {
+            if IsIconic(hwnd) != 0 {
+                let mut placement = WINDOWPLACEMENT {
+                    size: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                    ..WINDOWPLACEMENT::default()
+                };
+                GetWindowPlacement(hwnd, &mut placement);
+                rect = placement.normal;
+                let (outer_width, outer_height) = outer_size(hwnd, 0, 0);
+                (rect.right - rect.left - outer_width, rect.bottom - rect.top - outer_height)
+            } else {
+                GetWindowRect(hwnd, &mut rect);
+                client_size(hwnd)
+            }
+        };
+        Some(Frame {
+            position: Some((rect.left as f32 / self.scale, rect.top as f32 / self.scale)),
+            width: width as f32 / self.scale,
+            height: height as f32 / self.scale,
+        })
+    }
+
+    fn set_frame(&self, window: usize, frame: Frame) {
+        let Some(hwnd) = self.window(window) else {
+            return;
+        };
+        let _quiet = Quiet::new();
+        // SAFETY: plain calls on our own window.
+        unsafe {
+            if IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, 9);
+            }
+            if let Some((x, y)) = frame.position {
+                let (x, y) = ((x * self.scale).round() as i32, (y * self.scale).round() as i32);
+                // Not where a screen used to be.
+                if !MonitorFromPoint(POINT { x: x + 60, y: y + 10 }, 0).is_null() {
+                    let flags = SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE;
+                    SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, flags);
+                }
+            }
+        }
+        let size = |size: f32| (size * self.scale).round() as i32;
+        if client_size(hwnd) != (size(frame.width), size(frame.height)) {
+            resize_client(hwnd, size(frame.width), size(frame.height));
+        }
+    }
+
+    fn window_state(&self, window: usize) -> WindowState {
+        let Some(hwnd) = self.window(window) else {
+            return WindowState::Normal;
+        };
+        let (filled, pending) = STATE.with(|state| {
+            let state = state.borrow();
+            let extra = state.extras.get(&window);
+            (extra.is_some_and(|extra| extra.windowed.is_some()), extra.and_then(|extra| extra.pending))
+        });
+        // SAFETY: plain calls.
+        unsafe {
+            match pending {
+                Some(pending) => pending,
+                None if IsIconic(hwnd) != 0 => WindowState::Minimized,
+                None if filled => WindowState::FullScreen,
+                None if IsZoomed(hwnd) != 0 => WindowState::Maximized,
+                None => WindowState::Normal,
+            }
+        }
+    }
+
+    fn set_window_state(&self, window: usize, wanted: WindowState) {
+        let Some(hwnd) = self.window(window) else {
+            return;
+        };
+        // SAFETY: plain call.
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            // ShowWindow would show it too early.
+            STATE.with(|state| {
+                if let Some(extra) = state.borrow_mut().extras.get_mut(&window) {
+                    extra.pending = Some(wanted);
+                }
+            });
+            return;
+        }
+        {
+            let _quiet = Quiet::new();
+            if wanted != WindowState::Minimized {
+                self.fill_screen(window, hwnd, wanted == WindowState::FullScreen);
+            }
+            let command = match wanted {
+                WindowState::Minimized => Some(6),
+                WindowState::Maximized => Some(3),
+                // SAFETY: plain calls.
+                WindowState::Normal if unsafe { IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 } => Some(9),
+                _ => None,
+            };
+            if let Some(command) = command {
+                // SAFETY: our own window.
+                unsafe { ShowWindow(hwnd, command) };
+            }
+        }
+        if wanted != WindowState::Minimized {
+            let (width, height) = client_size(hwnd);
+            post(
+                Event::window(window, EventKind::Resize)
+                    .at((width as f32 / self.scale) as f64, (height as f32 / self.scale) as f64),
+            );
+        }
+    }
+
+    /// IsDialogMessageW leaves no room for accelerators; the runtime matches
+    /// shortcuts from the keys it is told about.
+    fn menu_shortcuts(&self) -> bool {
+        false
+    }
+
+    fn set_menu(&self, window: usize, entries: &[MenuEntry]) {
+        if let Some(hwnd) = self.window(window) {
+            let _quiet = Quiet::new();
+            menus::set_bar(window, hwnd, entries);
+        }
+    }
+
+    fn update_menu(&self, window: usize, entry: &MenuEntry) {
+        if let Some(hwnd) = self.window(window) {
+            menus::update(window, hwnd, entry);
+        }
+    }
+
+    fn popup(&self, window: usize, entries: &[MenuEntry]) -> Option<usize> {
+        menus::popup(self.window(window)?, entries)
+    }
+
+    fn set_tray(&self, tray: Option<&Tray>) -> Result<(), String> {
+        menus::set_tray(main_window(), tray)
+    }
+
+    fn notify(&self, title: &str, text: &str) {
+        menus::notify(main_window(), title, text);
+    }
+
+    fn dark(&self) -> bool {
+        looks::dark()
     }
 
     fn message_box(&self, title: &str, text: &str) {
@@ -1715,14 +2862,22 @@ impl Backend for Win32Backend {
             );
             ShowWindow(window, SW_SHOWNOACTIVATE);
             UpdateWindow(window);
-            let mut rect = RECT::default();
-            GetClientRect(window, &mut rect);
-            let (width, height) = (rect.right.max(1), rect.bottom.max(1));
+            // The menu bar belongs in the picture; the frame does not.
+            let (mut frame, mut corner) = (RECT::default(), POINT::default());
+            GetWindowRect(window, &mut frame);
+            ClientToScreen(window, &mut corner);
+            let (inner_width, inner_height) = client_size(window);
+            let mut without_menu = RECT::default();
+            AdjustWindowRectEx(&mut without_menu, looks::style(window), 0, 0);
+            let left = corner.x - frame.left;
+            let top = (-without_menu.top).min(corner.y - frame.top);
+            let menu_height = corner.y - frame.top - top;
+            let (width, height) = ((frame.right - frame.left).max(1), (frame.bottom - frame.top).max(1));
             let screen = GetDC(window);
             let memory = CreateCompatibleDC(screen);
             let bitmap = CreateCompatibleBitmap(screen, width, height);
             let previous = SelectObject(memory, bitmap);
-            PrintWindow(window, memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+            PrintWindow(window, memory, PW_RENDERFULLCONTENT);
             let mut info = BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: width,
@@ -1755,8 +2910,15 @@ impl Backend for Win32Backend {
                 pixel.swap(0, 2);
                 pixel[3] = 255;
             }
-            image::RgbaImage::from_raw(width as u32, height as u32, pixels)
-                .ok_or("capture size mismatch")?
+            let picture = image::RgbaImage::from_raw(width as u32, height as u32, pixels).ok_or("capture size mismatch")?;
+            image::imageops::crop_imm(
+                &picture,
+                left as u32,
+                top as u32,
+                inner_width.max(1) as u32,
+                (inner_height + menu_height).max(1) as u32,
+            )
+            .to_image()
                 .save(path)
                 .map_err(|error| format!("could not write {}: {error}", path.display()))
         }
@@ -1771,8 +2933,12 @@ impl Backend for Win32Backend {
         // SAFETY: standard Win32 message loop on our own windows.
         unsafe {
             SetTimer(window, TIMER_ID, TICK_MS, std::ptr::null());
-            ShowWindow(window, SW_SHOW);
-            UpdateWindow(window);
+            // An app in the tray may start without its window.
+            if !STATE.with(|state| std::mem::take(&mut state.borrow_mut().start_hidden)) {
+                ShowWindow(window, SW_SHOW);
+                UpdateWindow(window);
+                self.apply_pending(0);
+            }
             let mut message: MSG = std::mem::zeroed();
             while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                 // Tab/Shift+Tab focus movement within whichever form has it.
@@ -1781,10 +2947,14 @@ impl Backend for Win32Backend {
                 } else {
                     GetAncestor(message.hwnd, GA_ROOT)
                 };
+                if input::before(&message) {
+                    continue;
+                }
                 if IsDialogMessageW(root, &mut message) == 0 {
                     TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
+                input::check_focus();
             }
         }
         STATE.with(|state| state.borrow_mut().sink = None);
@@ -1793,6 +2963,6 @@ impl Backend for Win32Backend {
 
     fn quit(&self) {
         // SAFETY: posting to our own window.
-        unsafe { PostMessageW(main_window(), WM_CLOSE, 0, 0) };
+        unsafe { PostMessageW(main_window(), WM_QUIT_APP, 0, 0) };
     }
 }
