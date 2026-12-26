@@ -6,6 +6,7 @@
   "author": "NeoLOVE",
   "license": "MIT",
   "neolove": "0.1.0",
+  "icon": "icon.png",
   "main": "native",
   "kinds": ["2d", "3d"]
 }

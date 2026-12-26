@@ -11,6 +11,8 @@ pub fn component(script: &mut Component) {
     script.field("smooth", "");
     // Only needed if the scene changes which entities have the same name.
     script.field("key", "");
+    // The engine asks for one. The work is done once a frame for all entities.
+    script.method("update", |_| Ok(Value::Nil));
     script.method("awake", |args| {
         let [entity, state, ..] = args else {
             return Ok(Value::Nil);

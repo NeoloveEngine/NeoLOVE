@@ -136,8 +136,13 @@ fn build(kind: &Kind, fields: &Value) -> Result<Value> {
     let template = match with(|game| game.templates.get(&path).cloned()) {
         Some(template) => template,
         None => {
+            let file = if path.ends_with(".neoprefab") {
+                path.clone()
+            } else {
+                format!("{path}.neoprefab")
+            };
             let template = neolove::global("prefabs")?
-                .invoke("load", (path.as_str(),))
+                .invoke("load", (file.as_str(),))
                 .map_err(|error| {
                     let why = error.0.lines().next().unwrap_or_default();
                     Error(format!(
