@@ -24,10 +24,63 @@ struct ImageAsset {
         allow(dead_code)
     )]
     id: usize,
+    /// Empty until something needs it if there is an `hdr`.
     image: Arc<RgbaImage>,
+    /// The image as light, until it is edited.
+    hdr: Option<Arc<crate::hdri::HdrImage>>,
     unloaded: bool,
     revision: u64,
     export_root: Option<PathBuf>,
+}
+
+impl ImageAsset {
+    fn new(image: RgbaImage, export_root: Option<PathBuf>) -> Self {
+        Self {
+            id: next_image_id(),
+            image: Arc::new(image),
+            hdr: None,
+            unloaded: false,
+            revision: 0,
+            export_root,
+        }
+    }
+
+    /// The image in display colours.
+    fn pixels(&mut self) -> &mut Arc<RgbaImage> {
+        if let Some(hdr) = &self.hdr
+            && self.image.is_empty()
+        {
+            self.image = Arc::new(hdr.to_rgba8());
+        }
+        &mut self.image
+    }
+
+    /// The pixels to change. The image has only display colours from then on.
+    fn edit(&mut self) -> &mut RgbaImage {
+        self.pixels();
+        self.hdr = None;
+        self.revision = self.revision.wrapping_add(1);
+        Arc::make_mut(&mut self.image)
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match &self.hdr {
+            Some(hdr) => (hdr.width(), hdr.height()),
+            None => self.image.dimensions(),
+        }
+    }
+}
+
+/// Decodes an image file of any kind into display colours.
+#[cfg_attr(neolove_packaged, allow(dead_code))]
+pub(crate) fn open_image(path: &Path) -> Result<RgbaImage, String> {
+    if crate::hdri::is_hdr_file(path) {
+        return Ok(crate::hdri::load(path)?.to_rgba8());
+    }
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    image::load_from_memory(&bytes)
+        .map(|image| image.to_rgba8())
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Debug)]
@@ -772,13 +825,12 @@ fn asset_decode_error(kind: &str, path: &Path, error: impl std::fmt::Display) ->
 impl ImageHandle {
     #[allow(dead_code)]
     pub(crate) fn from_rgba_image(image: RgbaImage) -> Self {
-        Self(Arc::new(Mutex::new(ImageAsset {
-            id: next_image_id(),
-            image: Arc::new(image),
-            unloaded: false,
-            revision: 0,
-            export_root: None,
-        })))
+        Self(Arc::new(Mutex::new(ImageAsset::new(image, None))))
+    }
+
+    /// The image as light, if it was loaded from an HDR file and not edited.
+    pub(crate) fn hdr(&self) -> Option<Arc<crate::hdri::HdrImage>> {
+        self.0.lock().ok()?.hdr.clone()
     }
 
     /// Replace the pixels behind a live image without changing its asset ID.
@@ -790,6 +842,7 @@ impl ImageHandle {
             .lock()
             .map_err(|_| mlua::Error::external("image lock poisoned"))?;
         image.image = Arc::new(replacement);
+        image.hdr = None;
         image.unloaded = false;
         image.revision = image.revision.wrapping_add(1);
         Ok(())
@@ -810,14 +863,14 @@ impl ImageHandle {
     }
 
     pub(crate) fn with_image<R>(&self, f: impl FnOnce(&RgbaImage) -> R) -> mlua::Result<R> {
-        let image = self
+        let mut image = self
             .0
             .lock()
             .map_err(|_| mlua::Error::external("image lock poisoned"))?;
         if image.unloaded {
             return Err(mlua::Error::external("image is unloaded"));
         }
-        Ok(f(image.image.as_ref()))
+        Ok(f(image.pixels()))
     }
 
     #[cfg(any(
@@ -837,13 +890,18 @@ impl ImageHandle {
         if image.unloaded {
             return Err(mlua::Error::external("image is unloaded"));
         }
-        let result = f(Arc::make_mut(&mut image.image));
-        image.revision = image.revision.wrapping_add(1);
-        Ok(result)
+        Ok(f(image.edit()))
     }
 
     pub(crate) fn dimensions(&self) -> mlua::Result<(u32, u32)> {
-        self.with_image(|image| image.dimensions())
+        let image = self
+            .0
+            .lock()
+            .map_err(|_| mlua::Error::external("image lock poisoned"))?;
+        if image.unloaded {
+            return Err(mlua::Error::external("image is unloaded"));
+        }
+        Ok(image.size())
     }
 
     pub(crate) fn sample_rgba(&self, x: u32, y: u32) -> mlua::Result<[u8; 4]> {
@@ -860,13 +918,14 @@ impl ImageHandle {
     pub(crate) fn unload(&self) {
         if let Ok(mut image) = self.0.lock() {
             image.image = Arc::new(RgbaImage::new(0, 0));
+            image.hdr = None;
             image.unloaded = true;
             image.revision = image.revision.wrapping_add(1);
         }
     }
 
     pub(crate) fn ensure_uploaded(&self) -> mlua::Result<()> {
-        self.with_image(|_| ())
+        self.dimensions().map(|_| ())
     }
 
     /// Replaces every pixel. `bytes` holds red, green, blue and alpha, row by row.
@@ -901,7 +960,7 @@ impl ImageHandle {
     }
 
     pub(crate) fn snapshot(&self) -> mlua::Result<ImageSnapshot> {
-        let image = self
+        let mut image = self
             .0
             .lock()
             .map_err(|_| mlua::Error::external("image lock poisoned"))?;
@@ -911,7 +970,7 @@ impl ImageHandle {
         Ok(ImageSnapshot {
             identity: image.id,
             revision: image.revision,
-            pixels: Arc::clone(&image.image),
+            pixels: Arc::clone(image.pixels()),
         })
     }
 
@@ -922,14 +981,14 @@ impl ImageHandle {
 
     pub(crate) fn export_png(&self, user_path: &str) -> mlua::Result<()> {
         let (image, export_root) = {
-            let image = self
+            let mut image = self
                 .0
                 .lock()
                 .map_err(|_| mlua::Error::external("image lock poisoned"))?;
             if image.unloaded {
                 return Err(mlua::Error::external("image is unloaded"));
             }
-            (Arc::clone(&image.image), image.export_root.clone())
+            (Arc::clone(image.pixels()), image.export_root.clone())
         };
         let export_root = export_root
             .ok_or_else(|| mlua::Error::external("image export is unavailable for this handle"))?;
@@ -1082,15 +1141,13 @@ impl UserData for ImageHandle {
             }
             let x = x as u32;
             let y = y as u32;
-            if x >= image.image.width() || y >= image.image.height() {
+            let (width, height) = image.size();
+            if x >= width || y >= height {
                 return Err(mlua::Error::external("pixel out of bounds"));
             }
-            Arc::make_mut(&mut image.image).put_pixel(
-                x,
-                y,
-                Rgba([color.r, color.g, color.b, color.a]),
-            );
-            image.revision = image.revision.wrapping_add(1);
+            image
+                .edit()
+                .put_pixel(x, y, Rgba([color.r, color.g, color.b, color.a]));
             Ok(())
         });
         methods.add_method("fill", |_lua, this, args: Variadic<Value>| {
@@ -1102,12 +1159,9 @@ impl UserData for ImageHandle {
             if image.unloaded {
                 return Err(mlua::Error::external("image is unloaded"));
             }
-            {
-                for pixel in Arc::make_mut(&mut image.image).pixels_mut() {
-                    *pixel = Rgba([color.r, color.g, color.b, color.a]);
-                }
+            for pixel in image.edit().pixels_mut() {
+                *pixel = Rgba([color.r, color.g, color.b, color.a]);
             }
-            image.revision = image.revision.wrapping_add(1);
             Ok(())
         });
         methods.add_method("upload", |_lua, this, ()| this.ensure_uploaded());
@@ -2032,18 +2086,19 @@ impl AssetManager {
             }
         }
 
-        let bytes = std::fs::read(&resolved)
-            .map_err(|error| asset_io_error("read image", &resolved, error))?;
-        let image = image::load_from_memory(&bytes)
-            .map_err(|error| asset_decode_error("image", &resolved, error))?
-            .to_rgba8();
-        let handle = Arc::new(Mutex::new(ImageAsset {
-            id: next_image_id(),
-            image: Arc::new(image),
-            unloaded: false,
-            revision: 0,
-            export_root: Some(self.data_root.clone()),
-        }));
+        let mut asset = ImageAsset::new(RgbaImage::new(0, 0), Some(self.data_root.clone()));
+        if crate::hdri::is_hdr_file(&resolved) {
+            let hdr = crate::hdri::load(&resolved)
+                .map_err(|error| asset_decode_error("image", &resolved, error))?;
+            asset.hdr = Some(hdr);
+        } else {
+            let bytes = std::fs::read(&resolved)
+                .map_err(|error| asset_io_error("read image", &resolved, error))?;
+            let image = image::load_from_memory(&bytes)
+                .map_err(|error| asset_decode_error("image", &resolved, error))?;
+            asset.image = Arc::new(image.to_rgba8());
+        }
+        let handle = Arc::new(Mutex::new(asset));
         self.images.insert(cache_key, Arc::downgrade(&handle));
         Ok(ImageHandle(handle))
     }
@@ -2358,13 +2413,10 @@ impl AssetManager {
                 mlua::Error::external(format!("failed to decode base64 PNG: {error}"))
             })?
             .to_rgba8();
-        let handle = Arc::new(Mutex::new(ImageAsset {
-            id: next_image_id(),
-            image: Arc::new(image),
-            unloaded: false,
-            revision: 0,
-            export_root: Some(self.data_root.clone()),
-        }));
+        let handle = Arc::new(Mutex::new(ImageAsset::new(
+            image,
+            Some(self.data_root.clone()),
+        )));
         self.encoded_images
             .insert(cache_key, Arc::downgrade(&handle));
         Ok(ImageHandle(handle))
@@ -2373,23 +2425,17 @@ impl AssetManager {
     pub(crate) fn new_image(&mut self, width: u16, height: u16, color: Color) -> ImageHandle {
         let pixel = Rgba([color.r, color.g, color.b, color.a]);
         let image = RgbaImage::from_pixel(width as u32, height as u32, pixel);
-        ImageHandle(Arc::new(Mutex::new(ImageAsset {
-            id: next_image_id(),
-            image: Arc::new(image),
-            unloaded: false,
-            revision: 0,
-            export_root: Some(self.data_root.clone()),
-        })))
+        ImageHandle(Arc::new(Mutex::new(ImageAsset::new(
+            image,
+            Some(self.data_root.clone()),
+        ))))
     }
 
     fn image_from_rgba(&self, image: RgbaImage) -> ImageHandle {
-        ImageHandle(Arc::new(Mutex::new(ImageAsset {
-            id: next_image_id(),
-            image: Arc::new(image),
-            unloaded: false,
-            revision: 0,
-            export_root: Some(self.data_root.clone()),
-        })))
+        ImageHandle(Arc::new(Mutex::new(ImageAsset::new(
+            image,
+            Some(self.data_root.clone()),
+        ))))
     }
 
     pub(crate) fn load_sound(&mut self, user_path: &str) -> mlua::Result<SoundHandle> {
@@ -3105,7 +3151,7 @@ pub(crate) fn add_assets_module_with_data_root(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -3152,6 +3198,61 @@ mod tests {
         assert_eq!(first_pixels.get_pixel(0, 0).0, [10, 20, 30, 255]);
         assert_eq!(edited_pixels.get_pixel(0, 0).0, [200, 100, 50, 255]);
         Ok(())
+    }
+
+    #[test]
+    fn hdr_images_keep_their_light_until_edited() -> mlua::Result<()> {
+        let root = std::env::temp_dir().join(format!("neolove-hdr-{}", std::process::id()));
+        std::fs::create_dir_all(&root).map_err(mlua::Error::external)?;
+        let sky = crate::hdri::tests::radiance(16, 8, |x, _| [x as f32, 0.25, 0.0]);
+        std::fs::write(root.join("sky.hdr"), &sky).map_err(mlua::Error::external)?;
+        std::fs::write(root.join("cut.hdr"), &sky[..200]).map_err(mlua::Error::external)?;
+        let lua = Lua::new();
+        add_assets_module_with_data_root(
+            &lua,
+            root.clone(),
+            root.clone(),
+            crate::platform::new_shared_platform_state(),
+            crate::renderer::new_shared_render_state(),
+        )?;
+        let load = |code: &str| lua.load(code).eval::<AnyUserData>();
+        let image = load(r#"return assets.loadImage("sky.hdr")"#)?;
+        let image = image.borrow::<ImageHandle>()?;
+        assert_eq!(image.dimensions()?, (16, 8));
+        let hdr = image.hdr().expect("light");
+        assert!(hdr.level(0).sample([0.9, 0.5])[0] > 10.0);
+        // The same file is decoded once.
+        let again = load(r#"return assets.loadImage("sky.hdr")"#)?;
+        let again = again.borrow::<ImageHandle>()?.hdr().expect("light");
+        assert!(Arc::ptr_eq(&hdr, &again));
+
+        assert_eq!(image.sample_rgba(9, 3)?, [255, 136, 0, 255]);
+        assert!(image.hdr().is_some(), "looking changes nothing");
+        let revision = image.revision()?;
+        lua.load(r#"assets.loadImage("sky.hdr"):setPixel(0, 0, 1, 2, 3)"#)
+            .exec()?;
+        assert!(
+            image.hdr().is_none(),
+            "an edited image has only display colours"
+        );
+        assert_eq!(image.revision()?, revision + 1);
+        assert_eq!(image.sample_rgba(0, 0)?, [1, 2, 3, 255]);
+        assert_eq!(image.sample_rgba(9, 3)?, [255, 136, 0, 255]);
+
+        let error = load(r#"return assets.loadImage("cut.hdr")"#).expect_err("cut off");
+        assert!(error.to_string().contains("ends too early"), "{error}");
+        std::fs::remove_dir_all(&root).map_err(mlua::Error::external)?;
+        Ok(())
+    }
+
+    /// An image with the light of a Radiance file, for tests of other modules.
+    pub(crate) fn hdr_image(file: &[u8]) -> ImageHandle {
+        let root = std::env::temp_dir().join(format!("neolove-hdr-image-{}", next_image_id()));
+        std::fs::create_dir_all(&root).expect("folder");
+        std::fs::write(root.join("sky.hdr"), file).expect("write");
+        let image = AssetManager::new(root.clone()).load_image("sky.hdr");
+        std::fs::remove_dir_all(&root).expect("clean up");
+        image.expect("sky")
     }
 
     #[test]

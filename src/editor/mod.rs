@@ -12,8 +12,9 @@
 //! font, tooltip, overlay, and autosave preferences, and defaults to a Visual
 //! Studio Code "Dark+" palette.
 
-mod ambientcg;
 mod app;
+mod color_picker;
+mod dialog;
 mod docs;
 mod frame_pacer;
 #[cfg_attr(not(feature = "vulkan"), allow(dead_code))]
@@ -28,10 +29,14 @@ mod logger;
 mod native_designer;
 mod parity3d;
 mod shader_library;
+mod theme;
+mod theme_editor;
 mod ui;
 pub(crate) mod visual_regression3d;
 
 use std::collections::BTreeSet;
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use app::global_config_path;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -273,7 +278,17 @@ pub(crate) fn record_recent_project(project_root: &Path) -> Result<(), String> {
         },
     );
     recents.truncate(MAX_RECENT_PROJECTS);
+    write_recent_projects(recents)
+}
 
+/// Take a project off the list. Its files stay.
+pub(crate) fn forget_recent_project(path: &Path) -> Result<(), String> {
+    let mut recents = load_recent_projects();
+    recents.retain(|project| project.path != path);
+    write_recent_projects(recents)
+}
+
+fn write_recent_projects(recents: Vec<RecentProject>) -> Result<(), String> {
     let path = recent_projects_path();
     if let Some(parent) = path
         .parent()
@@ -370,6 +385,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     prepare_mac_app(&window);
 
+    theme::system::window_says(window.theme());
     let window=Arc::new(window);
     let mut surface=EditorSurface::new(&event_loop,window.clone());
     let mut frame_buffer = EditorFrameBuffer::default();
@@ -589,6 +605,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                                     input.frame_all = true;
                                 }
                                 VirtualKeyCode::End => input.end = true,
+                                VirtualKeyCode::Tab => input.tab = true,
                                 VirtualKeyCode::Space if input.shift => input.maximize_view = true,
                                 VirtualKeyCode::G => input.toggle_grid = true,
                                 VirtualKeyCode::S if input.shift => input.toggle_snap = true,
@@ -611,7 +628,15 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
                             }
                         }
                     }
-                    WindowEvent::Focused(true) => window_focused = true,
+                    WindowEvent::Focused(true) => {
+                        window_focused = true;
+                        theme::system::refresh();
+                        window.request_redraw();
+                    }
+                    WindowEvent::ThemeChanged(theme) => {
+                        theme::system::window_says(Some(theme));
+                        window.request_redraw();
+                    }
                     WindowEvent::Focused(false) => {
                         window_focused = false;
                         input.runtime_keys_down.clear();
@@ -836,6 +861,7 @@ struct PendingInput {
     right: bool,
     home: bool,
     end: bool,
+    tab: bool,
     ctrl: bool,
     shift: bool,
     alt: bool,
@@ -921,6 +947,7 @@ impl Default for PendingInput {
             right: false,
             home: false,
             end: false,
+            tab: false,
             ctrl: false,
             shift: false,
             alt: false,
@@ -1017,6 +1044,7 @@ impl PendingInput {
             right: self.right,
             home: self.home,
             end: self.end,
+            tab: self.tab,
             copy: self.copy,
             paste: self.paste,
             cut: self.cut,
@@ -1075,6 +1103,7 @@ impl PendingInput {
         self.left = false;
         self.right = false;
         self.home = false;
+        self.tab = false;
         self.end = false;
         self.copy = false;
         self.paste = false;
@@ -1258,8 +1287,8 @@ fn handle_detached_widget_event(
                 VirtualKeyCode::F if widget.widget == EditorWidget::Docs && widget.input.ctrl => {
                     widget.input.focus_selection = true;
                 }
-                VirtualKeyCode::Up if widget.widget == EditorWidget::Docs => widget.input.nudge_y = -1.0,
-                VirtualKeyCode::Down if widget.widget == EditorWidget::Docs => widget.input.nudge_y = 1.0,
+                VirtualKeyCode::Up => widget.input.nudge_y = -1.0,
+                VirtualKeyCode::Down => widget.input.nudge_y = 1.0,
                 VirtualKeyCode::PageUp if widget.widget == EditorWidget::Docs => widget.input.nudge_y = -10.0,
                 VirtualKeyCode::PageDown if widget.widget == EditorWidget::Docs => widget.input.nudge_y = 10.0,
                 VirtualKeyCode::Back => widget.input.backspace = true,
@@ -1272,6 +1301,7 @@ fn handle_detached_widget_event(
                 VirtualKeyCode::A if widget.input.ctrl => widget.input.select_all = true,
                 VirtualKeyCode::Left => widget.input.left = true,
                 VirtualKeyCode::Right => widget.input.right = true,
+                VirtualKeyCode::Tab => widget.input.tab = true,
                 VirtualKeyCode::Home => widget.input.home = true,
                 VirtualKeyCode::End => widget.input.end = true,
                 _ => {}

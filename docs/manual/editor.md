@@ -57,7 +57,7 @@ dragged too.
 
 ## Editing entities
 
-What you drag — an entity, a component, a script, a mesh or a prefab — follows
+What you drag — an entity, a component, a script, a mesh, an image or a prefab — follows
 the pointer on a card, which also says what dropping it here does. Scripts can be
 dropped on a Hierarchy row or on an object in the Scene View. An entity can hold
 the same script more than once; each copy runs and has its own fields, so the
@@ -65,7 +65,9 @@ Inspector marks such scripts with **×2**.
 
 Hierarchy rows form a parent/child tree. Drag to reparent, drag a row to the
 Project panel to save a prefab, and drag `.neoprefab`, `.luau`, `.lua`, `.py`, or `.cs` files
-back into the Viewport or Hierarchy to instantiate or attach them.
+back into the Viewport or Hierarchy to instantiate or attach them. An image can be
+dropped on an image field in the Inspector, and a `.hdr` or `.exr` one into a 3D
+Scene View, where it becomes [the sky](component-environment3d.md#hdr-skies).
 
 The per-entity active checkbox controls scene export. An inactive entity and
 all descendants are omitted from runtime output. The eye and lock controls are
@@ -234,7 +236,7 @@ remapped when a prefab is instantiated or an entity subtree is duplicated.
 - Other small animations: new parts pop in, the camera glides (rather than
   jumps) for view-gizmo clicks, **F** and **Home** (any camera input takes over
   mid-glide), outlines fade in and out on hover and selection, gizmo handles light up
-  smoothly, menus and the colour picker unroll, and new status-bar messages
+  smoothly, menus and the color picker unroll, and new status-bar messages
   rise in briefly highlighted. Dialogs (the quit and discard confirmations,
   prompts, settings, error reports) fade in while growing into place over the
   dimmed editor, and pickers such as Add Component grow from where they were
@@ -329,6 +331,40 @@ Holding `Ctrl` while moving a parent preserves descendant world positions.
 Holding `Ctrl` during corner resize preserves aspect ratio. Arrow-key nudging
 uses one pixel, or the grid step while `Shift` is held.
 
+## Themes
+
+Open **Editor Settings → Appearance**, or **Editor Settings** in the Hub. Each
+card shows a small editor in that theme's colors. Click one, or use the arrow
+keys, and the editor changes at once. **Cancel** brings back the old theme.
+
+**Match the system** uses a light theme while the system is light and a dark
+one while it is dark. Click cards to choose both. On Linux the desktop must
+offer this setting, as GNOME and KDE do. Otherwise the last theme stays.
+
+### Make your own theme
+
+Press the button beside a theme's name. A preset is copied first, so it stays
+as it is. The theme editor opens at one side, and the rest of the editor shows
+every change. The arrows at its top move it to the other side.
+
+- **Pick a color** in the list, or with the up and down keys, then change it
+  with the square, the hue strip, the sliders or a hex color. The colors below
+  are the theme's own and the ones you used lately. A dot marks a changed color.
+- **Make it from the accent** fills in every color to go with the accent. Choose
+  **Dark** or **Light**, and how much tint the panels get.
+- **Contrast** is checked as you work, by the WCAG ratio: 4.5:1 for text and
+  3:1 for icons and outlines. **Fix** picks the nearest shade that can be read,
+  and **Fix all** does so for the whole theme.
+- `Ctrl+Z` and `Ctrl+Y` undo and redo. You can also reset one color, or all of
+  them.
+- `Esc` or **Done** goes back to the settings. **Save** there keeps the theme.
+
+### Share a theme
+
+The menu on a card copies the theme as text or exports it to a `.neotheme`
+file. The buttons beside **Your themes** import a file, or paste a copied theme.
+See [Theme files](editor-files.md#theme-files).
+
 ## Keyboard shortcuts
 
 `Ctrl` means Command on macOS.
@@ -353,6 +389,7 @@ uses one pixel, or the grid step while `Shift` is held.
 | `Home` | Frame all visible entities. |
 | `0` | Reset view. |
 | `F2` | Rename. |
+| `Tab` / `Shift+Tab` | Go to the next / previous text field. |
 | Arrow keys | Nudge selected entities; `Shift` uses the grid step. |
 | `Delete` | Delete the active selection when no text field owns the key. |
 | `Ctrl+1` … `Ctrl+4` | Select, Move, Scale and Rotate tools. In the 3D Scene View the plain keys `1` … `4` do the same, and `5` picks the Transform tool. |
@@ -363,6 +400,23 @@ uses one pixel, or the grid step while `Shift` is held.
 | `F1` | Show or hide the drag key card. |
 | `F5` / `Shift+F5` | Play / stop. |
 
+### Menus and dialogs
+
+Menus, pickers and dialogs work without the mouse:
+
+| Key | Action |
+| --- | --- |
+| <kbd>Up</kbd> / <kbd>Down</kbd> | Go through a menu or a list. |
+| A letter | Go to the next menu item that starts with it. |
+| <kbd>Enter</kbd> | Choose the marked item, or press the colored button. |
+| <kbd>Esc</kbd> | Close without changing anything. |
+
+A menu shows the shortcuts of its items. A button that can't be used is gray, and
+its tooltip says why.
+
+Quitting with unsaved changes offers **Save and quit**, which saves every open
+document first.
+
 ## Hierarchy and component workflow
 
 The Hierarchy search filters by entity name without changing the scene. Branches
@@ -372,12 +426,14 @@ rename, activate/deactivate, and delete. The three-dot menus add selection,
 hierarchy, arrangement, visibility, locking, alignment, z-order, and scene-view
 operations.
 
-The component picker focuses its search field when opened; typing filters and
-Enter adds the top result. Core components are split into common and advanced
-groups, while correctly guarded `IComponentPicker` scripts appear alongside
-them. A component header can be copied and the picker can paste that component
-onto another entity. Removing and re-adding changes component execution/draw
-order.
+**Add Component** opens a list grouped by what components are for. Type to
+search: names that start with the text come first, and the first letters of the
+words work, too, so `cc` finds `CharacterController3D`. The arrow keys mark a
+component, the bottom of the list says what it does, and Enter adds it. Your
+scripts that call `IComponentPicker` are in the list as well.
+
+A component header can be copied and the picker can paste that component onto
+another entity. Removing and re-adding changes component execution/draw order.
 
 Entity reference fields accept a dragged Hierarchy row. For a component
 reference, drag a component header, hover the destination entity to inspect it,
@@ -391,9 +447,11 @@ use Luau when an option needs the runtime's richer table form with a separate
 value or icon.
 
 Color properties expose inline R, G, B, and A fields; alpha `0` is transparent
-and `255` opaque. A swatch opens either an HSV square/hue strip or RGBA sliders,
-both with alpha. The chosen mode is saved globally. Interactive widget state
-colors are under **Advanced**.
+and `255` opaque. A swatch opens the color picker. Choose a color with the
+**Square** or with **Sliders**, or type a hex color such as `#FF8800` or
+`#FF880080`. The tall swatch at the right compares the new color with the old
+one; click its lower half to go back. The small swatches offer colors you picked
+before. Interactive widget state colors are under **Advanced**.
 
 Particle color/transparency sequence strips open a keypoint editor. The
 viewport uses a deterministic representative particle preview so editing the
@@ -417,7 +475,10 @@ project in VS Code.
 - Double-click `.neoscene` or `.neoprefab` to open a document tab. A prefab tab
   edits only the prefab. Saving it refreshes linked instances in open and
   on-disk scenes while retaining each instance root's placement.
-- Double-click `.neoanim` to open the Bezier animation editor.
+- Double-click `.neoanim` to open the animation editor. Double-click its graph to
+  add a key, drag keys to move them, and press Delete to remove one. In
+  **Curved** mode the selected key has handles that shape the curve. **Play**
+  moves the red line through the clip, and closing asks about unsaved changes.
 - In a 3D project, **New 3D Material** and **New Physics Material** create the
   runtime's versioned `.neomaterial` and `.neophysicsmaterial` assets.
   Double-click either format to edit it with validation and a visible dirty
@@ -430,9 +491,22 @@ project in VS Code.
 Most controls have tooltips and contextual right-click menus. Unsaved changes
 prompt before destructive New, Load, document close, or quit operations.
 
+## Building and project settings
+
+**Build Project**, in the menu at the top left, lists where the game can run.
+What this computer or the project's language can't build is gray and says what it
+needs. See [Builds](builds.md).
+
+**Project Settings**, in the same menu, sets the scene the game starts with and
+its window. A wrong value is explained at the bottom, and can't be saved.
+
 ## Hub
 
-`neolove hub` creates projects, opens a selected project directory, and keeps up
-to 12 recent projects. Launching the desktop NeoLOVE executable with no command
-also opens the Hub and refreshes the per-user application-launcher entry when a
-graphical session exists.
+`neolove hub` creates projects, opens a project's folder, and lists up to 12
+recent projects. Starting the NeoLOVE program without a command opens the Hub,
+too, and refreshes its entry in the system's application launcher.
+
+- **New project** shows the folder it will create, or what is wrong with the name.
+- **Recent projects** shows each project's language and when it was opened. The
+  arrow keys and Enter open one. With more than six there is a search field.
+- The cross on a recent project takes it off the list. Its files stay.

@@ -23,19 +23,26 @@ pub(super) fn blend_color(pixels: &mut [[u8; 4]], color: Color) {
     }
 }
 
-/// Four pixels at a time, which compiles to vector instructions.
+/// Four pixels at a time.
 fn blend_blocks(pixels: &mut [[u8; 4]], source: [u16; 4], inverse: u8) {
     let source: [u16; 16] = std::array::from_fn(|index| source[index % 4]);
-    let mix = |bytes: &mut [u8]| {
-        for (byte, source) in bytes.iter_mut().zip(source) {
-            *byte = divide(u16::from(*byte) * u16::from(inverse) + source);
-        }
-    };
+    let inverse = u16::from(inverse);
     let (blocks, rest) = pixels.as_flattened_mut().as_chunks_mut::<16>();
     for block in blocks {
-        mix(block);
+        blend_block(block, &source, inverse);
     }
-    mix(rest);
+    for (byte, source) in rest.iter_mut().zip(source) {
+        *byte = divide(u16::from(*byte) * inverse + source);
+    }
+}
+
+/// Compiles to vector instructions, but only as a function of its own: inlined,
+/// the compiler handles one byte at a time, which takes four times as long.
+#[inline(never)]
+fn blend_block(block: &mut [u8; 16], source: &[u16; 16], inverse: u16) {
+    for (byte, source) in block.iter_mut().zip(source) {
+        *byte = divide(u16::from(*byte) * inverse + source);
+    }
 }
 
 /// Two pixels at a time in ordinary registers.

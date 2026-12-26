@@ -23,6 +23,7 @@ public static partial class Engine
     public static dynamic @media => Global("media");
     public static dynamic @microphone => Global("microphone");
     public static dynamic @fs => Global("fs");
+    public static dynamic @saves => Global("saves");
     public static dynamic @android => Global("android");
     public static dynamic @mobile => Global("mobile");
     public static dynamic @http => Global("http");
@@ -33,12 +34,14 @@ public static partial class Engine
     public static dynamic @shaders => Global("shaders");
     public static dynamic @gpu => Global("gpu");
     public static dynamic @plugins => Global("plugins");
+    public static dynamic @packages => Global("packages");
     public static dynamic @editor => Global("editor");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
     public static dynamic @prefab => Global("prefab");
     public static dynamic @tweening => Global("tweening");
     public static dynamic @tween => Global("tween");
+    public static dynamic @timers => Global("timers");
     public static dynamic @animation => Global("animation");
     public static dynamic @animations => Global("animations");
     public static dynamic @transform => Global("transform");
@@ -85,6 +88,7 @@ public static partial class Engine
     public static MediaModule Media => Engine.ReadGlobal<MediaModule>("media");
     public static MicrophoneModule Microphone => Engine.ReadGlobal<MicrophoneModule>("microphone");
     public static FsModule Fs => Engine.ReadGlobal<FsModule>("fs");
+    public static SavesModule Saves => Engine.ReadGlobal<SavesModule>("saves");
     public static AndroidModule Android => Engine.ReadGlobal<AndroidModule>("android");
     public static MobileModule Mobile => Engine.ReadGlobal<MobileModule>("mobile");
     public static HttpModule Http => Engine.ReadGlobal<HttpModule>("http");
@@ -94,10 +98,12 @@ public static partial class Engine
     public static ShadersModule Shaders => Engine.ReadGlobal<ShadersModule>("shaders");
     public static GpuModule Gpu => Engine.ReadGlobal<GpuModule>("gpu");
     public static PluginsModule Plugins => Engine.ReadGlobal<PluginsModule>("plugins");
+    public static PackagesModule Packages => Engine.ReadGlobal<PackagesModule>("packages");
     public static EditorModule Editor => Engine.ReadGlobal<EditorModule>("editor");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
+    public static TimersModule Timers => Engine.ReadGlobal<TimersModule>("timers");
     public static AnimationModule Animation => Engine.ReadGlobal<AnimationModule>("animation");
     public static TransformModule Transform => Engine.ReadGlobal<TransformModule>("transform");
     public static CoreModule Core => Engine.ReadGlobal<CoreModule>("core");
@@ -136,6 +142,7 @@ public sealed partial class GameContext
     public dynamic @media => Global("media");
     public dynamic @microphone => Global("microphone");
     public dynamic @fs => Global("fs");
+    public dynamic @saves => Global("saves");
     public dynamic @android => Global("android");
     public dynamic @mobile => Global("mobile");
     public dynamic @http => Global("http");
@@ -146,12 +153,14 @@ public sealed partial class GameContext
     public dynamic @shaders => Global("shaders");
     public dynamic @gpu => Global("gpu");
     public dynamic @plugins => Global("plugins");
+    public dynamic @packages => Global("packages");
     public dynamic @editor => Global("editor");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
     public dynamic @prefab => Global("prefab");
     public dynamic @tweening => Global("tweening");
     public dynamic @tween => Global("tween");
+    public dynamic @timers => Global("timers");
     public dynamic @animation => Global("animation");
     public dynamic @animations => Global("animations");
     public dynamic @transform => Global("transform");
@@ -205,6 +214,8 @@ public sealed partial class GameContext
     public MicrophoneModule Microphone => _microphone ??= Engine.ReadGlobal<MicrophoneModule>("microphone");
     private FsModule _fs;
     public FsModule Fs => _fs ??= Engine.ReadGlobal<FsModule>("fs");
+    private SavesModule _saves;
+    public SavesModule Saves => _saves ??= Engine.ReadGlobal<SavesModule>("saves");
     private AndroidModule _android;
     public AndroidModule Android => _android ??= Engine.ReadGlobal<AndroidModule>("android");
     private MobileModule _mobile;
@@ -223,6 +234,8 @@ public sealed partial class GameContext
     public GpuModule Gpu => _gpu ??= Engine.ReadGlobal<GpuModule>("gpu");
     private PluginsModule _plugins;
     public PluginsModule Plugins => _plugins ??= Engine.ReadGlobal<PluginsModule>("plugins");
+    private PackagesModule _packages;
+    public PackagesModule Packages => _packages ??= Engine.ReadGlobal<PackagesModule>("packages");
     private EditorModule _editor;
     public EditorModule Editor => _editor ??= Engine.ReadGlobal<EditorModule>("editor");
     private EcsModule _ecs;
@@ -231,6 +244,8 @@ public sealed partial class GameContext
     public PrefabsModule Prefabs => _prefabs ??= Engine.ReadGlobal<PrefabsModule>("prefabs");
     private TweeningModule _tweening;
     public TweeningModule Tweening => _tweening ??= Engine.ReadGlobal<TweeningModule>("tweening");
+    private TimersModule _timers;
+    public TimersModule Timers => _timers ??= Engine.ReadGlobal<TimersModule>("timers");
     private AnimationModule _animation;
     public AnimationModule Animation => _animation ??= Engine.ReadGlobal<AnimationModule>("animation");
     private TransformModule _transform;
@@ -941,6 +956,26 @@ public partial class InputModule : EngineObject
     public (bool, bool) GetInvertMouse() => Call<(bool, bool)>("getInvertMouse");
     public string GetLastKeyPressed() => Call<string>("getLastKeyPressed");
     public string GetCharPressed() => Call<string>("getCharPressed");
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string bindings) => CallVoid("bindAction", name, bindings);
+    /// <summary>
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    /// </summary>
+    public void BindAction(string name, string[] bindings) => CallVoid("bindAction", name, bindings);
+    public bool UnbindAction(string name) => Call<bool>("unbindAction", name);
+    public string[] GetActionBindings(string name) => Call<string[]>("getActionBindings", name);
+    /// <summary>An action goes down with the first of its keys and up with the last one.</summary>
+    public bool IsActionDown(string name) => Call<bool>("isActionDown", name);
+    public bool IsActionPressed(string name) => Call<bool>("isActionPressed", name);
+    public bool IsActionReleased(string name) => Call<bool>("isActionReleased", name);
+    /// <summary>-1, 0 or 1 for two opposite actions.</summary>
+    public double GetAxis(string negative, string positive) => Call<double>("getAxis", negative, positive);
+    /// <summary>A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.</summary>
+    public (double, double) GetVector(string left, string right, string up, string down) => Call<(double, double)>("getVector", left, right, up, down);
     public bool ShowKeyboard(bool? @implicit = null) => Call<bool>("showKeyboard", @implicit);
     public bool OpenKeyboard(bool? @implicit = null) => Call<bool>("openKeyboard", @implicit);
     public bool HideKeyboard(bool? implicitOnly = null) => Call<bool>("hideKeyboard", implicitOnly);
@@ -1266,6 +1301,21 @@ public partial class FsModule : EngineObject
     public void Rename(string from, string to) => CallVoid("rename", from, to);
     public void Copy(string from, string to) => CallVoid("copy", from, to);
     public bool RemoveFile(string path) => Call<bool>("removeFile", path);
+}
+
+/// <summary>Save games by name: letters, digits, "-" and "_". They also last in web builds.</summary>
+public partial class SavesModule : EngineObject
+{
+    public SavesModule(EngineValue handle) : base(handle) { }
+    /// <summary>Saves numbers, strings, booleans and tables of them, instead of what had that name.</summary>
+    public void Save(string name, object data) => CallVoid("save", name, data);
+    /// <summary>What was saved, or `default` if there is no such save.</summary>
+    public dynamic Load(string name, object @default = null) => Call<dynamic>("load", name, @default);
+    public bool Exists(string name) => Call<bool>("exists", name);
+    /// <summary>False if there was no such save.</summary>
+    public bool Delete(string name) => Call<bool>("delete", name);
+    /// <summary>The names of all saves, sorted.</summary>
+    public string[] List() => Call<string[]>("list");
 }
 
 public partial class AndroidModule : EngineObject
@@ -1716,6 +1766,44 @@ public partial class PluginsModule : EngineObject
     public dynamic Require(string name) => Call<dynamic>("require", name);
 }
 
+/// <summary>A package in the project's `packages` folder.</summary>
+public partial class PackageInfo : IEngineRecord
+{
+    public PackageInfo() { }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("title")] public string Title { get; set; }
+    [EngineField("version")] public string Version { get; set; }
+    [EngineField("description")] public string Description { get; set; }
+    [EngineField("author")] public string Author { get; set; }
+    /// <summary>Its folder, such as `packages/toolbox`.</summary>
+    [EngineField("path")] public string Path { get; set; }
+}
+
+/// <summary>The packages of this project: libraries of scripts, prefabs and assets.</summary>
+public partial class PackagesModule : EngineObject
+{
+    public PackagesModule(EngineValue handle) : base(handle) { }
+    public PackageInfo[] List() => Call<PackageInfo[]>("list");
+    public bool Has(string name) => Call<bool>("has", name);
+    /// <summary>
+    /// What the package's `main` script returned. It runs when the game first asks for it.
+    /// `toolbox/math.luau` is a script of the package instead.
+    /// </summary>
+    public dynamic Require(string name) => Call<dynamic>("require", name);
+    /// <summary>
+    /// The project path of a file in a package, for every function that takes one. Raises an
+    /// error if the package does not have it. Without a file, the package's folder.
+    /// </summary>
+    public string Path(string name, string file = null) => Call<string>("path", name, file);
+    /// <summary>The project paths of all files in a package, or in one of its folders.</summary>
+    public string[] Files(string name, string folder = null) => Call<string[]>("files", name, folder);
+    /// <summary>
+    /// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+    /// its components start.
+    /// </summary>
+    public Entity Spawn(string name, string prefab, Entity parent = null, object fields = null) => Call<Entity>("spawn", name, prefab, parent, fields);
+}
+
 /// <summary>A component of an entity in the scene that is open in the editor.</summary>
 public partial class EditorComponent : IEngineRecord
 {
@@ -1777,6 +1865,29 @@ public partial class EditorModule : EngineObject
     public void RemoveComponent(double entity, double index) => CallVoid("removeComponent", entity, index);
     /// <summary>Shows a line in the editor's status bar when the command is done.</summary>
     public void Message(string text) => CallVoid("message", text);
+    /// <summary>
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    /// </summary>
+    public dynamic FetchJson(string url, object options = null) => Call<dynamic>("fetchJson", url, options);
+    /// <summary>Downloads a text, such as a web page.</summary>
+    public string FetchText(string url, object options = null) => Call<string>("fetchText", url, options);
+    /// <summary>Downloads a file to a path in the project.</summary>
+    public void Download(string url, string path, object options = null) => CallVoid("download", url, path, options);
+    /// <summary>
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    /// </summary>
+    public string[] Unzip(string path, string folder) => Call<string[]>("unzip", path, folder);
+    /// <summary>
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    /// </summary>
+    public void PackImage(string path, object channels) => CallVoid("packImage", path, channels);
+    /// <summary>Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.</summary>
+    public void ConvertImage(string path, string target) => CallVoid("convertImage", path, target);
+    /// <summary>A folder of the project that is deleted when the command is done.</summary>
+    public string TemporaryFolder() => Call<string>("temporaryFolder");
 }
 
 public partial class TransformModule : EngineObject
@@ -1919,6 +2030,32 @@ public partial class TweeningModule : EngineObject
     public double Count() => Call<double>("count");
     public double Ease(double t, string style = null, string direction = null) => Call<double>("ease", t, style, direction);
     public Action<double> Update { set => Set("update", value); }
+}
+
+public partial class TimerHandle : EngineObject
+{
+    public TimerHandle(EngineValue handle) : base(handle) { }
+    /// <summary>These return false if the timer is done, or already paused or running.</summary>
+    public bool Cancel() => Call<bool>("cancel");
+    public bool Pause() => Call<bool>("pause");
+    public bool Resume() => Call<bool>("resume");
+    public bool IsDone() => Call<bool>("isDone");
+    public bool IsPaused() => Call<bool>("isPaused");
+    /// <summary>Seconds until the next run, or 0 if there is none.</summary>
+    public double Remaining() => Call<double>("remaining");
+}
+
+/// <summary>Callbacks in game time. A timer with an owner ends when that entity is deleted.</summary>
+public partial class TimersModule : EngineObject
+{
+    public TimersModule(EngineValue handle) : base(handle) { }
+    public TimerHandle After(double seconds, Action callback, Entity owner = null) => Call<TimerHandle>("after", seconds, callback, owner);
+    /// <summary>Runs `count` times, or until it is cancelled.</summary>
+    public TimerHandle Every(double seconds, Action callback, double? count = null, Entity owner = null) => Call<TimerHandle>("every", seconds, callback, count, owner);
+    public double CancelAll() => Call<double>("cancelAll");
+    public double PauseAll() => Call<double>("pauseAll");
+    public double ResumeAll() => Call<double>("resumeAll");
+    public double Count() => Call<double>("count");
 }
 
 public partial class AnimationKeyframe : IEngineRecord
@@ -4279,10 +4416,53 @@ public static class FormsEvent
 {
     public const string Click = "click";
     public const string Change = "change";
+    public const string Doubleclick = "doubleclick";
+    public const string Rightclick = "rightclick";
     public const string Mousedown = "mousedown";
     public const string Mousemove = "mousemove";
     public const string Mouseup = "mouseup";
+    public const string Mouseenter = "mouseenter";
+    public const string Mouseleave = "mouseleave";
+    public const string Wheel = "wheel";
+    public const string Keydown = "keydown";
+    public const string Keyup = "keyup";
+    public const string Focus = "focus";
+    public const string Blur = "blur";
+    public const string Drop = "drop";
+    public const string Resize = "resize";
+    public const string Columnclick = "columnclick";
+    public const string Edit = "edit";
+    public const string Closing = "closing";
     public const string Close = "close";
+}
+
+/// <summary>
+/// forms.event(): details of the event being handled. Fields that the event has
+/// no value for are 0, "", false or empty.
+/// </summary>
+public partial class FormsEventInfo : IEngineRecord
+{
+    public FormsEventInfo() { }
+    [EngineField("event")] public string Event { get; set; }
+    [EngineField("control")] public string Control { get; set; }
+    /// <summary>The mouse, from the control's top left corner; the new size for resize.</summary>
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    /// <summary>edit: the new text of the cell.</summary>
+    [EngineField("text")] public string Text { get; set; }
+    /// <summary>edit and columnclick: the cell, from 0.</summary>
+    [EngineField("row")] public double Row { get; set; }
+    [EngineField("column")] public double Column { get; set; }
+    /// <summary>keydown and keyup: like "S", "Enter" or "F5".</summary>
+    [EngineField("key")] public string Key { get; set; }
+    /// <summary>Command on macOS counts as ctrl.</summary>
+    [EngineField("ctrl")] public bool Ctrl { get; set; }
+    [EngineField("shift")] public bool Shift { get; set; }
+    [EngineField("alt")] public bool Alt { get; set; }
+    /// <summary>Notches the wheel turned; up is positive.</summary>
+    [EngineField("wheel")] public double Wheel { get; set; }
+    /// <summary>drop: full paths.</summary>
+    [EngineField("files")] public string[] Files { get; set; }
 }
 
 /// <summary>forms.canvas(name): draw on a Canvas control. Call methods with ':'.</summary>
@@ -4309,11 +4489,52 @@ public partial class FormsCanvas : EngineObject
     public double Height() => Call<double>("height");
     /// <summary>Save the drawing as a PNG (project-relative path).</summary>
     public void Save(string path) => CallVoid("save", path);
+    /// <summary>Put the drawing on the clipboard.</summary>
+    public void Copy() => CallVoid("copy");
+    /// <summary>Draw the clipboard's picture; false when it holds none.</summary>
+    public bool Paste(double? x = null, double? y = null) => Call<bool>("paste", x, y);
+}
+
+/// <summary>One entry of a menu. Entries with a name raise "click".</summary>
+public partial class FormsMenuItem : IEngineRecord
+{
+    public FormsMenuItem() { }
+    [EngineField("name")] public string Name { get; set; }
+    /// <summary>"-" is a line; "&amp;" marks the letter that Alt picks it with.</summary>
+    [EngineField("text")] public string Text { get; set; }
+    /// <summary>Like "Ctrl+Shift+S"; Ctrl is Command on macOS.</summary>
+    [EngineField("shortcut")] public string Shortcut { get; set; }
+    [EngineField("checkable")] public bool? Checkable { get; set; }
+    [EngineField("checked")] public bool? Checked { get; set; }
+    [EngineField("enabled")] public bool? Enabled { get; set; }
+    [EngineField("items")] public FormsMenuItem[] Items { get; set; }
+}
+
+/// <summary>forms.setTray options. menu names a context menu of the main form.</summary>
+public partial class FormsTray : IEngineRecord
+{
+    public FormsTray() { }
+    [EngineField("icon")] public string Icon { get; set; }
+    [EngineField("tooltip")] public string Tooltip { get; set; }
+    [EngineField("menu")] public string Menu { get; set; }
+}
+
+/// <summary>How a program started with forms.run ended.</summary>
+public partial class FormsRunResult : IEngineRecord
+{
+    public FormsRunResult() { }
+    public FormsRunResult(bool ok, double code, string output, string errors) { Ok = ok; Code = code; Output = output; Errors = errors; }
+    [EngineField("ok")] public bool Ok { get; set; }
+    [EngineField("code")] public double Code { get; set; }
+    [EngineField("output")] public string Output { get; set; }
+    [EngineField("errors")] public string Errors { get; set; }
 }
 
 /// <summary>
 /// forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
-/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+/// scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+/// separator, colorbutton, toggle.
 /// </summary>
 public partial class FormsControlSpec : IEngineRecord
 {
@@ -4348,6 +4569,45 @@ public partial class FormsControlSpec : IEngineRecord
     /// </summary>
     [EngineField("mode")] public string Mode { get; set; }
     [EngineField("filter")] public string Filter { get; set; }
+    /// <summary>Edges it keeps its distance to: "left top", "all", "none", ...</summary>
+    [EngineField("anchor")] public string Anchor { get; set; }
+    /// <summary>"none" | "top" | "bottom" | "left" | "right" | "fill"</summary>
+    [EngineField("dock")] public string Dock { get; set; }
+    /// <summary>Containers: space around docked controls.</summary>
+    [EngineField("padding")] public double? Padding { get; set; }
+    /// <summary>Inside tabs and split panes: which page or pane, from 0.</summary>
+    [EngineField("page")] public double? Page { get; set; }
+    [EngineField("tooltip")] public string Tooltip { get; set; }
+    [EngineField("font")] public string Font { get; set; }
+    [EngineField("fontSize")] public double? FontSize { get; set; }
+    [EngineField("bold")] public bool? Bold { get; set; }
+    [EngineField("italic")] public bool? Italic { get; set; }
+    [EngineField("underline")] public bool? Underline { get; set; }
+    /// <summary>"#rrggbb"; empty for the system's.</summary>
+    [EngineField("color")] public string Color { get; set; }
+    [EngineField("background")] public string Background { get; set; }
+    /// <summary>"default" | "left" | "center" | "right"</summary>
+    [EngineField("align")] public string Align { get; set; }
+    /// <summary>"default" | "hand" | "text" | "cross" | "wait" | "move" | "horizontal" | "vertical" | "no"</summary>
+    [EngineField("cursor")] public string Cursor { get; set; }
+    [EngineField("placeholder")] public string Placeholder { get; set; }
+    [EngineField("password")] public bool? Password { get; set; }
+    [EngineField("readOnly")] public bool? ReadOnly { get; set; }
+    [EngineField("maxLength")] public double? MaxLength { get; set; }
+    [EngineField("noWrap")] public bool? NoWrap { get; set; }
+    [EngineField("multi")] public bool? Multi { get; set; }
+    [EngineField("editable")] public bool? Editable { get; set; }
+    [EngineField("sortable")] public bool? Sortable { get; set; }
+    [EngineField("vertical")] public bool? Vertical { get; set; }
+    [EngineField("indeterminate")] public bool? Indeterminate { get; set; }
+    [EngineField("step")] public double? Step { get; set; }
+    [EngineField("decimals")] public double? Decimals { get; set; }
+    [EngineField("url")] public string Url { get; set; }
+    /// <summary>Tables: "Title", "Title:width" or "Title:width:right", and the cells.</summary>
+    [EngineField("columns")] public string[] Columns { get; set; }
+    [EngineField("rows")] public string[][] Rows { get; set; }
+    [EngineField("tabIndex")] public double? TabIndex { get; set; }
+    [EngineField("contextMenu")] public string ContextMenu { get; set; }
 }
 
 /// <summary>
@@ -4376,14 +4636,19 @@ public partial class FormsModule : EngineObject
     /// Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
     /// mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
     /// runs when the user closes a dialog window.
-    /// Controls on dialog forms are named "form.control".
+    /// Controls on dialog forms are named "form.control". Menu items raise
+    /// "click" by their names; "tray" is the icon of forms.setTray.
     /// </summary>
     public void On(string control, string @event, Action<string, double, double> callback) => CallVoid("on", control, @event, callback);
     /// <summary>
     /// Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
     /// selectedItem, items, enabled, visible, x, y, width, height, image, fit,
-    /// group; parent and kind (read only). Hiding or disabling a panel or
-    /// group box hides or disables everything in it.
+    /// group, and everything forms.create takes; selectedIndexes, selectedPath
+    /// (trees), focused; parent and kind (read only). Hiding or disabling a
+    /// container hides or disables everything in it. Forms have title, x, y,
+    /// width, height, minWidth, minHeight, maxWidth, maxHeight, state, visible,
+    /// topmost, resizable, icon, status, padding; menu items have text, enabled,
+    /// checked, items.
     /// </summary>
     public dynamic GetMethod(string control, string property) => Call<dynamic>("get", control, property);
     public void SetMethod(string control, string property, object value) => CallVoid("set", control, property, value);
@@ -4407,6 +4672,46 @@ public partial class FormsModule : EngineObject
     public bool IsOpen(string form) => Call<bool>("isOpen", form);
     /// <summary>Click a button, check box or radio button as the user would.</summary>
     public void Click(string control) => CallVoid("click", control);
+    /// <summary>Details of the event being handled; nil outside handlers.</summary>
+    public FormsEventInfo Event() => Call<FormsEventInfo>("event");
+    /// <summary>
+    /// Keep the control from acting on the event (keydown, wheel, rightclick,
+    /// edit), or the window from closing (closing).
+    /// </summary>
+    public void CancelEvent() => CallVoid("cancelEvent");
+    /// <summary>Give a control the keyboard, and the name of the one that has it.</summary>
+    public void Focus(string control) => CallVoid("focus", control);
+    public string Focused() => Call<string>("focused");
+    /// <summary>
+    /// Rows and columns count from 0. Without an index, rows and items go last.
+    /// Both return where the new one is.
+    /// </summary>
+    public double AddRow(string table, string[] cells, double? index = null) => Call<double>("addRow", table, cells, index);
+    public void RemoveRow(string table, double index) => CallVoid("removeRow", table, index);
+    public string GetCell(string table, double row, double column) => Call<string>("getCell", table, row, column);
+    public void SetCell(string table, double row, double column, string text) => CallVoid("setCell", table, row, column, text);
+    public void Sort(string table, double column, bool? descending = null) => CallVoid("sort", table, column, descending);
+    public double AddItem(string control, string text, double? index = null) => Call<double>("addItem", control, text, index);
+    public void RemoveItem(string control, double index) => CallVoid("removeItem", control, index);
+    /// <summary>Replace a form's menu bar.</summary>
+    public void SetMenu(FormsMenuItem[] menu, string form = null) => CallVoid("setMenu", menu, form);
+    /// <summary>Show one of a form's context menus at the mouse.</summary>
+    public void Popup(string menu, string form = null) => CallVoid("popup", menu, form);
+    public string GetClipboard() => Call<string>("getClipboard");
+    public void SetClipboard(string text) => CallVoid("setClipboard", text);
+    /// <summary>Open a web address, or a file or folder in the app it belongs to.</summary>
+    public void OpenUrl(string target) => CallVoid("openUrl", target);
+    /// <summary>A notification of the OS.</summary>
+    public void Notify(string text, string title = null) => CallVoid("notify", text, title);
+    /// <summary>An icon by the clock (macOS: in the menu bar); nil removes it.</summary>
+    public void SetTray(FormsTray tray = null) => CallVoid("setTray", tray);
+    /// <summary>Run a program without waiting. callback gets its result once it ends.</summary>
+    public double Run(string program, string[] arguments = null, Action<FormsRunResult> callback = null) => Call<double>("run", program, arguments, callback);
+    public void StopRun(double run) => CallVoid("stopRun", run);
+    /// <summary>What the app was started with, such as files to open.</summary>
+    public string[] Arguments() => Call<string[]>("arguments");
+    /// <summary>The OS's choice: "light" or "dark".</summary>
+    public string Theme() => Call<string>("theme");
     public void MessageBox(string text, string title = null) => CallVoid("messageBox", text, title);
     /// <summary>
     /// Native OS dialogs. Each blocks until the user answers and returns nil

@@ -4,7 +4,8 @@
 //! framebuffer before depth-tested 3D commands and therefore never consume or
 //! interfere with depth. Solid and vertical-gradient modes are allocation
 //! free. Equirectangular images are sampled directly from their revisioned
-//! image handle so live texture edits appear on the next frame.
+//! image handle so live texture edits appear on the next frame. HDR ones are
+//! sampled as light, which only becomes display colours in the framebuffer.
 
 mod sky;
 
@@ -550,6 +551,49 @@ fn fill_equirectangular(
     }
 }
 
+fn fill_hdr(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    image: &crate::hdri::HdrImage,
+    camera: Camera3D,
+    rotation_degrees: f32,
+    intensity: f32,
+) {
+    let half_height = (camera.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan();
+    let half_width = half_height * width as f32 / height as f32;
+    let rotation = Mat4::rotation_euler_degrees(camera.euler);
+    let right = rotation.transform_direction(Vec3::new(half_width, 0.0, 0.0));
+    let up = rotation.transform_direction(Vec3::new(0.0, half_height, 0.0));
+    let forward = rotation.transform_direction(Vec3::new(0.0, 0.0, -1.0));
+    let (yaw_sin, yaw_cos) = rotation_degrees.to_radians().sin_cos();
+    let intensity = if intensity.is_finite() {
+        intensity.max(0.0)
+    } else {
+        1.0
+    };
+    let sky = image.level(0);
+    crate::post_process::frame_bands(&mut pixels[..width * height * 4], width, |first, band| {
+        for (row, line) in band.chunks_exact_mut(width * 4).enumerate() {
+            let y = 1.0 - ((first + row) as f32 + 0.5) * 2.0 / height as f32;
+            let start = forward.add(up.scale(y));
+            for (column, pixel) in line.chunks_exact_mut(4).enumerate() {
+                let x = (column as f32 + 0.5) * 2.0 / width as f32 - 1.0;
+                let direction = start.add(right.scale(x));
+                let uv = crate::hdri::direction_uv([
+                    direction.x * yaw_cos - direction.z * yaw_sin,
+                    direction.y,
+                    direction.x * yaw_sin + direction.z * yaw_cos,
+                ]);
+                let color = sky
+                    .sample(uv)
+                    .map(|light| crate::hdri::display_byte(light * intensity));
+                pixel.copy_from_slice(&[color[0], color[1], color[2], 255]);
+            }
+        }
+    });
+}
+
 fn fill_cubemap(
     pixels: &mut [u8],
     width: usize,
@@ -623,6 +667,18 @@ pub(crate) fn render_software_background(
         ),
         EnvironmentMode3D::Equirectangular => {
             let rendered = environment.equirectangular.as_ref().is_some_and(|image| {
+                if let Some(image) = image.hdr() {
+                    fill_hdr(
+                        pixels,
+                        width,
+                        height,
+                        &image,
+                        camera,
+                        environment.rotation_degrees,
+                        environment.intensity,
+                    );
+                    return true;
+                }
                 image
                     .with_image(|image| {
                         fill_equirectangular(
@@ -817,6 +873,40 @@ mod tests {
             Color::rgba(0, 0, 0, 255),
         );
         assert_ne!(facing_forward[0], facing_backward[0]);
+    }
+
+    #[test]
+    fn an_hdr_panorama_keeps_what_is_brighter_than_white() {
+        // -Z is a quarter of the way round, and has the light of four suns.
+        let image =
+            crate::assets::tests::hdr_image(&crate::hdri::tests::radiance(1024, 512, |x, _| {
+                [if x < 512 { 4.0 } else { 0.25 }, 0.5, 0.0]
+            }));
+        let mut environment = Environment3D {
+            enabled: true,
+            mode: EnvironmentMode3D::Equirectangular,
+            equirectangular: Some(image),
+            ..Environment3D::default()
+        };
+        let mut show = |intensity: f32, rotation: f32| {
+            environment.intensity = intensity;
+            environment.rotation_degrees = rotation;
+            let mut pixels = vec![0; 4];
+            render_software_background(
+                &environment,
+                Camera3D::default(),
+                1,
+                1,
+                &mut pixels,
+                Color::rgba(0, 0, 0, 255),
+            );
+            pixels
+        };
+        let byte = |light: f32| (light.powf(1.0 / 2.2) * 255.0).round() as u8;
+        assert_eq!(show(1.0, 0.0), [255, byte(0.5), 0, 255]);
+        // Turned down, the bright half is still eight times the other channel.
+        assert_eq!(show(0.125, 0.0), [byte(0.5), byte(0.0625), 0, 255]);
+        assert_eq!(show(1.0, 180.0), [byte(0.25), byte(0.5), 0, 255]);
     }
 
     #[test]

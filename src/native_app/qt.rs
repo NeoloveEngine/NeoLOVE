@@ -5,14 +5,69 @@
 //! demand, so only Native projects need Qt installed.
 
 use super::bitmap::Bitmap;
-use super::form::{Control, ControlKind, Form, Look};
+use super::form::{Column, Control, ControlKind, Form, Look, WindowState, tree_items};
+use super::menu::Entry;
 use super::{
-    Backend, Event, EventKind, EventSink, FileDialog, FileDialogKind, Prop, Rect, TICK_CONTROL, TICK_MS,
+    Backend, Event, EventKind, EventSink, FileDialog, FileDialogKind, Frame, Prop, Rect, TICK_CONTROL, TICK_MS,
+    TRAY_CONTROL, Tray,
 };
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 
-type EventFn = extern "C" fn(*mut c_void, c_int, c_int, f64, f64);
+type EventFn = extern "C" fn(*mut c_void, c_int, c_int, f64, f64, *const c_char) -> c_int;
+
+/// `neo_qt_entry` in qt_shim.cpp.
+#[repr(C)]
+struct RawEntry {
+    id: c_int,
+    parent: c_int,
+    text: *const c_char,
+    shortcut: *const c_char,
+    checkable: c_int,
+    checked: c_int,
+    enabled: c_int,
+    separator: c_int,
+    submenu: c_int,
+}
+
+/// Menu entries as the shim reads them, and the strings they point to.
+struct RawEntries {
+    entries: Vec<RawEntry>,
+    _texts: Vec<CString>,
+}
+
+impl RawEntries {
+    fn new(entries: &[Entry]) -> Self {
+        let mut texts = Vec::new();
+        let entries = entries
+            .iter()
+            .map(|entry| {
+                let text = cstring(&entry.text);
+                let shortcut = cstring(&entry.shortcut.as_ref().map(ToString::to_string).unwrap_or_default());
+                // A CString's characters stay where they are when it moves.
+                let raw = RawEntry {
+                    id: entry.id as c_int,
+                    parent: entry.parent.map_or(-1, |parent| parent as c_int),
+                    text: text.as_ptr(),
+                    shortcut: shortcut.as_ptr(),
+                    checkable: entry.checkable as c_int,
+                    checked: entry.checked as c_int,
+                    enabled: entry.enabled as c_int,
+                    separator: entry.separator as c_int,
+                    submenu: entry.submenu as c_int,
+                };
+                texts.extend([text, shortcut]);
+                raw
+            })
+            .collect();
+        Self {
+            entries,
+            _texts: texts,
+        }
+    }
+}
 
 #[allow(clippy::type_complexity)]
 struct Api {
@@ -53,12 +108,32 @@ struct Api {
     file_dialog: unsafe extern "C" fn(c_int, *const c_char, *const c_char, *const c_char) -> *const c_char,
     confirm: unsafe extern "C" fn(*const c_char, *const c_char) -> c_int,
     pick_color: unsafe extern "C" fn(*const c_char, u32, *mut u32) -> c_int,
+    set_rows: unsafe extern "C" fn(c_int, *const c_char, *const c_char, c_int),
+    set_option: unsafe extern "C" fn(c_int, *const c_char, *const c_char) -> c_int,
+    option: unsafe extern "C" fn(c_int, *const c_char) -> *const c_char,
+    natural_width: unsafe extern "C" fn(c_int) -> c_int,
+    focus: unsafe extern "C" fn(c_int),
+    focused: unsafe extern "C" fn() -> c_int,
+    set_tab_order: unsafe extern "C" fn(*const c_int, c_int),
+    set_window_option: unsafe extern "C" fn(c_int, *const c_char, *const c_char),
+    frame: unsafe extern "C" fn(c_int, *mut f64) -> c_int,
+    set_frame: unsafe extern "C" fn(c_int, c_int, c_int, c_int, c_int, c_int),
+    window_state: unsafe extern "C" fn(c_int) -> c_int,
+    set_window_state: unsafe extern "C" fn(c_int, c_int),
+    set_menu: unsafe extern "C" fn(c_int, *const RawEntry, c_int),
+    update_menu: unsafe extern "C" fn(c_int, *const RawEntry),
+    popup: unsafe extern "C" fn(c_int, *const RawEntry, c_int) -> c_int,
+    set_tray: unsafe extern "C" fn(*const u8, c_int, c_int, *const c_char, *const RawEntry, c_int) -> c_int,
+    notify: unsafe extern "C" fn(*const c_char, *const c_char) -> c_int,
+    dark: unsafe extern "C" fn() -> c_int,
     run: unsafe extern "C" fn(EventFn, *mut c_void, c_int) -> c_int,
     quit: unsafe extern "C" fn(),
 }
 
 pub(crate) struct QtBackend {
     api: Api,
+    /// Ids of tree controls, whose items the shim gets with their depths.
+    trees: RefCell<HashSet<usize>>,
     /// Never unloaded: Qt's own exit handlers run its code after this is gone,
     /// for example when the app stops because a script failed at startup.
     _library: std::mem::ManuallyDrop<libloading::Library>,
@@ -136,6 +211,24 @@ impl QtBackend {
             file_dialog: symbol!(b"neo_qt_file_dialog\0"),
             confirm: symbol!(b"neo_qt_confirm\0"),
             pick_color: symbol!(b"neo_qt_pick_color\0"),
+            set_rows: symbol!(b"neo_qt_set_rows\0"),
+            set_option: symbol!(b"neo_qt_set_option\0"),
+            option: symbol!(b"neo_qt_option\0"),
+            natural_width: symbol!(b"neo_qt_natural_width\0"),
+            focus: symbol!(b"neo_qt_focus\0"),
+            focused: symbol!(b"neo_qt_focused\0"),
+            set_tab_order: symbol!(b"neo_qt_set_tab_order\0"),
+            set_window_option: symbol!(b"neo_qt_set_window_option\0"),
+            frame: symbol!(b"neo_qt_frame\0"),
+            set_frame: symbol!(b"neo_qt_set_frame\0"),
+            window_state: symbol!(b"neo_qt_window_state\0"),
+            set_window_state: symbol!(b"neo_qt_set_window_state\0"),
+            set_menu: symbol!(b"neo_qt_set_menu\0"),
+            update_menu: symbol!(b"neo_qt_update_menu\0"),
+            popup: symbol!(b"neo_qt_popup\0"),
+            set_tray: symbol!(b"neo_qt_set_tray\0"),
+            notify: symbol!(b"neo_qt_notify\0"),
+            dark: symbol!(b"neo_qt_dark\0"),
             run: symbol!(b"neo_qt_run\0"),
             quit: symbol!(b"neo_qt_quit\0"),
         };
@@ -159,6 +252,7 @@ impl QtBackend {
         }
         Ok(Self {
             api,
+            trees: RefCell::default(),
             _library: std::mem::ManuallyDrop::new(library),
         })
     }
@@ -168,21 +262,31 @@ struct Context {
     sink: EventSink,
 }
 
-extern "C" fn on_event(context: *mut c_void, control: c_int, event: c_int, x: f64, y: f64) {
+extern "C" fn on_event(
+    context: *mut c_void,
+    control: c_int,
+    event: c_int,
+    x: f64,
+    y: f64,
+    text: *const c_char,
+) -> c_int {
     // Never unwind into Qt's C++ frames.
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: `context` is the `Context` that `run` keeps alive.
-        let context = unsafe { &*(context as *const Context) };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `context` is the `Context` that `run` keeps alive, and `text`
+        // a NUL-terminated string.
+        let (context, text) = unsafe { (&*(context as *const Context), CStr::from_ptr(text)) };
         let Some(kind) = EventKind::from_code(event) else {
-            return;
+            return 1;
         };
-        let control = if control < 0 {
-            TICK_CONTROL
-        } else {
-            control as usize
+        let event = match control {
+            -1 => Event::new(TICK_CONTROL, kind),
+            -1_000_000 => Event::new(TRAY_CONTROL, kind),
+            window if window < 0 => Event::window((-2 - window) as usize, kind),
+            control => Event::new(control as usize, kind),
         };
-        (context.sink)(Event { control, kind, x, y });
-    }));
+        (context.sink)(event.at(x, y).with_text(text.to_string_lossy())) as c_int
+    }))
+    .unwrap_or(1)
 }
 
 fn round(value: f32) -> c_int {
@@ -254,6 +358,9 @@ impl Backend for QtBackend {
         rect: Rect,
         host: Option<usize>,
     ) -> Result<(), String> {
+        if control.kind == ControlKind::Tree {
+            self.trees.borrow_mut().insert(id);
+        }
         let text = cstring(&control.text);
         // Panels and scroll boxes take their frame flag in the `checked` slot.
         let checked = if matches!(control.kind, ControlKind::Panel | ControlKind::ScrollBox) {
@@ -317,7 +424,14 @@ impl Backend for QtBackend {
     }
 
     fn set_items(&self, id: usize, items: &[String]) {
-        let owned: Vec<CString> = items.iter().map(|item| cstring(item)).collect();
+        let owned: Vec<CString> = if self.trees.borrow().contains(&id) {
+            tree_items(items)
+                .into_iter()
+                .map(|(depth, text)| cstring(&format!("{depth}\t{text}")))
+                .collect()
+        } else {
+            items.iter().map(|item| cstring(item)).collect()
+        };
         let pointers: Vec<*const c_char> = owned.iter().map(|item| item.as_ptr()).collect();
         // SAFETY: `pointers` holds `items.len()` valid strings owned by `owned`.
         unsafe { (self.api.set_items)(id as c_int, pointers.as_ptr(), pointers.len() as c_int) }
@@ -343,6 +457,156 @@ impl Backend for QtBackend {
         let title = cstring(title);
         // SAFETY: valid string pointer for the duration of the call.
         unsafe { (self.api.set_title)(window as c_int, title.as_ptr()) }
+    }
+
+    fn set_rows(&self, id: usize, columns: &[Column], rows: &[Vec<String>]) {
+        // The separators cannot be typed, but a file could hold them.
+        let clean = |text: &str| text.replace(['\x1e', '\x1f'], " ");
+        let columns: Vec<String> = columns
+            .iter()
+            .map(|column| {
+                let width = column.width.round();
+                format!("{}\x1f{width}\x1f{}", clean(&column.title), column.align.as_str())
+            })
+            .collect();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|row| row.iter().map(|cell| clean(cell)).collect::<Vec<_>>().join("\x1f"))
+            .collect();
+        let (columns, lines) = (cstring(&columns.join("\x1e")), cstring(&lines.join("\x1e")));
+        // SAFETY: valid strings for the duration of the call.
+        unsafe { (self.api.set_rows)(id as c_int, columns.as_ptr(), lines.as_ptr(), rows.len() as c_int) }
+    }
+
+    fn set_option(&self, id: usize, name: &str, value: &str) -> bool {
+        let (name, value) = (cstring(name), cstring(value));
+        // SAFETY: valid strings for the duration of the call.
+        unsafe { (self.api.set_option)(id as c_int, name.as_ptr(), value.as_ptr()) != 0 }
+    }
+
+    fn option(&self, id: usize, name: &str) -> String {
+        let name = cstring(name);
+        // SAFETY: the result is a NUL-terminated buffer valid until the next call.
+        unsafe { CStr::from_ptr((self.api.option)(id as c_int, name.as_ptr())) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn natural_width(&self, id: usize) -> Option<f32> {
+        // SAFETY: plain value.
+        let width = unsafe { (self.api.natural_width)(id as c_int) };
+        (width > 0).then_some(width as f32)
+    }
+
+    fn focus(&self, id: usize) {
+        // SAFETY: plain value.
+        unsafe { (self.api.focus)(id as c_int) }
+    }
+
+    fn focused(&self) -> Option<usize> {
+        // SAFETY: no arguments.
+        usize::try_from(unsafe { (self.api.focused)() }).ok()
+    }
+
+    fn set_tab_order(&self, _window: usize, order: &[usize]) {
+        let ids: Vec<c_int> = order.iter().map(|&id| id as c_int).collect();
+        // SAFETY: a list of `ids.len()` numbers.
+        unsafe { (self.api.set_tab_order)(ids.as_ptr(), ids.len() as c_int) }
+    }
+
+    fn set_window_option(&self, window: usize, name: &str, value: &str) {
+        let (name, value) = (cstring(name), cstring(value));
+        // SAFETY: valid strings for the duration of the call.
+        unsafe { (self.api.set_window_option)(window as c_int, name.as_ptr(), value.as_ptr()) }
+    }
+
+    fn frame(&self, window: usize) -> Option<Frame> {
+        let mut out = [0.0; 4];
+        // SAFETY: room for the four numbers.
+        let known = unsafe { (self.api.frame)(window as c_int, out.as_mut_ptr()) } != 0;
+        Some(Frame {
+            position: known.then_some((out[0] as f32, out[1] as f32)),
+            width: out[2] as f32,
+            height: out[3] as f32,
+        })
+    }
+
+    fn set_frame(&self, window: usize, frame: Frame) {
+        let (x, y) = frame.position.unwrap_or_default();
+        // SAFETY: plain values.
+        unsafe {
+            (self.api.set_frame)(
+                window as c_int,
+                frame.position.is_some() as c_int,
+                round(x),
+                round(y),
+                round(frame.width),
+                round(frame.height),
+            )
+        }
+    }
+
+    fn window_state(&self, window: usize) -> WindowState {
+        // SAFETY: plain value.
+        let state = unsafe { (self.api.window_state)(window as c_int) };
+        WindowState::ALL.get(state as usize).copied().unwrap_or_default()
+    }
+
+    fn set_window_state(&self, window: usize, state: WindowState) {
+        // SAFETY: plain values.
+        unsafe { (self.api.set_window_state)(window as c_int, state as c_int) }
+    }
+
+    fn set_menu(&self, window: usize, entries: &[Entry]) {
+        let raw = RawEntries::new(entries);
+        // SAFETY: `raw` holds the entries and their strings during the call.
+        unsafe { (self.api.set_menu)(window as c_int, raw.entries.as_ptr(), raw.entries.len() as c_int) }
+    }
+
+    fn update_menu(&self, window: usize, entry: &Entry) {
+        let raw = RawEntries::new(std::slice::from_ref(entry));
+        // SAFETY: as above, with one entry.
+        unsafe { (self.api.update_menu)(window as c_int, raw.entries.as_ptr()) }
+    }
+
+    fn popup(&self, window: usize, entries: &[Entry]) -> Option<usize> {
+        let raw = RawEntries::new(entries);
+        // SAFETY: as above.
+        let chosen = unsafe { (self.api.popup)(window as c_int, raw.entries.as_ptr(), raw.entries.len() as c_int) };
+        usize::try_from(chosen).ok()
+    }
+
+    fn set_tray(&self, tray: Option<&Tray>) -> Result<(), String> {
+        let (icon, tooltip, menu) = match tray {
+            Some(tray) => (Some(&tray.icon), tray.tooltip.as_str(), tray.menu.as_slice()),
+            None => (None, "", &[][..]),
+        };
+        let (tooltip, raw) = (cstring(tooltip), RawEntries::new(menu));
+        // SAFETY: the pixels, strings and entries live through the call.
+        let shown = unsafe {
+            (self.api.set_tray)(
+                icon.map_or(std::ptr::null(), |icon| icon.rgba.as_ptr()),
+                icon.map_or(0, |icon| icon.width as c_int),
+                icon.map_or(0, |icon| icon.height as c_int),
+                tooltip.as_ptr(),
+                raw.entries.as_ptr(),
+                raw.entries.len() as c_int,
+            )
+        };
+        if shown == 0 { Err("this desktop has no tray".into()) } else { Ok(()) }
+    }
+
+    fn notify(&self, title: &str, text: &str) {
+        let (raw_title, raw_text) = (cstring(title), cstring(text));
+        // SAFETY: valid strings for the duration of the call.
+        if unsafe { (self.api.notify)(raw_title.as_ptr(), raw_text.as_ptr()) } == 0 {
+            super::system::notify(title, text);
+        }
+    }
+
+    fn dark(&self) -> bool {
+        // SAFETY: no arguments.
+        unsafe { (self.api.dark)() != 0 }
     }
 
     fn message_box(&self, title: &str, text: &str) {

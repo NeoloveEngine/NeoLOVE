@@ -80,16 +80,15 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          fixture=examples/3d-lighting
-          baseline="$fixture/baseline/software-640x360.png"
-          xvfb-run -a target/debug/neolove validate-3d "$fixture" \
-            --baseline "$baseline" --backend software --width 640 --height 360 \
-            --report "$RUNNER_TEMP/3d-software-report.json" \
-            --diff "$RUNNER_TEMP/3d-software-diff.png"
-          xvfb-run -a target/debug/neolove validate-3d "$fixture" \
-            --baseline "$baseline" --backend vulkan --width 640 --height 360 \
-            --report "$RUNNER_TEMP/3d-vulkan-report.json" \
-            --diff "$RUNNER_TEMP/3d-vulkan-diff.png"
+          for fixture in examples/3d-lighting examples/hdr-sky; do
+            baseline="$fixture/baseline/software-640x360.png"
+            for backend in software vulkan; do
+              xvfb-run -a target/debug/neolove validate-3d "$fixture" \
+                --baseline "$baseline" --backend "$backend" --width 640 --height 360 \
+                --report "$RUNNER_TEMP/3d-$backend-report.json" \
+                --diff "$RUNNER_TEMP/3d-$backend-diff.png"
+            done
+          done
 
       - name: Check WebAssembly Bootstrap Build
         if: runner.os == 'Linux'

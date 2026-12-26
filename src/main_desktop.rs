@@ -57,6 +57,7 @@ mod generation_cache;
 mod gpu_compute;
 mod plugins;
 pub mod hierarchy;
+mod hdri;
 mod http;
 mod language_tools;
 mod websocket;
@@ -73,6 +74,7 @@ mod mobile_module;
 mod particles2d;
 mod particles3d;
 mod perf_overlay;
+mod input_actions;
 mod pathfinding;
 mod physics3d;
 #[cfg(not(neolove_2d))]
@@ -89,6 +91,8 @@ mod raw_table;
 mod scene;
 mod servers;
 mod shader;
+mod saves;
+mod timers;
 mod tweening;
 #[cfg(not(neolove_packaged))]
 mod update;
@@ -889,17 +893,6 @@ fn setup_start_menu_for_neolove() -> Result<bool, String> {
     ensure_start_menu_entry(&exe)
 }
 
-fn parse_quoted(input: &str) -> Option<String> {
-    let value = input.trim();
-    if value.len() < 2 {
-        return None;
-    }
-    if !(value.starts_with('"') && value.ends_with('"')) {
-        return None;
-    }
-    Some(value[1..value.len() - 1].to_string())
-}
-
 fn parse_number(input: &str) -> Option<f32> {
     input
         .trim()
@@ -916,6 +909,12 @@ fn parse_bool(input: &str) -> Option<bool> {
     }
 }
 
+/// Whether a project is 2D, 3D or a native app.
+#[cfg(not(neolove_packaged))]
+pub(crate) fn project_kind(project_root: &Path) -> ProjectKind {
+    parse_project_settings(project_root).kind
+}
+
 fn parse_project_settings(project_root: &Path) -> ProjectSettings {
     let mut settings = ProjectSettings::default();
     let file_path = project_root.join("neolove.toml");
@@ -925,7 +924,7 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
 
     let mut section = String::new();
     for raw_line in contents.lines() {
-        let line = raw_line.split('#').next().unwrap_or_default().trim();
+        let line = project_language::without_comment(raw_line).trim();
         if line.is_empty() {
             continue;
         }
@@ -940,19 +939,19 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
         let key = key_raw.trim().to_ascii_lowercase();
         match section.as_str() {
             "package" if key == "name" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.package_name = Some(value);
                 }
             }
             "project" if key == "kind" => {
                 if let Some(value) =
-                    parse_quoted(value_raw).and_then(|value| ProjectKind::parse(&value))
+                    project_language::parse_toml_string(value_raw).and_then(|value| ProjectKind::parse(&value))
                 {
                     settings.kind = value;
                 }
             }
             "project" if key == "start_scene" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.start_scene = Some(value);
                 }
             }
@@ -965,12 +964,12 @@ fn parse_project_settings(project_root: &Path) -> ProjectSettings {
                     .collect();
             }
             "window" if key == "title" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.window_title = Some(value);
                 }
             }
             "window" if key == "icon" => {
-                if let Some(value) = parse_quoted(value_raw) {
+                if let Some(value) = project_language::parse_toml_string(value_raw) {
                     settings.window_icon = Some(value);
                 }
             }
@@ -1119,7 +1118,7 @@ fn should_skip_in_build(path: &Path) -> bool {
 
     // Native sources stay out of exports; the compiled library is in native/lib.
     let mut components = path.components();
-    if path.starts_with(plugins::FOLDER) {
+    if plugins::Family::ALL.iter().any(|family| path.starts_with(family.folder())) {
         // plugins/<name>/native
         components.nth(1);
     }
@@ -1133,7 +1132,7 @@ fn should_skip_in_build(path: &Path) -> bool {
     let file_name = path.file_name().unwrap_or_default();
     matches!(
         path.extension().and_then(OsStr::to_str),
-        Some("pyi" | "pyc" | "pyo")
+        Some("pyi" | "pyc" | "pyo" | "neoplugin" | "neopackage")
     ) || path == Path::new("steam_appid.txt")
         || file_name == OsStr::new(".gitignore")
         || file_name == OsStr::new(".luaurc")
@@ -1162,7 +1161,9 @@ fn collect_project_files(
             .map_err(|e| format!("failed to strip prefix: {e}"))?;
         let ide_output = root.join("NeoLOVE.csproj").is_file()
             && (rel.starts_with("bin") || rel.starts_with("obj"));
-        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel) {
+        if ide_output || should_skip_in_build(rel) || plugins::switched_off(root, rel)
+            || plugins::content::left_out(root, rel)
+        {
             continue;
         }
 
@@ -1839,9 +1840,13 @@ fn build_packaged_runtime(
 /// Compile the project's Rust/C/C++ code into `native/lib/`, the only part of
 /// `native/` an exported game embeds.
 fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> Result<(), String> {
-    let (plugins, errors) = plugins::find(project_root);
-    if let Some(error) = errors.first() {
-        return Err(error.clone());
+    let mut plugins = Vec::new();
+    for family in plugins::Family::ALL {
+        let (found, errors) = plugins::find_all(project_root, family);
+        if let Some(error) = errors.first() {
+            return Err(error.clone());
+        }
+        plugins.extend(found);
     }
     for plugin in plugins.iter().filter(|plugin| plugin.enabled()) {
         // An installed plugin brings its libraries with it.
@@ -1852,7 +1857,7 @@ fn prepare_native_library(project_root: &Path, target: DesktopPackageTarget) -> 
         };
         if plugin.record.is_none() || !library.is_file() {
             prepare_own_native_library(&plugin.folder, target)
-                .map_err(|error| format!("plugin {}: {error}", plugin.manifest.name))?;
+                .map_err(|error| format!("{}: {error}", plugin.place()))?;
         }
     }
     prepare_own_native_library(project_root, target)
@@ -5968,6 +5973,7 @@ fn print_usage() {
     println!("  neolove api [project-dir]");
     println!("  neolove language [install|remove <language>]");
     println!("  neolove plugin [search|add|update|remove|new|run|pack|publish]");
+    println!("  neolove package [search|add|update|remove|new|export|library|pack|publish]");
     println!("  neolove update");
     println!("  neolove setup-path");
     println!("  neolove setup-start-menu");
@@ -6543,6 +6549,17 @@ fn run_cli() -> Result<(), String> {
         .map_err(|error| format!("failed to read embedded payload: {error}"))?;
 
     if let Some(payload) = embedded_payload {
+        // Files opened with a Native app arrive as its arguments.
+        #[cfg(feature = "native-ui")]
+        if args.len() > 1 {
+            let project_root = extract_embedded_project(&payload)
+                .map_err(|error| format!("failed to extract embedded project: {error}"))?;
+            if parse_project_settings(&project_root).kind == ProjectKind::Native {
+                enable_native_error_dialogs();
+                native_app::set_arguments(args[1..].to_vec());
+                return run_project_window(project_root, Some(embedded_data_root(&current_exe)?), false);
+            }
+        }
         if args.len() == 1 {
             // A compiled game runs without a console on Windows and as a Mac app,
             // so route fatal errors to a native dialog instead of stderr.
@@ -6619,7 +6636,8 @@ fn run_cli() -> Result<(), String> {
         match args[1].as_str() {
             "mcp" => mcp::command(&args[2..])?,
             "language" => language_tools::command(&args[2..])?,
-            "plugin" => plugins::packages::command(&args[2..])?,
+            "plugin" => plugins::packages::command(plugins::Family::Plugin, &args[2..])?,
+            "package" => plugins::packages::command(plugins::Family::Package, &args[2..])?,
             // Started by the editor, and by `plugin run`.
             "plugin-command" if args.len() == 3 => {
                 audio_system::mute_process();
@@ -6714,7 +6732,11 @@ fn run_cli() -> Result<(), String> {
                 }
             }
             "run" => {
-                let options = parse_run_options(&args[2..])?;
+                // What follows `--` is for the app.
+                let end = args.iter().position(|arg| arg == "--").unwrap_or(args.len());
+                #[cfg(feature = "native-ui")]
+                native_app::set_arguments(args.get(end + 1..).unwrap_or_default().to_vec());
+                let options = parse_run_options(&args[2..end])?;
                 mobile_emulation::set_current_process_env(&options.mobile);
                 let project_root = resolve_target_project_root(options.project_arg)?;
                 validate_project_root(&project_root)
@@ -6882,7 +6904,7 @@ fn run_cli() -> Result<(), String> {
 fn main() -> ExitCode {
     install_desktop_panic_hook();
     let report_to_stderr = env::args().nth(1).is_some_and(|command| {
-        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "plugin-command")
+        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "package" | "plugin-command")
             || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
@@ -7118,6 +7140,31 @@ mod build_compression_tests {
     }
 
     #[test]
+    fn project_settings_keep_hash_signs_and_escapes_in_strings() {
+        let root = std::env::temp_dir().join(format!("neolove_hash_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create temp project");
+        std::fs::write(
+            root.join("neolove.toml"),
+            r#"
+[package]
+name = "Game #2" # the "second" one
+[project]
+start_scene = "levels/#1.neoscene"
+[window]
+title = "The \"C#\" Quest \\o/" # shown in the title bar
+width = 800 # pixels
+"#,
+        )
+        .expect("write settings");
+        let settings = parse_project_settings(&root);
+        assert_eq!(settings.package_name.as_deref(), Some("Game #2"));
+        assert_eq!(settings.start_scene.as_deref(), Some("levels/#1.neoscene"));
+        assert_eq!(settings.window_title.as_deref(), Some(r#"The "C#" Quest \o/"#));
+        assert_eq!(settings.window_width, Some(800.0));
+        std::fs::remove_dir_all(root).expect("remove temp project");
+    }
+
+    #[test]
     fn desktop_payload_excludes_editor_only_project_files() {
         for path in [
             ".git/config",
@@ -7130,6 +7177,7 @@ mod build_compression_tests {
             ".luaurc",
             "types/neolove_engine_api.d.luau",
             "steam_appid.txt",
+            "my-kit.neopackage",
         ] {
             assert!(should_skip_in_build(Path::new(path)), "{path}");
         }
@@ -7142,6 +7190,34 @@ mod build_compression_tests {
         ] {
             assert!(!should_skip_in_build(Path::new(path)), "{path}");
         }
+    }
+
+    #[test]
+    fn games_take_along_what_they_need_of_packages() {
+        let root = std::env::temp_dir().join(format!("neolove-packed-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("a folder");
+        std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"2d\"\n").expect("a project");
+        std::fs::write(root.join("main.luau"), "packages.spawn('collectibles', 'prefabs/coin')")
+            .expect("a script");
+        for name in ["toolbox", "collectibles"] {
+            let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages").join(name);
+            let example = example.to_string_lossy();
+            plugins::packages::add(&root, plugins::Family::Package, &example, false).expect(name);
+        }
+        let payload = build_payload(&root).expect("a payload");
+        let game = root.join("game");
+        unpack_payload(&payload, &game).expect("unpacked");
+        let package = game.join("packages/collectibles");
+        for file in ["package.json", "prefabs/coin.neoprefab", "images/coin.png", "sounds/coin.wav"] {
+            assert!(package.join(file).is_file(), "{file}");
+        }
+        for file in ["README.md", "icon.png"] {
+            assert!(!package.join(file).exists(), "{file}");
+        }
+        let mut runtime = window::Runtime::new(game);
+        runtime.start().expect("the game starts");
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -7469,13 +7545,26 @@ fn require_luau_export(root: &Path) -> Result<(), String> {
 }
 
 fn require_no_native_plugins(root: &Path, target: &str) -> Result<(), String> {
-    match plugins::enabled_folders(root).iter().find(|folder| native_module::available(folder)) {
-        Some(folder) => Err(format!(
-            "the plugin {} has native code, which {target} exports cannot include; switch the plugin off or export for desktop",
-            folder.file_name().unwrap_or_default().to_string_lossy()
-        )),
-        None => Ok(()),
+    let folders = plugins::enabled_folders(root);
+    let place = |folder: &Path| {
+        folder.strip_prefix(root).unwrap_or(folder).to_string_lossy().replace('\\', "/")
+    };
+    if let Some(folder) = folders.iter().find(|folder| native_module::available(folder)) {
+        return Err(format!(
+            "{} has native code, which {target} exports cannot include; remove it, switch the plugin off or export for desktop",
+            place(folder)
+        ));
     }
+    if let Some((folder, language)) = folders
+        .iter()
+        .find_map(|folder| Some((folder, plugins::needs_desktop(folder)?)))
+    {
+        return Err(format!(
+            "{} is written in {language}, which {target} exports cannot run; remove it, switch the plugin off or export for desktop",
+            place(folder)
+        ));
+    }
+    Ok(())
 }
 
 /// iOS exports wrap the web build, which has the project's native code in it.

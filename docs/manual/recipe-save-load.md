@@ -6,6 +6,9 @@ directory. This example stores a versioned text record `1:score`. A production
 save with arrays or nested records can use a serializer available in the
 project's language; the same file API works for its resulting text.
 
+Most games can use [saves](saves.md) instead, which stores whole tables and also
+lasts in web builds. This page is for files with a format of your own.
+
 ## File format and behavior
 
 - Version 1 starts with the literal prefix `1:`, followed by an unsigned decimal

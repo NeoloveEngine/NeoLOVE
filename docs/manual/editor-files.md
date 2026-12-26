@@ -46,9 +46,17 @@ over editing binary files directly.
 `$XDG_CONFIG_HOME/neolove/editor.json`, or `~/.config/neolove/editor.json`
 :::
 
-An older project-local `editor.json` is read as a fallback. The global file has
-four top-level objects: `theme`, `custom_theme`, `layout`, and `settings`
-(`theme` and `custom_theme` have the same schema).
+An older project-local `editor.json` is read as a fallback. The global file
+has these parts:
+
+| Name | What it holds |
+| --- | --- |
+| `theme` | The theme in use. It is written from the settings, so change those instead. |
+| `custom_themes` | Your own themes: a list of `{"name": …, "theme": …}`. |
+| `custom_theme` | The one of your own themes that is in use, for older versions of NeoLOVE. |
+| `recent_colors` | The colors that the color pickers offer again. |
+| `layout` | Panels, snapping and view options. |
+| `settings` | Everything else in the settings. |
 
 `recent_projects.json` is stored beside the global config and contains the
 Hub's at-most-12 recent project records. It is managed by the Hub/editor rather
@@ -58,7 +66,10 @@ than intended for manual editing.
 
 | Field | Type | Default |
 | --- | --- | --- |
-| `theme_name` | string preset id | `dark_plus` |
+| `theme_name` | preset id, or `custom` | `dark_plus` |
+| `custom_theme_name` | string | empty |
+| `theme_follow_system` | boolean | `false` |
+| `theme_light`, `theme_dark` | theme | `light_plus`, `dark_plus` |
 | `font_path` | string | empty, meaning built-in font |
 | `show_tooltips` | boolean | `true` |
 | `show_window_bounds` | boolean | `true` |
@@ -76,9 +87,18 @@ than intended for manual editing.
 | `viewport_camera_fov` | degrees (`20..140`) | `60` |
 | `viewport_invert_mouse_look` | boolean | `false` |
 
-Named `theme_name` values are `dark_plus`, `gruvbox_dark`, `dracula`,
-`monokai`, `solarized_dark`, `light_plus`, and `custom`. Changing presets does
-not overwrite `custom_theme`; choosing `custom` copies it into active `theme`.
+With `theme_name` set to `custom`, `custom_theme_name` says which of your own
+themes is used. With `theme_follow_system`, `theme_light` and `theme_dark` are
+used instead of it. Each of those is a preset id, or `custom:` and the name of
+one of your own themes, such as `custom:Sea`.
+
+| Presets | |
+| --- | --- |
+| Dark | `dark_plus`, `graphite`, `slate`, `midnight`, `arctic`, `evergreen`, `rosewood`, `ember`, `gruvbox_dark`, `dracula`, `monokai`, `solarized_dark` |
+| Light | `light_plus`, `paper`, `meadow`, `lilac`, `gruvbox_light`, `solarized_light` |
+| High contrast | `contrast_dark`, `contrast_light` |
+
+A theme that no longer exists is replaced by Dark+ or Light+.
 
 ### `layout` fields
 
@@ -95,6 +115,19 @@ not overwrite `custom_theme`; choosing `custom` copies it into active `theme`.
 | `show_project`, `show_hierarchy`, `show_inspector` | boolean | `true` |
 | `undock_hierarchy`, `undock_inspector`, `undock_project` | boolean | `false` |
 | `view_tool` | `Move`, `Scale`, `Rotate`, or `Transform` | `Move` |
+
+### Theme files
+
+A `.neotheme` file is JSON with a `name`, a `corner_radius` from 0 to 11, and
+`colors` as hex text. Colors that are left out are
+taken from Dark+ or Light+. The same text can be copied and pasted in the settings.
+
+```json
+{
+  "name": "Sunset",
+  "colors": { "panel": "#2b2024", "accent": "#ff8800", "grid": "#ffffff12" }
+}
+```
 
 ### Theme fields
 
@@ -114,7 +147,7 @@ Dark+ defaults are:
 | `viewport_bg` | `[30,30,30,255]` |
 | `border` | `[69,69,69,255]` |
 | `text` | `[212,212,212,255]` |
-| `text_dim` | `[133,133,133,255]` |
+| `text_dim` | `[166,166,166,255]` |
 | `button` | `[14,99,156,255]` |
 | `button_hover` | `[17,119,187,255]` |
 | `button_active` | `[9,71,113,255]` |
@@ -122,9 +155,9 @@ Dark+ defaults are:
 | `field_focus` | `[45,45,45,255]` |
 | `accent` | `[0,122,204,255]` |
 | `selection` | `[255,199,89,255]` |
-| `danger` | `[241,76,76,255]` |
-| `splitter` | `[51,51,51,255]` |
+| `danger` | `[255,107,107,255]` |
+| `splitter` | `[69,69,69,255]` |
 | `splitter_hover` | `[0,122,204,255]` |
 | `header` | `[51,51,51,255]` |
-| `grid` | `[255,255,255,16]` |
+| `grid` | `[212,212,212,18]` |
 | `corner_radius` | `4` |

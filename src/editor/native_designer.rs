@@ -28,10 +28,14 @@ use super::{
     editor_surface_dimensions, present_editor_frame,
 };
 use crate::native_app::form::{self, Control, ControlKind, Fit, Form, Look, PickMode, Platform};
-use crate::native_app::templates;
+use crate::native_app::{layout, templates};
 
+mod arrange;
 mod bin;
+mod controls;
+mod menu_editor;
 mod panes;
+mod properties;
 
 const TOOLBAR_H: f32 = 48.0;
 const STATUS_H: f32 = 26.0;
@@ -457,6 +461,20 @@ pub(super) struct Designer {
     /// Pictures of Image controls, by project-relative path.
     pictures: std::collections::HashMap<String, Option<image::RgbaImage>>,
     selected: Option<usize>,
+    /// The form as it was last laid out, to see what changed since.
+    laid_out: Form,
+    /// The form before the drag that is changing sizes in it.
+    sizing: Option<Form>,
+    /// The page that each Tabs control (by name) shows in the designer.
+    pages: std::collections::HashMap<String, i32>,
+    /// The entry chosen in the menu editor.
+    menu_at: Option<(menu_editor::Part, Vec<usize>)>,
+    open_sections: std::collections::HashSet<&'static str>,
+    /// How far the side panels are scrolled, and how tall their contents are.
+    toolbox_scroll: Scroll,
+    properties_scroll: Scroll,
+    /// What the properties panel showed in the last frame.
+    shown_properties: Option<usize>,
     tool: Option<ControlKind>,
     drag: Option<Drag>,
     preview: Platform,
@@ -499,14 +517,22 @@ impl Designer {
                 .unwrap_or_else(|| "App".into());
             Form::starter(&name)
         };
-        Ok(Self {
+        let mut designer = Self {
             root,
             language,
             form_name: form::MAIN.to_string(),
             saved: form.clone(),
-            form,
+            form: form.clone(),
             pictures: std::collections::HashMap::new(),
             selected: None,
+            laid_out: form,
+            sizing: None,
+            pages: std::collections::HashMap::new(),
+            menu_at: None,
+            open_sections: ["Layout", "Window", "Menu bar"].into(),
+            toolbox_scroll: Scroll::default(),
+            properties_scroll: Scroll::default(),
+            shown_properties: None,
             tool: None,
             drag: None,
             preview: Platform::host(),
@@ -530,7 +556,10 @@ impl Designer {
             pointer_capture: None,
             bin: bin::Bin::new(),
             panes: panes::Panes::default(),
-        })
+        };
+        designer.show_form(designer.form.clone());
+        designer.saved = designer.form.clone();
+        Ok(designer)
     }
 
     fn dirty(&self) -> bool {
@@ -602,9 +631,11 @@ impl Designer {
         match Form::load(&form::form_path(&self.root, name)) {
             Ok(next) => {
                 self.form_name = name.to_string();
-                self.saved = next.clone();
-                self.form = next;
+                self.show_form(next);
+                self.saved = self.form.clone();
                 self.selected = None;
+                self.menu_at = None;
+                self.pages.clear();
                 self.scrolled.clear();
                 self.undo.clear();
                 self.redo.clear();
@@ -628,7 +659,7 @@ impl Designer {
             resizable: false,
             modal: true,
             unify: self.form.unify,
-            controls: Vec::new(),
+            ..Form::default()
         };
         if let Err(error) = dialog.save(&form::form_path(&self.root, &name)) {
             self.status = error;
@@ -698,13 +729,18 @@ impl Designer {
 
     fn view_origin(&self, index: usize) -> (f32, f32) {
         let control = &self.form.controls[index];
-        let (ox, oy) = self.content_origin(self.form.parent_of(index), 0);
+        let (ox, oy) = self.origin_for(index);
         (ox + control.x, oy + control.y)
     }
 
-    /// Where a container's contents' (0, 0) is on the form; the form itself
-    /// for `None`.
-    fn content_origin(&self, container: Option<usize>, depth: usize) -> (f32, f32) {
+    /// Where (0, 0) of what a control is in is on the form.
+    fn origin_for(&self, index: usize) -> (f32, f32) {
+        self.content_origin(self.form.parent_of(index), self.form.controls[index].page, 0)
+    }
+
+    /// Where a container's contents' (0, 0) is on the form, for one of its
+    /// pages; the form itself for `None`.
+    fn content_origin(&self, container: Option<usize>, page: i32, depth: usize) -> (f32, f32) {
         let Some(container) = container else {
             return (0.0, 0.0);
         };
@@ -712,9 +748,10 @@ impl Designer {
             return (0.0, 0.0);
         }
         let control = &self.form.controls[container];
-        let (ox, oy) = self.content_origin(self.form.parent_of(container), depth + 1);
+        let (ox, oy) = self.content_origin(self.form.parent_of(container), control.page, depth + 1);
         let (sx, sy) = self.scroll_of(container);
-        (ox + control.x - sx, oy + control.y - sy)
+        let inner = layout::inner(control, page);
+        (ox + control.x + inner.x - sx, oy + control.y + inner.y - sy)
     }
 
     fn scroll_of(&self, index: usize) -> (f32, f32) {
@@ -759,7 +796,7 @@ impl Designer {
 
     /// The size of a scroll box's contents (relative to it), plus a margin.
     fn scroll_extent(&self, scroll_box: usize) -> (f32, f32) {
-        let (ox, oy) = self.content_origin(Some(scroll_box), 0);
+        let (ox, oy) = self.content_origin(Some(scroll_box), 0, 0);
         let (mut width, mut height) = (0.0f32, 0.0f32);
         for member in self.form.subtree(scroll_box).into_iter().skip(1) {
             let rect = self.control_rect(member);
@@ -784,7 +821,9 @@ impl Designer {
             .creation_order()
             .into_iter()
             .rev()
-            .filter(|&index| self.form.controls[index].kind == ControlKind::ScrollBox && self.shown(index))
+            .filter(|&index| {
+                self.form.controls[index].kind == ControlKind::ScrollBox && self.shown(index) && self.on_page(index)
+            })
             .find(|&index| {
                 self.control_rect(index).contains(x, y)
                     && self.visible_area(index).is_none_or(|area| area.contains(x, y))
@@ -873,7 +912,7 @@ impl Designer {
             .creation_order()
             .into_iter()
             .rev()
-            .filter(|index| !skip.contains(index))
+            .filter(|&index| !skip.contains(&index) && self.on_page(index))
             .find(|&index| {
                 self.form.controls[index].kind.is_container()
                     && self.control_rect(index).contains(x, y)
@@ -886,11 +925,12 @@ impl Designer {
         let skip = self.form.subtree(index);
         let target = self.container_at(x, y, &skip);
         let current = self.form.parent_of(index);
-        if target == current {
+        let page = target.map_or(0, |target| self.page_at(target, x, y));
+        if target == current && (target.is_none() || page == self.form.controls[index].page) {
             return;
         }
         let (abs_x, abs_y) = self.view_origin(index);
-        let (origin_x, origin_y) = self.content_origin(target, 0);
+        let (origin_x, origin_y) = self.content_origin(target, page, 0);
         let parent = target.map(|t| self.form.controls[t].name.clone()).unwrap_or_default();
         let control = &mut self.form.controls[index];
         control.x = (abs_x - origin_x).max(0.0);
@@ -901,6 +941,7 @@ impl Designer {
             format!("{} is now inside {parent}", control.name)
         };
         control.parent = parent;
+        control.page = page;
     }
 
     fn picture(&mut self, path: &str) -> Option<&image::RgbaImage> {
@@ -961,6 +1002,7 @@ impl Designer {
     fn undo(&mut self) {
         if let Some(previous) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.form, previous));
+            self.laid_out = self.form.clone();
             self.fix_selection();
             self.status = "Undo".into();
         }
@@ -970,6 +1012,7 @@ impl Designer {
     fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.form, next));
+            self.laid_out = self.form.clone();
             self.fix_selection();
             self.status = "Redo".into();
         }
@@ -1035,18 +1078,17 @@ impl Designer {
             return;
         };
         let event = event.to_string();
-        let pointer = control.kind.is_bitmap();
+        let pointer = control.kind.passes_position(&event);
         let name = control.name.clone();
         if !self.saved.controls.iter().any(|saved| saved.name == name) && !self.save() {
             return;
         }
-        // Dialog controls are addressed as form.control in scripts.
-        let target = if self.form_name == form::MAIN {
-            name.clone()
-        } else {
-            format!("{}.{name}", self.form_name)
-        };
-        self.insert_handler(&target, &event, pointer);
+        self.insert_handler(&self.script_name(&name), &event, pointer);
+    }
+
+    /// Dialogs' controls and menu entries are "form.name" in scripts.
+    fn script_name(&self, name: &str) -> String {
+        if self.form_name == form::MAIN { name.to_string() } else { format!("{}.{name}", self.form_name) }
     }
 
     /// The handler that runs when the user closes this (dialog) form.
@@ -1211,6 +1253,7 @@ impl Designer {
         self.draw_canvas(ui, at.canvas);
         self.draw_toolbox(ui, at.toolbox);
         self.draw_properties(ui, at.properties);
+        self.keep_layout();
         self.draw_bin(ui, at.bin);
         self.draw_pane_line(ui, body);
         if console_h > 0.0 {
@@ -1479,7 +1522,12 @@ impl Designer {
         ui.painter
             .text(area.x + 10.0, area.y + 6.0, "Toolbox", 13.0, ui.theme.text);
         const ROW: f32 = 22.0;
-        let mut y = area.y + 30.0;
+        let view = Rect::new(area.x, area.y + 28.0, area.w - 1.0, (area.h - 28.0).max(0.0));
+        self.toolbox_scroll.turn(ui, view);
+        let clip = ui.painter.push_clip(view);
+        ui.set_input_clip(view);
+        let top = view.y - self.toolbox_scroll.at;
+        let mut y = top + 2.0;
         let pointer = Rect::new(area.x, y, area.w - 1.0, ROW);
         if ui.list_row(pointer, "Pointer", self.tool.is_none(), 18.0) {
             self.tool = None;
@@ -1539,27 +1587,24 @@ impl Designer {
         ui.painter
             .text(area.x + 10.0, y + 6.0, "Controls", 13.0, ui.theme.text);
         y += 30.0;
-        let clip = ui.painter.push_clip(Rect::new(area.x, y, area.w, area.bottom() - y));
-        ui.set_input_clip(Rect::new(area.x, y, area.w, area.bottom() - y));
         let form_row = Rect::new(area.x, y, area.w - 1.0, 22.0);
         if ui.list_row(form_row, &format!("{} (form)", self.form.title), self.selected.is_none(), 4.0) {
             self.selected = None;
         }
         y += 22.0;
         for index in self.tree_order() {
-            if y > area.bottom() {
-                break;
-            }
             let row = Rect::new(area.x, y, area.w - 1.0, 22.0);
             // Indent controls by how many containers they are in.
             let depth = self.form.depth(index).unwrap_or(0) as f32;
             let label = self.form.controls[index].name.clone();
             if ui.list_row(row, &label, self.selected == Some(index), 16.0 + depth * 12.0) {
                 self.selected = Some(index);
+                self.reveal(index);
                 self.tool = None;
             }
             y += 22.0;
         }
+        self.toolbox_scroll.end(ui, view, y - top + 8.0);
         ui.reset_input_clip();
         ui.painter.set_clip_raw(clip);
     }
@@ -1567,7 +1612,7 @@ impl Designer {
     /// Screen position of the form's client area (below the preview title
     /// bar) without panning, at zoom `zoom`.
     fn form_base(&self, canvas: Rect, zoom: f32) -> (f32, f32) {
-        let title_h = chrome_height(self.preview);
+        let title_h = self.frame_heights().0;
         let x = canvas.x + ((canvas.w - self.form.width * zoom) * 0.5).max(32.0);
         let y = canvas.y + 32.0 + title_h * zoom;
         (x, y)
@@ -1591,13 +1636,14 @@ impl Designer {
 
     /// The zoom that shows the whole window, centred.
     fn zoom_to_fit(&mut self, canvas: Rect) {
-        let title_h = chrome_height(self.preview);
+        let (title_h, below) = self.frame_heights();
+        let height = title_h + self.form.height + below;
         let zoom = ((canvas.w - 64.0) / self.form.width)
-            .min((canvas.h - 80.0) / (self.form.height + title_h))
+            .min((canvas.h - 80.0) / height)
             .clamp(MIN_ZOOM, MAX_ZOOM);
         self.zoom = zoom;
         let (_, by) = self.form_base(canvas, zoom);
-        let used = (self.form.height + title_h) * zoom;
+        let used = height * zoom;
         self.pan = (0.0, by - title_h * zoom - (canvas.y + ((canvas.h - used) * 0.5).max(8.0)));
         self.status = format!("Zoom {:.0}% (fit)", zoom * 100.0);
     }
@@ -1687,8 +1733,11 @@ impl Designer {
     /// top-left at (fx, fy), at 100%.
     fn paint_form(&mut self, p: &mut Zp, fx: f32, fy: f32, look: Look, look_platform: Platform) {
         let client = Rect::new(fx, fy, self.form.width, self.form.height);
-        draw_window_chrome(p, self.preview, &look, client, &self.form.title, false);
+        let (above, below) = controls::bars(&self.form);
+        let contents = Rect::new(client.x, client.y - above, client.w, client.h + above + below);
+        draw_window_chrome(p, self.preview, &look, contents, &self.form.title, false);
         p.fill_rect(client, look.window);
+        controls::draw_bars(p, &self.form, client, &look);
 
         // Grid dots, like the WinForms design surface.
         let dot = [0, 0, 0, 28];
@@ -1708,6 +1757,9 @@ impl Designer {
         let peek = self.selected.and_then(|selected| self.hidden_root(selected));
         let mut hidden_outlines = Vec::new();
         for index in self.form.creation_order() {
+            if !self.on_page(index) {
+                continue;
+            }
             let shown = self.shown(index);
             let hidden_root = self.hidden_root(index);
             let peeking = hidden_root.is_some() && hidden_root == peek;
@@ -1726,13 +1778,16 @@ impl Designer {
             } else {
                 None
             };
-            let control = &self.form.controls[index];
+            let mut control = self.form.controls[index].clone();
+            if control.kind == ControlKind::Tabs {
+                control.selected = self.page_of(index);
+            }
             if shown || peeking {
                 // Scroll box contents only show inside the box.
                 let clip = self
                     .visible_area(index)
                     .map(|area| p.push_clip(Rect::new(fx + area.x, fy + area.y, area.w, area.h)));
-                draw_control(p, control, rect, &look, look_platform, picture.as_ref());
+                draw_control(p, &control, rect, &look, look_platform, picture.as_ref());
                 if let Some(clip) = clip {
                     p.set_clip_raw(clip);
                 }
@@ -1750,7 +1805,10 @@ impl Designer {
         // scroll boxes show a scroll bar when their contents overflow.
         for index in 0..self.form.controls.len() {
             let control = &self.form.controls[index];
-            if !matches!(control.kind, ControlKind::Panel | ControlKind::ScrollBox) || !self.shown(index) {
+            if !matches!(control.kind, ControlKind::Panel | ControlKind::ScrollBox)
+                || !self.shown(index)
+                || !self.on_page(index)
+            {
                 continue;
             }
             let area = self.control_rect(index);
@@ -1797,7 +1855,7 @@ impl Designer {
         };
         let look = Look::of(look_platform);
         let (sx, sy) = self.form_origin(canvas);
-        let title_h = chrome_height(self.preview);
+        let (title_h, below) = self.frame_heights();
         // Controls are drawn in form space; the wrapper scales coordinates,
         // sizes and fonts so every zoom level is drawn sharp, directly.
         let (sx, sy) = (sx.round(), sy.round());
@@ -1812,7 +1870,7 @@ impl Designer {
         );
         ui.painter.text_clipped(
             client.x,
-            client.bottom() + 8.0,
+            client.bottom() + below * zoom + 8.0,
             &badge,
             11.0,
             ui.theme.text_dim,
@@ -1820,7 +1878,7 @@ impl Designer {
         );
 
         // Selection adorners.
-        if let Some(index) = self.selected {
+        if let Some(index) = self.selected.filter(|&index| self.on_page(index)) {
             let area = self.control_rect(index);
             let rect = Rect::new(fx + area.x * zoom, fy + area.y * zoom, area.w * zoom, area.h * zoom);
             ui.painter.stroke_rect(
@@ -1841,7 +1899,7 @@ impl Designer {
         let size_label = format!("{} x {}", self.form.width, self.form.height);
         ui.painter.text(
             client.right() - ui.painter.text_width(&size_label, 11.0),
-            client.bottom() + 8.0,
+            client.bottom() + below * zoom + 8.0,
             &size_label,
             11.0,
             ui.theme.text_dim,
@@ -1860,7 +1918,7 @@ impl Designer {
                 && self.tool.is_none()
                 && self.drag.is_none()
                 && !near_grip
-                && !Rect::new(client.x, client.y - title_h * zoom, client.w, client.h + title_h * zoom)
+                && !Rect::new(client.x, client.y - title_h * zoom, client.w, client.h + (title_h + below) * zoom)
                     .contains(mx, my)
             {
                 self.panning = Some(((mx, my), self.pan));
@@ -1885,8 +1943,9 @@ impl Designer {
         let order = self.form.creation_order();
         let (x, y) = (x - client.x, y - client.y);
         order.into_iter().rev().find(|&index| {
-            // Contents scrolled out of a scroll box cannot be clicked.
+            // Contents scrolled out of a scroll box or on another page cannot be clicked.
             self.control_rect(index).contains(x, y)
+                && self.on_page(index)
                 && self.visible_area(index).is_none_or(|area| area.contains(x, y))
         })
     }
@@ -1930,7 +1989,7 @@ impl Designer {
                 return;
             }
             // Resize handles of the selection win over everything else.
-            if let Some(index) = self.selected {
+            if let Some(index) = self.selected.filter(|&index| self.on_page(index)) {
                 let control = &self.form.controls[index];
                 let geometry = (control.x, control.y, control.width, control.height);
                 let area = self.control_rect(index);
@@ -1940,6 +1999,7 @@ impl Designer {
                     (mx - hx).abs() <= HANDLE * reach && (my - hy).abs() <= HANDLE * reach
                 }) {
                     self.checkpoint("");
+                    self.begin_sizing();
                     self.drag = Some(Drag::Resize {
                         index,
                         handle,
@@ -1951,6 +2011,7 @@ impl Designer {
             }
             if (mx - client.right()).abs() <= 8.0 * reach && (my - client.bottom()).abs() <= 8.0 * reach {
                 self.checkpoint("");
+                self.begin_sizing();
                 self.drag = Some(Drag::FormResize {
                     start: (self.form.width, self.form.height),
                     mouse: (mx, my),
@@ -1960,6 +2021,20 @@ impl Designer {
             match self.hit_test(client, mx, my) {
                 Some(index) => {
                     self.selected = Some(index);
+                    if self.form.controls[index].kind == ControlKind::Tabs {
+                        let area = self.control_rect(index);
+                        let (x, y) = (mx - client.x - area.x, my - client.y - area.y);
+                        let platform = if self.form.unify.enabled { self.form.unify.base } else { self.preview };
+                        let size = Look::of(platform).font_size;
+                        let tab = controls::tabs(&self.form.controls[index], |text| ui.painter.text_width(text, size))
+                            .iter()
+                            .position(|(tab, _)| tab.contains(x, y));
+                        if let Some(tab) = tab {
+                            self.pages.insert(self.form.controls[index].name.clone(), tab as i32);
+                            // No handler for a second click on a tab.
+                            ui.input.double_click = false;
+                        }
+                    }
                     if ui.input.double_click {
                         self.add_handler(index, None);
                         return;
@@ -1987,14 +2062,15 @@ impl Designer {
             if !matches!(self.drag, Some(Drag::Tool(_))) {
                 self.drag = None;
             }
+            self.sizing = None;
             return;
+        }
+        if matches!(self.drag, Some(Drag::Resize { .. } | Drag::FormResize { .. })) {
+            self.restart_sizing();
         }
         match self.drag {
             Some(Drag::Move { index, grab_x, grab_y }) => {
-                let (origin_x, origin_y) = self
-                    .form
-                    .parent_of(index)
-                    .map_or((0.0, 0.0), |parent| self.content_origin(Some(parent), 0));
+                let (origin_x, origin_y) = self.origin_for(index);
                 let control = &mut self.form.controls[index];
                 control.x = snap((mx - client.x - grab_x - origin_x).max(0.0));
                 control.y = snap((my - client.y - grab_y - origin_y).max(0.0));
@@ -2042,17 +2118,21 @@ impl Designer {
             .fill_rect(Rect::new(area.x, area.y, area.w, 28.0), ui.theme.header);
         ui.painter
             .text(area.x + 10.0, area.y + 6.0, "Properties", 13.0, ui.theme.text);
-        let clip = ui.painter.push_clip(area);
-        ui.set_input_clip(area);
-        let mut rows = PropertyRows {
-            x: area.x + 10.0,
-            y: area.y + 38.0,
-            w: area.w - 20.0,
-        };
+        let view = Rect::new(area.x + 1.0, area.y + 28.0, area.w - 1.0, (area.h - 28.0).max(0.0));
+        if self.shown_properties != self.selected {
+            self.shown_properties = self.selected;
+            self.properties_scroll.at = 0.0;
+        }
+        self.properties_scroll.turn(ui, view);
+        let clip = ui.painter.push_clip(view);
+        ui.set_input_clip(view);
+        let top = view.y - self.properties_scroll.at;
+        let mut rows = PropertyRows { x: area.x + 10.0, y: top + 10.0, w: area.w - 24.0 };
         match self.selected {
             Some(index) => self.control_properties(ui, &mut rows, index),
             None => self.form_properties(ui, &mut rows),
         }
+        self.properties_scroll.end(ui, view, rows.y - top);
         ui.reset_input_clip();
         ui.painter.set_clip_raw(clip);
     }
@@ -2106,6 +2186,7 @@ impl Designer {
             );
             rows.gap();
         }
+        self.form_sections(ui, rows);
         rows.gap();
         rows.heading(ui, "Unify UI");
         let unify = self.form.unify;
@@ -2163,6 +2244,16 @@ impl Designer {
                         other.parent = name.clone();
                     }
                 }
+                for button in [&mut self.form.accept_button, &mut self.form.cancel_button] {
+                    if *button == old {
+                        button.clone_from(&name);
+                    }
+                }
+                if let Some(page) = self.pages.remove(&old) {
+                    self.pages.insert(name.clone(), page);
+                }
+                // Nothing moved.
+                self.laid_out = self.form.clone();
             }
         }
         if control.kind.has_text()
@@ -2234,7 +2325,7 @@ impl Designer {
                 }
             }
         }
-        if control.kind.has_items() {
+        if control.kind.has_items() && control.kind != ControlKind::Tree {
             let joined = control.items.join(", ");
             if let Some(items) = rows.text(ui, "Items", &id("items"), &joined) {
                 self.checkpoint(&id("items"));
@@ -2244,6 +2335,9 @@ impl Designer {
                     .filter(|item| !item.is_empty())
                     .collect();
             }
+        }
+        self.data_properties(ui, rows, index);
+        if control.kind.has_selection() {
             if let Some(value) =
                 rows.number(ui, "Selected index", &id("selected"), control.selected as f64)
             {
@@ -2321,27 +2415,40 @@ impl Designer {
                 let next = containers[(position + 1) % containers.len()].clone();
                 self.checkpoint("");
                 let (abs_x, abs_y) = self.view_origin(index);
-                let origin = self.content_origin(self.form.find(&next), 0);
+                let target = self.form.find(&next);
+                let page = target
+                    .filter(|&target| self.form.controls[target].kind == ControlKind::Tabs)
+                    .map_or(0, |target| self.page_of(target));
+                let origin = self.content_origin(target, page, 0);
                 let moved = &mut self.form.controls[index];
+                moved.page = page;
                 moved.parent = next;
                 moved.x = (abs_x - origin.0).max(0.0);
                 moved.y = (abs_y - origin.1).max(0.0);
             }
             rows.y += 32.0;
         }
+        self.control_sections(ui, rows, index);
         rows.gap();
-        let events = control.kind.events();
-        if !events.is_empty() {
-            rows.heading(ui, "Events");
-            for event in events {
-                let label = format!("Edit {event} handler");
-                if ui.icon_button(Rect::new(rows.x, rows.y, rows.w, 28.0), icon::CODE, &label) {
-                    self.add_handler(index, Some(event));
-                }
-                rows.y += 32.0;
+        rows.heading(ui, "Events");
+        let own = control.kind.events();
+        let all = self.open_sections.contains("events");
+        let others = ControlKind::COMMON_EVENTS.iter().filter(|event| all && !own.contains(event));
+        for event in own.iter().chain(others) {
+            let label = format!("Edit {event} handler");
+            if ui.icon_button(Rect::new(rows.x, rows.y, rows.w, 28.0), icon::CODE, &label) {
+                self.add_handler(index, Some(event));
             }
-            rows.y += 4.0;
+            rows.y += 32.0;
         }
+        if ui.button(Rect::new(rows.x, rows.y, rows.w, 24.0), if all { "Fewer events" } else { "More events" }) {
+            if all {
+                self.open_sections.remove("events");
+            } else {
+                self.open_sections.insert("events");
+            }
+        }
+        rows.y += 34.0;
         if ui.icon_button(Rect::new(rows.x, rows.y, rows.w, 28.0), icon::DELETE, "Delete control") {
             self.delete_selected();
             return;
@@ -2373,6 +2480,28 @@ impl Designer {
     }
 }
 
+/// How far a panel is scrolled. Its contents' height is known once drawn.
+#[derive(Default)]
+struct Scroll {
+    at: f32,
+    height: f32,
+}
+
+impl Scroll {
+    /// Let the wheel turn it, before the panel is drawn.
+    fn turn(&mut self, ui: &mut Ui, view: Rect) {
+        if ui.hovered(view) && !ui.input.ctrl {
+            self.at -= ui.input.scroll * 40.0;
+        }
+        self.at = self.at.clamp(0.0, (self.height - view.h).max(0.0));
+    }
+
+    fn end(&mut self, ui: &mut Ui, view: Rect, height: f32) {
+        self.height = height;
+        ui.scroll_thumb(view, height, self.at);
+    }
+}
+
 /// Lays out label/value rows in the properties panel.
 struct PropertyRows {
     x: f32,
@@ -2393,10 +2522,21 @@ impl PropertyRows {
     }
 
     fn note(&mut self, ui: &mut Ui, text: &str) {
-        let rect = Rect::new(self.x, self.y, self.w, 80.0);
-        ui.painter
-            .text_wrapped(rect, text, 12.0, 16.0, ui.theme.text_dim);
-        self.y += 84.0;
+        // As many lines as the words fill.
+        let (mut lines, mut used) = (1.0, 0.0);
+        let space = ui.painter.text_width(" ", 12.0);
+        for word in text.split_whitespace() {
+            let width = ui.painter.text_width(word, 12.0);
+            if used > 0.0 && used + space + width > self.w {
+                lines += 1.0;
+                used = 0.0;
+            }
+            used += width + if used > 0.0 { space } else { 0.0 };
+        }
+        let height = lines * 16.0 + 4.0;
+        let rect = Rect::new(self.x, self.y, self.w, height);
+        ui.painter.text_wrapped(rect, text, 12.0, 16.0, ui.theme.text_dim);
+        self.y += height + 8.0;
     }
 
     fn text(&mut self, ui: &mut Ui, label: &str, id: &str, value: &str) -> Option<String> {
@@ -2471,6 +2611,16 @@ fn tool_icon(kind: ControlKind) -> char {
         ControlKind::Panel => icon::CROP_SQUARE,
         ControlKind::ScrollBox => icon::TABLE_ROWS,
         ControlKind::FilePicker => icon::FOLDER_OPEN,
+        ControlKind::Tabs => icon::FOLDER,
+        ControlKind::Split => icon::VIEW_QUILT,
+        ControlKind::Table => icon::GRID_ON,
+        ControlKind::Tree => icon::ACCOUNT_TREE,
+        ControlKind::DatePicker => icon::GRID_4X4,
+        ControlKind::TimePicker => icon::HISTORY,
+        ControlKind::Link => icon::OPEN_IN_NEW,
+        ControlKind::Separator => icon::UNFOLD_LESS,
+        ControlKind::ColorButton => icon::PALETTE,
+        ControlKind::Toggle => icon::PLAY,
     }
 }
 
@@ -2627,15 +2777,26 @@ fn draw_control(
         return;
     }
     let enabled = control.enabled;
-    let text = dim(look.text, enabled);
-    let size = look.font_size;
+    let own = |color: &str| crate::native_app::bitmap::parse_color(color);
+    let text = dim(own(&control.color).unwrap_or(look.text), enabled);
+    let size = if control.font_size > 0.0 { control.font_size } else { look.font_size };
     let radius = look.radius;
+    let background = own(&control.background);
+    let look = &match background {
+        Some(color) => Look { button: color, field: color, ..*look },
+        None => *look,
+    };
+    if let Some(color) = background
+        && matches!(control.kind, ControlKind::Label | ControlKind::Panel | ControlKind::ScrollBox | ControlKind::GroupBox)
+    {
+        p.fill_rect(rect, color);
+    }
     match control.kind {
         ControlKind::Label => {
             if rect.h > size * 2.2 {
                 p.text_wrapped(rect, &control.text, size, size * 1.3, text);
             } else {
-                p.text_clipped(rect.x, centered_text_y(rect, size), &control.text, size, text, rect.w);
+                controls::aligned_text(p, rect, &control.text, size, text, control.align);
             }
         }
         ControlKind::Button => {
@@ -2673,11 +2834,17 @@ fn draw_control(
                     [96, 96, 96, 255],
                 );
             }
+            let empty = control.kind == ControlKind::TextBox && control.text.is_empty();
             let shown = if control.kind == ControlKind::NumberBox {
-                format!("{}", control.value)
+                format!("{:.*}", control.decimals.min(10) as usize, control.value)
+            } else if empty {
+                control.placeholder.clone()
+            } else if control.password {
+                "\u{2022}".repeat(control.text.chars().count())
             } else {
                 control.text.clone()
             };
+            let text = if empty { look.text_dim } else { text };
             let spin_w = if control.kind == ControlKind::NumberBox { 22.0 } else { 0.0 };
             p.text_clipped(
                 rect.x + 7.0,
@@ -2796,9 +2963,12 @@ fn draw_control(
             }
             p.set_clip_raw(clip);
         }
+        ControlKind::ProgressBar | ControlKind::Slider if control.vertical => controls::draw_upright(p, control, rect, look),
         ControlKind::ProgressBar => {
             let span = (control.max - control.min).max(f64::EPSILON);
             let fraction = ((control.value - control.min) / span).clamp(0.0, 1.0) as f32;
+            // A busy bar has a piece of it moving along.
+            let (start, fraction) = if control.indeterminate { (0.35, 0.3) } else { (0.0, fraction) };
             let (track, bar_radius) = match platform {
                 Platform::Windows => (
                     Rect::new(rect.x, rect.y + rect.h * 0.5 - 2.0, rect.w, 4.0),
@@ -2813,7 +2983,7 @@ fn draw_control(
             p.fill_round_rect(track, bar_radius, look.track);
             if fraction > 0.0 {
                 p.fill_round_rect(
-                    Rect::new(track.x, track.y, (track.w * fraction).max(bar_radius * 2.0), track.h),
+                    Rect::new(track.x + track.w * start, track.y, (track.w * fraction).max(bar_radius * 2.0), track.h),
                     bar_radius,
                     dim(look.accent, enabled),
                 );
@@ -2883,6 +3053,16 @@ fn draw_control(
                 button.w - 8.0,
             );
         }
+        ControlKind::Tabs
+        | ControlKind::Split
+        | ControlKind::Table
+        | ControlKind::Tree
+        | ControlKind::DatePicker
+        | ControlKind::TimePicker
+        | ControlKind::Link
+        | ControlKind::Separator
+        | ControlKind::ColorButton
+        | ControlKind::Toggle => controls::draw(p, control, rect, look, text, size),
         ControlKind::Canvas => {
             p.fill_rect(rect, [255, 255, 255, 255]);
             p.stroke_rect(rect, [0, 0, 0, 40]);

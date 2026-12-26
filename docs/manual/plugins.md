@@ -10,11 +10,16 @@ write and publish your own in any of NeoLOVE's languages.
 A plugin works in every project, whatever language the game is written in. A Python
 game can use a plugin written in Rust, and the other way around.
 
+For prefabs, assets and code that games only use when they ask for it, see
+[Packages](packages.md).
+
 ## Install a plugin
 
 In the editor, open the menu at the top left, choose **Plugins…**, then **Get more**.
 Search, and click **Install**. You can also paste a GitHub repository, such as
-`owner/name`, to install a plugin that the search does not find.
+`owner/name`, to install a plugin that the search does not find. If someone gave you a
+plugin file, which ends in `.neoplugin`, click **Install a file…** under **In this
+project**.
 
 In a terminal, inside the project's folder:
 
@@ -183,7 +188,9 @@ these files:
 | `neolove` | The oldest version of NeoLOVE that it works with. |
 | `main` | A script that runs before the game. Leave it out if there is nothing to run. |
 | `commands` | What it adds to the editor's Tools menu. |
+| `libraries` | [Libraries of assets](#libraries-of-assets) that it adds to the editor's **Get assets** window. |
 | `requires` | Other plugins that it needs, with their repositories. They are installed along with it. |
+| `dependencies` | [Packages](packages.md#versions) that it uses, with their versions. They are added along with it. |
 
 Only `name` and `version` are needed until you publish. For code in Rust, C or C++,
 write `"native"` instead of the name of a script.
@@ -440,6 +447,13 @@ export type EditorModule = {
 	setComponent: (entity: number, index: number, properties: { [string]: any }) -> (),
 	removeComponent: (entity: number, index: number) -> (),
 	message: (text: string) -> (),
+	fetchJson: (url: string, options: { [string]: any }?) -> any,
+	fetchText: (url: string, options: { [string]: any }?) -> string,
+	download: (url: string, path: string, options: { [string]: any }?) -> (),
+	unzip: (path: string, folder: string) -> { string },
+	packImage: (path: string, channels: { [string]: any }) -> (),
+	convertImage: (path: string, target: string) -> (),
+	temporaryFolder: () -> string,
 }
 
 export type EditorEntity = {
@@ -465,13 +479,146 @@ export type EditorComponent = {
 Entities are numbers here, not the entities of a running game. `index` is the place of
 a component in the entity, counted from 1 in every language.
 
+The last seven functions get files from the internet and prepare them. They wait until
+they are done, and raise an error if they fail. Paths are in the project. Work on files in
+`temporaryFolder()`, and copy what you want to keep.
+
+- `fetchJson`, `fetchText` and `download` can have a table of options: `headers`, with
+  names and texts, and `cache`, for how many seconds an earlier answer will do. Give
+  lists that rarely change a `cache`, to be easy on the site.
+- `unzip` changes names that some systems can't have, and returns the new ones.
+- `packImage` makes a PNG from the channels of other pictures: `{ r = "ao.jpg",
+  g = "roughness.jpg", b = 0 }` puts the brightness of one picture in red and that of
+  another in green. Channels that you leave out come from the picture `base`, or are 255.
+- `convertImage` turns a picture into a `.png`, `.jpg` or `.hdr`. It also reads `.exr`.
+
+### Libraries of assets
+
+A plugin can add online libraries to the editor's [Get assets](get-assets.md) window.
+Name them in `plugin.json`:
+
+```json
+"libraries": [
+  {
+    "title": "Stones",
+    "script": "stones.luau",
+    "types": ["material", "sound"],
+    "website": "https://stones.example"
+  }
+]
+```
+
+`types` says what the library has: `sprite` for pictures in 2D, `material`, `texture`,
+`model`, `hdri` for skies, `sound`, `music` and `font`. The script has two functions, and
+can use the module `editor`, like a command:
+
+::: tabs
+== Luau
+
+```luau
+local Stones = {}
+
+function Stones.search(query, offset, options)
+	local found = {}
+	for _, stone in editor.fetchJson(`https://stones.example/{options.type}?q={query}&from={offset}`) do
+		table.insert(found, {
+			id = stone.id,
+			name = stone.name,
+			author = stone.artist,
+			license = "CC-BY 4.0",
+			page = `https://stones.example/{stone.id}`,
+			preview = stone.picture,
+			download = stone.file,
+		})
+	end
+	return found
+end
+
+function Stones.install(stone)
+	editor.download(stone.download, `{stone.folder}/{stone.id}.zip`)
+	editor.unzip(`{stone.folder}/{stone.id}.zip`, stone.folder)
+	fs.removeFile(`{stone.folder}/{stone.id}.zip`)
+end
+
+return Stones
+```
+
+== Python
+
+```python
+from neolove import editor, fs
+
+
+def search(query, offset, options):
+    page = f"https://stones.example/{options['type']}?q={query}&from={int(offset)}"
+    return [
+        {
+            "id": stone["id"],
+            "name": stone["name"],
+            "author": stone["artist"],
+            "license": "CC-BY 4.0",
+            "page": f"https://stones.example/{stone['id']}",
+            "preview": stone["picture"],
+            "download": stone["file"],
+        }
+        for stone in editor.fetchJson(page)
+    ]
+
+
+def install(stone):
+    archive = f"{stone['folder']}/{stone['id']}.zip"
+    editor.download(stone["download"], archive)
+    editor.unzip(archive, stone["folder"])
+    fs.removeFile(archive)
+
+
+exports = {"search": search, "install": install}
+```
+
+:::
+
+`search(query, offset, options)` returns the next assets after the first `offset`, and an
+empty list when there are no more. `query` is empty until the person searches.
+`options.type` is one of the library's types. `options.license` is `any`, `credit` for
+licenses that ask for credit at most, or `free` for those that do not ask for that
+either. The editor hides assets with other licenses, so a library only needs this if its
+site can search for them.
+
+An asset has these fields, and any others that `install` needs:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Tells it apart from the others. The only one that is needed. |
+| `name` | Shown below its picture. |
+| `author`, `license`, `page` | Who made it, its license, such as `CC-BY 4.0`, and the address of its page. Put commas between several licenses. Leave out what the site does not say. |
+| `credit` | How the author wants to be credited, if the site says. |
+| `details`, `description` | A short line, such as its category, and a longer text. |
+| `preview` | The address of a small picture. |
+| `sound` | The address of something to listen to. |
+| `choices`, `choice` | Versions to choose from, such as sizes: a list of `{ id = "2k", name = "2K · 5 MB" }`, and the `id` of the one to start with. |
+| `more` | `true` if the function `details` knows more. |
+
+`install(asset)` gets the asset that the person wants. It puts files in `asset.folder`,
+which is empty, and the editor then gives them their place in the project. `asset.choice`
+is the choice of the person, and `asset.type` the type. It can return the path of the most
+important file; otherwise the editor finds it. It must not write the license or the
+author to a file, because the editor does that for every library.
+
+A third function, `details(asset)`, is only called for assets with `more`, when the person
+opens one. It returns a table of fields to add or to replace. Use it for what the site
+does not say in its list.
+
+Many people will use the site through your library. Ask only for what the person wants to
+see, look at the site's terms and its `robots.txt`, and never claim a license that the
+site does not name. The plugin in `examples/plugins/assets` is a complete one.
+
 ### Rust, C and C++
 
 A native plugin has its own `native` folder, and becomes a library of its own: a DLL on
 Windows, an `.so` on Linux and a `.dylib` on a Mac. [Native code](native-code.md)
 describes that folder. NeoLOVE compiles it when it is needed.
 
-People who install the plugin do not need a compiler if the package has the library for
+People who install the plugin do not need a compiler if the plugin file has the library for
 their system. Packing and publishing add the one for the system that you are on. To add
 others, publish the same version again on each system, from the same files. On a system
 without a library, NeoLOVE compiles the code, which needs the
@@ -502,7 +649,7 @@ search shows it.
 For the next version, raise `version` and publish again. A version that is published can't
 be replaced, except to add native libraries for other systems.
 
-To give someone a plugin without publishing it, make a package and send them the file.
+To give someone a plugin without publishing it, pack it and send them the file.
 They install it with `neolove plugin add screen-shake.neoplugin`.
 
 ```sh
@@ -515,17 +662,19 @@ neolove plugin pack screen-shake
 | --- | --- |
 | `neolove plugin` | Lists the plugins of the project. |
 | `neolove plugin search [words]` | Looks for published plugins. |
-| `neolove plugin add <plugin>` | Installs `owner/name`, `owner/name@1.2.3`, a package or a folder. |
+| `neolove plugin add <plugin>` | Installs `owner/name`, `owner/name@1.2.3`, a `.neoplugin` file or a folder. |
 | `neolove plugin update [name]` | Updates one plugin, or all of them. |
 | `neolove plugin remove <name>` | Removes an installed plugin. |
 | `neolove plugin enable <name>` and `disable <name>` | Switches it on or off. |
 | `neolove plugin new <name>` | Starts a new plugin. |
 | `neolove plugin run <name> [command] --scene <file> [option=value]` | Runs a command on a scene file. |
-| `neolove plugin pack <name>` | Writes a package. |
+| `neolove plugin pack <name>` | Writes a `.neoplugin` file. |
 | `neolove plugin publish <name>` | Publishes it on GitHub. |
 
 ## Related pages
 
+- [Packages](packages.md)
 - [Programming languages](programming-languages.md)
 - [Native code](native-code.md)
+- [Get assets](get-assets.md)
 - [Editor](editor.md)

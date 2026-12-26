@@ -61,6 +61,10 @@ fn pixmap_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Option<Pixmap
     Some(pixmap)
 }
 
+pub(crate) fn pixmap_of(bitmap: Bitmap) -> Option<Pixmap> {
+    pixmap_from_rgba(bitmap.width, bitmap.height, bitmap.rgba)
+}
+
 /// Lay `source` out in a `width` x `height` control (logical pixels).
 pub(crate) fn fit_image(source: &Pixmap, width: f32, height: f32, fit: Fit) -> Bitmap {
     let out_w = (width * IMAGE_SCALE).round().max(1.0) as u32;
@@ -105,6 +109,29 @@ pub(crate) fn blank(width: f32, height: f32) -> Bitmap {
         height: h,
         rgba: vec![0; (w * h * 4) as usize],
     }
+}
+
+/// A color button's picture: the color in a thin frame.
+pub(crate) fn swatch(width: f32, height: f32, color: [u8; 4]) -> Bitmap {
+    let (w, h) = (width.max(4.0) * IMAGE_SCALE, height.max(4.0) * IMAGE_SCALE);
+    let mut canvas = Canvas::new(w, h);
+    canvas.clear([255, 255, 255, 255]);
+    canvas.fill_rect(0.0, 0.0, w, h, color);
+    canvas.stroke_rect(1.0, 1.0, w - 2.0, h - 2.0, [128, 128, 128, 255], 2.0);
+    canvas.bitmap()
+}
+
+/// The bar between split panes: dots that say it can be dragged.
+pub(crate) fn grip(width: f32, height: f32) -> Bitmap {
+    let mut canvas = Canvas::new(width * IMAGE_SCALE, height * IMAGE_SCALE);
+    canvas.clear([0, 0, 0, 0]);
+    let (x, y) = (width * IMAGE_SCALE / 2.0, height * IMAGE_SCALE / 2.0);
+    for step in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+        let along = step * 5.0 * IMAGE_SCALE;
+        let (dx, dy) = if width > height { (along, 0.0) } else { (0.0, along) };
+        canvas.fill_circle(x + dx, y + dy, 2.4, [128, 128, 128, 200]);
+    }
+    canvas.bitmap()
 }
 
 /// Parse `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa` or a few color names.

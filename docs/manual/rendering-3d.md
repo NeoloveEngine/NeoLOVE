@@ -764,16 +764,15 @@ repeats rather than stretching them. Both renderers support it.
   "box_mapping": { "tile": [2.5, 2.5] } }
 ```
 
-### Materials from ambientCG
+### The material picker
 
-The material swatch on the tool strip opens the material picker. **Project**
-lists the project's materials. **ambientCG** searches the free CC0 library at
-ambientcg.com and shows previews; scroll to load more. Click a material to
-download it and apply it to the selected parts. Downloads land in
-`assets/materials/ambientcg/<id>/`: the colour, normal and roughness/AO maps,
-a `.neomaterial` with box mapping sized from the scan's real dimensions, and a
-`SOURCE.txt` crediting ambientCG. They are ordinary project files after that,
-so games ship them like any other asset.
+The material swatch on the tool strip opens the material picker, which lists the
+materials of the project. Click one to apply it to the selected parts.
+
+**Get more…** opens the [Get assets](get-assets.md) window on materials. If parts are
+selected, the material that you download there is applied to them. Its folder has the
+color, normal and roughness/AO textures, and a `.neomaterial` with box mapping that is as
+large as the scanned surface was.
 
 ### Coming from Roblox Studio
 
@@ -1194,6 +1193,7 @@ geometry. Its modes are `solid`, `gradient`, `sky`, `equirectangular`, and
 `cubemap`. `sky` is generated, with a sun, clouds and stars; see
 [Generated sky](component-environment3d.md#generated-sky).
 A panorama or cubemap follows camera rotation but ignores camera translation.
+Panoramas can be [HDR images](component-environment3d.md#hdr-skies).
 The component also owns runtime fog through `fog_enabled`, `fog_mode`,
 `fog_color`, `fog_start`, `fog_end`, `fog_density`, `fog_height` and
 `fog_height_falloff`. Linear fog uses the
@@ -1361,9 +1361,13 @@ environment lighting on Vulkan, software, and the ordinary Web mesh path. It
 contributes bounded diffuse and roughness-aware specular samples using the
 visible sky's image revisions, rotation, and intensity; the legacy synthetic
 headlight is disabled while IBL is active. Software/Web representations and
-native Vulkan cubemap uploads are revision-aware. Float-HDR texture uploads,
-irradiance convolution, prefiltered specular mip chains, and a BRDF integration
-LUT are not yet implemented.
+native Vulkan cubemap uploads are revision-aware.
+
+A panorama from a `.hdr` or `.exr` file is lit with differently. It stays light
+rather than display colors, as shared-exponent texels on the GPU too. The first
+use as a sky makes its irradiance and specular levels filtered for four
+roughnesses, which every renderer then samples, weighted by an analytic fit of
+the BRDF. See [HDR skies](component-environment3d.md#hdr-skies).
 
 ## `core.ReflectionProbe3D`
 

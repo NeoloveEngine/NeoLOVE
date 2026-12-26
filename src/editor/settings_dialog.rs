@@ -5,7 +5,9 @@
 
 use super::*;
 use crate::editor::frame_pacer::FrameLimit;
-use crate::editor::ui::mix_rgba;
+use crate::editor::theme::ThemeLibrary;
+use crate::editor::theme_editor::ThemePanel;
+use crate::editor::ui::{mix_rgba, readable_text_color};
 
 fn with_alpha(color: [u8; 4], alpha: u8) -> [u8; 4] {
     [color[0], color[1], color[2], alpha]
@@ -60,7 +62,7 @@ impl SettingsPage {
     fn blurb(self) -> &'static str {
         match self {
             SettingsPage::General => "Hints and saving.",
-            SettingsPage::Appearance => "Colour theme and editor font.",
+            SettingsPage::Appearance => "The editor's colors and font.",
             SettingsPage::SceneView => "What the Scene view shows and which bars it has.",
             SettingsPage::Snapping => {
                 "How far parts move and turn per step, and how handles behave."
@@ -78,7 +80,7 @@ impl SettingsPage {
 pub(super) struct SettingsDraft {
     pub settings: EditorSettings,
     pub layout: Layout,
-    pub custom_theme: Theme,
+    pub themes: ThemePanel,
     pub original_theme: Theme,
     pub page: SettingsPage,
     pub query: String,
@@ -94,7 +96,6 @@ enum Key {
     WindowBounds,
     Theme,
     Font,
-    Palette,
     StudioRibbon,
     HotkeyHelp,
     SmoothDrags,
@@ -146,7 +147,6 @@ enum Kind {
     Choice(&'static [&'static str]),
     Theme,
     Font,
-    Palette,
     Shortcut(&'static str),
 }
 
@@ -229,7 +229,7 @@ const ROWS: &[Row] = &[
         P::Appearance,
         Key::Theme,
         "Theme",
-        "The editor's colour scheme. Custom lets you pick each colour.",
+        "Pick a light or dark theme, or make your own: the button beside a name opens its colors.",
         Kind::Theme,
     ),
     row(
@@ -239,19 +239,12 @@ const ROWS: &[Row] = &[
         "A .ttf or .otf file. Leave empty for the bundled font.",
         Kind::Font,
     ),
-    row(
-        P::Appearance,
-        Key::Palette,
-        "Custom palette",
-        "Colours used by the Custom theme.",
-        Kind::Palette,
-    ),
     // Scene view.
     row(
         P::SceneView,
         Key::StudioRibbon,
         "3D tool strip",
-        "The slim bar with tools, snap steps, parts, material, colour, anchor and Play.",
+        "The slim bar with tools, snap steps, parts, material, color, anchor and Play.",
         Kind::Toggle,
     ),
     row(
@@ -637,7 +630,7 @@ impl SettingsDraft {
         let defaults = SettingsDraft {
             settings: EditorSettings::default(),
             layout: Layout::default(),
-            custom_theme: self.custom_theme.clone(),
+            themes: self.themes.clone(),
             original_theme: self.original_theme.clone(),
             page,
             query: String::new(),
@@ -656,7 +649,11 @@ impl SettingsDraft {
                 self.set_choice(key, defaults.choice(key));
             }
             match key {
-                Key::Theme => self.settings.theme_name = defaults.settings.theme_name.clone(),
+                Key::Theme => {
+                    // The user's own themes stay.
+                    self.themes.library.follow_system = false;
+                    self.themes.library.choose(&defaults.settings.theme_name);
+                }
                 Key::Font => self.settings.font_path.clear(),
                 _ => {}
             }
@@ -664,12 +661,10 @@ impl SettingsDraft {
     }
 }
 
-fn row_height(row: &Row, custom_theme: bool) -> f32 {
+fn row_height(row: &Row, themes: &ThemePanel, width: f32) -> f32 {
     match row.kind {
-        Kind::Theme => 70.0,
+        Kind::Theme => 48.0 + themes.gallery_height(width - 16.0),
         Kind::Font => 62.0,
-        Kind::Palette if custom_theme => 40.0 + 4.0 * (FIELD_H + 4.0),
-        Kind::Palette => 0.0,
         Kind::Shortcut(_) => 30.0,
         _ => 48.0,
     }
@@ -702,7 +697,10 @@ impl EditorApp {
             draft: Box::new(SettingsDraft {
                 settings,
                 layout: self.config.layout.clone(),
-                custom_theme: self.config.custom_theme.clone(),
+                themes: ThemePanel::new(
+                    ThemeLibrary::from_config(&self.config),
+                    self.config.recent_colors.clone(),
+                ),
                 original_theme: self.config.theme.clone(),
                 page: SettingsPage::General,
                 query: String::new(),
@@ -750,12 +748,8 @@ impl EditorApp {
         target.vertex_snap_3d = layout.vertex_snap_3d;
         target.align_surface_normal_3d = layout.align_surface_normal_3d;
 
-        self.config.custom_theme = draft.custom_theme.clone();
-        self.config.theme = if draft.settings.theme_name == "custom" {
-            draft.custom_theme.clone()
-        } else {
-            theme_preset(&draft.settings.theme_name).unwrap_or_default()
-        };
+        self.config.recent_colors = draft.themes.recent.clone();
+        draft.themes.library.store(&mut self.config);
         self.dirty = true;
         self.status = "Saved editor settings".to_string();
         Ok(())
@@ -769,11 +763,27 @@ impl EditorApp {
         h: f32,
         interactive: bool,
     ) {
+        if draft.themes.is_editing() {
+            // Nothing dims the editor, which shows the theme as it changes.
+            draft.themes.draw_editor(ui, w, h, interactive);
+            self.config.theme = draft.themes.theme();
+            self.popup = Some(Popup::EditorSettings { draft });
+            return;
+        }
+        let menu = draft.themes.has_menu();
+        // Escape in a field only leaves the field.
+        let typing = ui.has_focus();
+        let input = ui.input.clone();
+        if menu {
+            // The open menu takes every click.
+            ui.input = ui::FrameInput { mouse_x: -1.0e6, mouse_y: -1.0e6, ..Default::default() };
+        }
         let theme = self.config.theme.clone();
         ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = (w - 24.0).clamp(520.0, 860.0);
-        let height = (h - 24.0).clamp(420.0, 620.0);
+        let width = (w - 24.0).clamp(520.0, 940.0);
+        let height = (h - 24.0).clamp(396.0, 680.0);
         let panel = Rect::new((w - width) * 0.5, (h - height) * 0.5, width, height);
+        ui.shadow(panel);
         ui.painter.fill_round_rect(panel, PANEL_RADIUS, theme.panel);
         ui.painter
             .stroke_round_rect(panel, PANEL_RADIUS, theme.border);
@@ -806,27 +816,10 @@ impl EditorApp {
             sidebar.w - 24.0,
             FIELD_H + 2.0,
         );
-        ui.icon(
-            search.x + 11.0,
-            search.y + search.h * 0.5,
-            icon::SEARCH,
-            14.0,
-            theme.text_dim,
-        );
-        let field = Rect::new(search.x + 22.0, search.y, search.w - 22.0, search.h);
-        let response = ui.text_field("settings_search", field, &draft.query);
+        let response = ui.search_field("settings_search", search, &draft.query, "Search settings");
         if response.changed {
             draft.query = response.text;
             draft.scroll = 0.0;
-        }
-        if draft.query.is_empty() && !ui.is_focused("settings_search") {
-            ui.painter.text(
-                field.x + 6.0,
-                field.y + 4.0,
-                "Search settings",
-                12.0,
-                theme.text_dim,
-            );
         }
         let searching = !draft.query.trim().is_empty();
         let mut page_y = search.bottom() + 12.0;
@@ -846,7 +839,9 @@ impl EditorApp {
                 draft.scroll = 0.0;
                 ui.clear_focus();
             }
-            let color = if selected || (searching && hits > 0) {
+            let color = if selected {
+                readable_text_color(theme.button_active, theme.text)
+            } else if searching && hits > 0 {
                 theme.text
             } else if searching {
                 theme.text_dim
@@ -873,7 +868,7 @@ impl EditorApp {
                     chip.y + 1.0,
                     &count,
                     11.0,
-                    [255, 255, 255, 255],
+                    readable_text_color(theme.accent, [255; 4]),
                 );
             }
             page_y += 32.0;
@@ -912,13 +907,9 @@ impl EditorApp {
         );
         if !searching && draft.page != SettingsPage::Keyboard {
             let reset = Rect::new(content.right() - 108.0, content.y + 2.0, 108.0, 26.0);
-            if interactive && ui.icon_button(reset, icon::RESTART_ALT, "Reset page") {
+            if interactive && ui.button(reset, "Reset page") {
                 let page = draft.page;
                 draft.reset_page(page);
-                if page == SettingsPage::Appearance {
-                    self.config.theme =
-                        theme_preset(&draft.settings.theme_name).unwrap_or_default();
-                }
                 ui.clear_focus();
             }
             ui.tooltip(reset, "Put every setting on this page back to its default");
@@ -931,7 +922,6 @@ impl EditorApp {
             content.w,
             content.bottom() - content.y - 52.0,
         );
-        let custom = draft.settings.theme_name == "custom";
         let rows: Vec<Row> = ROWS
             .iter()
             .filter(|row| {
@@ -941,7 +931,6 @@ impl EditorApp {
                     row.page == draft.page
                 }
             })
-            .filter(|row| row_height(row, custom) > 0.0)
             .copied()
             .collect();
         let mut total = 0.0;
@@ -951,7 +940,7 @@ impl EditorApp {
                 total += 26.0;
                 previous_page = Some(row.page);
             }
-            total += row_height(row, custom);
+            total += row_height(row, &draft.themes, list.w);
         }
         if list.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.scroll != 0.0 {
             draft.scroll -= ui.input.scroll * 40.0;
@@ -966,7 +955,7 @@ impl EditorApp {
             ui.painter.text(
                 list.x,
                 list.y + 8.0,
-                "No settings match.",
+                "No settings match. Try another word, such as snap, theme or autosave.",
                 13.0,
                 theme.text_dim,
             );
@@ -979,32 +968,22 @@ impl EditorApp {
                 y += 26.0;
                 previous_page = Some(row.page);
             }
-            let row_h = row_height(&row, custom);
+            let row_h = row_height(&row, &draft.themes, list.w);
             if y + row_h >= list.y && y <= list.bottom() {
                 self.draw_settings_row(
                     ui,
                     &mut draft,
                     row,
                     Rect::new(list.x, y, list.w, row_h),
-                    interactive,
+                    list,
+                    interactive && !menu,
                 );
             }
             y += row_h;
         }
         ui.reset_input_clip();
         ui.painter.set_clip_raw(previous_clip);
-        if total > list.h {
-            let track = Rect::new(list.right() + 6.0, list.y, 3.0, list.h);
-            let thumb_h = (list.h * list.h / total).max(24.0);
-            let thumb_y = list.y + (list.h - thumb_h) * (draft.scroll / (total - list.h));
-            ui.painter
-                .fill_round_rect(track, 1.5, with_alpha(theme.border, 120));
-            ui.painter.fill_round_rect(
-                Rect::new(track.x, thumb_y, 3.0, thumb_h),
-                1.5,
-                theme.text_dim,
-            );
-        }
+        ui.scroll_thumb(Rect::new(list.x, list.y, list.w + 12.0, list.h), total, draft.scroll);
 
         ui.painter.set_fade(page_fade);
 
@@ -1019,11 +998,20 @@ impl EditorApp {
             ),
             theme.border,
         );
-        let save = Rect::new(panel.right() - 204.0, footer_y, 92.0, 28.0);
-        let cancel = Rect::new(panel.right() - 104.0, footer_y, 90.0, 28.0);
-        let save_clicked = interactive && ui.button_colored(save, "Save", theme.button, theme.text);
+        let save = Rect::new(panel.right() - 106.0, footer_y, 92.0, 28.0);
+        let cancel = Rect::new(panel.right() - 206.0, footer_y, 92.0, 28.0);
+        let save_clicked = interactive && ui.primary_button(save, "Save");
         let cancel_clicked =
-            interactive && (ui.button(cancel, "Cancel") || (ui.input.escape && !ui.has_focus()));
+            interactive && (ui.button(cancel, "Cancel") || (ui.input.escape && !typing));
+        self.config.theme = draft.themes.theme();
+        if menu {
+            ui.input = input;
+        }
+        draft.themes.draw_menu(ui, w, h);
+        if menu {
+            self.popup = Some(Popup::EditorSettings { draft });
+            return;
+        }
         if save_clicked {
             match self.apply_settings_draft(&draft) {
                 Ok(()) => return,
@@ -1032,7 +1020,7 @@ impl EditorApp {
         } else if cancel_clicked {
             self.config.theme = draft.original_theme.clone();
             return;
-        } else if ui.input.escape && ui.has_focus() {
+        } else if ui.input.escape && typing {
             ui.clear_focus();
         }
         self.popup = Some(Popup::EditorSettings { draft });
@@ -1044,23 +1032,20 @@ impl EditorApp {
         draft: &mut SettingsDraft,
         row: Row,
         rect: Rect,
+        view: Rect,
         interactive: bool,
     ) {
         let theme = self.config.theme.clone();
-        if !matches!(row.kind, Kind::Palette | Kind::Theme) {
+        if !matches!(row.kind, Kind::Theme) {
             let over = ui.hovered(rect);
             let color = with_alpha(theme.panel_alt, 150);
             ui.highlight("settings_row", row.label, rect.shrink(1.0), 5.0, color, over);
         }
-        // Choices are as wide as their names need, and share what is left.
-        let mut segments = Vec::new();
+        // Choices are as wide as their names need.
         let mut control_w = 230.0_f32.min(rect.w * 0.45);
         if let Kind::Choice(options) = row.kind {
-            segments.extend(options.iter().map(|option| ui.painter.text_width(option, 14.0) + 20.0));
-            let needed: f32 = segments.iter().sum();
-            let spare = (control_w - needed).max(0.0) / segments.len() as f32;
-            segments.iter_mut().for_each(|width| *width += spare);
-            control_w = control_w.max(needed);
+            let widths = options.iter().map(|option| ui.painter.text_width(option, 13.0) + 18.0);
+            control_w = control_w.max(widths.sum());
         }
         let control_x = rect.right() - control_w - 8.0;
         if let Kind::Shortcut(keys) = row.kind {
@@ -1087,7 +1072,7 @@ impl EditorApp {
             return;
         }
         let text_w = match row.kind {
-            Kind::Theme | Kind::Font | Kind::Palette => rect.w - 16.0,
+            Kind::Theme | Kind::Font => rect.w - 16.0,
             _ => control_x - rect.x - 16.0,
         };
         ui.painter.text_clipped(
@@ -1111,17 +1096,12 @@ impl EditorApp {
         match row.kind {
             Kind::Toggle => {
                 let value = draft.bool_mut(key).map(|value| *value).unwrap_or(false);
-                let toggle = Rect::new(
-                    rect.right() - FIELD_H - 10.0,
-                    centre_y - FIELD_H * 0.5,
-                    FIELD_H,
-                    FIELD_H,
-                );
+                let toggle = Rect::new(rect.right() - 46.0, centre_y - 10.0, 38.0, 20.0);
                 let row_clicked = interactive
                     && ui.hovered(rect)
                     && ui.input.mouse_pressed
                     && !ui.hovered(toggle);
-                if let Some(next) = ui.checkbox(toggle, value)
+                if let Some(next) = ui.switch(toggle, value)
                     && let Some(target) = draft.bool_mut(key)
                 {
                     *target = next;
@@ -1174,45 +1154,14 @@ impl EditorApp {
             }
             Kind::Choice(options) => {
                 let current = draft.choice(key);
-                ui.painter.stroke_round_rect(
-                    Rect::new(control_x - 1.0, centre_y - 13.0, control_w - 1.0, 26.0),
-                    4.0,
-                    theme.border,
-                );
-                let mut left = control_x;
-                for (index, (option, width)) in options.iter().zip(&segments).enumerate() {
-                    let segment = Rect::new(left, centre_y - 12.0, width - 3.0, 24.0);
-                    left += width;
-                    if interactive && ui.list_row(segment, option, current == index, 0.0) {
-                        draft.set_choice(key, index);
-                    }
+                let area = Rect::new(control_x, centre_y - 13.0, control_w, 26.0);
+                if let Some(index) = ui.segmented(area, options, current).filter(|_| interactive) {
+                    draft.set_choice(key, index);
                 }
             }
             Kind::Theme => {
-                let presets = theme_presets();
-                let chip_w = (rect.w - 16.0) / presets.len() as f32;
-                for (index, (name, label)) in presets.iter().enumerate() {
-                    let chip = Rect::new(
-                        rect.x + 8.0 + index as f32 * chip_w,
-                        rect.y + 42.0,
-                        chip_w - 4.0,
-                        24.0,
-                    );
-                    if interactive
-                        && ui.list_row(chip, label, draft.settings.theme_name == *name, 0.0)
-                    {
-                        if *name == "custom" && draft.settings.theme_name != "custom" {
-                            draft.custom_theme = self.config.theme.clone();
-                        }
-                        draft.settings.theme_name = (*name).to_string();
-                        // Preview live; Cancel restores the original theme.
-                        self.config.theme = if *name == "custom" {
-                            draft.custom_theme.clone()
-                        } else {
-                            theme_preset(name).unwrap_or_default()
-                        };
-                    }
-                }
+                let area = Rect::new(rect.x + 8.0, rect.y + 44.0, rect.w - 16.0, rect.h - 48.0);
+                draft.themes.draw_gallery(ui, area, view, interactive);
             }
             Kind::Font => {
                 let y = rect.y + 40.0;
@@ -1243,51 +1192,6 @@ impl EditorApp {
                 }
                 ui.tooltip(reset, "Use the bundled editor font");
             }
-            Kind::Palette => {
-                let gap = 12.0;
-                let column_w = (rect.w - 16.0 - gap) * 0.5;
-                let left = rect.x + 8.0;
-                let right = left + column_w + gap;
-                let mut y = rect.y + 40.0;
-                let palette = &mut draft.custom_theme;
-                let mut changed = false;
-                for (pair_index, pair) in [
-                    [("theme_panel", "Surface"), ("theme_raised", "Raised")],
-                    [("theme_toolbar", "Toolbar"), ("theme_viewport", "Viewport")],
-                    [("theme_text", "Text"), ("theme_muted", "Muted")],
-                    [("theme_accent", "Accent"), ("theme_danger", "Danger")],
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    for (column, (id, label)) in pair.into_iter().enumerate() {
-                        let color = match (pair_index, column) {
-                            (0, 0) => &mut palette.panel,
-                            (0, _) => &mut palette.panel_alt,
-                            (1, 0) => &mut palette.toolbar,
-                            (1, _) => &mut palette.viewport_bg,
-                            (2, 0) => &mut palette.text,
-                            (2, _) => &mut palette.text_dim,
-                            (3, 0) => &mut palette.accent,
-                            _ => &mut palette.danger,
-                        };
-                        let x = if column == 0 { left } else { right };
-                        changed |= Self::theme_color_field(
-                            ui,
-                            id,
-                            label,
-                            color,
-                            Rect::new(x, y, column_w, FIELD_H),
-                        );
-                    }
-                    y += FIELD_H + 4.0;
-                }
-                if changed {
-                    palette.button = palette.accent;
-                    palette.splitter_hover = palette.accent;
-                    self.config.theme = palette.clone();
-                }
-            }
             Kind::Shortcut(_) => {}
         }
     }
@@ -1302,7 +1206,7 @@ mod tests {
         let mut draft = SettingsDraft {
             settings: EditorSettings::default(),
             layout: Layout::default(),
-            custom_theme: Theme::default(),
+            themes: ThemePanel::new(ThemeLibrary::from_config(&EditorConfig::default()), Vec::new()),
             original_theme: Theme::default(),
             page: SettingsPage::General,
             query: String::new(),
@@ -1331,6 +1235,13 @@ mod tests {
             draft.settings.viewport_camera_speed,
             EditorSettings::default().viewport_camera_speed
         );
+        // The Appearance page goes back to the first theme and keeps the rest.
+        let named = theme::NamedTheme { name: "Mine".into(), theme: Theme::default() };
+        draft.themes.library.add(named);
+        draft.themes.library.choose("custom:Mine");
+        draft.reset_page(SettingsPage::Appearance);
+        assert_eq!(draft.themes.library.active, "dark_plus");
+        assert_eq!(draft.themes.library.customs.len(), 1);
         // Search finds shortcuts by key and by description.
         let hits: Vec<_> = ROWS
             .iter()

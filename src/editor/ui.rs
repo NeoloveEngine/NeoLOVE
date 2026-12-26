@@ -110,12 +110,31 @@ pub mod icon {
     pub const PHONE_ANDROID: char = '\u{e324}';
     pub const VIDEOCAM: char = '\u{e04b}';
     pub const SCREEN_ROTATION: char = '\u{e1c1}';
+    pub const WB_SUNNY: char = '\u{e430}';
+    pub const VOLUME_UP: char = '\u{e050}';
     pub const CLOSE: char = '\u{e5cd}';
     /// Rates a language's relative runtime speed in the Hub.
     pub const BOLT: char = '\u{ea0b}';
     /// A language whose runtime has to be downloaded first.
     pub const DOWNLOAD: char = '\u{f090}';
     pub const ERROR: char = '\u{e000}';
+    pub const LIGHT_MODE: char = '\u{e518}';
+    pub const DARK_MODE: char = '\u{e51c}';
+    pub const UNDO: char = '\u{e166}';
+    pub const REDO: char = '\u{e15a}';
+    pub const WARNING: char = '\u{e002}';
+    pub const HELP: char = '\u{e887}';
+    pub const CHECK_CIRCLE: char = '\u{e86c}';
+    pub const SWAP_HORIZ: char = '\u{e8d4}';
+    pub const DESKTOP: char = '\u{e30c}';
+    pub const WINDOW: char = '\u{f088}';
+    pub const GLOBE: char = '\u{e894}';
+    pub const ANDROID: char = '\u{e859}';
+    pub const PHONE_IPHONE: char = '\u{e325}';
+    pub const AUTO_FIX: char = '\u{e663}';
+    pub const BUILD: char = '\u{e869}';
+    pub const ARROW_BACK: char = '\u{e5c4}';
+    pub const TERMINAL: char = '\u{eb8e}';
     /// A pair of dice: the Hub's "surprise me" language pick.
     pub const CASINO: char = '\u{eb40}';
 }
@@ -220,29 +239,7 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        // Visual Studio Code "Dark+" palette.
-        Self {
-            panel: [37, 37, 38, 255],          // #252526 side bar
-            panel_alt: [45, 45, 45, 255],      // #2d2d2d
-            toolbar: [60, 60, 60, 255],        // #3c3c3c title bar
-            viewport_bg: [30, 30, 30, 255],    // #1e1e1e editor
-            border: [69, 69, 69, 255],         // #454545
-            text: [212, 212, 212, 255],        // #d4d4d4
-            text_dim: [133, 133, 133, 255],    // #858585
-            button: [14, 99, 156, 255],        // #0e639c
-            button_hover: [17, 119, 187, 255], // #1177bb
-            button_active: [9, 71, 113, 255],  // #094771 selection
-            field: [60, 60, 60, 255],          // #3c3c3c input
-            field_focus: [45, 45, 45, 255],
-            accent: [0, 122, 204, 255],     // #007acc
-            selection: [255, 199, 89, 255], // viewport gizmo amber
-            danger: [241, 76, 76, 255],     // #f14c4c
-            splitter: [51, 51, 51, 255],
-            splitter_hover: [0, 122, 204, 255],
-            header: [51, 51, 51, 255],
-            grid: [255, 255, 255, 16],
-            corner_radius: 4.0,
-        }
+        super::theme::PRESETS[0].theme()
     }
 }
 
@@ -1505,6 +1502,11 @@ impl<'a> Painter<'a> {
         self.set_clip_raw(previous_clip);
     }
 
+    /// The lines that [`Self::text_wrapped`] makes of a text.
+    pub fn wrapped_lines(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        wrap_text_lines(self, text, size, width)
+    }
+
     /// Draw text word-wrapped inside `rect`, hard-breaking a single overlong
     /// word and adding an ellipsis when the available height is exhausted.
     pub fn text_wrapped(
@@ -1955,6 +1957,8 @@ pub struct FrameInput {
     pub right: bool,
     pub home: bool,
     pub end: bool,
+    /// Tab moves to the next text field, and Shift+Tab to the one before.
+    pub tab: bool,
     /// Ctrl/Cmd shortcut requests for this frame.
     pub copy: bool,
     pub paste: bool,
@@ -2053,6 +2057,12 @@ pub struct Ui<'a> {
     pending_tooltip: Option<String>,
     /// Set when something wants continuous redraws (editing, dragging).
     pub wants_redraw: bool,
+    /// The text field drawn before the current one, for Tab.
+    last_field: Option<(String, String, Rect)>,
+    /// Tab was pressed: the next text field takes the focus.
+    tab_forward: bool,
+    /// Where Tab put the focus, for panels to scroll to.
+    pub(crate) reveal: Option<Rect>,
 }
 
 /// A section being drawn; see [`Ui::begin_section`].
@@ -2094,13 +2104,22 @@ impl<'a> Ui<'a> {
             input_block: None,
             pending_tooltip: None,
             wants_redraw,
+            last_field: None,
+            tab_forward: false,
+            reveal: None,
         }
     }
 
     /// Pull the retained focus state back out at the end of a frame.
     pub fn into_focus_state(
-        self,
+        mut self,
     ) -> (Option<String>, String, usize, Option<usize>, Option<String>) {
+        // Tab in the last field stays there.
+        if std::mem::take(&mut self.tab_forward)
+            && let Some((id, value, _)) = self.last_field.take()
+        {
+            self.focus_text(&id, &value);
+        }
         (
             self.focus,
             self.edit_buffer,
@@ -2133,6 +2152,19 @@ impl<'a> Ui<'a> {
         self.wants_redraw = true;
     }
 
+    /// Focus a text field with its whole value selected, as Tab does.
+    pub(crate) fn focus_all(&mut self, id: &str, value: &str) {
+        self.focus_text(id, value);
+        self.edit_selection_anchor = (self.edit_cursor > 0).then_some(0);
+    }
+
+    /// Keep Shift+Tab inside the dialog that is about to be drawn.
+    pub(crate) fn begin_dialog_fields(&mut self) {
+        // Those of what lies under the dialog don't belong on it.
+        self.pending_tooltip = None;
+        self.last_field = None;
+    }
+
     /// The current edit buffer (the text of whatever field is/was focused this
     /// frame). Used by modal prompts to read their value reliably.
     pub fn last_edit(&self) -> &str {
@@ -2147,6 +2179,15 @@ impl<'a> Ui<'a> {
     /// Restrict pointer interaction to `rect` until [`Ui::reset_input_clip`].
     pub fn set_input_clip(&mut self, rect: Rect) {
         self.input_clip = Some(rect);
+    }
+
+    pub(crate) fn input_clip(&self) -> Option<Rect> {
+        self.input_clip
+    }
+
+    /// Puts back what [`Self::input_clip`] gave.
+    pub(crate) fn restore_input_clip(&mut self, clip: Option<Rect>) {
+        self.input_clip = clip;
     }
 
     pub fn reset_input_clip(&mut self) {
@@ -2334,6 +2375,25 @@ impl<'a> Ui<'a> {
         bg
     }
 
+    /// The face of tool buttons: nothing at rest, a tint under the pointer, and
+    /// the accent while on. Returns the color for what is drawn on it.
+    fn draw_ghost_face(&mut self, rect: Rect, on: f32, hover: f32, press: f32, idle: Rgba) -> Rgba {
+        let radius = self.theme.corner_radius;
+        let rest = with_alpha_scaled(self.theme.text, 0.1 * hover + 0.08 * press);
+        if on < 1.0 && rest[3] > 0 {
+            self.painter.fill_round_rect(rect, radius, rest);
+        }
+        if on > 0.0 {
+            let face = mix_rgba(self.theme.accent, lighten(self.theme.accent, 0.12), hover);
+            let face = mix_rgba(face, [0, 0, 0, 255], press * 0.14);
+            self.painter.fill_round_rect(rect, radius, with_alpha_scaled(face, on));
+            let lit = readable_text_color(face, [255, 255, 255, 255]);
+            return mix_rgba(mix_rgba(idle, self.theme.text, hover), lit, on);
+        }
+        // Colors with a meaning, such as red for delete, keep it.
+        if idle == self.theme.text_dim { mix_rgba(idle, self.theme.text, hover) } else { idle }
+    }
+
     /// Capture a pointer drag that began inside `rect`. Once captured, the
     /// control remains active until release even if the cursor crosses a panel,
     /// window, or widget boundary. Callers should clamp the resulting value.
@@ -2358,11 +2418,124 @@ impl<'a> Ui<'a> {
         active
     }
 
+    /// A soft shadow under something that floats above the rest.
+    pub(crate) fn shadow(&mut self, rect: Rect) {
+        for (spread, alpha) in [(10.0, 10), (6.0, 16), (3.0, 24)] {
+            let rect = Rect::new(rect.x - spread, rect.y - spread + 4.0, rect.w + spread * 2.0, rect.h + spread * 2.0);
+            self.painter.fill_round_rect(rect, PANEL_RADIUS + spread, [0, 0, 0, alpha]);
+        }
+    }
+
+    /// The face of controls that are not the main thing to press.
+    pub(crate) fn quiet_face(&self) -> Rgba {
+        let mut face = mix_rgba(self.theme.panel, self.theme.text, 0.1);
+        face[3] = 255;
+        face
+    }
+
     /// Draw a clickable button. Returns true on the frame it is pressed.
     pub fn button(&mut self, rect: Rect, label: &str) -> bool {
-        let base = self.theme.button;
-        let text = readable_text_color(base, self.theme.text);
-        self.button_colored(rect, label, base, text)
+        let clicked = self.button_colored(rect, label, self.quiet_face(), self.theme.text);
+        self.quiet_edge(rect);
+        clicked
+    }
+
+    fn quiet_edge(&mut self, rect: Rect) {
+        let edge = mix_rgba(self.theme.border, self.theme.text, 0.08);
+        let edge = if self.hovered(rect) { mix_rgba(edge, self.theme.accent, 0.5) } else { edge };
+        self.painter.stroke_round_rect(rect, self.theme.corner_radius, edge);
+    }
+
+    /// The button that does what a dialog is for.
+    pub fn primary_button(&mut self, rect: Rect, label: &str) -> bool {
+        self.button_colored(rect, label, self.theme.button, self.theme.text)
+    }
+
+    /// A button that is there but can't be used, and says why.
+    pub fn disabled_button(&mut self, rect: Rect, label: &str, why: &str) {
+        let face = mix_rgba(self.theme.panel, self.theme.text, 0.05);
+        self.painter.fill_round_rect(rect, self.theme.corner_radius, face);
+        let edge = with_alpha_scaled(self.theme.border, 0.6);
+        self.painter.stroke_round_rect(rect, self.theme.corner_radius, edge);
+        let width = self.painter.text_width(label, 14.0);
+        self.painter.text_clipped(
+            (rect.x + (rect.w - width) * 0.5).max(rect.x + 4.0),
+            rect.y + (rect.h - 14.0) * 0.5 - TEXT_LIFT,
+            label,
+            14.0,
+            with_alpha_scaled(self.theme.text_dim, 0.7),
+            rect.w - 8.0,
+        );
+        self.tooltip(rect, why);
+    }
+
+    /// Where [`Self::segmented`] draws one of its options.
+    pub fn segment(&self, rect: Rect, options: &[&str], index: usize) -> Rect {
+        let width = |option: &&str| self.painter.text_width(option, 13.0) + 16.0;
+        let scale = rect.w / options.iter().map(width).sum::<f32>().max(1.0);
+        let before: f32 = options.iter().take(index).map(width).sum();
+        let own = options.get(index).map_or(0.0, width);
+        Rect::new(rect.x + before * scale, rect.y, own * scale, rect.h)
+    }
+
+    /// Joined buttons of which one is chosen. Returns the one clicked.
+    pub fn segmented(&mut self, rect: Rect, options: &[&str], current: usize) -> Option<usize> {
+        let radius = self.theme.corner_radius;
+        self.painter.fill_round_rect(rect, radius, self.theme.field);
+        self.painter.stroke_round_rect(rect, radius, self.theme.border);
+        let key = motion::key("segmented", options.first().unwrap_or(&""), rect.x, rect.y);
+        let mut clicked = None;
+        let bounds: Vec<Rect> =
+            (0..options.len()).map(|index| self.segment(rect, options, index)).collect();
+        if let Some(chosen) = bounds.get(current) {
+            // The chosen face slides from one to the next.
+            let x = self.animate(key, chosen.x, chosen.x);
+            let w = self.animate(key ^ 1, chosen.w, chosen.w);
+            let face = Rect::new(x + 2.0, rect.y + 2.0, w - 4.0, rect.h - 4.0);
+            self.painter.fill_round_rect(face, (radius - 1.0).max(0.0), self.theme.button);
+        }
+        for (index, (option, part)) in options.iter().zip(&bounds).enumerate() {
+            let hovered = self.hovered(*part);
+            let color = if index == current {
+                readable_text_color(self.theme.button, self.theme.text)
+            } else if hovered {
+                self.theme.text
+            } else {
+                self.theme.text_dim
+            };
+            let width = self.painter.text_width(option, 13.0);
+            self.painter.text_clipped(
+                (part.x + (part.w - width) * 0.5).max(part.x + 4.0),
+                part.y + (part.h - 13.0) * 0.5 - TEXT_LIFT,
+                option,
+                13.0,
+                color,
+                part.w - 6.0,
+            );
+            if hovered && self.input.mouse_pressed {
+                clicked = Some(index);
+            }
+        }
+        clicked
+    }
+
+    /// An on-off switch. Returns the new value when clicked.
+    pub fn switch(&mut self, rect: Rect, value: bool) -> Option<bool> {
+        let hovered = self.hovered(rect);
+        let key = motion::key("switch", "", rect.x, rect.y);
+        let target = if value { 1.0 } else { 0.0 };
+        let on = self.animate(key, target, target);
+        let hover = self.animate(key ^ 1, if hovered { 1.0 } else { 0.0 }, 0.0);
+        let track = mix_rgba(self.theme.field, self.theme.accent, on);
+        let edge = mix_rgba(self.theme.border, self.theme.text_dim, 0.4 + 0.6 * hover);
+        self.painter.fill_round_rect(rect, rect.h * 0.5, track);
+        self.painter
+            .stroke_round_rect(rect, rect.h * 0.5, mix_rgba(edge, self.theme.accent, on));
+        let radius = rect.h * 0.5 - 3.0;
+        let x = rect.x + rect.h * 0.5 + on * (rect.w - rect.h);
+        let knob = mix_rgba(self.theme.text_dim, readable_text_color(self.theme.accent, [255; 4]), on);
+        self.painter.fill_circle(x, rect.y + rect.h * 0.5, radius + hover * 0.6, knob);
+        (hovered && self.input.mouse_pressed).then_some(!value)
     }
 
     pub fn button_colored(
@@ -2374,13 +2547,14 @@ impl<'a> Ui<'a> {
     ) -> bool {
         let hovered = self.hovered(rect);
         let (hover, press) = self.button_motion("button", rect, label, hovered);
-        let bg = self.draw_button_face(rect, base, hover, press);
-        let text_color = readable_text_color(bg, text_color);
+        self.draw_button_face(rect, base, hover, press);
+        // Chosen for the button at rest, so that hovering doesn't change it.
+        let text_color = readable_text_color(base, text_color);
         let text_color = self.new_label(rect, label, text_color);
         let size = 14.0;
         let tw = self.painter.text_width(label, size);
         let tx = rect.x + (rect.w - tw) / 2.0;
-        let ty = rect.y + (rect.h - size) / 2.0;
+        let ty = rect.y + (rect.h - size) / 2.0 - TEXT_LIFT;
         self.painter.text_clipped(
             tx.max(rect.x + 4.0),
             ty,
@@ -2396,13 +2570,14 @@ impl<'a> Ui<'a> {
     pub fn dropdown_button(&mut self, rect: Rect, label: &str) -> bool {
         let hovered = self.hovered(rect);
         let (hover, press) = self.button_motion("dropdown", rect, label, hovered);
-        let bg = self.draw_button_face(rect, self.theme.button, hover, press);
+        let bg = self.draw_button_face(rect, self.theme.field, hover, press);
+        self.quiet_edge(rect);
         let text_color = readable_text_color(bg, self.theme.text);
         let label_color = self.new_label(rect, label, text_color);
         let icon_w = 22.0_f32.min(rect.w.max(0.0));
         self.painter.text_clipped(
             rect.x + 8.0,
-            rect.y + (rect.h - 14.0) / 2.0,
+            rect.y + (rect.h - 14.0) / 2.0 - TEXT_LIFT,
             label,
             14.0,
             label_color,
@@ -2421,11 +2596,21 @@ impl<'a> Ui<'a> {
 
     /// A button with a leading Material icon and a text label.
     pub fn icon_button(&mut self, rect: Rect, glyph: char, label: &str) -> bool {
+        self.icon_button_with(rect, glyph, label, self.theme.button)
+    }
+
+    /// An icon button that isn't the main thing to press.
+    pub fn quiet_icon_button(&mut self, rect: Rect, glyph: char, label: &str) -> bool {
+        let clicked = self.icon_button_with(rect, glyph, label, self.quiet_face());
+        self.quiet_edge(rect);
+        clicked
+    }
+
+    fn icon_button_with(&mut self, rect: Rect, glyph: char, label: &str, base: Rgba) -> bool {
         let hovered = self.hovered(rect);
-        let base = self.theme.button;
         let (hover, press) = self.button_motion("icon_button", rect, label, hovered);
-        let bg = self.draw_button_face(rect, base, hover, press);
-        let text_color = readable_text_color(bg, self.theme.text);
+        self.draw_button_face(rect, base, hover, press);
+        let text_color = readable_text_color(base, self.theme.text);
         let icon_size = 16.0 + hover * 1.0 - press * 1.0;
         let cy = rect.y + rect.h / 2.0;
         let label_w = self.painter.text_width(label, 14.0);
@@ -2437,7 +2622,7 @@ impl<'a> Ui<'a> {
         let label_x = start + icon_size / 2.0 + 4.0;
         self.painter.text_clipped(
             label_x,
-            cy - 7.0,
+            cy - 7.0 - TEXT_LIFT,
             label,
             14.0,
             text_color,
@@ -2460,10 +2645,8 @@ impl<'a> Ui<'a> {
         let key = motion::key("icon_toggle_on", &label, rect.x, rect.y);
         let target = if active { 1.0 } else { 0.0 };
         let on = self.animate(key, target, target);
-        let base = mix_rgba(self.theme.button, self.theme.accent, on);
         let (hover, press) = self.button_motion("icon_toggle", rect, &label, hovered);
-        let bg = self.draw_button_face(rect, base, hover, press);
-        let color = readable_text_color(bg, mix_rgba(tooltip_color, [255, 255, 255, 255], on));
+        let color = self.draw_ghost_face(rect, on, hover, press, tooltip_color);
         self.painter.icon_centered(
             rect.x + rect.w / 2.0,
             rect.y + rect.h / 2.0,
@@ -2483,10 +2666,8 @@ impl<'a> Ui<'a> {
         let key = motion::key("strip_on", &id, rect.y, 0.0);
         let target = if active { 1.0 } else { 0.0 };
         let on = self.animate(key, target, target);
-        let base = mix_rgba(self.theme.button, self.theme.accent, on);
         let (hover, press) = self.button_motion("strip", rect, &id, hovered);
-        let bg = self.draw_button_face(rect, base, hover, press);
-        let color = readable_text_color(bg, mix_rgba(self.theme.text, [255, 255, 255, 255], on));
+        let color = self.draw_ghost_face(rect, on, hover, press, self.theme.text);
         let icon_w = rect.h.min(rect.w);
         self.painter.icon_centered(
             rect.x + icon_w * 0.5,
@@ -2499,7 +2680,7 @@ impl<'a> Ui<'a> {
         if !label.is_empty() && room > 4.0 {
             self.painter.text_clipped(
                 rect.x + icon_w - 3.0,
-                rect.y + (rect.h - 14.0) * 0.5,
+                rect.y + (rect.h - 14.0) * 0.5 - TEXT_LIFT,
                 label,
                 14.0,
                 with_alpha_scaled(color, (room / 24.0).clamp(0.0, 1.0)),
@@ -2542,7 +2723,7 @@ impl<'a> Ui<'a> {
         self.fold_triangle(rect.x + 12.0, rect.y + rect.h / 2.0, open, arrow);
         self.painter.text_clipped(
             rect.x + 24.0 + hover * 1.5,
-            rect.y + (rect.h - 14.0) / 2.0,
+            rect.y + (rect.h - 14.0) / 2.0 - TEXT_LIFT,
             label,
             14.0,
             self.theme.text,
@@ -2558,16 +2739,32 @@ impl<'a> Ui<'a> {
     /// A row in a popup menu. Returns true when clicked. A leading icon is
     /// optional (pass `'\0'` to omit).
     pub fn menu_item(&mut self, rect: Rect, glyph: char, label: &str, danger: bool) -> bool {
+        self.menu_row(rect, glyph, label, danger, false, true)
+    }
+
+    /// A menu row that the arrow keys can mark. While they do, the pointer
+    /// doesn't light other rows (`pointer`). Returns true when clicked.
+    pub fn menu_row(
+        &mut self,
+        rect: Rect,
+        glyph: char,
+        label: &str,
+        danger: bool,
+        marked: bool,
+        pointer: bool,
+    ) -> bool {
         let hovered = self.hovered(rect);
         let hover = {
             let key = motion::key("menu_item", label, rect.x, rect.y);
-            self.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0)
+            self.animate(key, if marked || pointer && hovered { 1.0 } else { 0.0 }, 0.0)
         };
         let color = if danger {
             self.theme.danger
         } else {
             self.theme.text
         };
+        let lit = readable_text_color(self.theme.button_active, color);
+        let color = mix_rgba(color, lit, hover);
         if hover > 0.01 {
             self.painter.fill_round_rect(
                 rect.shrink(1.0),
@@ -2604,7 +2801,7 @@ impl<'a> Ui<'a> {
         }
         self.painter.text_clipped(
             tx,
-            rect.y + (rect.h - 14.0) / 2.0,
+            rect.y + (rect.h - 14.0) / 2.0 - TEXT_LIFT,
             label,
             14.0,
             color,
@@ -2772,11 +2969,11 @@ impl<'a> Ui<'a> {
             [0, 0, 0, (70.0 * appear) as u8],
         );
         self.painter
-            .fill_round_rect(rect, 5.0, [20, 20, 22, (240.0 * appear) as u8]);
+            .fill_round_rect(rect, 5.0, with_alpha_scaled(self.theme.panel, appear * 0.98));
         self.painter.stroke_round_rect(
             rect,
             5.0,
-            with_alpha_scaled(self.theme.accent, appear * 0.8),
+            with_alpha_scaled(mix_rgba(self.theme.border, self.theme.text, 0.25), appear),
         );
         self.painter.text_wrapped(
             Rect::new(x + pad, y + pad, w - pad * 2.0, h - pad * 2.0),
@@ -2818,7 +3015,7 @@ impl<'a> Ui<'a> {
         );
         self.painter.text_clipped(
             rect.x + 8.0 + indent,
-            rect.y + (rect.h - 14.0) / 2.0,
+            rect.y + (rect.h - 14.0) / 2.0 - TEXT_LIFT,
             label,
             14.0,
             text_color,
@@ -2856,7 +3053,7 @@ impl<'a> Ui<'a> {
                 rect.y + rect.h * 0.5,
                 icon::CHECK,
                 rect.w.min(rect.h) * 0.72 * on.clamp(0.4, 1.0) * pop,
-                [255, 255, 255, (255.0 * on) as u8],
+                with_alpha_scaled(readable_text_color(self.theme.accent, [255; 4]), on),
             );
         }
         if hovered && self.input.mouse_pressed {
@@ -2869,9 +3066,88 @@ impl<'a> Ui<'a> {
     /// An editable single-line text field identified by a stable `id`. The
     /// caller passes the current `value`; the response reports the edited text.
     pub fn text_field(&mut self, id: &str, rect: Rect, value: &str) -> TextFieldResponse {
+        self.text_field_with(id, rect, value, "", 0.0)
+    }
+
+    /// What to show in a list with nothing in it: a picture, what is so, and
+    /// what to do about it, centered under `y`. Returns where it ends.
+    pub(crate) fn empty_state(
+        &mut self,
+        area: Rect,
+        y: f32,
+        glyph: char,
+        title: &str,
+        hint: &str,
+    ) -> f32 {
+        let center = area.x + area.w * 0.5;
+        let faint = with_alpha_scaled(self.theme.text_dim, 0.7);
+        self.icon(center, y + 18.0, glyph, 28.0, faint);
+        let lines =
+            [(38.0, 13.0, self.theme.text, title), (57.0, 11.0, self.theme.text_dim, hint)];
+        for (offset, size, color, text) in lines {
+            let width = self.painter.text_width(text, size).min(area.w - 8.0);
+            self.painter.text_clipped(center - width * 0.5, y + offset, text, size, color, area.w - 8.0);
+        }
+        y + 76.0
+    }
+
+    /// A field to search in: a magnifier, a hint while it is empty, and a
+    /// button that clears it.
+    pub fn search_field(
+        &mut self,
+        id: &str,
+        rect: Rect,
+        value: &str,
+        hint: &str,
+    ) -> TextFieldResponse {
+        let clear = Rect::new(rect.right() - rect.h, rect.y, rect.h, rect.h);
+        let cleared = !value.is_empty() && self.input.mouse_pressed && self.hovered(clear);
+        let mut response = self.text_field_with(id, rect, value, hint, 18.0);
+        if cleared {
+            self.focus_text(id, "");
+            response = TextFieldResponse { text: String::new(), changed: true };
+        }
+        let cy = rect.y + rect.h * 0.5;
+        self.painter.icon_centered(rect.x + 13.0, cy, icon::SEARCH, 14.0, self.theme.text_dim);
+        if !response.text.is_empty() {
+            let color = if self.hovered(clear) { self.theme.text } else { self.theme.text_dim };
+            self.painter.icon_centered(clear.x + clear.w * 0.5, cy, icon::CLOSE, 13.0, color);
+            self.tooltip(clear, "Clear");
+        }
+        response
+    }
+
+    /// A text field that shows `hint` while it is empty, with its text moved
+    /// `inset` to the right.
+    pub fn text_field_with(
+        &mut self,
+        id: &str,
+        rect: Rect,
+        value: &str,
+        hint: &str,
+        inset: f32,
+    ) -> TextFieldResponse {
         let size = 14.0;
-        let text_x = rect.x + 6.0;
+        if std::mem::take(&mut self.tab_forward) {
+            self.focus_all(id, value);
+            self.reveal = Some(rect);
+        } else if self.input.tab && self.focus.as_deref() == Some(id) {
+            self.input.tab = false;
+            if !self.input.shift {
+                self.clear_focus();
+                self.tab_forward = true;
+            } else if let Some((id, value, rect)) = self.last_field.take() {
+                self.focus_all(&id, &value);
+                self.reveal = Some(rect);
+            }
+        }
+        self.last_field = Some((id.to_string(), value.to_string(), rect));
         let focused = self.focus.as_deref() == Some(id);
+        // Long text scrolls sideways to keep the caret in view.
+        let field_key = motion::key("text_scroll", id, 0.0, 0.0);
+        let mut scrolled = if focused { text_scroll(field_key) } else { 0.0 };
+        let left = rect.x + 6.0 + inset;
+        let text_x = left - scrolled;
         let hovered = self.hovered(rect);
         let drag_id = format!("text:{id}");
         let dragging = self.pointer_drag(&drag_id, rect);
@@ -3071,13 +3347,26 @@ impl<'a> Ui<'a> {
         let border = mix_rgba(idle_border, self.theme.accent, focus);
         self.painter.stroke_round_rect(rect, radius, border);
 
-        let ty = rect.y + (rect.h - size) / 2.0;
+        let ty = rect.y + (rect.h - size) / 2.0 - TEXT_LIFT;
         let text_color = self.theme.text;
+        if display.is_empty() && !hint.is_empty() {
+            let hint_color = with_alpha_scaled(self.theme.text_dim, 0.85);
+            self.painter
+                .text_clipped(left, ty, hint, size, hint_color, rect.right() - left - 6.0);
+        }
         if focused {
+            let caret = text_prefix_width(&self.painter, &display, size, self.edit_cursor);
+            let whole = self.painter.text_width(&display, size);
+            let room = (rect.right() - left - 6.0).max(1.0);
+            scrolled = scrolled
+                .clamp((caret - room).max(0.0), caret.max(0.0))
+                .min((whole - room).max(0.0));
+            set_text_scroll(field_key, scrolled);
+            let text_x = left - scrolled;
             let clip = Rect::new(
-                rect.x + 4.0,
+                left - 2.0,
                 rect.y + 1.0,
-                (rect.w - 8.0).max(0.0),
+                (rect.right() - left - 2.0).max(0.0),
                 rect.h - 2.0,
             );
             let previous_clip = self.painter.push_clip(clip);
@@ -3134,7 +3423,7 @@ impl<'a> Ui<'a> {
             self.painter.set_clip_raw(previous_clip);
         } else {
             self.painter
-                .text_clipped(text_x, ty, &display, size, text_color, rect.w - 12.0);
+                .text_clipped(text_x, ty, &display, size, text_color, rect.w - 12.0 - inset);
         }
 
         TextFieldResponse {
@@ -3146,6 +3435,23 @@ impl<'a> Ui<'a> {
             changed,
         }
     }
+}
+
+/// Letters sit low in the height of a line. This centers them in a control.
+const TEXT_LIFT: f32 = 1.5;
+
+thread_local! {
+    /// How far the text of the focused field has scrolled sideways.
+    static TEXT_SCROLL: std::cell::Cell<(u64, f32)> = const { std::cell::Cell::new((0, 0.0)) };
+}
+
+fn text_scroll(key: u64) -> f32 {
+    let (scrolled, amount) = TEXT_SCROLL.get();
+    if scrolled == key { amount } else { 0.0 }
+}
+
+fn set_text_scroll(key: u64, amount: f32) {
+    TEXT_SCROLL.set((key, amount));
 }
 
 fn char_len(text: &str) -> usize {
@@ -3265,7 +3571,7 @@ fn normalize_pasted_text(text: &str) -> String {
         .collect::<String>()
 }
 
-fn read_clipboard() -> Option<String> {
+pub(super) fn read_clipboard() -> Option<String> {
     if let Some(text) = read_native_clipboard() {
         return Some(text);
     }
@@ -3320,7 +3626,7 @@ fn try_read_clipboard_command(program: &str, args: &[&str]) -> Option<String> {
     }
 }
 
-fn write_clipboard(text: &str) -> bool {
+pub(super) fn write_clipboard(text: &str) -> bool {
     if write_native_clipboard(text) {
         return true;
     }
@@ -3400,13 +3706,13 @@ fn linear_channel(channel: u8) -> f32 {
     }
 }
 
-fn relative_luminance(color: Rgba) -> f32 {
+pub(super) fn relative_luminance(color: Rgba) -> f32 {
     0.2126 * linear_channel(color[0])
         + 0.7152 * linear_channel(color[1])
         + 0.0722 * linear_channel(color[2])
 }
 
-fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
+pub(super) fn contrast_ratio(a: Rgba, b: Rgba) -> f32 {
     let a = relative_luminance(a);
     let b = relative_luminance(b);
     let (lighter, darker) = if a >= b { (a, b) } else { (b, a) };

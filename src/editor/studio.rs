@@ -1,45 +1,16 @@
-//! The 3D building workflow: a slim tool strip, a material picker that also
-//! browses ambientCG, a colour palette for parts, a status line, and an
-//! on-screen hotkey card while dragging. The drag-and-turn controls follow
+//! The 3D building workflow: a slim tool strip, a material picker, a colour
+//! palette for parts, a status line, and an on-screen hotkey card while dragging. The drag-and-turn controls follow
 //! Roblox Studio so its users feel at home.
-
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::*;
 use crate::editor::ui::{motion, readable_text_color};
-use crate::editor::ambientcg::{self, AmbientCgAsset};
+use crate::plugins::libraries::AssetType;
 
 /// Height of the 3D tool strip under the main toolbar.
 pub(super) const RIBBON_H: f32 = 40.0;
 
-/// Results that background ambientCG jobs send back to the editor.
-pub(super) enum StudioEvent {
-    Search {
-        query: String,
-        offset: usize,
-        result: Result<Vec<AmbientCgAsset>, String>,
-    },
-    Preview {
-        id: String,
-        image: Option<image::RgbaImage>,
-    },
-    Installed {
-        id: String,
-        result: Result<String, String>,
-        targets: Vec<u64>,
-    },
-}
-
+#[derive(Default)]
 pub(super) struct StudioState {
-    tx: Sender<StudioEvent>,
-    rx: Receiver<StudioEvent>,
-    pub(super) acg_results: Vec<AmbientCgAsset>,
-    pub(super) acg_query: Option<String>,
-    pub(super) acg_searching: bool,
-    pub(super) acg_exhausted: bool,
-    pub(super) acg_status: String,
-    pub(super) acg_previews: HashMap<String, Option<Rc<image::RgbaImage>>>,
-    pub(super) acg_downloading: HashSet<String>,
     /// The current 3D drag grabbed a part's body (not a gizmo handle).
     pub(super) body_drag: bool,
     /// Polygon editing of one part, when the Mesh tool is on.
@@ -53,31 +24,6 @@ pub(super) struct MaterialSwatch {
     pub image: Option<Rc<image::RgbaImage>>,
     pub tint: [u8; 4],
     pub name: String,
-}
-
-impl Default for StudioState {
-    fn default() -> Self {
-        let (tx, rx) = channel();
-        Self {
-            tx,
-            rx,
-            acg_results: Vec::new(),
-            acg_query: None,
-            acg_searching: false,
-            acg_exhausted: false,
-            acg_status: String::new(),
-            acg_previews: HashMap::new(),
-            acg_downloading: HashSet::new(),
-            body_drag: false,
-            mesh_edit: None,
-            material_swatches: HashMap::new(),
-        }
-    }
-}
-
-/// Folder for downloaded ambientCG preview thumbnails (shared by projects).
-fn preview_cache_dir() -> PathBuf {
-    std::env::temp_dir().join("neolove-ambientcg-previews")
 }
 
 /// An evenly spread colour palette: 12 hues in 5 shades plus greys.
@@ -135,7 +81,7 @@ impl EditorApp {
         self.selection_ids_ordered()
     }
 
-    fn selected_renderers(&self) -> Vec<u64> {
+    pub(super) fn selected_renderers(&self) -> Vec<u64> {
         self.studio_selection()
             .into_iter()
             .filter(|id| {
@@ -258,147 +204,8 @@ impl EditorApp {
         };
     }
 
-    /// Poll background ambientCG work. Call once per frame.
-    pub(super) fn poll_studio_events(&mut self, ui: &mut Ui) {
-        while let Ok(event) = self.studio.rx.try_recv() {
-            ui.wants_redraw = true;
-            match event {
-                StudioEvent::Search {
-                    query,
-                    offset,
-                    result,
-                } => {
-                    if self.studio.acg_query.as_deref() != Some(query.as_str()) {
-                        continue;
-                    }
-                    self.studio.acg_searching = false;
-                    match result {
-                        Ok(assets) => {
-                            if offset == 0 {
-                                self.studio.acg_results.clear();
-                            }
-                            self.studio.acg_exhausted = assets.is_empty();
-                            self.studio.acg_results.extend(assets);
-                            self.studio.acg_status = if self.studio.acg_results.is_empty() {
-                                format!("No ambientCG materials match \"{query}\"")
-                            } else {
-                                format!(
-                                    "{} materials from ambientCG (CC0)",
-                                    self.studio.acg_results.len()
-                                )
-                            };
-                        }
-                        Err(error) => self.studio.acg_status = format!("ambientCG: {error}"),
-                    }
-                }
-                StudioEvent::Preview { id, image } => {
-                    self.studio.acg_previews.insert(id, image.map(Rc::new));
-                }
-                StudioEvent::Installed {
-                    id,
-                    result,
-                    targets,
-                } => {
-                    self.studio.acg_downloading.remove(&id);
-                    match result {
-                        Ok(path) => {
-                            self.refresh_project_browser();
-                            self.studio.material_swatches.remove(&path);
-                            let changed = self.apply_material_to(&targets, &path);
-                            self.status = if changed > 0 {
-                                format!(
-                                    "Imported {id} from ambientCG and applied it to {changed} part(s)"
-                                )
-                            } else {
-                                format!("Imported {id} from ambientCG to {path}")
-                            };
-                        }
-                        Err(error) => {
-                            self.status = format!("ambientCG import of {id} failed: {error}");
-                        }
-                    }
-                }
-            }
-        }
-        if !self.studio.acg_downloading.is_empty() || self.studio.acg_searching {
-            ui.wants_redraw = true;
-        }
-    }
-
-    fn start_acg_search(&mut self, query: &str, offset: usize) {
-        if self.studio.acg_searching && self.studio.acg_query.as_deref() == Some(query) {
-            return;
-        }
-        self.studio.acg_query = Some(query.to_string());
-        self.studio.acg_searching = true;
-        self.studio.acg_status = "Searching ambientCG…".to_string();
-        if offset == 0 {
-            self.studio.acg_exhausted = false;
-        }
-        let tx = self.studio.tx.clone();
-        let query = query.to_string();
-        std::thread::spawn(move || {
-            let result = ambientcg::search(&query, offset);
-            let _ = tx.send(StudioEvent::Search {
-                query,
-                offset,
-                result,
-            });
-        });
-    }
-
-    fn request_acg_preview(&mut self, asset: &AmbientCgAsset) {
-        if self.studio.acg_previews.contains_key(&asset.id) {
-            return;
-        }
-        // Mark as pending so each preview downloads once.
-        self.studio.acg_previews.insert(asset.id.clone(), None);
-        let Some(url) = asset.preview_url.clone() else {
-            return;
-        };
-        let id = asset.id.clone();
-        let tx = self.studio.tx.clone();
-        std::thread::spawn(move || {
-            let cached = preview_cache_dir().join(format!("{id}.png"));
-            let image = image::open(&cached)
-                .ok()
-                .map(|image| image.to_rgba8())
-                .or_else(|| {
-                    let image = ambientcg::fetch_preview(&url).ok()?;
-                    let _ = std::fs::create_dir_all(preview_cache_dir());
-                    let _ = image.save(&cached);
-                    Some(image)
-                });
-            let _ = tx.send(StudioEvent::Preview { id, image });
-        });
-    }
-
-    fn start_acg_install(&mut self, asset: &AmbientCgAsset, targets: Vec<u64>) {
-        if ambientcg::is_installed(&self.project_root, &asset.id) {
-            let path = ambientcg::material_relative_path(&asset.id);
-            let changed = self.apply_material_to(&targets, &path);
-            self.status = format!("Applied {} to {changed} part(s)", asset.name);
-            return;
-        }
-        if !self.studio.acg_downloading.insert(asset.id.clone()) {
-            return;
-        }
-        self.status = format!(
-            "Downloading {} from ambientCG ({:.1} MB)…",
-            asset.name,
-            asset.download_size as f32 / 1_048_576.0
-        );
-        let tx = self.studio.tx.clone();
-        let root = self.project_root.clone();
-        let asset = asset.clone();
-        std::thread::spawn(move || {
-            let result = ambientcg::download_and_install(&root, &asset);
-            let _ = tx.send(StudioEvent::Installed {
-                id: asset.id,
-                result,
-                targets,
-            });
-        });
+    pub(super) fn open_materials(&mut self) {
+        self.popup = Some(Popup::MaterialBrowser { query: String::new(), scroll: 0.0 });
     }
 
     /// Thumbnail data for a project material path (cached).
@@ -651,15 +458,11 @@ impl EditorApp {
             ),
         }
         if clicked_material {
-            self.popup = Some(Popup::MaterialBrowser {
-                online: false,
-                query: String::new(),
-                scroll: 0.0,
-            });
+            self.open_materials();
         }
         let material_tip = match &material_path {
-            Some(path) => format!("Material: {path}. Click to pick another or get one from ambientCG"),
-            None => "Material: pick one for the selected parts, or get one from ambientCG".into(),
+            Some(path) => format!("Material: {path}. Click to pick another"),
+            None => "Material: pick one for the selected parts".into(),
         };
         ui.tooltip(material, &material_tip);
         x += h + gap;
@@ -781,7 +584,6 @@ impl EditorApp {
     pub(super) fn draw_material_browser(
         &mut self,
         ui: &mut Ui,
-        mut online: bool,
         mut query: String,
         mut scroll: f32,
         w: f32,
@@ -830,41 +632,29 @@ impl EditorApp {
         let close_clicked =
             interactive && ui.icon_toggle(close, icon::CLOSE, false, self.config.theme.text_dim);
 
-        // Tabs.
-        let tab_y = y + 40.0;
-        for (index, label) in ["In this project", "ambientCG (online)"]
-            .into_iter()
-            .enumerate()
-        {
-            let tab = Rect::new(x + 12.0 + index as f32 * 150.0, tab_y, 146.0, 26.0);
-            if interactive
-                && ui.list_row(tab, label, online == (index == 1), 0.0)
-                && online != (index == 1)
-            {
-                online = index == 1;
-                scroll = 0.0;
-            }
+        let more = Rect::new(panel.right() - 122.0, y + 40.0, 110.0, 26.0);
+        if interactive && ui.icon_button(more, icon::CLOUD_DOWNLOAD, "Get more…") {
+            ui.clear_focus();
+            self.open_assets(Some(AssetType::Material));
+            return;
         }
-        let search_rect = Rect::new(x + 320.0, tab_y, (width - 332.0).max(120.0), 26.0);
+        ui.tooltip(more, "Materials from online libraries");
+        let search_rect = Rect::new(x + 12.0, y + 40.0, more.x - x - 20.0, 26.0);
         let search = ui.text_field("material_browser_search", search_rect, &query);
         if search.changed {
             query = search.text;
             scroll = 0.0;
         }
         if query.is_empty() && !ui.is_focused("material_browser_search") {
-            ui.painter.text(
+            ui.painter.text_clipped(
                 search_rect.x + 8.0,
                 search_rect.y + 5.0,
-                if online {
-                    "Search ambientCG, then press Enter"
-                } else {
-                    "Filter materials"
-                },
+                "Filter the materials of this project",
                 12.0,
                 self.config.theme.text_dim,
+                search_rect.w - 16.0,
             );
         }
-        let submitted = ui.input.enter && ui.is_focused("material_browser_search");
 
         let grid = Rect::new(x + 12.0, y + 76.0, width - 24.0, height - 112.0);
         let tile_w = 96.0;
@@ -873,26 +663,13 @@ impl EditorApp {
         let mut clicked: Option<usize> = None;
         let mut hovered_label: Option<String> = None;
 
-        let count = if online {
-            if self.studio.acg_query.is_none()
-                || (submitted && self.studio.acg_query.as_deref() != Some(query.trim()))
-            {
-                self.start_acg_search(query.trim(), 0);
-            }
-            self.studio.acg_results.len()
-        } else {
-            0
-        };
-        let project_paths: Vec<String> = if online {
-            Vec::new()
-        } else {
-            let filter = query.trim().to_lowercase();
-            self.asset_paths(AssetKind::Material)
-                .into_iter()
-                .filter(|path| filter.is_empty() || path.to_lowercase().contains(&filter))
-                .collect()
-        };
-        let items = if online { count } else { project_paths.len() };
+        let filter = query.trim().to_lowercase();
+        let project_paths: Vec<String> = self
+            .asset_paths(AssetKind::Material)
+            .into_iter()
+            .filter(|path| filter.is_empty() || path.to_lowercase().contains(&filter))
+            .collect();
+        let items = project_paths.len();
         let rows = items.div_ceil(columns);
         let content_h = rows as f32 * (tile_h + 6.0);
         let max_scroll = (content_h - grid.h).max(0.0);
@@ -905,20 +682,8 @@ impl EditorApp {
         } else {
             scroll = scroll.clamp(0.0, max_scroll);
         }
-        // Infinite scroll: fetch the next ambientCG page near the end.
-        if online
-            && !self.studio.acg_searching
-            && !self.studio.acg_exhausted
-            && count > 0
-            && scroll >= max_scroll - tile_h
-        {
-            let query = self.studio.acg_query.clone().unwrap_or_default();
-            self.start_acg_search(&query, count);
-        }
-
         let previous_clip = ui.painter.push_clip(grid);
-        #[allow(clippy::needless_range_loop)] // index picks from either list
-        for index in 0..items {
+        for (index, path) in project_paths.iter().enumerate() {
             let column = index % columns;
             let row = index / columns;
             let tile = Rect::new(
@@ -933,7 +698,7 @@ impl EditorApp {
             let hovered = interactive
                 && grid.contains(ui.input.mouse_x, ui.input.mouse_y)
                 && tile.contains(ui.input.mouse_x, ui.input.mouse_y);
-            let key = ui::motion::key("material_tile", "", index as f32, f32::from(online as u8));
+            let key = ui::motion::key("material_tile", "", index as f32, 0.0);
             let lit = ui.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
             ui.painter.fill_round_rect(
                 tile.shrink(-lit * 1.5),
@@ -942,53 +707,10 @@ impl EditorApp {
             );
             let thumb = Rect::new(tile.x + 6.0, tile.y + 6.0, tile.w - 12.0, tile.w - 12.0)
                 .shrink(-lit * 2.0);
-            let (name, image, tint, badge) = if online {
-                let asset = self.studio.acg_results[index].clone();
-                self.request_acg_preview(&asset);
-                let image = self.studio.acg_previews.get(&asset.id).cloned().flatten();
-                let badge = if self.studio.acg_downloading.contains(&asset.id) {
-                    Some("Downloading…")
-                } else if ambientcg::is_installed(&self.project_root, &asset.id) {
-                    Some("In project")
-                } else {
-                    None
-                };
-                (asset.name.clone(), image, [255, 255, 255, 255], badge)
-            } else {
-                let swatch = self.material_swatch(&project_paths[index]);
-                (swatch.name, swatch.image, swatch.tint, None)
-            };
-            // Previews fade in as they arrive.
-            let slot = ui::motion::key("material_preview", &name, 0.0, 0.0);
-            let shown = ui.since_change(slot, u64::from(image.is_some()), 0.25);
-            let tint = if image.is_some() { ui::with_alpha_scaled(tint, shown) } else { tint };
+            let MaterialSwatch { name, image, tint } = self.material_swatch(path);
             match &image {
                 Some(image) => ui.painter.draw_image(image.as_ref(), thumb, None, tint),
-                None => {
-                    ui.painter.fill_round_rect(thumb, 4.0, tint);
-                    if online {
-                        ui.icon(
-                            thumb.x + thumb.w * 0.5,
-                            thumb.y + thumb.h * 0.5,
-                            icon::CLOUD_DOWNLOAD,
-                            22.0,
-                            [90, 90, 96, 200],
-                        );
-                    }
-                }
-            }
-            if let Some(badge) = badge {
-                let badge_rect =
-                    Rect::new(thumb.x + 3.0, thumb.bottom() - 19.0, thumb.w - 6.0, 16.0);
-                ui.painter.fill_round_rect(badge_rect, 3.0, [0, 0, 0, 170]);
-                ui.painter.text_clipped(
-                    badge_rect.x + 4.0,
-                    badge_rect.y + 1.0,
-                    badge,
-                    11.0,
-                    [235, 235, 240, 255],
-                    badge_rect.w - 8.0,
-                );
+                None => ui.painter.fill_round_rect(thumb, 4.0, tint),
             }
             ui.painter.text_clipped(
                 tile.x + 6.0,
@@ -999,17 +721,7 @@ impl EditorApp {
                 tile.w - 12.0,
             );
             if hovered {
-                hovered_label = Some(if online {
-                    let asset = &self.studio.acg_results[index];
-                    format!(
-                        "{} · {} · {:.1} MB download · CC0",
-                        asset.name,
-                        asset.category,
-                        asset.download_size as f32 / 1_048_576.0
-                    )
-                } else {
-                    project_paths[index].clone()
-                });
+                hovered_label = Some(path.clone());
                 if ui.input.mouse_pressed {
                     clicked = Some(index);
                 }
@@ -1019,19 +731,15 @@ impl EditorApp {
         ui.scroll_thumb(grid, content_h, scroll);
 
         if items == 0 {
-            let message = if online {
-                if self.studio.acg_searching {
-                    "Searching ambientCG…".to_string()
-                } else {
-                    self.studio.acg_status.clone()
-                }
+            let message = if filter.is_empty() {
+                "No materials yet. Create one in the project browser, or get more."
             } else {
-                "No materials yet. Open the ambientCG tab to download one.".to_string()
+                "No material of this project matches"
             };
             ui.painter.text(
                 grid.x + 8.0,
                 grid.y + 10.0,
-                &message,
+                message,
                 13.0,
                 self.config.theme.text_dim,
             );
@@ -1039,16 +747,8 @@ impl EditorApp {
 
         // Footer: status or the hovered item.
         let footer = hovered_label.unwrap_or_else(|| {
-            if online {
-                format!(
-                    "{}  ·  Imports go to {}",
-                    self.studio.acg_status,
-                    ambientcg::IMPORT_DIR
-                )
-            } else {
-                "Click a material to apply it. Textures tile at real-world scale on any part size."
-                    .to_string()
-            }
+            "Click a material to apply it. Textures tile at real-world scale on any part size."
+                .to_string()
         });
         ui.painter.text_clipped(
             x + 14.0,
@@ -1061,19 +761,14 @@ impl EditorApp {
 
         let mut keep_open = !close_clicked;
         if let Some(index) = clicked {
-            if online {
-                let asset = self.studio.acg_results[index].clone();
-                self.start_acg_install(&asset, targets);
+            let path = &project_paths[index];
+            let changed = self.apply_material_to(&targets, path);
+            self.status = if changed > 0 {
+                keep_open = false;
+                format!("Applied {path} to {changed} part(s)")
             } else {
-                let path = project_paths[index].clone();
-                let changed = self.apply_material_to(&targets, &path);
-                self.status = if changed > 0 {
-                    keep_open = false;
-                    format!("Applied {path} to {changed} part(s)")
-                } else {
-                    "Select parts first, then pick a material".to_string()
-                };
-            }
+                "Select parts first, then pick a material".to_string()
+            };
         }
         if interactive
             && ui.input.mouse_pressed
@@ -1082,11 +777,7 @@ impl EditorApp {
             keep_open = false;
         }
         if keep_open {
-            self.popup = Some(Popup::MaterialBrowser {
-                online,
-                query,
-                scroll,
-            });
+            self.popup = Some(Popup::MaterialBrowser { query, scroll });
         }
     }
 

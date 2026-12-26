@@ -53,7 +53,7 @@ Optional engine parts in this game: jpeg, vorbis
 | `shader-compiler` | has a shader file, or mentions shaders |
 | `scripting` | uses a language other than Luau, or `native/` code |
 | `native-ui` | has the kind `native` |
-| `jpeg`, `gif`, `bmp`, `tga`, `tiff`, `pnm`, `webp`, `hdr`, `dds`, `ico` | contains an image in that format |
+| `jpeg`, `gif`, `bmp`, `tga`, `tiff`, `pnm`, `webp`, `hdr`, `exr`, `dds`, `ico` | contains an image in that format |
 | `mp3`, `flac`, `vorbis` | contains a sound in that format |
 
 PNG and WAV always work. `net` and `dialogs` bring in every format, because
@@ -121,7 +121,7 @@ archive.
 
 | Kind | Native support | Web notes |
 | --- | --- | --- |
-| Images | PNG, JPEG, GIF, BMP, TGA, TIFF, PNM, WebP, HDR, DDS | Decoded by the engine image path. |
+| Images | PNG, JPEG, GIF, BMP, TGA, TIFF, PNM, WebP, HDR, OpenEXR, DDS | Decoded by the engine image path. |
 | Audio | WAV, MP3, OGG/Vorbis, FLAC | Browser decoding additionally permits common AAC/M4A and AIFF files. |
 | Fonts | TTF and OTF project files, plus built-in Open Sans | Web fonts are loaded through the browser `FontFace` path. |
 | Shaders | GLSL fragment source | Portable 2D shaders work with software, Vulkan, and web exports. Custom mesh shaders use Vulkan or WebGL. |

@@ -41,21 +41,34 @@ use crate::update::AvailableUpdate;
 
 use self::drag_card::DragCard;
 use self::selection_motion::{BoxMotion, OutlineEdge, OutlineMotion};
+use super::color_picker::rgb_to_hsv;
 use super::frame_pacer::FrameLimit;
 use super::inspector::{parse_inspector_variables, script_registers_component_picker};
-use super::shader_library;
+use super::{shader_library, theme};
 use super::parity3d::{ParityMismatch, ParityReport};
 use super::ui::{self, INSET_RADIUS, PANEL_RADIUS, Painter, Rect, Rgba, Theme, Ui, icon};
 use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, comparison_tolerance};
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "package_window.rs"]
+mod package_window;
 #[path = "plugin_window.rs"]
 mod plugin_window;
+#[path = "asset_browser.rs"]
+mod asset_browser;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
 mod settings_dialog;
+#[path = "animation_editor.rs"]
+mod animation_editor;
+#[path = "asset_picker.rs"]
+mod asset_picker;
+#[path = "menus.rs"]
+mod menus;
+#[path = "dialogs.rs"]
+mod dialogs;
 #[path = "mesh_edit.rs"]
 mod mesh_edit;
 #[path = "docking.rs"]
@@ -63,11 +76,15 @@ mod docking;
 pub use docking::{Panel, PanelPlace, Side};
 #[path = "drag_card.rs"]
 mod drag_card;
+#[path = "sky_drop.rs"]
+mod sky_drop;
 #[path = "outline.rs"]
 mod outline;
 #[path = "selection_motion.rs"]
 mod selection_motion;
 const STATUS_H: f32 = 24.0;
+/// Text on the dark labels over the Scene view, in every theme.
+const HUD_TEXT: Rgba = [228, 228, 228, 255];
 pub(super) const HEADER_H: f32 = 26.0;
 const ROW_H: f32 = 24.0;
 const FIELD_H: f32 = 22.0;
@@ -1034,6 +1051,11 @@ pub struct EditorConfig {
     /// The user's editable palette is retained even while a named preset is
     /// active, so switching themes never destroys custom work.
     pub custom_theme: Theme,
+    /// All of the user's own themes. `custom_theme` is the one in use, where
+    /// older versions look for it.
+    pub custom_themes: Vec<theme::NamedTheme>,
+    /// Colors picked lately, for the color pickers to offer again.
+    pub recent_colors: Vec<[u8; 4]>,
     pub layout: Layout,
     pub settings: EditorSettings,
 }
@@ -1049,7 +1071,13 @@ pub struct OnboardingPreferences {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditorSettings {
+    /// A preset, or `custom` for the theme named `custom_theme_name`.
     pub theme_name: String,
+    pub custom_theme_name: String,
+    /// Use `theme_light` or `theme_dark`, whichever the system is set to.
+    pub theme_follow_system: bool,
+    pub theme_light: String,
+    pub theme_dark: String,
     pub font_path: String,
     /// The most frames per second editor windows draw: `display`,
     /// `unlimited`, or a number.
@@ -1103,6 +1131,10 @@ impl Default for EditorSettings {
     fn default() -> Self {
         Self {
             theme_name: "dark_plus".to_string(),
+            custom_theme_name: String::new(),
+            theme_follow_system: false,
+            theme_light: "light_plus".to_string(),
+            theme_dark: "dark_plus".to_string(),
             font_path: String::new(),
             max_frame_rate: "display".to_string(),
             show_tooltips: true,
@@ -1250,6 +1282,7 @@ enum Action {
     RevealInExplorer,
     OpenProjectInVscode,
     OpenPath(PathBuf),
+    UseAsSky(PathBuf),
     OpenAnimation(PathBuf),
     OpenMaterial(PathBuf),
     OpenPhysicsMaterial(PathBuf),
@@ -1261,6 +1294,9 @@ enum Action {
     OpenViewTools(f32, f32),
     OpenEditorSettings,
     OpenPlugins,
+    OpenPackages,
+    ExportPackage(Vec<PathBuf>),
+    OpenAssets,
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
@@ -1385,7 +1421,7 @@ impl Default for ProjectWindowSettings {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct AnimationClipAsset {
     duration: f32,
@@ -1403,7 +1439,7 @@ impl Default for AnimationClipAsset {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct AnimationTrackAsset {
     property: String,
@@ -1424,7 +1460,7 @@ impl Default for AnimationTrackAsset {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct AnimationKeyAsset {
     time: f32,
@@ -1813,6 +1849,7 @@ enum Pending {
     UpdateEngine,
     DownloadLanguage,
     CreatePlugin,
+    CreatePackage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1864,7 +1901,7 @@ impl AssetKind {
                 extension,
                 &[
                     "png", "jpg", "jpeg", "bmp", "gif", "webp", "tga", "tif", "tiff", "pnm", "ppm",
-                    "pgm", "hdr", "dds",
+                    "pgm", "hdr", "exr", "dds",
                 ],
             ),
             Self::Font => matches_ignore_ascii_case(extension, &["ttf", "otf"]),
@@ -2103,12 +2140,19 @@ struct ComponentPickerEntry {
 
 #[derive(Clone)]
 enum Popup {
-    /// Material picker: project materials and the ambientCG catalogue.
+    /// The project's materials.
     MaterialBrowser {
-        online: bool,
         query: String,
         scroll: f32,
     },
+    /// Online libraries of assets, which plugins add.
+    Assets {
+        query: String,
+        scroll: f32,
+    },
+    /// The packages of the project, of this computer, and that others published.
+    Packages(package_window::PackageView),
+    PackageExport(package_window::PackageForm),
     /// Installed plugins, or those that others published.
     Plugins {
         browse: bool,
@@ -2236,9 +2280,11 @@ enum Popup {
 }
 
 pub struct EditorApp {
-    /// Studio-style 3D workflow state: ribbon pickers, ambientCG jobs, drags.
+    /// Studio-style 3D workflow state: ribbon pickers and drags.
     studio: studio::StudioState,
+    assets: asset_browser::AssetBrowser,
     plugins: plugin_window::PluginState,
+    packages: package_window::PackageState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2409,6 +2455,8 @@ pub struct EditorApp {
     /// A model asset being dragged from the Project browser into a 3D scene or
     /// onto a hierarchy entity.
     mesh_drag: Option<PathBuf>,
+    /// Path of an image being dragged out of the project panel.
+    image_drag: Option<PathBuf>,
     /// The detached panel whose pointer is dragging, if not the main window's.
     drag_window: Option<EditorWidget>,
     drag_card: DragCard,
@@ -2487,6 +2535,17 @@ pub struct EditorApp {
     /// An update result waiting for another modal popup to close.
     pending_update: Option<AvailableUpdate>,
     status: String,
+    /// The system's setting when the theme was last matched to it.
+    system_dark: Option<bool>,
+    /// The row of the open menu or list that the arrow keys are on.
+    popup_row: Option<usize>,
+    popup_scroll: f32,
+    popup_mouse: Option<(f32, f32)>,
+    /// The wrapped lines of the error on screen, and what they were made from.
+    popup_lines: Option<(u64, Rc<Vec<String>>)>,
+    animation_editing: animation_editor::AnimationEditing,
+    /// The color from before the open color picker, and the one it has now.
+    picking: Option<([u8; 4], [u8; 4])>,
     scene_dirty: bool,
     last_external_poll: Option<Instant>,
     external_marker: Option<String>,
@@ -2539,7 +2598,9 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
+            assets: asset_browser::AssetBrowser::default(),
             plugins: plugin_window::PluginState::default(),
+            packages: Default::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -2608,6 +2669,13 @@ impl EditorApp {
             panel_reveal: [None; 3],
             status_since: None,
             language_tools: crate::language_tools::LanguageTools::new(&[language]),
+            system_dark: None,
+            popup_row: None,
+            popup_scroll: 0.0,
+            popup_mouse: None,
+            popup_lines: None,
+            picking: None,
+            animation_editing: Default::default(),
             language,
             language_downloading: false,
             hover_motion: RefCell::default(),
@@ -2643,6 +2711,7 @@ impl EditorApp {
             prefab_drag: None,
             script_drag: None,
             mesh_drag: None,
+            image_drag: None,
             drag_window: None,
             drag_card: DragCard::default(),
             tile_paint: None,
@@ -4945,7 +5014,25 @@ impl EditorApp {
         self.put_back_drags(aside);
     }
 
+    /// Change with the system between its light and dark theme.
+    fn follow_system_theme(&mut self, ui: &mut Ui) {
+        if !self.config.settings.theme_follow_system
+            || matches!(self.popup, Some(Popup::EditorSettings { .. }))
+        {
+            return;
+        }
+        ui.wants_redraw |= theme::system::asking();
+        let dark = theme::system::prefers_dark();
+        if self.system_dark != dark {
+            self.system_dark = dark;
+            self.config.theme = theme::resolve(&self.config);
+            ui.theme = self.config.theme.clone();
+            ui.wants_redraw = true;
+        }
+    }
+
     fn main_frame(&mut self, ui: &mut Ui) {
+        self.follow_system_theme(ui);
         self.poll_external_changes(false);
         self.follow_language_download(ui);
         self.sync_game_frame();
@@ -5162,8 +5249,9 @@ impl EditorApp {
         // Restore the real press for popup handling, then render the overlay.
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
-        self.poll_studio_events(ui);
+        self.poll_assets(ui);
         self.poll_plugins(ui);
+        self.poll_packages(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -5206,7 +5294,7 @@ impl EditorApp {
             .clamp(96.0, 200.0)
             .min((w - 520.0).max(96.0));
         let scene_rect = Rect::new(x, y, scene_width, bh);
-        if ui.icon_button(scene_rect, icon::EDIT, &scene_label) {
+        if ui.quiet_icon_button(scene_rect, icon::EDIT, &scene_label) {
             self.open_prompt(
                 "Rename scene",
                 Pending::RenameScene,
@@ -5655,18 +5743,8 @@ impl EditorApp {
 
         // Search box.
         let filter = self.hierarchy_filter.clone();
-        ui.icon(
-            area.x + 12.0,
-            y + FIELD_H / 2.0,
-            icon::SEARCH,
-            14.0,
-            self.config.theme.text_dim,
-        );
-        let resp = ui.text_field(
-            "hier_filter",
-            Rect::new(area.x + 22.0, y, area.w - 30.0, FIELD_H),
-            &filter,
-        );
+        let field = Rect::new(area.x + 6.0, y, area.w - 14.0, FIELD_H);
+        let resp = ui.search_field("hier_filter", field, &filter, "Search");
         if resp.changed {
             self.hierarchy_filter = resp.text;
         }
@@ -5674,26 +5752,12 @@ impl EditorApp {
         let query = self.hierarchy_filter.trim().to_lowercase();
 
         if self.scene.entities.is_empty() {
-            ui.painter.text_clipped(
-                area.x + PAD,
-                y,
-                "No entities.",
-                14.0,
-                self.config.theme.text_dim,
-                (area.w - PAD * 2.0).max(0.0),
-            );
-            ui.painter.text_clipped(
-                area.x + PAD,
-                y + 18.0,
-                "Right-click or use + Entity.",
-                14.0,
-                self.config.theme.text_dim,
-                (area.w - PAD * 2.0).max(0.0),
-            );
+            let hint = "Press + in the toolbar, or right-click here.";
+            let end = ui.empty_state(area, y + 12.0, icon::ACCOUNT_TREE, "The scene is empty", hint);
             if area.contains(ui.input.mouse_x, ui.input.mouse_y) && ui.input.right_pressed {
                 self.open_hierarchy_empty_menu(ui.input.mouse_x, ui.input.mouse_y);
             }
-            return y + 40.0;
+            return end;
         }
 
         let mut rows = Vec::new();
@@ -5723,14 +5787,8 @@ impl EditorApp {
                     .then_some((entity.id, 0))
             }));
             if rows.is_empty() {
-                ui.painter.text_clipped(
-                    area.x + PAD,
-                    y,
-                    "No matches.",
-                    14.0,
-                    self.config.theme.text_dim,
-                    (area.w - PAD * 2.0).max(0.0),
-                );
+                let title = format!("Nothing is called \"{}\"", self.hierarchy_filter.trim());
+                ui.empty_state(area, y + 12.0, icon::SEARCH, &title, "Try another part of the name.");
                 return y + 24.0;
             }
         }
@@ -6472,7 +6530,7 @@ impl EditorApp {
             hud.y + 3.0,
             &telemetry,
             12.0,
-            self.config.theme.text,
+            HUD_TEXT,
             hud.w - 12.0,
         );
         if diagnostics_w > 0.0 {
@@ -7211,7 +7269,7 @@ impl EditorApp {
                 hud_rect.y + 3.0,
                 &hud,
                 13.0,
-                self.config.theme.text,
+                HUD_TEXT,
                 hud_rect.w - 12.0,
             );
         }
@@ -8018,7 +8076,7 @@ impl EditorApp {
                 rect.y + 3.0,
                 &stats,
                 12.0,
-                self.config.theme.text,
+                HUD_TEXT,
                 rect.w - 12.0,
             );
         }
@@ -8048,6 +8106,8 @@ impl EditorApp {
 
         if !mesh_edit_used
             && !self.handle_mesh_drop_3d(ui, area)
+            && !self.handle_prefab_drop_3d(ui, area)
+            && !self.handle_sky_drop_3d(ui, area)
             && !self.handle_script_drop_3d(ui, area, &triangle_hits, &proxy_hits)
             && !self.handle_displacement_paint_3d(ui, area, view_projection)
         {
@@ -8098,7 +8158,7 @@ impl EditorApp {
                 hud_rect.y + 3.0,
                 &hud,
                 13.0,
-                self.config.theme.text,
+                HUD_TEXT,
                 hud_rect.w - 12.0,
             );
         }
@@ -11057,7 +11117,7 @@ impl EditorApp {
                 tag.y + 2.0,
                 &label,
                 12.0,
-                self.config.theme.text,
+                HUD_TEXT,
                 tag.w - 8.0,
             );
         }
@@ -11084,8 +11144,9 @@ impl EditorApp {
             .and_then(|(_, bytes)| {
                 image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()
             })
-            .or_else(|| image::open(&full).ok())
-            .map(|image| Rc::new(image.to_rgba8()));
+            .map(|image| image.to_rgba8())
+            .or_else(|| sky_drop::open_picture(&full))
+            .map(Rc::new);
         self.image_cache.borrow_mut().insert(
             path.to_string(),
             EditorImageCacheEntry {
@@ -11190,14 +11251,12 @@ impl EditorApp {
     }
 
     fn load_viewport_heightfield(full: &Path) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
-        let image = image::open(full)
-            .map_err(|error| {
-                crate::mesh::MeshError::InvalidData(format!(
-                    "heightmap '{}' failed to load: {error}",
-                    full.display()
-                ))
-            })?
-            .to_rgba8();
+        let image = crate::assets::open_image(full).map_err(|error| {
+            crate::mesh::MeshError::InvalidData(format!(
+                "heightmap '{}' failed to load: {error}",
+                full.display()
+            ))
+        })?;
         crate::mesh::HeightField::from_rgba(&image)
     }
 
@@ -11366,9 +11425,8 @@ impl EditorApp {
             } else {
                 self.project_root.join(existing.trim())
             };
-            let image = image::open(&full)
-                .map_err(|error| format!("could not open heightmap {}: {error}", full.display()))?
-                .to_rgba8();
+            let image = crate::assets::open_image(&full)
+                .map_err(|error| format!("could not open heightmap {}: {error}", full.display()))?;
             let values = image
                 .pixels()
                 .map(|pixel| {
@@ -12137,6 +12195,26 @@ impl EditorApp {
             self.add_mesh_entity_at(&path, position);
         }
         self.mesh_drag = None;
+        true
+    }
+
+    fn handle_prefab_drop_3d(&mut self, ui: &mut Ui, area: Rect) -> bool {
+        let Some(path) = self.prefab_drag.clone() else {
+            return false;
+        };
+        let (x, y) = (ui.input.mouse_x, ui.input.mouse_y);
+        let inside = area.contains(x, y);
+        if ui.input.mouse_down {
+            if inside {
+                self.hint_drop("Add to the scene".to_string());
+            }
+            ui.wants_redraw = true;
+            return true;
+        }
+        if inside {
+            self.place_prefab_at(&path, x, y);
+        }
+        self.prefab_drag = None;
         true
     }
 
@@ -13443,7 +13521,7 @@ impl EditorApp {
         }
         y += FIELD_H + 12.0;
 
-        if ui.icon_button(
+        if ui.quiet_icon_button(
             Rect::new(x, y, width, FIELD_H + 4.0),
             icon::DELETE,
             "Delete Entity",
@@ -13524,11 +13602,11 @@ impl EditorApp {
         y += 21.0;
         let light_button = Rect::new(x, y, width, FIELD_H + 4.0);
         if let Some(&id) = light_ids.first() {
-            if ui.icon_button(light_button, icon::PALETTE, "Select a 3D light") {
+            if ui.quiet_icon_button(light_button, icon::PALETTE, "Select a 3D light") {
                 self.select_only(id);
                 self.status = "Selected Light3D".to_string();
             }
-        } else if ui.icon_button(light_button, icon::PALETTE, "Add directional light") {
+        } else if ui.quiet_icon_button(light_button, icon::PALETTE, "Add directional light") {
             self.add_directional_light_3d();
         }
         y += FIELD_H + 10.0;
@@ -13558,11 +13636,11 @@ impl EditorApp {
         y += 38.0;
         let environment_button = Rect::new(x, y, width, FIELD_H + 4.0);
         if let Some(&id) = environment_ids.first() {
-            if ui.icon_button(environment_button, icon::VIEW_IN_AR, "Select environment") {
+            if ui.quiet_icon_button(environment_button, icon::VIEW_IN_AR, "Select environment") {
                 self.select_only(id);
                 self.status = "Selected Environment3D".to_string();
             }
-        } else if ui.icon_button(environment_button, icon::VIEW_IN_AR, "Add environment") {
+        } else if ui.quiet_icon_button(environment_button, icon::VIEW_IN_AR, "Add environment") {
             self.add_environment_3d();
         }
         y += FIELD_H + 10.0;
@@ -13588,11 +13666,11 @@ impl EditorApp {
         y += 38.0;
         let probe_button = Rect::new(x, y, width, FIELD_H + 4.0);
         if let Some(&id) = probe_ids.first() {
-            if ui.icon_button(probe_button, icon::VIEW_IN_AR, "Select reflection probe") {
+            if ui.quiet_icon_button(probe_button, icon::VIEW_IN_AR, "Select reflection probe") {
                 self.select_only(id);
                 self.status = "Selected ReflectionProbe3D".to_string();
             }
-        } else if ui.icon_button(probe_button, icon::VIEW_IN_AR, "Add reflection probe") {
+        } else if ui.quiet_icon_button(probe_button, icon::VIEW_IN_AR, "Add reflection probe") {
             self.add_reflection_probe_3d();
         }
         y + FIELD_H + 10.0
@@ -14037,7 +14115,7 @@ impl EditorApp {
                     }
 
                     let add = Rect::new(x + 10.0, *y, (width - 10.0).max(30.0), FIELD_H);
-                    if ui.icon_button(add, icon::ADD_CIRCLE, "Add Option") {
+                    if ui.quiet_icon_button(add, icon::ADD_CIRCLE, "Add Option") {
                         let next_index = options.len();
                         options.push(String::new());
                         ui.focus_text(&format!("{id}_option_{next_index}"), "");
@@ -14434,6 +14512,13 @@ impl EditorApp {
         if result.changed {
             *value = result.text;
         }
+        let row = Rect::new(x, y, width, FIELD_H);
+        if matches!(kind, AssetKind::Image)
+            && let Some(path) = self.image_dropped_on(ui, row)
+        {
+            *value = path;
+            return true;
+        }
         result.changed
     }
 
@@ -14599,7 +14684,7 @@ impl EditorApp {
         }
 
         let add = Rect::new(x + 4.0, y, width - 4.0, FIELD_H + 2.0);
-        if ui.icon_button(add, icon::ADD_CIRCLE, "Add Value") {
+        if ui.quiet_icon_button(add, icon::ADD_CIRCLE, "Add Value") {
             let mut suffix = values.len() + 1;
             let name = loop {
                 let candidate = if suffix == 1 {
@@ -14972,7 +15057,7 @@ impl EditorApp {
                         values.remove(index);
                         *dirty = true;
                     }
-                    if ui.icon_button(
+                    if ui.quiet_icon_button(
                         Rect::new(x + 12.0, *y, width - 12.0, FIELD_H),
                         icon::ADD_CIRCLE,
                         "Add Item",
@@ -15100,7 +15185,7 @@ impl EditorApp {
                         entries.remove(index);
                         *dirty = true;
                     }
-                    if ui.icon_button(
+                    if ui.quiet_icon_button(
                         Rect::new(x + 12.0, *y, width - 12.0, FIELD_H),
                         icon::ADD_CIRCLE,
                         "Add Entry",
@@ -15420,27 +15505,18 @@ impl EditorApp {
         self.inspector_label(ui, x, *y + 4.0, label, label_width - 6.0);
         let fx = x + label_width;
         let fw = (width - label_width).max(30.0);
-        let gap = 4.0;
-        let count = options.len().max(1) as f32;
-        let button_w = ((fw - gap * (count - 1.0)) / count).max(24.0);
+        let names: Vec<&str> = options.iter().map(|(_, text, _)| *text).collect();
+        let chosen = options.iter().position(|(key, _, _)| *key == current).unwrap_or(usize::MAX);
         let mut dirty = false;
-        for (index, (key, text, tooltip)) in options.iter().enumerate() {
-            let bx = fx + index as f32 * (button_w + gap);
-            let rect = Rect::new(bx, *y, button_w, FIELD_H);
-            let active = current == *key;
-            let base = if active {
-                self.config.theme.button_active
-            } else {
-                self.config.theme.button
-            };
-            if ui.button_colored(rect, text, base, self.config.theme.text) {
-                let next = pivot_storage_value(key);
-                if *value != next {
-                    *value = next;
-                    dirty = true;
-                }
+        if let Some(index) = ui.segmented(Rect::new(fx, *y, fw, FIELD_H), &names, chosen) {
+            let next = pivot_storage_value(options[index].0);
+            if *value != next {
+                *value = next;
+                dirty = true;
             }
-            ui.tooltip(rect, tooltip);
+        }
+        for (index, (_, _, tooltip)) in options.iter().enumerate() {
+            ui.tooltip(ui.segment(Rect::new(fx, *y, fw, FIELD_H), &names, index), tooltip);
         }
         *y += FIELD_H + 6.0;
         dirty
@@ -15721,12 +15797,12 @@ impl EditorApp {
 
         let half = (width - 6.0) * 0.5;
         let add = Rect::new(x, y, half, FIELD_H + 4.0);
-        if ui.icon_button(add, icon::ADD, "Add Effect") {
+        if ui.quiet_icon_button(add, icon::ADD, "Add Effect") {
             ui.clear_focus();
             self.open_effect_picker(add.x, add.bottom() + 2.0, None);
         }
         let presets = Rect::new(x + half + 6.0, y, half, FIELD_H + 4.0);
-        if ui.icon_button(presets, icon::TUNE, "Presets") {
+        if ui.quiet_icon_button(presets, icon::TUNE, "Presets") {
             ui.clear_focus();
             self.open_effect_preset_menu(presets.x, presets.bottom() + 2.0);
         }
@@ -15796,8 +15872,8 @@ impl EditorApp {
         let compact = area.w < docking::PROJECT_WIDE;
         // Buttons: new folder, new script, VS Code, reveal, up. A narrow panel
         // has them in a row under its header.
-        let step = if compact { ((area.w - 8.0) / 7.0).min(28.0) } else { 28.0 };
-        let tools_w = if compact { 0.0 } else { step * 7.0 + 8.0 };
+        let step = if compact { ((area.w - 8.0) / 8.0).min(28.0) } else { 28.0 };
+        let tools_w = if compact { 0.0 } else { step * 8.0 + 8.0 };
         let buttons_x = self.panel_header(ui, area, Panel::Project, (area.w - 110.0).min(54.0), tools_w);
         let button_y = area.y + if compact { HEADER_H } else { 0.0 };
         if compact {
@@ -15883,6 +15959,10 @@ impl EditorApp {
                 ui.wants_redraw = true;
             }
             ui.tooltip(search, "Search files and folders in the project");
+            bx -= step;
+        }
+        if btn(ui, bx - step, icon::CLOUD_DOWNLOAD, "Get assets: art, sounds, models and more") {
+            self.open_assets(None);
         }
         ui.painter.stroke_rect(area, self.config.theme.border);
 
@@ -15917,15 +15997,9 @@ impl EditorApp {
         let mut content_top = button_y + HEADER_H;
         if self.bin_search_open {
             let y = content_top + 4.0;
-            ui.icon(
-                area.x + 12.0,
-                y + FIELD_H / 2.0,
-                icon::SEARCH,
-                14.0,
-                self.config.theme.text_dim,
-            );
-            let field = Rect::new(area.x + 22.0, y, (area.w - 30.0).max(20.0), FIELD_H);
-            let response = ui.text_field("project_search", field, &self.bin_search);
+            let field = Rect::new(area.x + 6.0, y, (area.w - 14.0).max(20.0), FIELD_H);
+            let response =
+                ui.search_field("project_search", field, &self.bin_search, "Search files and folders");
             if focus_search {
                 ui.focus_text("project_search", &self.bin_search);
             }
@@ -16081,6 +16155,9 @@ impl EditorApp {
             if click && AssetKind::Mesh.accepts(path) {
                 start_mesh_drag = Some(path.clone());
             }
+            if click && AssetKind::Image.accepts(path) {
+                self.image_drag = Some(path.clone());
+            }
             if rc {
                 context = Some((path.clone(), ui.input.mouse_x, ui.input.mouse_y));
             }
@@ -16096,18 +16173,12 @@ impl EditorApp {
             self.mesh_drag = Some(path);
         }
         if dirs.is_empty() && files.is_empty() {
-            ui.painter.text_clipped(
-                content.x + 10.0,
-                content.y + 8.0,
-                if searching {
-                    "No matching files or folders."
-                } else {
-                    "Empty folder."
-                },
-                14.0,
-                self.config.theme.text_dim,
-                (content.w - 20.0).max(0.0),
-            );
+            let (glyph, title, hint) = if searching {
+                (icon::SEARCH, "Nothing was found", "Try another part of the name.")
+            } else {
+                (icon::FOLDER_OPEN, "This folder is empty", "Right-click to create a file, or copy files into it.")
+            };
+            ui.empty_state(content, content.y + 8.0, glyph, title, hint);
         }
         ui.reset_input_clip();
         ui.painter.set_clip_raw(prev);
@@ -16488,6 +16559,10 @@ impl EditorApp {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rel.clone());
+            let label = match crate::plugins::split_path(&rel) {
+                Some((_, name, _)) => format!("{label} ({name})"),
+                None => label,
+            };
             out.push((label, rel));
         }
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -16669,6 +16744,18 @@ impl EditorApp {
                 action: Action::OpenMobileEmulator,
                 glyph: icon::PHONE_ANDROID,
                 label: "Mobile Emulator…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
                 danger: false,
             },
             MenuItem {
@@ -17531,6 +17618,18 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectInVscode,
                 glyph: icon::CODE,
                 label: "Open in VS Code".into(),
@@ -17605,10 +17704,26 @@ impl EditorApp {
                 danger: false,
             });
         } else {
+            if self.scene.kind == SceneKind::ThreeD && sky_drop::is_hdr_image(&path) {
+                items.push(MenuItem {
+                    action: Action::UseAsSky(path.clone()),
+                    glyph: icon::IMAGE,
+                    label: "Use as Sky".into(),
+                    danger: false,
+                });
+            }
             items.push(MenuItem {
                 action: Action::OpenPath(path.clone()),
                 glyph: icon::OPEN_IN_NEW,
                 label: "Open".into(),
+                danger: false,
+            });
+        }
+        if crate::plugins::split_path(&self.project_relative_path(&path)).is_none() {
+            items.push(MenuItem {
+                action: Action::ExportPackage(vec![path]),
+                glyph: icon::WORKSPACES,
+                label: "Export as package…".into(),
                 danger: false,
             });
         }
@@ -17631,8 +17746,10 @@ impl EditorApp {
     fn open_prompt(&mut self, title: &str, action: Pending, initial: &str) {
         self.focus = Some("prompt_field".to_string());
         self.edit_buffer = initial.to_string();
-        self.edit_cursor = initial.chars().count();
-        self.edit_selection_anchor = None;
+        // Typing replaces the name, but not a file's ending.
+        let stem = initial.rsplit_once('.').map_or(initial, |(stem, _)| stem).chars().count();
+        self.edit_cursor = stem;
+        self.edit_selection_anchor = (stem > 0).then_some(0);
         self.popup = Some(Popup::Prompt {
             title: title.to_string(),
             action,
@@ -17659,11 +17776,14 @@ impl EditorApp {
             None => {
                 self.popup_unroll = None;
                 self.popup_appear = None;
+                self.popup_lines = None;
+                self.finish_picking();
                 self.draw_closing_popup(ui, w, h);
                 return;
             }
         };
         self.closing_popup = None;
+        ui.begin_dialog_fields();
         // Only input closes a popup, so it needs keeping only then.
         let closing = (interactive
             && !ui::motion::reduced()
@@ -17674,6 +17794,7 @@ impl EditorApp {
             && !matches!(
                 &popup,
                 Popup::EditorSettings { .. }
+                    | Popup::AnimationEditor { .. }
                     | Popup::BuildProgress { .. }
                     | Popup::PluginRunning { .. }
             )
@@ -17795,11 +17916,14 @@ impl EditorApp {
 
     fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
-            Popup::MaterialBrowser {
-                online,
-                query,
-                scroll,
-            } => self.draw_material_browser(ui, online, query, scroll, w, h, interactive),
+            Popup::Packages(view) => self.draw_packages(ui, view, w, h, interactive),
+            Popup::PackageExport(form) => self.draw_package_export(ui, form, w, h, interactive),
+            Popup::MaterialBrowser { query, scroll } => {
+                self.draw_material_browser(ui, query, scroll, w, h, interactive)
+            }
+            Popup::Assets { query, scroll } => {
+                self.draw_assets(ui, query, scroll, w, h, interactive)
+            }
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
             }
@@ -18409,188 +18533,6 @@ impl EditorApp {
         self.status = format!("Updated {label} sequence");
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_asset_picker(
-        &mut self,
-        ui: &mut Ui,
-        target: AssetTarget,
-        kind: AssetKind,
-        files: Vec<String>,
-        mut query: String,
-        mut scroll: f32,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        let has_preview = matches!(kind, AssetKind::Image | AssetKind::Sound);
-        let width = if has_preview {
-            (w - 32.0).min(760.0).max(340.0)
-        } else {
-            (w - 32.0).min(520.0).max(280.0)
-        };
-        let height = if has_preview {
-            (h - 48.0).min(480.0).max(260.0)
-        } else {
-            (h - 48.0).min(440.0).max(220.0)
-        };
-        let x = (w - width) * 0.5;
-        let y = (h - height) * 0.5;
-        let panel = Rect::new(x, y, width, height);
-        let preview_w = if has_preview && width >= 620.0 {
-            220.0
-        } else {
-            0.0
-        };
-        let list_w = if preview_w > 0.0 {
-            (width - preview_w - 36.0).max(180.0)
-        } else {
-            width - 24.0
-        };
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
-        ui.icon(
-            x + 20.0,
-            y + 20.0,
-            kind.glyph(),
-            17.0,
-            self.config.theme.accent,
-        );
-        ui.painter.text(
-            x + 34.0,
-            y + 12.0,
-            kind.title(),
-            16.0,
-            self.config.theme.text,
-        );
-
-        let close = Rect::new(panel.right() - 32.0, y + 7.0, 24.0, 24.0);
-        let close_clicked =
-            interactive && ui.icon_toggle(close, icon::DELETE, false, self.config.theme.text_dim);
-
-        let search = ui.text_field(
-            "asset_picker_search",
-            Rect::new(x + 12.0, y + 40.0, list_w, FIELD_H + 2.0),
-            &query,
-        );
-        if search.changed {
-            query = search.text;
-            scroll = 0.0;
-        }
-
-        let query_lower = query.trim().to_lowercase();
-        let paths: Vec<&String> = files
-            .iter()
-            .filter(|path| query_lower.is_empty() || path.to_lowercase().contains(&query_lower))
-            .collect();
-
-        let list = Rect::new(x + 12.0, y + 72.0, list_w, height - 116.0);
-        let row_h = 26.0;
-        let content_h = (paths.len() + 1) as f32 * row_h;
-        let max_scroll = (content_h - list.h).max(0.0);
-        if interactive
-            && list.contains(ui.input.mouse_x, ui.input.mouse_y)
-            && ui.input.scroll != 0.0
-        {
-            scroll = (scroll - ui.input.scroll * row_h * 2.0).clamp(0.0, max_scroll);
-            ui.wants_redraw = true;
-        } else {
-            scroll = scroll.clamp(0.0, max_scroll);
-        }
-
-        let previous_clip = ui.painter.push_clip(list);
-        ui.set_input_clip(list);
-        let mut chosen: Option<String> = None;
-        let mut preview_asset: Option<String> = None;
-        let mut row_y = list.y - scroll;
-        let draw_asset = |ui: &mut Ui, row_y: f32, glyph: char, label: &str| -> (bool, bool) {
-            let row = Rect::new(list.x, row_y, list.w, row_h - 1.0);
-            let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y);
-            let hover = ui.theme.panel_alt;
-            let lit = ui.highlight("asset", label, row, INSET_RADIUS, hover, hovered);
-            ui.icon(
-                row.x + 13.0 + lit * 2.0,
-                row.y + row.h * 0.5,
-                glyph,
-                15.0,
-                ui.theme.text_dim,
-            );
-            ui.painter.text_clipped(
-                row.x + 28.0 + lit * 2.0,
-                row.y + 5.0,
-                label,
-                14.0,
-                ui.theme.text,
-                row.w - 34.0,
-            );
-            (hovered && ui.input.mouse_pressed, hovered)
-        };
-        if draw_asset(ui, row_y, icon::DELETE, "None").0 && interactive {
-            chosen = Some(String::new());
-        }
-        row_y += row_h;
-        for path in &paths {
-            let (clicked, hovered) = draw_asset(ui, row_y, kind.glyph(), path);
-            if hovered {
-                preview_asset = Some((*path).clone());
-            }
-            if clicked && interactive {
-                chosen = Some((*path).clone());
-            }
-            row_y += row_h;
-        }
-        ui.reset_input_clip();
-        ui.painter.set_clip_raw(previous_clip);
-        if preview_asset.is_none() {
-            preview_asset = paths.first().map(|path| (*path).clone());
-        }
-
-        if paths.is_empty() {
-            ui.painter.text_clipped(
-                list.x + 32.0,
-                list.y + row_h + 8.0,
-                "No matching assets in this project.",
-                13.0,
-                self.config.theme.text_dim,
-                (list.w - 40.0).max(0.0),
-            );
-        }
-        ui.scroll_thumb(list, content_h, scroll);
-        if preview_w > 0.0 {
-            let preview = Rect::new(list.right() + 12.0, y + 40.0, preview_w, height - 84.0);
-            self.draw_asset_preview(ui, preview, kind, preview_asset.as_deref());
-        }
-
-        ui.painter.text(
-            x + 12.0,
-            panel.bottom() - 30.0,
-            &format!(
-                "{} asset{}",
-                paths.len(),
-                if paths.len() == 1 { "" } else { "s" }
-            ),
-            12.0,
-            self.config.theme.text_dim,
-        );
-
-        if let Some(path) = chosen {
-            self.assign_asset(target, kind, path);
-            ui.clear_focus();
-        } else if close_clicked {
-            ui.clear_focus();
-        } else {
-            self.popup = Some(Popup::Asset {
-                target,
-                kind,
-                files,
-                query,
-                scroll,
-            });
-        }
-    }
-
     fn draw_asset_preview(&self, ui: &mut Ui, rect: Rect, kind: AssetKind, path: Option<&str>) {
         ui.painter.fill_round_rect(
             rect,
@@ -18867,79 +18809,6 @@ impl EditorApp {
         };
     }
 
-    fn draw_error(
-        &mut self,
-        ui: &mut Ui,
-        message: String,
-        mut copied: bool,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = (w * 0.7).clamp(420.0, 760.0);
-        let height = (h * 0.6).clamp(220.0, 460.0);
-        let px = (w - width) / 2.0;
-        let py = (h - height) / 2.0;
-        let rect = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.danger);
-        ui.icon(
-            px + 18.0,
-            py + 18.0,
-            icon::DELETE,
-            16.0,
-            self.config.theme.danger,
-        );
-        ui.painter.text(
-            px + 32.0,
-            py + 11.0,
-            if self.status.starts_with("Build failed") { "Build Error" } else { "Error" },
-            16.0,
-            self.config.theme.danger,
-        );
-
-        // Message body, wrapped to the panel and clipped.
-        let body = Rect::new(px + 12.0, py + 36.0, width - 24.0, height - 84.0);
-        ui.painter.fill_rect(body, self.config.theme.field);
-        let prev = ui.painter.push_clip(body);
-        let mut ty = body.y + 6.0;
-        let max_w = body.w - 12.0;
-        for raw_line in message.lines() {
-            for wrapped in wrap_line(&ui.painter, raw_line, 13.0, max_w) {
-                if ty > body.bottom() - 14.0 {
-                    break;
-                }
-                ui.painter
-                    .text(body.x + 6.0, ty, &wrapped, 13.0, self.config.theme.text);
-                ty += 16.0;
-            }
-        }
-        ui.painter.set_clip_raw(prev);
-
-        let copy = Rect::new(px + width - 200.0, py + height - 36.0, 90.0, 26.0);
-        let close = Rect::new(px + width - 104.0, py + height - 36.0, 90.0, 26.0);
-        let copy_label = if copied { "Copied!" } else { "Copy" };
-        let do_copy = interactive && ui.icon_button(copy, icon::CONTENT_COPY, copy_label);
-        let do_close = interactive && (ui.button(close, "Close") || ui.input.escape);
-        if do_copy {
-            copied = copy_to_clipboard(&message);
-            if copied {
-                self.status = "Copied error to clipboard".to_string();
-            } else {
-                // Fall back to a file the user can open.
-                let path = self.project_root.join("last_error.txt");
-                let _ = std::fs::write(&path, &message);
-                self.status = format!("Clipboard unavailable; wrote {}", path.display());
-            }
-        }
-        if !do_close {
-            self.popup = Some(Popup::Error { message, copied });
-        }
-    }
-
     fn draw_parity_report(
         &mut self,
         ui: &mut Ui,
@@ -19101,7 +18970,7 @@ impl EditorApp {
 
         let copy = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
         let close = Rect::new(panel.right() - 106.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let do_copy = interactive && ui.icon_button(copy, icon::CONTENT_COPY, "Copy report");
+        let do_copy = interactive && ui.quiet_icon_button(copy, icon::CONTENT_COPY, "Copy report");
         let do_close = interactive && ui.button(close, "Close");
         if do_copy {
             let mut text = format!(
@@ -19310,7 +19179,7 @@ impl EditorApp {
 
         let copy = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
         let close = Rect::new(panel.right() - 106.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let do_copy = interactive && ui.icon_button(copy, icon::CONTENT_COPY, "Copy report");
+        let do_copy = interactive && ui.quiet_icon_button(copy, icon::CONTENT_COPY, "Copy report");
         let do_close = interactive && ui.button(close, "Close");
         if do_copy {
             let text = format!(
@@ -19354,456 +19223,6 @@ impl EditorApp {
         }
     }
 
-    fn draw_build_progress(
-        &mut self,
-        ui: &mut Ui,
-        w: f32,
-        h: f32,
-        target: BuildTarget,
-        fraction: f32,
-        message: String,
-    ) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = (w - 32.0).clamp(48.0, 440.0);
-        let panel = Rect::new((w - width) * 0.5, (h - 112.0) * 0.5, width, 112.0);
-        let theme = &self.config.theme;
-        ui.painter.fill_round_rect(panel, PANEL_RADIUS, theme.panel);
-        ui.painter.stroke_round_rect(panel, PANEL_RADIUS, theme.border);
-        let label = format!("Building {}…", target.label());
-        ui.painter.text_clipped(panel.x + 18.0, panel.y + 16.0, &label, 16.0, theme.text, width - 36.0);
-        ui.painter.text_clipped(panel.x + 18.0, panel.y + 45.0, &message, 13.0, theme.text_dim, width - 36.0);
-        let track = Rect::new(panel.x + 18.0, panel.y + 79.0, width - 36.0, 10.0);
-        ui.painter.fill_round_rect(track, 5.0, theme.field);
-        // The bar glides between steps, and a sheen runs along it so that a long
-        // step doesn't look stuck.
-        let key = ui::motion::key("build_progress", target.label(), 0.0, 0.0);
-        let shown = ui.animate(key, fraction, 0.0);
-        let done = Rect { w: track.w * shown, ..track };
-        ui.painter.fill_round_rect(done, 5.0, theme.accent);
-        if !ui::motion::reduced() && done.w > 1.0 {
-            let clip = ui.painter.push_clip(done);
-            let phase = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0.0, |now| (now.as_millis() % 1_400) as f32 / 1_400.0);
-            let sheen = 60.0;
-            ui.painter.fill_round_rect(
-                Rect::new(track.x + phase * (track.w + sheen) - sheen, track.y, sheen, track.h),
-                5.0,
-                [255, 255, 255, 46],
-            );
-            ui.painter.set_clip_raw(clip);
-            ui.wants_redraw = true;
-        }
-        self.popup = Some(Popup::BuildProgress { target, fraction, message });
-    }
-
-    fn draw_build_target_picker(&mut self, ui: &mut Ui, w: f32, h: f32, interactive: bool) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let mut targets = vec![
-            (BuildTarget::Desktop, icon::VIEW_IN_AR),
-            (BuildTarget::Webasm, icon::CODE),
-            (BuildTarget::Android, icon::PHONE_ANDROID),
-            (BuildTarget::Ios, icon::PHONE_ANDROID),
-        ];
-        if cfg!(target_os = "linux") {
-            targets.insert(1, (BuildTarget::WindowsDesktop, icon::VIEW_IN_AR));
-        } else if cfg!(windows) {
-            targets.insert(1, (BuildTarget::LinuxDesktop, icon::VIEW_IN_AR));
-        } else {
-            targets.insert(1, (BuildTarget::WindowsDesktop, icon::VIEW_IN_AR));
-            targets.insert(2, (BuildTarget::LinuxDesktop, icon::VIEW_IN_AR));
-        }
-        let language = self.language;
-        let note = if language.is_native() {
-            targets.retain(|(target, _)| {
-                !matches!(target, BuildTarget::Android | BuildTarget::Ios)
-            });
-            "Android and iOS need a Luau project."
-        } else if language != crate::ProjectLanguage::Luau {
-            targets.retain(|(target, _)| {
-                !matches!(
-                    target,
-                    BuildTarget::Webasm | BuildTarget::Android | BuildTarget::Ios
-                )
-            });
-            "Web, Android and iOS need a Luau project."
-        } else {
-            ""
-        };
-        let note_height = if note.is_empty() { 0.0 } else { 22.0 };
-        let width = (w - 32.0).min(430.0).max(340.0);
-        let height = (96.0 + targets.len() as f32 * 34.0 + note_height)
-            .min(h - 24.0)
-            .max(210.0);
-        let px = (w - width) * 0.5;
-        let py = (h - height) * 0.5;
-        let panel = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
-        ui.icon(
-            px + 18.0,
-            py + 19.0,
-            icon::DATA_OBJECT,
-            17.0,
-            self.config.theme.accent,
-        );
-        ui.painter.text(
-            px + 38.0,
-            py + 12.0,
-            "Build Target",
-            16.0,
-            self.config.theme.text,
-        );
-
-        let mut y = py + 46.0;
-        let mut chosen = None;
-        for (target, glyph) in targets {
-            let row = Rect::new(px + 16.0, y, width - 32.0, 28.0);
-            if interactive && ui.icon_button(row, glyph, target.label()) {
-                chosen = Some(target);
-            }
-            y += 34.0;
-        }
-        ui.painter
-            .text(px + 18.0, y, note, 12.0, self.config.theme.text_dim);
-
-        let cancel = Rect::new(panel.right() - 106.0, panel.bottom() - 36.0, 90.0, 26.0);
-        let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
-        if let Some(target) = chosen {
-            self.build_project(target);
-        } else if !cancel_clicked {
-            self.popup = Some(Popup::BuildTarget);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_mobile_emulator(
-        &mut self,
-        ui: &mut Ui,
-        mut enabled: bool,
-        mut orientation: String,
-        mut wifi: bool,
-        mut cellular: bool,
-        mut low_power: bool,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = (w - 32.0).min(460.0).max(360.0);
-        let height = 282.0_f32.min(h - 24.0).max(250.0);
-        let px = (w - width) * 0.5;
-        let py = (h - height) * 0.5;
-        let panel = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
-        ui.icon(
-            px + 18.0,
-            py + 19.0,
-            icon::PHONE_ANDROID,
-            17.0,
-            self.config.theme.accent,
-        );
-        ui.painter.text(
-            px + 38.0,
-            py + 12.0,
-            "Mobile Emulator",
-            16.0,
-            self.config.theme.text,
-        );
-
-        let mut y = py + 48.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Enabled", 170.0);
-        if let Some(next) = ui.checkbox(Rect::new(px + 190.0, y, FIELD_H, FIELD_H), enabled) {
-            enabled = next;
-        }
-        y += FIELD_H + 10.0;
-
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Orientation", 170.0);
-        ui.icon(
-            px + 164.0,
-            y + 4.0,
-            icon::SCREEN_ROTATION,
-            15.0,
-            self.config.theme.text_dim,
-        );
-        let portrait = Rect::new(px + 190.0, y, 88.0, FIELD_H);
-        let landscape = Rect::new(px + 284.0, y, 104.0, FIELD_H);
-        if interactive
-            && ui.button_colored(
-                portrait,
-                "Portrait",
-                if orientation == "portrait" {
-                    self.config.theme.button_active
-                } else {
-                    self.config.theme.button
-                },
-                self.config.theme.text,
-            )
-        {
-            orientation = "portrait".to_string();
-        }
-        if interactive
-            && ui.button_colored(
-                landscape,
-                "Landscape",
-                if orientation == "landscape" {
-                    self.config.theme.button_active
-                } else {
-                    self.config.theme.button
-                },
-                self.config.theme.text,
-            )
-        {
-            orientation = "landscape".to_string();
-        }
-        y += FIELD_H + 10.0;
-
-        let (size_w, size_h) = if orientation == "landscape" {
-            (
-                crate::mobile_emulation::DEFAULT_HEIGHT,
-                crate::mobile_emulation::DEFAULT_WIDTH,
-            )
-        } else {
-            (
-                crate::mobile_emulation::DEFAULT_WIDTH,
-                crate::mobile_emulation::DEFAULT_HEIGHT,
-            )
-        };
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Locked Size", 170.0);
-        ui.painter.text(
-            px + 190.0,
-            y + 4.0,
-            &format!("{size_w} x {size_h}"),
-            14.0,
-            self.config.theme.text,
-        );
-        y += FIELD_H + 10.0;
-
-        for (label, value) in [
-            ("Wi-Fi", &mut wifi),
-            ("Cellular", &mut cellular),
-            ("Low Power Mode", &mut low_power),
-        ] {
-            self.inspector_label(ui, px + 18.0, y + 4.0, label, 170.0);
-            if let Some(next) = ui.checkbox(Rect::new(px + 190.0, y, FIELD_H, FIELD_H), *value) {
-                *value = next;
-            }
-            y += FIELD_H + 8.0;
-        }
-
-        let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let cancel = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
-        let save_clicked = interactive
-            && ui.button_colored(
-                save,
-                "Save",
-                self.config.theme.button,
-                self.config.theme.text,
-            );
-        let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
-        if save_clicked {
-            self.config.settings.mobile_emulator = enabled;
-            self.config.settings.mobile_orientation = if orientation == "landscape" {
-                "landscape"
-            } else {
-                "portrait"
-            }
-            .to_string();
-            self.config.settings.mobile_wifi = wifi;
-            self.config.settings.mobile_cellular = cellular;
-            self.config.settings.mobile_low_power = low_power;
-            self.dirty = true;
-            self.status = if enabled {
-                format!("Mobile emulator enabled ({} x {})", size_w, size_h)
-            } else {
-                "Mobile emulator disabled".to_string()
-            };
-        } else if !cancel_clicked {
-            self.popup = Some(Popup::MobileEmulator {
-                enabled,
-                orientation,
-                wifi,
-                cellular,
-                low_power,
-            });
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_menu(
-        &mut self,
-        ui: &mut Ui,
-        x: f32,
-        y: f32,
-        items: Vec<MenuItem>,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        let item_h = 26.0;
-        let width = items
-            .iter()
-            .map(|item| ui.painter.text_width(&item.label, 14.0) + 42.0)
-            .fold(200.0_f32, f32::max)
-            .min(340.0);
-        let height = items.len() as f32 * item_h + 8.0;
-        let px = x.min(w - width - 4.0).max(2.0);
-        let py = y.min(h - height - 4.0).max(2.0);
-        let rect = Rect::new(px, py, width, height);
-        self.popup_block = Some(rect);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
-
-        let mut chosen: Option<Action> = None;
-        let mut iy = py + 4.0;
-        for item in &items {
-            let r = Rect::new(px + 2.0, iy, width - 4.0, item_h);
-            if ui.menu_item(r, item.glyph, &item.label, item.danger) {
-                chosen = Some(item.action.clone());
-            }
-            iy += item_h;
-        }
-
-        // On the opening frame (`!interactive`) ignore clicks entirely so the
-        // click that opened the menu does not immediately close it.
-        let clicked_outside = interactive
-            && ui.input.mouse_pressed
-            && !rect.contains(ui.input.mouse_x, ui.input.mouse_y);
-        if let Some(action) = chosen.filter(|_| interactive) {
-            self.perform(action);
-        } else if !clicked_outside {
-            self.popup = Some(Popup::Menu { x, y, items });
-        }
-    }
-
-    /// The searchable "Add Component" picker: a text field that filters the list
-    /// live, auto-focused on open, where Enter adds the top match. Custom scripts
-    /// that call `IComponentPicker(Behaviour)` appear alongside core components.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_component_picker(
-        &mut self,
-        ui: &mut Ui,
-        x: f32,
-        y: f32,
-        mut query: String,
-        mut scroll: f32,
-        entries: Vec<ComponentPickerEntry>,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        let width = 260.0_f32;
-        let row_h = 26.0;
-        let field_h = FIELD_H + 2.0;
-        let pad = 6.0;
-
-        let filter = |query: &str| -> Vec<ComponentPickerEntry> {
-            let q = query.trim().to_lowercase();
-            entries
-                .iter()
-                .filter(|entry| q.is_empty() || entry.label.to_lowercase().contains(&q))
-                .cloned()
-                .collect()
-        };
-
-        let visible_rows = filter(&query).len().clamp(1, 10);
-        let list_h = visible_rows as f32 * row_h;
-        let height = pad + field_h + 6.0 + list_h + pad;
-        let px = x.min(w - width - 4.0).max(2.0);
-        let py = y.min(h - height - 4.0).max(2.0);
-        let rect = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
-
-        // Enter is captured before drawing the field, which clears focus on Enter.
-        let submit = interactive && ui.input.enter && ui.has_focus();
-
-        let field = Rect::new(px + pad, py + pad, width - pad * 2.0, field_h);
-        let search = ui.text_field("component_picker_search", field, &query);
-        if search.changed {
-            query = search.text;
-            scroll = 0.0;
-        }
-
-        let filtered = filter(&query);
-        let list = Rect::new(
-            px + pad,
-            py + pad + field_h + 6.0,
-            width - pad * 2.0,
-            list_h,
-        );
-        let content_h = filtered.len() as f32 * row_h;
-        let max_scroll = (content_h - list.h).max(0.0);
-        if interactive
-            && list.contains(ui.input.mouse_x, ui.input.mouse_y)
-            && ui.input.scroll != 0.0
-        {
-            scroll = (scroll - ui.input.scroll * row_h * 2.0).clamp(0.0, max_scroll);
-            ui.wants_redraw = true;
-        } else {
-            scroll = scroll.clamp(0.0, max_scroll);
-        }
-
-        let mut chosen: Option<Action> = None;
-        let prev_clip = ui.painter.push_clip(list);
-        ui.set_input_clip(list);
-        let mut ry = list.y - scroll;
-        for entry in &filtered {
-            let r = Rect::new(list.x, ry, list.w, row_h);
-            if ui.menu_item(r, entry.glyph, &entry.label, false) && interactive {
-                chosen = Some(entry.action.clone());
-            }
-            ry += row_h;
-        }
-        ui.reset_input_clip();
-        ui.painter.set_clip_raw(prev_clip);
-
-        if filtered.is_empty() {
-            ui.painter.text_clipped(
-                list.x + 8.0,
-                list.y + 6.0,
-                "No matches",
-                13.0,
-                self.config.theme.text_dim,
-                (list.w - 16.0).max(0.0),
-            );
-        }
-
-        // Enter adds the top match.
-        if submit && chosen.is_none() {
-            if let Some(top) = filtered.first() {
-                chosen = Some(top.action.clone());
-            }
-        }
-
-        let clicked_outside = interactive
-            && ui.input.mouse_pressed
-            && !rect.contains(ui.input.mouse_x, ui.input.mouse_y);
-        if let Some(action) = chosen.filter(|_| interactive) {
-            ui.clear_focus();
-            self.perform(action);
-        } else if clicked_outside {
-            ui.clear_focus();
-        } else {
-            self.popup = Some(Popup::ComponentPicker {
-                x,
-                y,
-                query,
-                scroll,
-                entries,
-            });
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn draw_color_picker(
         &mut self,
@@ -19829,510 +19248,6 @@ impl EditorApp {
                 y,
                 rgba: response.rgba,
                 hue: response.hue,
-            });
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_color_picker_panel(
-        &mut self,
-        ui: &mut Ui,
-        x: f32,
-        y: f32,
-        mut rgba: [u8; 4],
-        mut hue: f32,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) -> ColorPickerPanelResponse {
-        let hsv = self.config.layout.hsv_picker;
-        let width = 244.0;
-        let height = if hsv { 196.0 } else { 150.0 };
-        let px = x.min(w - width - 4.0).max(2.0);
-        let py = y.min(h - height - 4.0).max(2.0);
-        let rect = Rect::new(px, py, width, height);
-        self.popup_block = Some(rect);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.border);
-
-        // Mode toggle (HSV square vs RGBA sliders), persisted.
-        let toggle = Rect::new(px + width - 56.0, py + 8.0, 48.0, 18.0);
-        if interactive && ui.button(toggle, if hsv { "RGB" } else { "HSV" }) {
-            self.config.layout.hsv_picker = !hsv;
-            self.dirty = true;
-        }
-        ui.painter.text(
-            px + 10.0,
-            py + 9.0,
-            "Color",
-            14.0,
-            self.config.theme.text_dim,
-        );
-
-        let mut changed = false;
-        if hsv {
-            // Saturation/Value square for the current hue.
-            let sq = Rect::new(px + 10.0, py + 32.0, 150.0, 120.0);
-            let image = image::RgbaImage::from_fn(sq.w as u32, sq.h as u32, |x, y| {
-                let c = hsv_to_rgb(hue, x as f32 / sq.w, 1.0 - y as f32 / sq.h);
-                image::Rgba([c[0], c[1], c[2], 255])
-            });
-            ui.painter.draw_image(&image, sq, None, [255; 4]);
-            ui.painter.stroke_rect(sq, self.config.theme.border);
-            // Hue strip.
-            let strip = Rect::new(px + 170.0, py + 32.0, 18.0, 120.0);
-            for yy in 0..(strip.h as i32) {
-                let c = hsv_to_rgb(yy as f32 / strip.h * 360.0, 1.0, 1.0);
-                ui.painter.fill_rect(
-                    Rect::new(strip.x, strip.y + yy as f32, strip.w, 1.0),
-                    [c[0], c[1], c[2], 255],
-                );
-            }
-            ui.painter.stroke_rect(strip, self.config.theme.border);
-
-            // Interaction.
-            let (_, mut s, mut v) = rgb_to_hsv(rgba);
-            if interactive && ui.pointer_drag("color-picker-sv", sq) {
-                s = ((ui.input.mouse_x - sq.x) / sq.w).clamp(0.0, 1.0);
-                v = (1.0 - (ui.input.mouse_y - sq.y) / sq.h).clamp(0.0, 1.0);
-                let c = hsv_to_rgb(hue, s, v);
-                rgba = [c[0], c[1], c[2], rgba[3]];
-                changed = true;
-                ui.wants_redraw = true;
-            }
-            if interactive && ui.pointer_drag("color-picker-hue", strip) {
-                hue = ((ui.input.mouse_y - strip.y) / strip.h * 360.0).clamp(0.0, 359.999);
-                let c = hsv_to_rgb(hue, s, v);
-                rgba = [c[0], c[1], c[2], rgba[3]];
-                changed = true;
-                ui.wants_redraw = true;
-            }
-            // SV cursor + hue marker.
-            let cur = Rect::new(
-                sq.x + s * sq.w - 4.0,
-                sq.y + (1.0 - v) * sq.h - 4.0,
-                8.0,
-                8.0,
-            );
-            ui.painter.stroke_round_rect(cur, 4.0, [255, 255, 255, 255]);
-            ui.painter.fill_rect(
-                Rect::new(
-                    strip.x - 2.0,
-                    strip.y + hue / 360.0 * strip.h - 1.0,
-                    strip.w + 4.0,
-                    2.0,
-                ),
-                [255, 255, 255, 255],
-            );
-
-            // Preview + alpha slider + hex.
-            ui.painter.fill_round_rect(
-                Rect::new(px + 196.0, py + 32.0, 38.0, 26.0),
-                4.0,
-                [rgba[0], rgba[1], rgba[2], 255],
-            );
-            ui.painter.stroke_round_rect(
-                Rect::new(px + 196.0, py + 32.0, 38.0, 26.0),
-                4.0,
-                self.config.theme.border,
-            );
-            ui.label(px + 10.0, py + 160.0, "A", self.config.theme.text);
-            if let Some(a) = interactive
-                .then(|| {
-                    ui.slider(
-                        Rect::new(px + 26.0, py + 158.0, 130.0, 18.0),
-                        rgba[3] as f32,
-                        0.0,
-                        255.0,
-                    )
-                })
-                .flatten()
-            {
-                rgba[3] = a.round() as u8;
-                changed = true;
-            }
-            let hexr = ui.text_field(
-                "cp_hex",
-                Rect::new(px + 164.0, py + 158.0, 70.0, 18.0),
-                &format!("{:02X}{:02X}{:02X}", rgba[0], rgba[1], rgba[2]),
-            );
-            if hexr.changed {
-                if let Some(c) = parse_hex(&hexr.text) {
-                    rgba = [c[0], c[1], c[2], rgba[3]];
-                    hue = rgb_to_hsv(rgba).0;
-                    changed = true;
-                }
-            }
-        } else {
-            ui.painter.fill_round_rect(
-                Rect::new(px + 10.0, py + 32.0, 40.0, 30.0),
-                4.0,
-                [rgba[0], rgba[1], rgba[2], 255],
-            );
-            ui.painter.stroke_round_rect(
-                Rect::new(px + 10.0, py + 32.0, 40.0, 30.0),
-                4.0,
-                self.config.theme.border,
-            );
-            let labels = ["R", "G", "B", "A"];
-            for i in 0..4 {
-                let ry = py + 32.0 + i as f32 * 26.0;
-                ui.label(px + 60.0, ry + 2.0, labels[i], self.config.theme.text);
-                if let Some(v) = interactive
-                    .then(|| {
-                        ui.slider(
-                            Rect::new(px + 78.0, ry, 90.0, 18.0),
-                            rgba[i] as f32,
-                            0.0,
-                            255.0,
-                        )
-                    })
-                    .flatten()
-                {
-                    rgba[i] = v.round() as u8;
-                    changed = true;
-                }
-                let r = ui.text_field(
-                    &format!("cp_{i}"),
-                    Rect::new(px + 174.0, ry, 40.0, 18.0),
-                    &rgba[i].to_string(),
-                );
-                if r.changed {
-                    if let Ok(v) = r.text.trim().parse::<i32>() {
-                        rgba[i] = v.clamp(0, 255) as u8;
-                        changed = true;
-                    }
-                }
-            }
-            hue = rgb_to_hsv(rgba).0;
-        }
-
-        let clicked_outside = interactive
-            && ui.input.mouse_pressed
-            && !rect.contains(ui.input.mouse_x, ui.input.mouse_y);
-        ColorPickerPanelResponse {
-            rgba,
-            hue,
-            changed,
-            open: !clicked_outside,
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_confirm(
-        &mut self,
-        ui: &mut Ui,
-        message: String,
-        action: Pending,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        // Dim background.
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = 360.0;
-        let height = 120.0;
-        let px = (w - width) / 2.0;
-        let py = (h - height) / 2.0;
-        let rect = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.accent);
-        ui.painter.text_wrapped(
-            Rect::new(px + 16.0, py + 14.0, width - 32.0, 52.0),
-            &message,
-            15.0,
-            18.0,
-            self.config.theme.text,
-        );
-
-        let yes = Rect::new(px + width - 200.0, py + height - 36.0, 90.0, 26.0);
-        let no = Rect::new(px + width - 104.0, py + height - 36.0, 90.0, 26.0);
-        let is_recovery = matches!(&action, Pending::RecoverDocument(_));
-        let confirm_label = if is_recovery { "Recover" } else { "Yes" };
-        let cancel_label = if is_recovery { "Discard" } else { "Cancel" };
-        let confirm_color = if is_recovery {
-            self.config.theme.button
-        } else {
-            self.config.theme.danger
-        };
-        let confirm = interactive
-            && ui.button_colored(yes, confirm_label, confirm_color, [255, 255, 255, 255]);
-        let cancel = interactive && ui.button(no, cancel_label);
-        if confirm {
-            self.perform_pending(action);
-        } else if cancel {
-            self.cancel_pending(action);
-        } else {
-            self.popup = Some(Popup::Confirm { message, action });
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_prompt(
-        &mut self,
-        ui: &mut Ui,
-        title: String,
-        action: Pending,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let width = 340.0;
-        let height = 120.0;
-        let px = (w - width) / 2.0;
-        let py = (h - height) / 2.0;
-        let rect = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(rect, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(rect, PANEL_RADIUS, self.config.theme.accent);
-        ui.painter.text_clipped(
-            px + 16.0,
-            py + 16.0,
-            &title,
-            16.0,
-            self.config.theme.text,
-            width - 32.0,
-        );
-
-        let field = Rect::new(px + 16.0, py + 44.0, width - 32.0, 26.0);
-        let _ = ui.text_field("prompt_field", field, "");
-        let value = ui.last_edit().to_string();
-
-        let ok = Rect::new(px + width - 200.0, py + height - 34.0, 90.0, 24.0);
-        let cancel = Rect::new(px + width - 104.0, py + height - 34.0, 90.0, 24.0);
-        let submit = interactive
-            && (ui.button_colored(ok, "OK", self.config.theme.button, self.config.theme.text)
-                || ui.input.enter);
-        let cancelled = interactive && ui.button(cancel, "Cancel");
-        if submit {
-            self.focus = None;
-            self.edit_buffer.clear();
-            self.edit_cursor = 0;
-            self.edit_selection_anchor = None;
-            self.perform_pending_with(action, value);
-        } else if cancelled {
-            self.focus = None;
-            self.edit_buffer.clear();
-            self.edit_cursor = 0;
-            self.edit_selection_anchor = None;
-        } else {
-            self.popup = Some(Popup::Prompt { title, action });
-        }
-    }
-
-    fn theme_color_field(
-        ui: &mut Ui,
-        id: &str,
-        label: &str,
-        color: &mut [u8; 4],
-        rect: Rect,
-    ) -> bool {
-        ui.painter.text_clipped(
-            rect.x,
-            rect.y + 4.0,
-            label,
-            12.0,
-            ui.theme.text_dim,
-            (rect.w - 110.0).max(0.0),
-        );
-        let swatch = Rect::new(rect.right() - 104.0, rect.y + 1.0, 22.0, rect.h - 2.0);
-        ui.painter.fill_round_rect(swatch, 3.0, *color);
-        ui.painter.stroke_round_rect(swatch, 3.0, ui.theme.border);
-        let field = Rect::new(rect.right() - 78.0, rect.y, 78.0, rect.h);
-        let result = ui.text_field(
-            id,
-            field,
-            &format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]),
-        );
-        if result.changed
-            && let Some(next) = parse_hex(&result.text)
-        {
-            *color = [next[0], next[1], next[2], color[3]];
-            return true;
-        }
-        false
-    }
-
-    fn draw_project_window_settings(
-        &mut self,
-        ui: &mut Ui,
-        mut start_scene: String,
-        mut width: String,
-        mut height: String,
-        mut fullscreen: bool,
-        mut resizable: bool,
-        mut transparent: bool,
-        mut decorations: bool,
-        mut allow_movement: bool,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let panel_w = 452.0;
-        let panel_h = 352.0;
-        let px = (w - panel_w) * 0.5;
-        let py = (h - panel_h) * 0.5;
-        let panel = Rect::new(px, py, panel_w, panel_h);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
-        ui.icon(
-            px + 20.0,
-            py + 22.0,
-            icon::TUNE,
-            16.0,
-            self.config.theme.accent,
-        );
-        ui.painter.text(
-            px + 36.0,
-            py + 14.0,
-            "Project Settings",
-            16.0,
-            self.config.theme.text,
-        );
-
-        let mut y = py + 48.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Start Scene", LABEL_W - 6.0);
-        let current = Rect::new(panel.right() - 102.0, y, 78.0, FIELD_H);
-        let field = Rect::new(px + LABEL_W, y, current.x - (px + LABEL_W) - 8.0, FIELD_H);
-        let start_result = ui.text_field("project_start_scene", field, &start_scene);
-        if start_result.changed {
-            start_scene = start_result.text;
-        }
-        if interactive && ui.button(current, "Current") {
-            start_scene = project_relative_path(&self.project_root, &self.scene_path);
-        }
-        y += FIELD_H + 12.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Width", LABEL_W - 6.0);
-        let width_result = ui.text_field(
-            "project_window_width",
-            Rect::new(px + LABEL_W, y, panel_w - LABEL_W - 24.0, FIELD_H),
-            &width,
-        );
-        if width_result.changed {
-            width = width_result.text;
-        }
-        y += FIELD_H + 8.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Height", LABEL_W - 6.0);
-        let height_result = ui.text_field(
-            "project_window_height",
-            Rect::new(px + LABEL_W, y, panel_w - LABEL_W - 24.0, FIELD_H),
-            &height,
-        );
-        if height_result.changed {
-            height = height_result.text;
-        }
-        y += FIELD_H + 8.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Fullscreen", LABEL_W - 6.0);
-        if let Some(next) = ui.checkbox(Rect::new(px + LABEL_W, y, FIELD_H, FIELD_H), fullscreen) {
-            fullscreen = next;
-        }
-        y += FIELD_H + 8.0;
-        self.inspector_label(ui, px + 18.0, y + 4.0, "Resizable", LABEL_W - 6.0);
-        if let Some(next) = ui.checkbox(Rect::new(px + LABEL_W, y, FIELD_H, FIELD_H), resizable) {
-            resizable = next;
-        }
-
-        for (label, value) in [
-            ("Transparent", &mut transparent),
-            ("Decorations", &mut decorations),
-            ("Allow Movement", &mut allow_movement),
-        ] {
-            y += FIELD_H + 8.0;
-            self.inspector_label(ui, px + 18.0, y + 4.0, label, LABEL_W - 6.0);
-            if let Some(next) = ui.checkbox(Rect::new(px + LABEL_W, y, FIELD_H, FIELD_H), *value) {
-                *value = next;
-            }
-        }
-
-        let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let cancel = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
-        let save_clicked = interactive
-            && ui.button_colored(
-                save,
-                "Save",
-                self.config.theme.button,
-                self.config.theme.text,
-            );
-        let cancel_clicked = interactive && (ui.button(cancel, "Cancel") || ui.input.escape);
-        if save_clicked {
-            let parsed_w = width
-                .trim()
-                .parse::<f32>()
-                .ok()
-                .filter(|value| value.is_finite());
-            let parsed_h = height
-                .trim()
-                .parse::<f32>()
-                .ok()
-                .filter(|value| value.is_finite());
-            let parsed_start_scene =
-                normalize_start_scene_setting(&self.project_root, &start_scene);
-            match (parsed_start_scene, parsed_w, parsed_h) {
-                (Ok(next_start_scene), Some(width), Some(height)) => {
-                    self.project_window.start_scene = next_start_scene;
-                    self.project_window.width = width.clamp(1.0, 16384.0);
-                    self.project_window.height = height.clamp(1.0, 16384.0);
-                    self.project_window.fullscreen = fullscreen;
-                    self.project_window.resizable = resizable;
-                    self.project_window.transparent = transparent;
-                    self.project_window.decorations = decorations;
-                    self.project_window.allow_movement = allow_movement;
-                    match save_project_window_settings(&self.project_root, &self.project_window) {
-                        Ok(()) => {
-                            self.status = "Saved project settings".to_string();
-                            self.dirty = true;
-                        }
-                        Err(error) => {
-                            self.status = format!("Project settings save failed: {error}")
-                        }
-                    }
-                }
-                (Err(error), _, _) => {
-                    self.status = error;
-                    self.popup = Some(Popup::ProjectWindow {
-                        start_scene,
-                        width,
-                        height,
-                        fullscreen,
-                        resizable,
-                        transparent,
-                        decorations,
-                        allow_movement,
-                    });
-                }
-                _ => {
-                    self.status = "Window width and height must be numbers".to_string();
-                    self.popup = Some(Popup::ProjectWindow {
-                        start_scene,
-                        width,
-                        height,
-                        fullscreen,
-                        resizable,
-                        transparent,
-                        decorations,
-                        allow_movement,
-                    });
-                }
-            }
-        } else if !cancel_clicked {
-            self.popup = Some(Popup::ProjectWindow {
-                start_scene,
-                width,
-                height,
-                fullscreen,
-                resizable,
-                transparent,
-                decorations,
-                allow_movement,
             });
         }
     }
@@ -20911,289 +19826,6 @@ impl EditorApp {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_animation_editor(
-        &mut self,
-        ui: &mut Ui,
-        path: PathBuf,
-        mut clip: AnimationClipAsset,
-        mut selected_track: usize,
-        mut selected_key: usize,
-        w: f32,
-        h: f32,
-        interactive: bool,
-    ) {
-        normalize_animation_clip(&mut clip);
-        selected_track = selected_track.min(clip.tracks.len().saturating_sub(1));
-        selected_key = selected_key.min(
-            clip.tracks
-                .get(selected_track)
-                .map(|track| track.keys.len().saturating_sub(1))
-                .unwrap_or(0),
-        );
-
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), ui::SCRIM);
-        let panel_w = (w - 32.0).min(780.0).max(520.0);
-        let panel_h = (h - 32.0).min(500.0).max(360.0);
-        let px = (w - panel_w) * 0.5;
-        let py = (h - panel_h) * 0.5;
-        let panel = Rect::new(px, py, panel_w, panel_h);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, self.config.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, self.config.theme.accent);
-        ui.icon(
-            px + 20.0,
-            py + 22.0,
-            icon::PLAY,
-            16.0,
-            self.config.theme.accent,
-        );
-        let title = path
-            .strip_prefix(&self.project_root)
-            .unwrap_or(&path)
-            .to_string_lossy();
-        ui.painter.text_clipped(
-            px + 36.0,
-            py + 14.0,
-            &format!("Animation  /{title}"),
-            16.0,
-            self.config.theme.text,
-            panel_w - 60.0,
-        );
-
-        let top_y = py + 46.0;
-        self.inspector_label(ui, px + 18.0, top_y + 4.0, "Duration", 70.0);
-        let duration = ui.text_field(
-            "anim_duration",
-            Rect::new(px + 88.0, top_y, 72.0, FIELD_H),
-            &format_num(clip.duration),
-        );
-        if duration.changed {
-            if let Ok(value) = duration.text.trim().parse::<f32>() {
-                clip.duration = value.max(0.001);
-            }
-        }
-        self.inspector_label(ui, px + 178.0, top_y + 4.0, "Looping", 60.0);
-        if let Some(next) =
-            ui.checkbox(Rect::new(px + 238.0, top_y, FIELD_H, FIELD_H), clip.looping)
-        {
-            clip.looping = next;
-        }
-
-        let list = Rect::new(px + 16.0, py + 82.0, 210.0, panel_h - 132.0);
-        ui.painter.fill_rect(list, self.config.theme.field);
-        ui.painter.stroke_rect(list, self.config.theme.border);
-        ui.painter.text(
-            list.x + 8.0,
-            list.y + 7.0,
-            "Tracks",
-            13.0,
-            self.config.theme.text_dim,
-        );
-        let mut row_y = list.y + 28.0;
-        for (track_index, track) in clip.tracks.iter().enumerate() {
-            let row = Rect::new(list.x + 4.0, row_y, list.w - 8.0, 22.0);
-            let selected = track_index == selected_track;
-            if ui.list_row(row, &track.property, selected, 6.0) {
-                selected_track = track_index;
-                selected_key = 0;
-            }
-            row_y += 23.0;
-        }
-        let add_track = Rect::new(list.x + 8.0, list.bottom() - 30.0, 92.0, 24.0);
-        if interactive && ui.icon_button(add_track, icon::ADD, "Track") {
-            clip.tracks.push(AnimationTrackAsset::default());
-            selected_track = clip.tracks.len() - 1;
-            selected_key = 0;
-        }
-        let del_track = Rect::new(list.x + 106.0, list.bottom() - 30.0, 92.0, 24.0);
-        if interactive && ui.icon_button(del_track, icon::DELETE, "Track") && clip.tracks.len() > 1
-        {
-            clip.tracks.remove(selected_track);
-            selected_track = selected_track.min(clip.tracks.len() - 1);
-            selected_key = 0;
-        }
-
-        let edit = Rect::new(
-            list.right() + 14.0,
-            list.y,
-            panel.right() - list.right() - 30.0,
-            list.h,
-        );
-        ui.painter.fill_rect(edit, self.config.theme.panel_alt);
-        ui.painter.stroke_rect(edit, self.config.theme.border);
-
-        if let Some(track) = clip.tracks.get_mut(selected_track) {
-            let mut y = edit.y + 12.0;
-            self.inspector_label(ui, edit.x + 12.0, y + 4.0, "Property", 80.0);
-            let property = ui.text_field(
-                "anim_property",
-                Rect::new(edit.x + 92.0, y, edit.w - 104.0, FIELD_H),
-                &track.property,
-            );
-            if property.changed && !property.text.trim().is_empty() {
-                track.property = property.text;
-            }
-            y += FIELD_H + 8.0;
-            self.inspector_label(ui, edit.x + 12.0, y + 4.0, "Interpolation", 80.0);
-            let interp_button = Rect::new(edit.x + 92.0, y, 120.0, FIELD_H);
-            if ui.button(interp_button, &track.interpolation) {
-                track.interpolation = match track.interpolation.as_str() {
-                    "linear" => "bezier",
-                    "bezier" => "step",
-                    _ => "linear",
-                }
-                .to_string();
-            }
-            y += FIELD_H + 12.0;
-
-            let timeline = Rect::new(edit.x + 12.0, y, edit.w - 24.0, 58.0);
-            ui.painter.fill_rect(timeline, self.config.theme.field);
-            ui.painter.stroke_rect(timeline, self.config.theme.border);
-            let duration = clip.duration.max(0.001);
-            let mut clicked_key = None;
-            for (key_index, key) in track.keys.iter().enumerate() {
-                let x = timeline.x + timeline.w * (key.time / duration).clamp(0.0, 1.0);
-                let color = if key_index == selected_key {
-                    self.config.theme.accent
-                } else {
-                    self.config.theme.text
-                };
-                ui.painter.fill_rect(
-                    Rect::new(x - 2.0, timeline.y + 8.0, 4.0, timeline.h - 16.0),
-                    color,
-                );
-                if interactive
-                    && ui.input.mouse_pressed
-                    && (ui.input.mouse_x - x).abs() <= 7.0
-                    && ui.input.mouse_y >= timeline.y
-                    && ui.input.mouse_y <= timeline.bottom()
-                {
-                    clicked_key = Some(key_index);
-                }
-            }
-            if let Some(index) = clicked_key {
-                selected_key = index;
-            }
-            y += timeline.h + 10.0;
-
-            let keys_list = Rect::new(edit.x + 12.0, y, 150.0, edit.bottom() - y - 44.0);
-            ui.painter.fill_rect(keys_list, self.config.theme.field);
-            ui.painter.stroke_rect(keys_list, self.config.theme.border);
-            let mut ky = keys_list.y + 5.0;
-            for (key_index, key) in track.keys.iter().enumerate() {
-                let row = Rect::new(keys_list.x + 4.0, ky, keys_list.w - 8.0, 22.0);
-                if ui.list_row(
-                    row,
-                    &format!("{}  {}", format_num(key.time), format_num(key.value)),
-                    key_index == selected_key,
-                    4.0,
-                ) {
-                    selected_key = key_index;
-                }
-                ky += 23.0;
-            }
-            let add_key = Rect::new(keys_list.x, keys_list.bottom() + 8.0, 70.0, 24.0);
-            if interactive && ui.icon_button(add_key, icon::ADD, "Key") {
-                let time = (clip.duration * 0.5).max(0.0);
-                track.keys.push(AnimationKeyAsset::new(time, 0.0));
-                track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-                selected_key = nearest_animation_key(&track.keys, time);
-            }
-            let del_key = Rect::new(keys_list.x + 76.0, keys_list.bottom() + 8.0, 74.0, 24.0);
-            if interactive && ui.icon_button(del_key, icon::DELETE, "Key") && track.keys.len() > 1 {
-                track.keys.remove(selected_key);
-                selected_key = selected_key.min(track.keys.len() - 1);
-            }
-
-            let field_x = keys_list.right() + 16.0;
-            let field_w = edit.right() - field_x - 12.0;
-            if let Some(key) = track.keys.get_mut(selected_key) {
-                let mut fy = y;
-                for (label, id, value, min, max) in [
-                    (
-                        "Time",
-                        "anim_key_time",
-                        &mut key.time,
-                        0.0,
-                        clip.duration.max(0.001),
-                    ),
-                    ("Value", "anim_key_value", &mut key.value, -1.0e9, 1.0e9),
-                ] {
-                    self.inspector_label(ui, field_x, fy + 4.0, label, 70.0);
-                    let result = ui.text_field(
-                        id,
-                        Rect::new(field_x + 72.0, fy, field_w - 72.0, FIELD_H),
-                        &format_num(*value),
-                    );
-                    if result.changed {
-                        if let Ok(next) = result.text.trim().parse::<f32>() {
-                            *value = next.clamp(min, max);
-                        }
-                    }
-                    fy += FIELD_H + 7.0;
-                }
-                if track.interpolation == "bezier" {
-                    for (label, id, value) in [
-                        ("Out X", "anim_out_x", &mut key.out_x),
-                        ("Out Y", "anim_out_y", &mut key.out_y),
-                        ("In X", "anim_in_x", &mut key.in_x),
-                        ("In Y", "anim_in_y", &mut key.in_y),
-                    ] {
-                        self.inspector_label(ui, field_x, fy + 4.0, label, 70.0);
-                        let result = ui.text_field(
-                            id,
-                            Rect::new(field_x + 72.0, fy, field_w - 72.0, FIELD_H),
-                            &format_num(*value),
-                        );
-                        if result.changed {
-                            if let Ok(next) = result.text.trim().parse::<f32>() {
-                                *value = if label.ends_with('X') {
-                                    next.clamp(0.0, 1.0)
-                                } else {
-                                    next
-                                };
-                            }
-                        }
-                        fy += FIELD_H + 7.0;
-                    }
-                }
-            }
-            track.keys.sort_by(|a, b| a.time.total_cmp(&b.time));
-            selected_key = selected_key.min(track.keys.len().saturating_sub(1));
-        }
-
-        let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let close = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
-        let save_clicked = interactive
-            && ui.button_colored(
-                save,
-                "Save",
-                self.config.theme.button,
-                self.config.theme.text,
-            );
-        let close_clicked = interactive && (ui.button(close, "Close") || ui.input.escape);
-        if save_clicked {
-            normalize_animation_clip(&mut clip);
-            match serde_json::to_string_pretty(&clip)
-                .map_err(|error| error.to_string())
-                .and_then(|json| std::fs::write(&path, json).map_err(|error| error.to_string()))
-            {
-                Ok(()) => self.status = format!("Saved {}", path.display()),
-                Err(error) => self.status = format!("Animation save failed: {error}"),
-            }
-        }
-        if !close_clicked {
-            self.popup = Some(Popup::AnimationEditor {
-                path,
-                clip,
-                selected_track,
-                selected_key,
-            });
-        }
-    }
-
     // ---- Actions -----------------------------------------------------------
 
     fn perform(&mut self, action: Action) {
@@ -21364,6 +19996,7 @@ impl EditorApp {
             Action::RevealInExplorer => self.reveal_in_explorer(),
             Action::OpenProjectInVscode => self.open_project_in_vscode(),
             Action::OpenPath(p) => self.open_path(&p),
+            Action::UseAsSky(path) => self.use_as_sky(&path),
             Action::OpenAnimation(p) => self.open_animation_path(p),
             Action::OpenMaterial(p) => self.open_material_path(p),
             Action::OpenPhysicsMaterial(p) => self.open_physics_material_path(p),
@@ -21375,6 +20008,9 @@ impl EditorApp {
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
             Action::OpenPlugins => self.open_plugins(),
+            Action::OpenPackages => self.open_packages(0),
+            Action::ExportPackage(paths) => self.open_package_export(&paths),
+            Action::OpenAssets => self.open_assets(None),
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
             }
@@ -21746,6 +20382,7 @@ impl EditorApp {
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
             Pending::CreatePlugin => self.create_plugin(&value),
+            Pending::CreatePackage => self.create_package(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {
@@ -22358,7 +20995,7 @@ impl EditorApp {
                     document.dirty = false;
                 }
                 if self.document_kind == DocumentKind::Prefab {
-                    self.propagate_saved_prefab();
+                    self.propagate_saved_prefab(self.active_document);
                 }
                 let cleanup_error = if self.scene.kind == SceneKind::ThreeD {
                     remove_recovery_snapshot(&self.project_root, &self.scene_path).err()
@@ -22478,10 +21115,11 @@ impl EditorApp {
             .replace('\\', "/")
     }
 
-    fn propagate_saved_prefab(&mut self) {
-        let source = self.prefab_source_key(&self.scene_path);
-        let prototype = self.scene.entities.clone();
+    /// Refreshes the instances of the prefab in the document at `index`.
+    fn propagate_saved_prefab(&mut self, index: usize) {
         self.sync_active_document();
+        let source = self.prefab_source_key(&self.documents[index].path);
+        let prototype = self.documents[index].scene.entities.clone();
         let mut updated = 0usize;
         for document in &mut self.documents {
             if document.kind != DocumentKind::Scene {
@@ -22507,6 +21145,8 @@ impl EditorApp {
         self.scene = active.scene;
         self.preview_runtime = None;
         self.scene_dirty = active.dirty;
+        self.undo_pending = true;
+        self.prune_selection();
 
         let mut disk_paths = Vec::new();
         collect_files_with_extension(&self.project_root, "neoscene", &mut disk_paths);
@@ -22534,12 +21174,26 @@ impl EditorApp {
         if trimmed.is_empty() {
             return;
         }
-        self.scene.name = trimmed.to_string();
-        self.mark_dirty();
+        if self.document_kind == DocumentKind::Prefab {
+            self.status = "A prefab is named after its file".to_string();
+            return;
+        }
         // Rename the on-disk file to match (slugified).
         let slug = slugify(trimmed);
-        let new_path = self.project_root.join(format!("{slug}.neoscene"));
         let old_path = self.scene_path.clone();
+        let new_path = old_path.with_file_name(format!("{slug}.neoscene"));
+        let taken = new_path != old_path
+            && (self.documents.iter().any(|document| document.path == new_path)
+                // Elsewhere than on Linux, this may be the same file in other case.
+                || new_path.exists()
+                    && !crate::fs_module::is_inside(&old_path, &new_path));
+        if taken {
+            self.status = format!("Another scene is already saved as {slug}.neoscene");
+            return;
+        }
+        self.scene.name = trimmed.to_string();
+        self.mark_dirty();
+        let was_start_scene = self.configured_start_scene_path() == old_path;
         if old_path.exists() && new_path != old_path {
             if let Err(error) = std::fs::rename(&old_path, &new_path) {
                 self.status = format!("Scene name changed, but file rename failed: {error}");
@@ -22547,6 +21201,12 @@ impl EditorApp {
             }
         }
         self.scene_path = new_path.clone();
+        let mut settings_saved = Ok(());
+        if was_start_scene && new_path != old_path {
+            self.project_window.start_scene = project_relative_path(&self.project_root, &new_path);
+            settings_saved =
+                save_project_window_settings(&self.project_root, &self.project_window);
+        }
         match self.scene.save(&new_path) {
             Ok(()) => {
                 self.scene_dirty = false;
@@ -22561,7 +21221,10 @@ impl EditorApp {
                     let _ = remove_recovery_snapshot(&self.project_root, &old_path);
                     let _ = remove_recovery_snapshot(&self.project_root, &new_path);
                 }
-                self.status = format!("Renamed scene to {}", new_path.display());
+                self.status = match settings_saved {
+                    Ok(()) => format!("Renamed scene to {}", new_path.display()),
+                    Err(error) => format!("Renamed scene, but not the start scene: {error}"),
+                };
             }
             Err(error) => {
                 if let Some(document) = self.documents.get_mut(self.active_document) {
@@ -22753,11 +21416,8 @@ impl EditorApp {
         {
             Ok(()) => {
                 self.status = format!("Created animation {name}");
-                let duration = format_num(clip.duration);
-                self.focus = Some("anim_duration".to_string());
-                self.edit_cursor = duration.chars().count();
-                self.edit_selection_anchor = None;
-                self.edit_buffer = duration;
+                self.focus = None;
+                self.popup_scroll = 0.0;
                 self.animation_disk_baseline = serde_json::to_value(&clip)
                     .ok()
                     .map(|value| (path.clone(), value));
@@ -23118,11 +21778,8 @@ impl EditorApp {
             }) {
             Ok(mut clip) => {
                 normalize_animation_clip(&mut clip);
-                let duration = format_num(clip.duration);
-                self.focus = Some("anim_duration".to_string());
-                self.edit_cursor = duration.chars().count();
-                self.edit_selection_anchor = None;
-                self.edit_buffer = duration;
+                self.focus = None;
+                self.popup_scroll = 0.0;
                 self.animation_disk_baseline = serde_json::to_value(&clip)
                     .ok()
                     .map(|value| (path.clone(), value));
@@ -23417,7 +22074,15 @@ impl EditorApp {
             .entity(id)
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "prefab".to_string());
-        let path = self.bin_dir.join(format!("{}.neoprefab", slugify(&name)));
+        let slug = slugify(&name);
+        let linked = self.scene.entity(id).and_then(|entity| entity.prefab_source.clone());
+        let mut path = self.bin_dir.join(format!("{slug}.neoprefab"));
+        let mut number = 2;
+        // Only the prefab this entity came from may be replaced.
+        while path.exists() && linked.as_deref() != Some(&self.prefab_source_key(&path)) {
+            path = self.bin_dir.join(format!("{slug}_{number}.neoprefab"));
+            number += 1;
+        }
         for entity in &mut entities {
             entity.prefab_source = None;
         }
@@ -23473,6 +22138,9 @@ impl EditorApp {
                     self.documents[index].dirty = false;
                     self.documents[index].baseline_scene = self.documents[index].scene.clone();
                     self.documents[index].disk_stamp = crate::project_changes::stamp(&path);
+                    if self.documents[index].kind == DocumentKind::Prefab {
+                        self.propagate_saved_prefab(index);
+                    }
                     if is_three_d
                         && let Err(error) = remove_recovery_snapshot(&self.project_root, &path)
                     {
@@ -23488,7 +22156,7 @@ impl EditorApp {
                 }
             }
         }
-        ok
+        ok && !self.documents[self.active_document].dirty
     }
 
     fn run_scene(&mut self) {
@@ -28237,62 +26905,10 @@ fn core_icon(name: &str) -> char {
     }
 }
 
-/// Convert an RGBA color to (hue 0..360, saturation 0..1, value 0..1).
-fn rgb_to_hsv(c: [u8; 4]) -> (f32, f32, f32) {
-    let r = c[0] as f32 / 255.0;
-    let g = c[1] as f32 / 255.0;
-    let b = c[2] as f32 / 255.0;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let d = max - min;
-    let mut h = if d == 0.0 {
-        0.0
-    } else if max == r {
-        60.0 * (((g - b) / d) % 6.0)
-    } else if max == g {
-        60.0 * ((b - r) / d + 2.0)
-    } else {
-        60.0 * ((r - g) / d + 4.0)
-    };
-    if h < 0.0 {
-        h += 360.0;
-    }
-    let s = if max == 0.0 { 0.0 } else { d / max };
-    (h, s, max)
-}
-
-/// Convert (hue 0..360, saturation 0..1, value 0..1) to an opaque RGB color.
-fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [u8; 4] {
-    let c = v * s;
-    let hp = (h % 360.0) / 60.0;
-    let xx = c * (1.0 - (hp % 2.0 - 1.0).abs());
-    let (r, g, b) = match hp as i32 {
-        0 => (c, xx, 0.0),
-        1 => (xx, c, 0.0),
-        2 => (0.0, c, xx),
-        3 => (0.0, xx, c),
-        4 => (xx, 0.0, c),
-        _ => (c, 0.0, xx),
-    };
-    let m = v - c;
-    [
-        ((r + m) * 255.0).round() as u8,
-        ((g + m) * 255.0).round() as u8,
-        ((b + m) * 255.0).round() as u8,
-        255,
-    ]
-}
-
-/// Parse a 6-digit hex color (`RRGGBB`); returns opaque RGBA.
+/// Parse a hex color; returns opaque RGBA.
+#[cfg(test)]
 fn parse_hex(s: &str) -> Option<[u8; 4]> {
-    let s = s.trim().trim_start_matches('#');
-    if s.len() != 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
-    Some([r, g, b, 255])
+    super::theme::parse_hex_color(s).map(|[r, g, b, _]| [r, g, b, 255])
 }
 
 fn prop_color(props: &[Prop], name: &str) -> Option<[u8; 4]> {
@@ -28403,7 +27019,7 @@ fn file_icon(name: &str) -> char {
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "png" | "bmp" | "tga" | "webp" | "jpg" | "jpeg" | "pnm" | "ppm" | "pgm" | "gif" | "tif"
-        | "tiff" | "hdr" | "dds" => icon::IMAGE,
+        | "tiff" | "hdr" | "exr" | "dds" => icon::IMAGE,
         "wav" | "mp3" | "ogg" | "flac" | "aac" | "m4a" | "aiff" => icon::AUDIOTRACK,
         "ttf" | "otf" => icon::FONT_DOWNLOAD,
         "glsl" | "frag" | "vert" | "fs" | "vs" | "shader" => icon::DATA_OBJECT,
@@ -28506,14 +27122,7 @@ pub fn save_config(path: &Path, config: &EditorConfig) -> Result<(), String> {
 }
 
 fn normalize_config(config: &mut EditorConfig) {
-    if config.settings.theme_name.trim().is_empty() {
-        config.settings.theme_name = "dark_plus".to_string();
-    }
-    if config.settings.theme_name == "custom" {
-        config.theme = config.custom_theme.clone();
-    } else if let Some(theme) = theme_preset(&config.settings.theme_name) {
-        config.theme = theme;
-    }
+    theme::normalize(config);
     config.settings.viewport_camera_sensitivity =
         finite_or(config.settings.viewport_camera_sensitivity, 1.0).clamp(0.05, 8.0);
     config.settings.viewport_camera_speed =
@@ -28528,163 +27137,12 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
-pub(crate) fn theme_preset(name: &str) -> Option<Theme> {
-    match name {
-        "dark_plus" => Some(Theme::default()),
-        "gruvbox_dark" => Some(Theme {
-            panel: [40, 40, 40, 255],
-            panel_alt: [50, 48, 47, 255],
-            toolbar: [60, 56, 54, 255],
-            viewport_bg: [29, 32, 33, 255],
-            border: [80, 73, 69, 255],
-            text: [235, 219, 178, 255],
-            text_dim: [168, 153, 132, 255],
-            button: [69, 133, 136, 255],
-            button_hover: [104, 157, 106, 255],
-            button_active: [7, 102, 120, 255],
-            field: [60, 56, 54, 255],
-            field_focus: [50, 48, 47, 255],
-            accent: [250, 189, 47, 255],
-            selection: [250, 189, 47, 255],
-            danger: [251, 73, 52, 255],
-            splitter: [80, 73, 69, 255],
-            splitter_hover: [250, 189, 47, 255],
-            header: [50, 48, 47, 255],
-            grid: [235, 219, 178, 18],
-            corner_radius: 4.0,
-        }),
-        "dracula" => Some(Theme {
-            panel: [40, 42, 54, 255],
-            panel_alt: [48, 50, 65, 255],
-            toolbar: [33, 34, 44, 255],
-            viewport_bg: [30, 31, 40, 255],
-            border: [68, 71, 90, 255],
-            text: [248, 248, 242, 255],
-            text_dim: [191, 194, 205, 255],
-            button: [98, 114, 164, 255],
-            button_hover: [121, 135, 190, 255],
-            button_active: [68, 71, 90, 255],
-            field: [53, 55, 70, 255],
-            field_focus: [68, 71, 90, 255],
-            accent: [255, 184, 108, 255],
-            selection: [139, 233, 253, 255],
-            danger: [255, 85, 85, 255],
-            splitter: [68, 71, 90, 255],
-            splitter_hover: [255, 121, 198, 255],
-            header: [33, 34, 44, 255],
-            grid: [248, 248, 242, 18],
-            corner_radius: 4.0,
-        }),
-        "monokai" => Some(Theme {
-            panel: [39, 40, 34, 255],
-            panel_alt: [48, 49, 43, 255],
-            toolbar: [32, 33, 28, 255],
-            viewport_bg: [28, 29, 25, 255],
-            border: [73, 72, 62, 255],
-            text: [248, 248, 242, 255],
-            text_dim: [187, 181, 150, 255],
-            button: [73, 134, 156, 255],
-            button_hover: [90, 160, 184, 255],
-            button_active: [73, 72, 62, 255],
-            field: [55, 56, 48, 255],
-            field_focus: [65, 66, 57, 255],
-            accent: [253, 151, 31, 255],
-            selection: [253, 151, 31, 255],
-            danger: [249, 38, 114, 255],
-            splitter: [73, 72, 62, 255],
-            splitter_hover: [253, 151, 31, 255],
-            header: [32, 33, 28, 255],
-            grid: [248, 248, 242, 16],
-            corner_radius: 4.0,
-        }),
-        "solarized_dark" => Some(Theme {
-            panel: [0, 43, 54, 255],
-            panel_alt: [7, 54, 66, 255],
-            toolbar: [0, 33, 42, 255],
-            viewport_bg: [0, 27, 34, 255],
-            border: [88, 110, 117, 255],
-            text: [211, 222, 224, 255],
-            text_dim: [147, 166, 170, 255],
-            button: [38, 139, 210, 255],
-            button_hover: [42, 161, 152, 255],
-            button_active: [7, 54, 66, 255],
-            field: [7, 54, 66, 255],
-            field_focus: [0, 43, 54, 255],
-            accent: [203, 153, 0, 255],
-            selection: [42, 161, 152, 255],
-            danger: [220, 50, 47, 255],
-            splitter: [88, 110, 117, 255],
-            splitter_hover: [203, 153, 0, 255],
-            header: [0, 33, 42, 255],
-            grid: [211, 222, 224, 15],
-            corner_radius: 4.0,
-        }),
-        "light_plus" => Some(Theme {
-            panel: [243, 243, 243, 255],
-            panel_alt: [230, 230, 230, 255],
-            toolbar: [221, 221, 221, 255],
-            viewport_bg: [250, 250, 250, 255],
-            border: [198, 198, 198, 255],
-            text: [30, 30, 30, 255],
-            text_dim: [98, 98, 98, 255],
-            button: [0, 122, 204, 255],
-            button_hover: [17, 119, 187, 255],
-            button_active: [204, 232, 255, 255],
-            field: [255, 255, 255, 255],
-            field_focus: [245, 245, 245, 255],
-            accent: [0, 122, 204, 255],
-            selection: [204, 128, 0, 255],
-            danger: [196, 43, 28, 255],
-            splitter: [198, 198, 198, 255],
-            splitter_hover: [0, 122, 204, 255],
-            header: [230, 230, 230, 255],
-            grid: [0, 0, 0, 18],
-            corner_radius: 4.0,
-        }),
-        _ => None,
-    }
-}
-
-pub(crate) fn theme_label(name: &str) -> &'static str {
-    match name {
-        "dark_plus" => "Dark+",
-        "gruvbox_dark" => "Gruvbox Dark",
-        "dracula" => "Dracula",
-        "monokai" => "Monokai",
-        "solarized_dark" => "Solarized Dark",
-        "light_plus" => "Light+",
-        "custom" => "Custom",
-        _ => "Custom",
-    }
-}
-
-pub(crate) fn theme_presets() -> &'static [(&'static str, &'static str)] {
-    &[
-        ("dark_plus", "Dark+"),
-        ("gruvbox_dark", "Gruvbox Dark"),
-        ("dracula", "Dracula"),
-        ("monokai", "Monokai"),
-        ("solarized_dark", "Solarized Dark"),
-        ("light_plus", "Light+"),
-        ("custom", "Custom"),
-    ]
-}
-
 fn parse_toml_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Some(true),
         "false" | "no" | "off" | "0" => Some(false),
         _ => None,
     }
-}
-
-fn parse_toml_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
-        return None;
-    }
-    let value = &value[1..value.len() - 1];
-    Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
 }
 
 fn toml_string_literal(value: &str) -> String {
@@ -28786,7 +27244,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
     };
     let mut section = String::new();
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
+        let line = crate::project_language::without_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -28800,7 +27258,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
         let key = key.trim().to_ascii_lowercase();
         match (section.as_str(), key.as_str()) {
             ("project", "start_scene") => {
-                if let Some(value) = parse_toml_string(value)
+                if let Some(value) = crate::project_language::parse_toml_string(value)
                     && let Ok(value) = normalize_start_scene_setting(root, &value)
                 {
                     settings.start_scene = value;
@@ -29232,19 +27690,19 @@ mod tests {
         });
     }
 
-    struct Harness {
-        app: EditorApp,
+    pub(super) struct Harness {
+        pub(super) app: EditorApp,
         fonts: Fonts,
-        w: usize,
-        h: usize,
-        buffer: Vec<u32>,
+        pub(super) w: usize,
+        pub(super) h: usize,
+        pub(super) buffer: Vec<u32>,
     }
 
     impl Harness {
-        fn new(scene: Scene) -> Self {
+        pub(super) fn new(scene: Scene) -> Self {
             Self::with_size(scene, 1280, 760)
         }
-        fn with_size(scene: Scene, w: usize, h: usize) -> Self {
+        pub(super) fn with_size(scene: Scene, w: usize, h: usize) -> Self {
             let dir = unique_test_path("harness");
             let _ = std::fs::create_dir_all(&dir);
             let mut app = EditorApp::new(
@@ -29263,7 +27721,7 @@ mod tests {
                 buffer: vec![0u32; w * h],
             }
         }
-        fn frame(&mut self, input: FrameInput) {
+        pub(super) fn frame(&mut self, input: FrameInput) {
             let painter = Painter::new(&mut self.buffer, self.w, self.h, self.fonts.clone());
             let theme = self.app.theme();
             let mut ui = Ui::new(
@@ -29280,7 +27738,7 @@ mod tests {
             let (f, e, c, a, p) = ui.into_focus_state();
             self.app.set_focus(f, e, c, a, p);
         }
-        fn click(&mut self, x: f32, y: f32) {
+        pub(super) fn click(&mut self, x: f32, y: f32) {
             self.frame(FrameInput {
                 mouse_x: x,
                 mouse_y: y,
@@ -32193,6 +30651,86 @@ mod tests {
     }
 
     #[test]
+    fn an_hdr_image_becomes_the_sky_or_fills_a_field() {
+        let mut h = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        h.app.config.onboarding.completed = true;
+        let sky = crate::hdri::tests::radiance(64, 32, |_, _| [3.0, 0.2, 0.1]);
+        let path = h.app.project_root.join("evening.hdr");
+        std::fs::write(&path, &sky).unwrap();
+        std::fs::write(h.app.project_root.join("broken.hdr"), &sky[..100]).unwrap();
+        std::fs::write(h.app.project_root.join("flat.png"), b"").unwrap();
+        assert!(AssetKind::Image.accepts(&path) && AssetKind::Image.accepts(Path::new("a.EXR")));
+        assert_eq!(file_icon("evening.hdr"), icon::IMAGE);
+        assert_eq!(h.app.load_image("evening.hdr").expect("preview").dimensions(), (64, 32));
+
+        let at = |x: f32, y: f32, down: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: y,
+            mouse_down: down,
+            ..Default::default()
+        };
+        let environments = |h: &Harness| -> Vec<Vec<Prop>> {
+            h.app
+                .scene
+                .entities
+                .iter()
+                .flat_map(|entity| &entity.components)
+                .filter_map(|component| match component {
+                    Component::Core { name, props } if name == "Environment3D" => Some(props.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        h.frame(at(0.0, 0.0, false));
+        let view = h.app.last_viewport;
+        let drop = |h: &mut Harness, name: &str| {
+            h.app.image_drag = Some(h.app.project_root.join(name));
+            h.app.drag_card.moved = true;
+            h.frame(at(view.x + view.w * 0.5, view.y + view.h * 0.5, true));
+            h.frame(at(view.x + view.w * 0.5, view.y + view.h * 0.5, false));
+            assert!(h.app.image_drag.is_none());
+        };
+        let before = environments(&h).len();
+        drop(&mut h, "flat.png");
+        drop(&mut h, "broken.hdr");
+        assert!(h.app.status.contains("Can't use broken.hdr"), "{}", h.app.status);
+        assert_eq!(environments(&h).len(), before);
+        drop(&mut h, "evening.hdr");
+        // Again, by its menu: the same environment changes.
+        h.app.open_path_menu(path.clone(), 10.0, 10.0);
+        let Some(Popup::Menu { items, .. }) = h.app.popup.take() else {
+            panic!("no menu");
+        };
+        assert!(items.iter().any(|item| item.label == "Use as Sky"));
+        h.app.use_as_sky(&path);
+        let found = environments(&h);
+        assert_eq!(found.len(), before.max(1));
+        assert_eq!(prop_string_like(&found[0], &["mode"]).as_deref(), Some("equirectangular"));
+        assert_eq!(prop_string_like(&found[0], &["texture"]).as_deref(), Some("evening.hdr"));
+        // Its light replaces the fill light of the sky before it.
+        assert!(found[0].iter().any(|prop| {
+            prop.name == "ambient_intensity" && matches!(prop.value, PropValue::Number(value) if value == 0.0)
+        }));
+
+        // The Scene View shows it.
+        h.frame(at(0.0, 0.0, false));
+        let runtime = h.app.preview_runtime.as_ref().expect("preview");
+        let environment = runtime.render_state().lock().unwrap().environment_3d();
+        assert!(environment.equirectangular.expect("sky").hdr().is_some());
+
+        // Any image can be dropped on an Inspector field.
+        h.app.image_drag = Some(h.app.project_root.join("flat.png"));
+        h.app.drag_card.moved = true;
+        let row = (420..760).step_by(12).map(|y| y as f32).find(|&y| {
+            h.frame(at(1180.0, y, true));
+            h.app.drop_hint().is_some()
+        });
+        h.frame(at(1180.0, row.expect("the panorama field"), false));
+        let found = environments(&h);
+        assert_eq!(prop_string_like(&found[0], &["texture"]).as_deref(), Some("flat.png"));
+    }
+
+    #[test]
     fn a_drag_belongs_to_the_window_it_started_in() {
         let mut scene = Scene::default();
         let id = scene.entities[0].id;
@@ -32780,7 +31318,7 @@ mod tests {
             [128, 128, 128, 255],
         ] {
             let (h, s, v) = rgb_to_hsv(c);
-            let back = hsv_to_rgb(h, s, v);
+            let back = crate::editor::color_picker::hsv_to_rgb(h, s, v);
             for i in 0..3 {
                 assert!(
                     (back[i] as i32 - c[i] as i32).abs() <= 2,
@@ -32791,6 +31329,117 @@ mod tests {
             }
         }
         assert_eq!(parse_hex("#1A2B3C"), Some([0x1a, 0x2b, 0x3c, 255]));
+    }
+
+    #[test]
+    fn renaming_a_scene_never_replaces_another_document() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let mut other = Scene::default();
+        other.entities[0].name = "Precious".into();
+        other.save(&root.join("level_2.neoscene")).unwrap();
+        h.app.save();
+        let name = h.app.scene.name.clone();
+        h.app.rename_scene("Level 2".into());
+        assert_eq!(
+            Scene::load(&root.join("level_2.neoscene")).unwrap().entities[0].name,
+            "Precious"
+        );
+        assert_eq!(h.app.scene.name, name);
+        assert_eq!(h.app.scene_path, root.join("scene.neoscene"));
+
+        // A free name works, and the project still starts with the scene.
+        h.app.rename_scene("Level 3".into());
+        assert!(root.join("level_3.neoscene").is_file());
+        assert!(!root.join("scene.neoscene").exists());
+        assert_eq!(h.app.configured_start_scene_path(), root.join("level_3.neoscene"));
+        assert_eq!(
+            super::configured_start_scene_path(&root),
+            root.join("level_3.neoscene")
+        );
+
+        // A scene in a folder stays there.
+        std::fs::create_dir_all(root.join("levels")).unwrap();
+        other.save(&root.join("levels/a.neoscene")).unwrap();
+        h.app.load_scene_file(root.join("levels/a.neoscene"));
+        h.app.rename_scene("b".into());
+        assert!(root.join("levels/b.neoscene").is_file());
+
+        // A prefab does not turn into a scene.
+        let prefab = root.join("hero.neoprefab");
+        save_prefab_file(&prefab, &other.entities).unwrap();
+        h.app.open_prefab_path(prefab.clone());
+        h.app.rename_scene("Villain".into());
+        assert!(prefab.is_file());
+        assert_eq!(h.app.scene_path, prefab);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_scene_with_a_hash_sign_survives_saving_the_settings() {
+        let root = unique_test_path("hash");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut settings = ProjectWindowSettings::default();
+        settings.start_scene = "levels/#1.neoscene".into();
+        save_project_window_settings(&root, &settings).unwrap();
+        assert_eq!(load_project_window_settings(&root).start_scene, "levels/#1.neoscene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_a_prefab_keeps_another_one_of_the_same_name() {
+        let mut h = Harness::new(Scene::default());
+        let first = h.app.scene.entities[0].id;
+        let second = h.app.scene.add_entity("Hero", 0.0, 0.0).id;
+        h.app.scene.entity_mut(first).unwrap().name = "Hero".into();
+        h.app.scene.entity_mut(first).unwrap().x = 11.0;
+        h.app.scene.entity_mut(second).unwrap().x = 22.0;
+        let x = |h: &Harness, name: &str| {
+            load_prefab_file(&h.app.bin_dir.join(name)).map(|entities| entities[0].x)
+        };
+        h.app.save_prefab(first);
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(22.0));
+        // Saving a linked entity again updates its own prefab.
+        h.app.scene.entity_mut(second).unwrap().x = 33.0;
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(33.0));
+        std::fs::remove_dir_all(&h.app.project_root).unwrap();
+    }
+
+    #[test]
+    fn a_prefab_saved_from_a_background_tab_refreshes_its_instances() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let prefab = root.join("hero.neoprefab");
+        let mut hero = Entity::new(1, "Hero", 0.0, 0.0);
+        save_prefab_file(&prefab, std::slice::from_ref(&hero)).unwrap();
+        let instance = h
+            .app
+            .scene
+            .instantiate_linked(vec![hero.clone()], "hero.neoprefab")
+            .unwrap();
+        h.app.save();
+
+        hero.size_x = 777.0;
+        let edited = Scene::from_prefab("hero", vec![hero]);
+        h.app.documents.push(OpenDocument {
+            path: prefab.clone(),
+            baseline_scene: edited.clone(),
+            disk_stamp: crate::project_changes::stamp(&prefab),
+            scene: edited,
+            kind: DocumentKind::Prefab,
+            dirty: true,
+        });
+        assert!(h.app.save_all_open_documents());
+        assert_eq!(h.app.scene.entity(instance).unwrap().size_x, 777.0);
+        assert_eq!(h.app.document_kind, DocumentKind::Scene);
+        let saved = Scene::load(&h.app.scene_path).unwrap();
+        assert_eq!(saved.entity(instance).unwrap().size_x, 777.0);
+        assert!(!h.app.documents.iter().any(|document| document.dirty));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -34517,6 +33166,197 @@ mod tests {
         });
         let part = harness.app.scene.entity(moving).expect("tilted part");
         assert!(part.rotation_x.abs() > 1.0 || part.rotation_z.abs() > 1.0);
+    }
+
+    #[test]
+    fn themes_preview_live_and_cancel_restores_them() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::TwoD));
+        fn draft(harness: &mut Harness) -> &mut settings_dialog::SettingsDraft {
+            match harness.app.popup.as_mut() {
+                Some(Popup::EditorSettings { draft }) => draft,
+                _ => panic!("the settings closed"),
+            }
+        }
+        let start = harness.app.config.theme.clone();
+        harness.app.open_editor_settings();
+        harness.frame(FrameInput::default());
+        draft(&mut harness).themes.library.choose("arctic");
+        harness.frame(FrameInput::default());
+        assert_eq!(Some(harness.app.config.theme.clone()), theme::theme_preset("arctic"));
+        // The first Escape leaves the search field, the next one cancels.
+        let escape = || FrameInput { escape: true, ..FrameInput::default() };
+        harness.frame(escape());
+        assert!(harness.app.popup.is_some());
+        harness.frame(escape());
+        assert!(harness.app.popup.is_none());
+        assert_eq!(harness.app.config.theme, start);
+
+        // A theme of one's own is kept by Save.
+        harness.app.open_editor_settings();
+        let named = theme::NamedTheme { name: "Mine".into(), theme: theme::generate([255, 90, 0, 255], false, 0.5) };
+        draft(&mut harness).themes.library.add(named.clone());
+        draft(&mut harness).themes.library.choose("custom:Mine");
+        harness.frame(FrameInput::default());
+        let (w, h) = (harness.w as f32, harness.h as f32);
+        let (right, bottom) = ((w + (w - 24.0).min(940.0)) / 2.0, (h + (h - 24.0).min(680.0)) / 2.0);
+        harness.click(right - 60.0, bottom - 30.0);
+        assert!(harness.app.popup.is_none(), "{}", harness.app.status);
+        assert_eq!(harness.app.config.theme, named.theme);
+        assert_eq!(harness.app.config.custom_theme, named.theme);
+        assert_eq!(harness.app.config.custom_themes, vec![named]);
+    }
+
+    #[test]
+    fn menus_and_dialogs_work_from_the_keyboard() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::TwoD));
+        let idle = FrameInput::default;
+        let down = || FrameInput { nudge_y: 1.0, ..idle() };
+        let enter = || FrameInput { enter: true, ..idle() };
+
+        // Menu: the arrow keys mark a row, a letter jumps, Enter chooses.
+        let item = |action, label: &str| MenuItem {
+            action,
+            glyph: icon::ADD,
+            label: label.to_string(),
+            danger: false,
+        };
+        let items = vec![
+            item(Action::OpenPlugins, "Plugins…"),
+            item(Action::OpenMobileEmulator, "Mobile Emulator…"),
+            item(Action::BuildProject, "Build Project…"),
+        ];
+        harness.app.popup = Some(Popup::Menu { x: 40.0, y: 60.0, items });
+        harness.app.reset_popup_row();
+        harness.frame(down());
+        harness.frame(down());
+        assert_eq!(harness.app.popup_row, Some(1));
+        harness.frame(FrameInput { typed: "b".to_string(), ..idle() });
+        assert_eq!(harness.app.popup_row, Some(2));
+        harness.frame(enter());
+        assert!(matches!(harness.app.popup, Some(Popup::BuildTarget)));
+        harness.frame(idle());
+        harness.frame(FrameInput { escape: true, ..idle() });
+        assert!(harness.app.popup.is_none());
+
+        // Component picker: Enter adds the best match.
+        let entity = harness.app.scene.entities[0].id;
+        let entries = ["LightOccluder2D", "Light2D", "Sprite2D"]
+            .map(|name| ComponentPickerEntry {
+                label: name.to_string(),
+                glyph: icon::ADD,
+                action: Action::AddComponent(entity, name.to_string()),
+            })
+            .to_vec();
+        let (query, scroll) = ("light".to_string(), 0.0);
+        harness.app.popup = Some(Popup::ComponentPicker { x: 40.0, y: 60.0, query, scroll, entries });
+        harness.app.reset_popup_row();
+        harness.frame(idle());
+        harness.frame(down());
+        harness.frame(enter());
+        assert!(harness.app.popup.is_none());
+        let added = &harness.app.scene.entity(entity).unwrap().components;
+        assert_eq!(added.last().unwrap().label(), "Light2D");
+
+        // A name can't be empty, and is kept when something else is clicked.
+        harness.app.open_prompt("New Folder", Pending::CreateFolder, "");
+        harness.frame(idle());
+        harness.frame(enter());
+        assert!(matches!(harness.app.popup, Some(Popup::Prompt { .. })));
+        harness.frame(FrameInput { typed: "level".to_string(), ..idle() });
+        harness.click(10.0, 10.0);
+        harness.frame(FrameInput { typed: "s".to_string(), ..idle() });
+        harness.frame(enter());
+        assert!(harness.app.popup.is_none());
+        assert!(harness.app.project_root.join("levels").is_dir(), "{}", harness.app.status);
+
+        // Quitting with unsaved work can save it: that is what Enter does.
+        harness.app.mark_dirty();
+        assert!(!harness.app.request_close());
+        harness.frame(idle());
+        harness.frame(enter());
+        assert!(harness.app.popup.is_none());
+        assert!(!harness.app.scene_dirty);
+        let _ = std::fs::remove_dir_all(&harness.app.project_root);
+    }
+
+    #[test]
+    fn project_settings_say_what_is_wrong_before_saving() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::TwoD));
+        let enter = || FrameInput { enter: true, ..FrameInput::default() };
+        harness.app.perform(Action::OpenProjectWindowSettings);
+        harness.frame(FrameInput::default());
+        let set = |harness: &mut Harness, value: &str| match harness.app.popup.as_mut() {
+            Some(Popup::ProjectWindow { width, .. }) => *width = value.to_string(),
+            _ => panic!("the settings closed"),
+        };
+        for wrong in ["", "wide", "0", "-20", "inf"] {
+            set(&mut harness, wrong);
+            harness.frame(enter());
+            assert!(matches!(harness.app.popup, Some(Popup::ProjectWindow { .. })), "{wrong:?}");
+        }
+        set(&mut harness, "800");
+        harness.frame(enter());
+        assert!(harness.app.popup.is_none());
+        assert_eq!(harness.app.project_window.width, 800.0);
+        let _ = std::fs::remove_dir_all(&harness.app.project_root);
+    }
+
+    #[test]
+    fn animation_keys_drag_undo_and_ask_before_closing() {
+        let mut harness = Harness::new(Scene::new_starter(SceneKind::TwoD));
+        let path = harness.app.project_root.join("walk.neoanim");
+        let start = AnimationClipAsset::default();
+        std::fs::write(&path, serde_json::to_vec(&start).unwrap()).unwrap();
+        harness.app.open_animation_path(path.clone());
+        let idle = FrameInput::default;
+        for _ in 0..3 {
+            harness.frame(idle());
+        }
+        fn clip(harness: &Harness) -> &AnimationClipAsset {
+            match &harness.app.popup {
+                Some(Popup::AnimationEditor { clip, .. }) => clip,
+                _ => panic!("the animation editor closed"),
+            }
+        }
+        // The dialog is centered; this is the middle of the graph.
+        let (x, y) = (harness.w as f32 * 0.5 + 100.0, harness.h as f32 * 0.5 + 10.0);
+        let at = |x: f32, y: f32, pressed: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: y,
+            mouse_pressed: pressed,
+            mouse_down: true,
+            double_click: false,
+            ..idle()
+        };
+        harness.frame(FrameInput { double_click: true, ..at(x, y, true) });
+        harness.frame(idle());
+        assert_eq!(clip(&harness).tracks[0].keys.len(), 3);
+        let made = clip(&harness).tracks[0].keys[1].clone();
+        assert!(made.time > 0.2 && made.time < 0.8, "{made:?}");
+        harness.frame(at(x, y, true));
+        harness.frame(at(x, y - 40.0, false));
+        harness.frame(idle());
+        let moved = clip(&harness).tracks[0].keys[1].clone();
+        assert!(moved.value > made.value + 5.0 && (moved.time - made.time).abs() < 0.02);
+
+        // One undo for the drag, one for the new key.
+        let undo = || FrameInput { undo: true, ..idle() };
+        harness.frame(undo());
+        assert_eq!(clip(&harness).tracks[0].keys[1], made);
+        harness.frame(undo());
+        assert_eq!(*clip(&harness), start);
+        harness.frame(FrameInput { redo: true, ..idle() });
+        assert_eq!(clip(&harness).tracks[0].keys[1], made);
+
+        // Escape asks first, Enter then saves and closes.
+        harness.frame(FrameInput { escape: true, ..idle() });
+        harness.frame(idle());
+        assert_eq!(clip(&harness).tracks[0].keys.len(), 3);
+        harness.frame(FrameInput { enter: true, ..idle() });
+        assert!(harness.app.popup.is_none(), "{}", harness.app.status);
+        let saved: AnimationClipAsset = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.tracks[0].keys[1], made);
+        let _ = std::fs::remove_dir_all(&harness.app.project_root);
     }
 
     #[test]
@@ -36654,6 +35494,114 @@ mod tests {
         harness.app.open_plugins();
         harness.frame(FrameInput::default());
         assert!(matches!(harness.app.popup, Some(Popup::Plugins { browse: false, .. })));
+    }
+
+    #[test]
+    fn packages_are_added_used_exported_and_removed_in_the_editor() {
+        use crate::plugins::{Family, find_all, library, packages};
+
+        let kept = unique_test_path("package-library");
+        library::TEST_FOLDER.set(Some(kept.clone()));
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages");
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        let root = harness.app.project_root.clone();
+        std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"2d\"\n").expect("a project");
+        for name in ["toolbox", "collectibles"] {
+            let package = examples.join(name).to_string_lossy().into_owned();
+            packages::add(&root, Family::Package, &package, false).expect(name);
+        }
+        let names = |root: &Path| -> Vec<String> {
+            let (found, _) = find_all(root, Family::Package);
+            found.into_iter().map(|package| package.manifest.name).collect()
+        };
+        let wait = |harness: &mut Harness| {
+            for _ in 0..500 {
+                harness.frame(FrameInput::default());
+                if !harness.app.packages.is_busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // Their components say which package they are from.
+        let components = harness.app.custom_picker_scripts();
+        assert!(components.iter().any(|(label, path)| {
+            label == "Spin (toolbox)" && path == "packages/toolbox/components/Spin.luau"
+        }), "{components:?}");
+
+        harness.app.perform(Action::OpenPackages);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("collectibles")));
+        harness.app.popup = None;
+        let coin = root.join("packages/collectibles/prefabs/coin.neoprefab");
+        harness.app.place_prefab(&coin);
+        let placed = harness.app.selected.and_then(|id| harness.app.scene.entity(id)).expect("a coin");
+        assert_eq!((placed.name.as_str(), placed.components.len()), ("Coin", 3));
+
+        // A package of what was made with them.
+        let made = root.join("prefabs/treasure.neoprefab");
+        std::fs::create_dir_all(root.join("prefabs")).expect("a folder");
+        crate::scene::save_prefab(&made, std::slice::from_ref(placed)).expect("a prefab");
+        harness.app.perform(Action::ExportPackage(vec![made]));
+        harness.frame(FrameInput::default());
+        let Some(Popup::PackageExport(form)) = harness.app.popup.take() else {
+            panic!("no window: {}", harness.app.status);
+        };
+        assert!(harness.app.finish_package_export(&form, true).is_ok_and(|text| text.is_some()));
+        assert_eq!(library::versions("treasure"), ["1.0.0"]);
+
+        // Removing asks first, because something uses it.
+        harness.app.open_packages(0);
+        harness.app.ask_to_remove_package("toolbox");
+        harness.frame(FrameInput::default());
+        let question = harness.app.packages.question_text().expect("a question");
+        assert!(question.contains("Collectibles needs it") && question.contains("treasure.neoprefab"), "{question}");
+        assert_eq!(names(&root).len(), 2);
+        harness.app.answer_package_question_with_yes();
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles"], "{}", harness.app.status);
+
+        // From the library, into a project.
+        harness.app.open_packages(1);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("treasure")));
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert!(harness.app.status.contains("toolbox"), "{}", harness.app.status);
+        packages::add(&root, Family::Package, &examples.join("toolbox").to_string_lossy(), false).expect("toolbox");
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles", "toolbox", "treasure"]);
+        library::TEST_FOLDER.set(None);
+        for folder in [root, kept] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn material_picker_applies_materials_of_the_project_and_leads_to_more() {
+        let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
+        let id = scene.add_entity("Part", 0.0, 0.0).id;
+        scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
+        let mut harness = Harness::new(scene);
+        std::fs::write(harness.app.project_root.join("granite.neomaterial"), "{}").expect("a material");
+        harness.app.select_only(id);
+        let open = |harness: &mut Harness, query: &str| {
+            harness.app.popup = Some(Popup::MaterialBrowser { query: query.into(), scroll: 0.0 });
+            harness.frame(FrameInput::default());
+        };
+        let (left, top) = ((harness.w as f32 - 780.0) * 0.5, (harness.h as f32 - 560.0) * 0.5);
+        open(&mut harness, "granite");
+        harness.click(left + 60.0, top + 130.0);
+        assert_eq!(harness.app.status, "Applied granite.neomaterial to 1 part(s)");
+        assert!(harness.app.popup.is_none());
+        let part = serde_json::to_string(harness.app.scene.entity(id).unwrap()).expect("json");
+        assert!(part.contains("granite.neomaterial"), "{part}");
+
+        open(&mut harness, "");
+        harness.click(left + 780.0 - 60.0, top + 50.0);
+        assert!(matches!(harness.app.popup, Some(Popup::Assets { .. })));
     }
 
     #[test]

@@ -516,6 +516,14 @@ type InputModule = {
     getInvertMouse: () => [boolean, boolean];
     getLastKeyPressed: () => (string | null | undefined);
     getCharPressed: () => (string | null | undefined);
+    bindAction: (name: string, bindings: string | EngineSequence<string>) => void;
+    unbindAction: (name: string) => boolean;
+    getActionBindings: (name: string) => (EngineSequence<string> | null | undefined);
+    isActionDown: (name: string) => boolean;
+    isActionPressed: (name: string) => boolean;
+    isActionReleased: (name: string) => boolean;
+    getAxis: (negative: string, positive: string) => number;
+    getVector: (left: string, right: string, up: string, down: string) => [number, number];
     showKeyboard: (implicit?: (boolean | null | undefined)) => boolean;
     openKeyboard: (implicit?: (boolean | null | undefined)) => boolean;
     hideKeyboard: (implicitOnly?: (boolean | null | undefined)) => boolean;
@@ -759,6 +767,14 @@ type FsModule = {
     rename: (from: string, to: string) => void;
     copy: (from: string, to: string) => void;
     removeFile: (path: string) => boolean;
+};
+
+type SavesModule = {
+    save: (name: string, data: any) => void;
+    load: (name: string, default?: (any | null | undefined)) => any;
+    exists: (name: string) => boolean;
+    delete: (name: string) => boolean;
+    list: () => EngineSequence<string>;
 };
 
 type AndroidModule = {
@@ -1128,6 +1144,26 @@ type PluginsModule = {
     require: (name: string) => any;
 };
 
+type PackageInfo = {
+    name: string;
+    title: string;
+    version: string;
+    description: string;
+    author: string;
+    path: string;
+};
+
+type PackagesModule = {
+    list: () => EngineSequence<PackageInfo>;
+    has: (name: string) => boolean;
+    require: (name: string) => any;
+    path: (name: string, file?: (string | null | undefined)) => string;
+    files: (name: string, folder?: (string | null | undefined)) => EngineSequence<string>;
+    spawn: (name: string, prefab: string, parent?: (Entity | null | undefined), fields?: ({
+    [key: string]: any;
+} | null | undefined)) => Entity;
+};
+
 type EditorComponent = {
     name: string;
     properties: {
@@ -1173,6 +1209,21 @@ type EditorModule = {
 }) => void;
     removeComponent: (entity: number, index: number) => void;
     message: (text: string) => void;
+    fetchJson: (url: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    fetchText: (url: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => string;
+    download: (url: string, path: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    unzip: (path: string, folder: string) => EngineSequence<string>;
+    packImage: (path: string, channels: {
+    [key: string]: any;
+}) => void;
+    convertImage: (path: string, target: string) => void;
+    temporaryFolder: () => string;
 };
 
 type TransformModule = {
@@ -1289,6 +1340,24 @@ type TweeningModule = {
     count: () => number;
     ease: (t: number, style?: (EasingStyle | null | undefined), direction?: (EasingDirection | null | undefined)) => number;
     update: (dt: number) => void;
+};
+
+type TimerHandle = {
+    cancel: () => boolean;
+    pause: () => boolean;
+    resume: () => boolean;
+    isDone: () => boolean;
+    isPaused: () => boolean;
+    remaining: () => number;
+};
+
+type TimersModule = {
+    after: (seconds: number, callback: () => void, owner?: (Entity | null | undefined)) => TimerHandle;
+    every: (seconds: number, callback: () => void, count?: (number | null | undefined), owner?: (Entity | null | undefined)) => TimerHandle;
+    cancelAll: () => number;
+    pauseAll: () => number;
+    resumeAll: () => number;
+    count: () => number;
 };
 
 type AnimationKeyframe = {
@@ -3087,6 +3156,8 @@ declare const microphone: MicrophoneModule;
 
 declare const fs: FsModule;
 
+declare const saves: SavesModule;
+
 declare const android: AndroidModule;
 
 declare const mobile: MobileModule;
@@ -3107,6 +3178,8 @@ declare const gpu: GpuModule;
 
 declare const plugins: PluginsModule;
 
+declare const packages: PackagesModule;
+
 declare const editor: EditorModule;
 
 declare const ecs: EcsModule;
@@ -3118,6 +3191,8 @@ declare const prefab: PrefabsModule;
 declare const tweening: TweeningModule;
 
 declare const tween: TweeningModule;
+
+declare const timers: TimersModule;
 
 declare const animation: AnimationModule;
 
@@ -3208,7 +3283,23 @@ declare const native: {
 
 declare function requireNative(path: string, options?: (NativeOptions | null | undefined)): NativeModule;
 
-type FormsEvent = "click" | "change" | "mousedown" | "mousemove" | "mouseup" | "close";
+type FormsEvent = "click" | "change" | "doubleclick" | "rightclick" | "mousedown" | "mousemove" | "mouseup" | "mouseenter" | "mouseleave" | "wheel" | "keydown" | "keyup" | "focus" | "blur" | "drop" | "resize" | "columnclick" | "edit" | "closing" | "close";
+
+type FormsEventInfo = {
+    event: string;
+    control: string;
+    x: number;
+    y: number;
+    text: string;
+    row: number;
+    column: number;
+    key: string;
+    ctrl: boolean;
+    shift: boolean;
+    alt: boolean;
+    wheel: number;
+    files: EngineSequence<string>;
+};
 
 type FormsColor = string | {
     r: number;
@@ -3234,6 +3325,31 @@ type FormsCanvas = {
     width: () => number;
     height: () => number;
     save: (path: string) => void;
+    copy: () => void;
+    paste: (x?: (number | null | undefined), y?: (number | null | undefined)) => boolean;
+};
+
+type FormsMenuItem = {
+    name?: (string | null | undefined);
+    text?: (string | null | undefined);
+    shortcut?: (string | null | undefined);
+    checkable?: (boolean | null | undefined);
+    checked?: (boolean | null | undefined);
+    enabled?: (boolean | null | undefined);
+    items?: (EngineSequence<FormsMenuItem> | null | undefined);
+};
+
+type FormsTray = {
+    icon?: (string | null | undefined);
+    tooltip?: (string | null | undefined);
+    menu?: (string | null | undefined);
+};
+
+type FormsRunResult = {
+    ok: boolean;
+    code: number;
+    output: string;
+    errors: string;
 };
 
 type FormsControlSpec = {
@@ -3260,6 +3376,37 @@ type FormsControlSpec = {
     fit?: (string | null | undefined);
     mode?: (string | null | undefined);
     filter?: (string | null | undefined);
+    anchor?: (string | null | undefined);
+    dock?: (string | null | undefined);
+    padding?: (number | null | undefined);
+    page?: (number | null | undefined);
+    tooltip?: (string | null | undefined);
+    font?: (string | null | undefined);
+    fontSize?: (number | null | undefined);
+    bold?: (boolean | null | undefined);
+    italic?: (boolean | null | undefined);
+    underline?: (boolean | null | undefined);
+    color?: (string | null | undefined);
+    background?: (string | null | undefined);
+    align?: (string | null | undefined);
+    cursor?: (string | null | undefined);
+    placeholder?: (string | null | undefined);
+    password?: (boolean | null | undefined);
+    readOnly?: (boolean | null | undefined);
+    maxLength?: (number | null | undefined);
+    noWrap?: (boolean | null | undefined);
+    multi?: (boolean | null | undefined);
+    editable?: (boolean | null | undefined);
+    sortable?: (boolean | null | undefined);
+    vertical?: (boolean | null | undefined);
+    indeterminate?: (boolean | null | undefined);
+    step?: (number | null | undefined);
+    decimals?: (number | null | undefined);
+    url?: (string | null | undefined);
+    columns?: (EngineSequence<string> | null | undefined);
+    rows?: (EngineSequence<EngineSequence<string>> | null | undefined);
+    tabIndex?: (number | null | undefined);
+    contextMenu?: (string | null | undefined);
 };
 
 type FormsFileOptions = {
@@ -3285,6 +3432,28 @@ type FormsModule = {
     close: (form: string) => void;
     isOpen: (form: string) => boolean;
     click: (control: string) => void;
+    event: () => (FormsEventInfo | null | undefined);
+    cancelEvent: () => void;
+    focus: (control: string) => void;
+    focused: () => (string | null | undefined);
+    addRow: (table: string, cells: EngineSequence<string>, index?: (number | null | undefined)) => number;
+    removeRow: (table: string, index: number) => void;
+    getCell: (table: string, row: number, column: number) => string;
+    setCell: (table: string, row: number, column: number, text: string) => void;
+    sort: (table: string, column: number, descending?: (boolean | null | undefined)) => void;
+    addItem: (control: string, text: string, index?: (number | null | undefined)) => number;
+    removeItem: (control: string, index: number) => void;
+    setMenu: (menu: EngineSequence<FormsMenuItem>, form?: (string | null | undefined)) => void;
+    popup: (menu: string, form?: (string | null | undefined)) => void;
+    getClipboard: () => string;
+    setClipboard: (text: string) => void;
+    openUrl: (target: string) => void;
+    notify: (text: string, title?: (string | null | undefined)) => void;
+    setTray: (tray?: (FormsTray | null | undefined)) => void;
+    run: (program: string, arguments?: (EngineSequence<string> | null | undefined), callback?: (((result: FormsRunResult) => void) | null | undefined)) => number;
+    stopRun: (run: number) => void;
+    arguments: () => EngineSequence<string>;
+    theme: () => string;
     messageBox: (text: string, title?: (string | null | undefined)) => void;
     openFile: (options?: (FormsFileOptions | null | undefined)) => (string | null | undefined);
     openFiles: (options?: (FormsFileOptions | null | undefined)) => EngineSequence<string>;
@@ -3341,6 +3510,7 @@ declare const neolove: {
     readonly media: typeof media;
     readonly microphone: typeof microphone;
     readonly fs: typeof fs;
+    readonly saves: typeof saves;
     readonly android: typeof android;
     readonly mobile: typeof mobile;
     readonly http: typeof http;
@@ -3351,12 +3521,14 @@ declare const neolove: {
     readonly shaders: typeof shaders;
     readonly gpu: typeof gpu;
     readonly plugins: typeof plugins;
+    readonly packages: typeof packages;
     readonly editor: typeof editor;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
     readonly prefab: typeof prefab;
     readonly tweening: typeof tweening;
     readonly tween: typeof tween;
+    readonly timers: typeof timers;
     readonly animation: typeof animation;
     readonly animations: typeof animations;
     readonly transform: typeof transform;

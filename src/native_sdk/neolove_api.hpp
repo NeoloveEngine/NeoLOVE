@@ -446,9 +446,23 @@ inline constexpr const char *miniature = "miniature";
 namespace forms_event {
 inline constexpr const char *click = "click";
 inline constexpr const char *change = "change";
+inline constexpr const char *doubleclick = "doubleclick";
+inline constexpr const char *rightclick = "rightclick";
 inline constexpr const char *mousedown = "mousedown";
 inline constexpr const char *mousemove = "mousemove";
 inline constexpr const char *mouseup = "mouseup";
+inline constexpr const char *mouseenter = "mouseenter";
+inline constexpr const char *mouseleave = "mouseleave";
+inline constexpr const char *wheel = "wheel";
+inline constexpr const char *keydown = "keydown";
+inline constexpr const char *keyup = "keyup";
+inline constexpr const char *focus = "focus";
+inline constexpr const char *blur = "blur";
+inline constexpr const char *drop = "drop";
+inline constexpr const char *resize = "resize";
+inline constexpr const char *columnclick = "columnclick";
+inline constexpr const char *edit = "edit";
+inline constexpr const char *closing = "closing";
 inline constexpr const char *close = "close";
 }
 
@@ -475,6 +489,7 @@ class MediaStream;
 class MicrophoneModule;
 class MediaModule;
 class FsModule;
+class SavesModule;
 class AndroidModule;
 class MobileModule;
 class AsyncTask;
@@ -496,6 +511,7 @@ class GpuBuffer;
 class GpuProgram;
 class GpuModule;
 class PluginsModule;
+class PackagesModule;
 class EditorModule;
 class TransformModule;
 class EcsModule;
@@ -504,6 +520,8 @@ class PrefabUiModule;
 class PrefabsModule;
 class TweenHandle;
 class TweeningModule;
+class TimerHandle;
+class TimersModule;
 class AnimationClip;
 class AnimationHandle;
 class AnimationModule;
@@ -618,6 +636,7 @@ struct DiscordFriend;
 struct DiscordRequest;
 struct SteamFriend;
 struct PluginInfo;
+struct PackageInfo;
 struct EditorComponent;
 struct EditorEntity;
 struct AnimationKeyframe;
@@ -647,6 +666,10 @@ struct SkyOptions;
 struct NavigationPoint;
 struct NavigationGridOptions;
 struct NativeOptions;
+struct FormsEventInfo;
+struct FormsMenuItem;
+struct FormsTray;
+struct FormsRunResult;
 struct FormsControlSpec;
 struct FormsFileOptions;
 struct MeshVertexInputUv;
@@ -1096,6 +1119,19 @@ public:
     std::tuple<bool, bool> get_invert_mouse() const;
     std::optional<std::string> get_last_key_pressed() const;
     std::optional<std::string> get_char_pressed() const;
+    /// Give an action the keys that trigger it, instead of those it had. Besides key
+    /// names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+    void bind_action(std::string_view name, const Value & bindings) const;
+    bool unbind_action(std::string_view name) const;
+    std::optional<std::vector<std::string>> get_action_bindings(std::string_view name) const;
+    /// An action goes down with the first of its keys and up with the last one.
+    bool is_action_down(std::string_view name) const;
+    bool is_action_pressed(std::string_view name) const;
+    bool is_action_released(std::string_view name) const;
+    /// -1, 0 or 1 for two opposite actions.
+    double get_axis(std::string_view negative, std::string_view positive) const;
+    /// A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+    std::tuple<double, double> get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const;
     bool show_keyboard(std::optional<bool> implicit = {}) const;
     bool open_keyboard(std::optional<bool> implicit = {}) const;
     bool hide_keyboard(std::optional<bool> implicit_only = {}) const;
@@ -1324,6 +1360,22 @@ public:
     void rename(std::string_view from, std::string_view to) const;
     void copy(std::string_view from, std::string_view to) const;
     bool remove_file(std::string_view path) const;
+};
+
+/// Save games by name: letters, digits, "-" and "_". They also last in web builds.
+class SavesModule : public Value {
+public:
+    SavesModule() = default;
+    explicit SavesModule(const Value &value) : Value(value) {}
+    /// Saves numbers, strings, booleans and tables of them, instead of what had that name.
+    void save(std::string_view name, const Value & data) const;
+    /// What was saved, or `default` if there is no such save.
+    Value load(std::string_view name, const Value & default_ = {}) const;
+    bool exists(std::string_view name) const;
+    /// False if there was no such save.
+    bool delete_(std::string_view name) const;
+    /// The names of all saves, sorted.
+    std::vector<std::string> list() const;
 };
 
 class AndroidModule : public Value {
@@ -1675,6 +1727,26 @@ public:
     Value require(std::string_view name) const;
 };
 
+/// The packages of this project: libraries of scripts, prefabs and assets.
+class PackagesModule : public Value {
+public:
+    PackagesModule() = default;
+    explicit PackagesModule(const Value &value) : Value(value) {}
+    std::vector<PackageInfo> list() const;
+    bool has(std::string_view name) const;
+    /// What the package's `main` script returned. It runs when the game first asks for it.
+    /// `toolbox/math.luau` is a script of the package instead.
+    Value require(std::string_view name) const;
+    /// The project path of a file in a package, for every function that takes one. Raises an
+    /// error if the package does not have it. Without a file, the package's folder.
+    std::string path(std::string_view name, std::optional<std::string_view> file = {}) const;
+    /// The project paths of all files in a package, or in one of its folders.
+    std::vector<std::string> files(std::string_view name, std::optional<std::string_view> folder = {}) const;
+    /// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+    /// its components start.
+    Entity spawn(std::string_view name, std::string_view prefab, const std::optional<Entity> & parent = {}, const Value & fields = {}) const;
+};
+
 /// Changes the scene that is open in the editor. Only commands of plugins have it.
 /// All changes of one command are undone together.
 class EditorModule : public Value {
@@ -1708,6 +1780,23 @@ public:
     void remove_component(double entity, double index) const;
     /// Shows a line in the editor's status bar when the command is done.
     void message(std::string_view text) const;
+    /// Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+    /// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+    Value fetch_json(std::string_view url, const Value & options = {}) const;
+    /// Downloads a text, such as a web page.
+    std::string fetch_text(std::string_view url, const Value & options = {}) const;
+    /// Downloads a file to a path in the project.
+    void download(std::string_view url, std::string_view path, const Value & options = {}) const;
+    /// Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+    /// Names that some systems can't have are changed.
+    std::vector<std::string> unzip(std::string_view path, std::string_view folder) const;
+    /// Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+    /// Channels that are left out come from the picture `base`, or are 255.
+    void pack_image(std::string_view path, const Value & channels) const;
+    /// Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+    void convert_image(std::string_view path, std::string_view target) const;
+    /// A folder of the project that is deleted when the command is done.
+    std::string temporary_folder() const;
 };
 
 struct RaycastOptions {
@@ -1862,6 +1951,34 @@ public:
     double count() const;
     double ease(double t, std::optional<std::string_view> style = {}, std::optional<std::string_view> direction = {}) const;
     void set_update(std::function<void(double)> callback) const;
+};
+
+class TimerHandle : public Value {
+public:
+    TimerHandle() = default;
+    explicit TimerHandle(const Value &value) : Value(value) {}
+    /// These return false if the timer is done, or already paused or running.
+    bool cancel() const;
+    bool pause() const;
+    bool resume() const;
+    bool is_done() const;
+    bool is_paused() const;
+    /// Seconds until the next run, or 0 if there is none.
+    double remaining() const;
+};
+
+/// Callbacks in game time. A timer with an owner ends when that entity is deleted.
+class TimersModule : public Value {
+public:
+    TimersModule() = default;
+    explicit TimersModule(const Value &value) : Value(value) {}
+    TimerHandle after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner = {}) const;
+    /// Runs `count` times, or until it is cancelled.
+    TimerHandle every(double seconds, std::function<void()> callback, std::optional<double> count = {}, const std::optional<Entity> & owner = {}) const;
+    double cancel_all() const;
+    double pause_all() const;
+    double resume_all() const;
+    double count() const;
 };
 
 class AnimationClip : public Value {
@@ -4705,6 +4822,10 @@ public:
     double height() const;
     /// Save the drawing as a PNG (project-relative path).
     void save(std::string_view path) const;
+    /// Put the drawing on the clipboard.
+    void copy() const;
+    /// Draw the clipboard's picture; false when it holds none.
+    bool paste(std::optional<double> x = {}, std::optional<double> y = {}) const;
 };
 
 /// Options for forms.openFile/openFiles/saveFile/pickFolder. filters is a
@@ -4715,6 +4836,13 @@ struct FormsFileOptions {
     std::optional<std::string> folder;
     std::optional<std::string> name;
     std::optional<std::vector<std::vector<std::string>>> filters;
+};
+
+/// forms.setTray options. menu names a context menu of the main form.
+struct FormsTray {
+    std::optional<std::string> icon;
+    std::optional<std::string> tooltip;
+    std::optional<std::string> menu;
 };
 
 class FormsModule : public Value {
@@ -4731,7 +4859,8 @@ public:
     /// Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
     /// mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
     /// runs when the user closes a dialog window.
-    /// Controls on dialog forms are named "form.control".
+    /// Controls on dialog forms are named "form.control". Menu items raise
+    /// "click" by their names; "tray" is the icon of forms.setTray.
     void on(std::string_view control, std::string_view event, std::function<void(std::string, double, double)> callback) const;
     /// Names of the controls on a form (default "main").
     std::vector<std::string> controls(std::optional<std::string_view> form = {}) const;
@@ -4751,6 +4880,42 @@ public:
     bool is_open(std::string_view form) const;
     /// Click a button, check box or radio button as the user would.
     void click(std::string_view control) const;
+    /// Details of the event being handled; nil outside handlers.
+    std::optional<FormsEventInfo> event() const;
+    /// Keep the control from acting on the event (keydown, wheel, rightclick,
+    /// edit), or the window from closing (closing).
+    void cancel_event() const;
+    /// Give a control the keyboard, and the name of the one that has it.
+    void focus(std::string_view control) const;
+    std::optional<std::string> focused() const;
+    /// Rows and columns count from 0. Without an index, rows and items go last.
+    /// Both return where the new one is.
+    double add_row(std::string_view table, const std::vector<std::string> & cells, std::optional<double> index = {}) const;
+    void remove_row(std::string_view table, double index) const;
+    std::string get_cell(std::string_view table, double row, double column) const;
+    void set_cell(std::string_view table, double row, double column, std::string_view text) const;
+    void sort(std::string_view table, double column, std::optional<bool> descending = {}) const;
+    double add_item(std::string_view control, std::string_view text, std::optional<double> index = {}) const;
+    void remove_item(std::string_view control, double index) const;
+    /// Replace a form's menu bar.
+    void set_menu(const std::vector<FormsMenuItem> & menu, std::optional<std::string_view> form = {}) const;
+    /// Show one of a form's context menus at the mouse.
+    void popup(std::string_view menu, std::optional<std::string_view> form = {}) const;
+    std::string get_clipboard() const;
+    void set_clipboard(std::string_view text) const;
+    /// Open a web address, or a file or folder in the app it belongs to.
+    void open_url(std::string_view target) const;
+    /// A notification of the OS.
+    void notify(std::string_view text, std::optional<std::string_view> title = {}) const;
+    /// An icon by the clock (macOS: in the menu bar); nil removes it.
+    void set_tray(const std::optional<FormsTray> & tray = {}) const;
+    /// Run a program without waiting. callback gets its result once it ends.
+    double run(std::string_view program, const std::optional<std::vector<std::string>> & arguments = {}, std::function<void(FormsRunResult)> callback = {}) const;
+    void stop_run(double run) const;
+    /// What the app was started with, such as files to open.
+    std::vector<std::string> arguments() const;
+    /// The OS's choice: "light" or "dark".
+    std::string theme() const;
     void message_box(std::string_view text, std::optional<std::string_view> title = {}) const;
     /// Native OS dialogs. Each blocks until the user answers and returns nil
     /// (or an empty list / false) when they cancel. Paths are absolute.
@@ -5127,6 +5292,17 @@ struct PluginInfo {
     std::string path;
 };
 
+/// A package in the project's `packages` folder.
+struct PackageInfo {
+    std::string name;
+    std::string title;
+    std::string version;
+    std::string description;
+    std::string author;
+    /// Its folder, such as `packages/toolbox`.
+    std::string path;
+};
+
 /// A component of an entity in the scene that is open in the editor.
 struct EditorComponent {
     /// Such as `Rect2D`, or the path of a script.
@@ -5368,8 +5544,56 @@ struct NavigationGridOptions {
     std::optional<double> origin_z;
 };
 
+/// forms.event(): details of the event being handled. Fields that the event has
+/// no value for are 0, "", false or empty.
+struct FormsEventInfo {
+    std::string event;
+    std::string control;
+    /// The mouse, from the control's top left corner; the new size for resize.
+    double x{};
+    double y{};
+    /// edit: the new text of the cell.
+    std::string text;
+    /// edit and columnclick: the cell, from 0.
+    double row{};
+    double column{};
+    /// keydown and keyup: like "S", "Enter" or "F5".
+    std::string key;
+    /// Command on macOS counts as ctrl.
+    bool ctrl{};
+    bool shift{};
+    bool alt{};
+    /// Notches the wheel turned; up is positive.
+    double wheel{};
+    /// drop: full paths.
+    std::vector<std::string> files;
+};
+
+/// One entry of a menu. Entries with a name raise "click".
+struct FormsMenuItem {
+    std::optional<std::string> name;
+    /// "-" is a line; "&" marks the letter that Alt picks it with.
+    std::optional<std::string> text;
+    /// Like "Ctrl+Shift+S"; Ctrl is Command on macOS.
+    std::optional<std::string> shortcut;
+    std::optional<bool> checkable;
+    std::optional<bool> checked;
+    std::optional<bool> enabled;
+    std::optional<std::vector<FormsMenuItem>> items;
+};
+
+/// How a program started with forms.run ended.
+struct FormsRunResult {
+    bool ok{};
+    double code{};
+    std::string output;
+    std::string errors;
+};
+
 /// forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
-/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+/// scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+/// separator, colorbutton, toggle.
 struct FormsControlSpec {
     std::string kind;
     std::optional<std::string> name;
@@ -5399,6 +5623,45 @@ struct FormsControlSpec {
     /// like "Images: png jpg | All files: *".
     std::optional<std::string> mode;
     std::optional<std::string> filter;
+    /// Edges it keeps its distance to: "left top", "all", "none", ...
+    std::optional<std::string> anchor;
+    /// "none" | "top" | "bottom" | "left" | "right" | "fill"
+    std::optional<std::string> dock;
+    /// Containers: space around docked controls.
+    std::optional<double> padding;
+    /// Inside tabs and split panes: which page or pane, from 0.
+    std::optional<double> page;
+    std::optional<std::string> tooltip;
+    std::optional<std::string> font;
+    std::optional<double> font_size;
+    std::optional<bool> bold;
+    std::optional<bool> italic;
+    std::optional<bool> underline;
+    /// "#rrggbb"; empty for the system's.
+    std::optional<std::string> color;
+    std::optional<std::string> background;
+    /// "default" | "left" | "center" | "right"
+    std::optional<std::string> align;
+    /// "default" | "hand" | "text" | "cross" | "wait" | "move" | "horizontal" | "vertical" | "no"
+    std::optional<std::string> cursor;
+    std::optional<std::string> placeholder;
+    std::optional<bool> password;
+    std::optional<bool> read_only;
+    std::optional<double> max_length;
+    std::optional<bool> no_wrap;
+    std::optional<bool> multi;
+    std::optional<bool> editable;
+    std::optional<bool> sortable;
+    std::optional<bool> vertical;
+    std::optional<bool> indeterminate;
+    std::optional<double> step;
+    std::optional<double> decimals;
+    std::optional<std::string> url;
+    /// Tables: "Title", "Title:width" or "Title:width:right", and the cells.
+    std::optional<std::vector<std::string>> columns;
+    std::optional<std::vector<std::vector<std::string>>> rows;
+    std::optional<double> tab_index;
+    std::optional<std::string> context_menu;
 };
 
 struct MeshVertexInputUv {
@@ -5493,6 +5756,10 @@ namespace detail { template <> struct Convert<SkyOptions> {
 namespace detail { template <> struct Convert<FormsFileOptions> {
     static FormsFileOptions from(const Value &value) { FormsFileOptions out; if (value.is_nil()) return out; out.title = Convert<std::optional<std::string>>::from(value.get("title")); out.folder = Convert<std::optional<std::string>>::from(value.get("folder")); out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.filters = Convert<std::optional<std::vector<std::vector<std::string>>>>::from(value.get("filters")); return out; }
     static Value to(const FormsFileOptions &value) { return record_of({{"title", Convert<std::optional<std::string>>::to(value.title)}, {"folder", Convert<std::optional<std::string>>::to(value.folder)}, {"name", Convert<std::optional<std::string>>::to(value.name)}, {"filters", Convert<std::optional<std::vector<std::vector<std::string>>>>::to(value.filters)}}); }
+}; }
+namespace detail { template <> struct Convert<FormsTray> {
+    static FormsTray from(const Value &value) { FormsTray out; if (value.is_nil()) return out; out.icon = Convert<std::optional<std::string>>::from(value.get("icon")); out.tooltip = Convert<std::optional<std::string>>::from(value.get("tooltip")); out.menu = Convert<std::optional<std::string>>::from(value.get("menu")); return out; }
+    static Value to(const FormsTray &value) { return record_of({{"icon", Convert<std::optional<std::string>>::to(value.icon)}, {"tooltip", Convert<std::optional<std::string>>::to(value.tooltip)}, {"menu", Convert<std::optional<std::string>>::to(value.menu)}}); }
 }; }
 namespace detail { template <> struct Convert<NativeOptions> {
     static NativeOptions from(const Value &value) { NativeOptions out; if (value.is_nil()) return out; out.access = Convert<std::optional<std::string>>::from(value.get("access")); return out; }
@@ -5622,6 +5889,10 @@ namespace detail { template <> struct Convert<PluginInfo> {
     static PluginInfo from(const Value &value) { PluginInfo out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.title = Convert<std::string>::from(value.get("title")); out.version = Convert<std::string>::from(value.get("version")); out.description = Convert<std::string>::from(value.get("description")); out.author = Convert<std::string>::from(value.get("author")); out.path = Convert<std::string>::from(value.get("path")); return out; }
     static Value to(const PluginInfo &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"title", Convert<std::string>::to(value.title)}, {"version", Convert<std::string>::to(value.version)}, {"description", Convert<std::string>::to(value.description)}, {"author", Convert<std::string>::to(value.author)}, {"path", Convert<std::string>::to(value.path)}}); }
 }; }
+namespace detail { template <> struct Convert<PackageInfo> {
+    static PackageInfo from(const Value &value) { PackageInfo out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.title = Convert<std::string>::from(value.get("title")); out.version = Convert<std::string>::from(value.get("version")); out.description = Convert<std::string>::from(value.get("description")); out.author = Convert<std::string>::from(value.get("author")); out.path = Convert<std::string>::from(value.get("path")); return out; }
+    static Value to(const PackageInfo &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"title", Convert<std::string>::to(value.title)}, {"version", Convert<std::string>::to(value.version)}, {"description", Convert<std::string>::to(value.description)}, {"author", Convert<std::string>::to(value.author)}, {"path", Convert<std::string>::to(value.path)}}); }
+}; }
 namespace detail { template <> struct Convert<EditorComponent> {
     static EditorComponent from(const Value &value) { EditorComponent out; if (value.is_nil()) return out; out.name = Convert<std::string>::from(value.get("name")); out.properties = Convert<Value>::from(value.get("properties")); return out; }
     static Value to(const EditorComponent &value) { return record_of({{"name", Convert<std::string>::to(value.name)}, {"properties", Convert<Value>::to(value.properties)}}); }
@@ -5710,9 +5981,21 @@ namespace detail { template <> struct Convert<NavigationGridOptions> {
     static NavigationGridOptions from(const Value &value) { NavigationGridOptions out; if (value.is_nil()) return out; out.width = Convert<double>::from(value.get("width")); out.height = Convert<double>::from(value.get("height")); out.depth = Convert<std::optional<double>>::from(value.get("depth")); out.cell_size = Convert<std::optional<double>>::from(value.get("cellSize")); out.origin_x = Convert<std::optional<double>>::from(value.get("originX")); out.origin_y = Convert<std::optional<double>>::from(value.get("originY")); out.origin_z = Convert<std::optional<double>>::from(value.get("originZ")); return out; }
     static Value to(const NavigationGridOptions &value) { return record_of({{"width", Convert<double>::to(value.width)}, {"height", Convert<double>::to(value.height)}, {"depth", Convert<std::optional<double>>::to(value.depth)}, {"cellSize", Convert<std::optional<double>>::to(value.cell_size)}, {"originX", Convert<std::optional<double>>::to(value.origin_x)}, {"originY", Convert<std::optional<double>>::to(value.origin_y)}, {"originZ", Convert<std::optional<double>>::to(value.origin_z)}}); }
 }; }
+namespace detail { template <> struct Convert<FormsEventInfo> {
+    static FormsEventInfo from(const Value &value) { FormsEventInfo out; if (value.is_nil()) return out; out.event = Convert<std::string>::from(value.get("event")); out.control = Convert<std::string>::from(value.get("control")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.text = Convert<std::string>::from(value.get("text")); out.row = Convert<double>::from(value.get("row")); out.column = Convert<double>::from(value.get("column")); out.key = Convert<std::string>::from(value.get("key")); out.ctrl = Convert<bool>::from(value.get("ctrl")); out.shift = Convert<bool>::from(value.get("shift")); out.alt = Convert<bool>::from(value.get("alt")); out.wheel = Convert<double>::from(value.get("wheel")); out.files = Convert<std::vector<std::string>>::from(value.get("files")); return out; }
+    static Value to(const FormsEventInfo &value) { return record_of({{"event", Convert<std::string>::to(value.event)}, {"control", Convert<std::string>::to(value.control)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"text", Convert<std::string>::to(value.text)}, {"row", Convert<double>::to(value.row)}, {"column", Convert<double>::to(value.column)}, {"key", Convert<std::string>::to(value.key)}, {"ctrl", Convert<bool>::to(value.ctrl)}, {"shift", Convert<bool>::to(value.shift)}, {"alt", Convert<bool>::to(value.alt)}, {"wheel", Convert<double>::to(value.wheel)}, {"files", Convert<std::vector<std::string>>::to(value.files)}}); }
+}; }
+namespace detail { template <> struct Convert<FormsMenuItem> {
+    static FormsMenuItem from(const Value &value) { FormsMenuItem out; if (value.is_nil()) return out; out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.text = Convert<std::optional<std::string>>::from(value.get("text")); out.shortcut = Convert<std::optional<std::string>>::from(value.get("shortcut")); out.checkable = Convert<std::optional<bool>>::from(value.get("checkable")); out.checked = Convert<std::optional<bool>>::from(value.get("checked")); out.enabled = Convert<std::optional<bool>>::from(value.get("enabled")); out.items = Convert<std::optional<std::vector<FormsMenuItem>>>::from(value.get("items")); return out; }
+    static Value to(const FormsMenuItem &value) { return record_of({{"name", Convert<std::optional<std::string>>::to(value.name)}, {"text", Convert<std::optional<std::string>>::to(value.text)}, {"shortcut", Convert<std::optional<std::string>>::to(value.shortcut)}, {"checkable", Convert<std::optional<bool>>::to(value.checkable)}, {"checked", Convert<std::optional<bool>>::to(value.checked)}, {"enabled", Convert<std::optional<bool>>::to(value.enabled)}, {"items", Convert<std::optional<std::vector<FormsMenuItem>>>::to(value.items)}}); }
+}; }
+namespace detail { template <> struct Convert<FormsRunResult> {
+    static FormsRunResult from(const Value &value) { FormsRunResult out; if (value.is_nil()) return out; out.ok = Convert<bool>::from(value.get("ok")); out.code = Convert<double>::from(value.get("code")); out.output = Convert<std::string>::from(value.get("output")); out.errors = Convert<std::string>::from(value.get("errors")); return out; }
+    static Value to(const FormsRunResult &value) { return record_of({{"ok", Convert<bool>::to(value.ok)}, {"code", Convert<double>::to(value.code)}, {"output", Convert<std::string>::to(value.output)}, {"errors", Convert<std::string>::to(value.errors)}}); }
+}; }
 namespace detail { template <> struct Convert<FormsControlSpec> {
-    static FormsControlSpec from(const Value &value) { FormsControlSpec out; if (value.is_nil()) return out; out.kind = Convert<std::string>::from(value.get("kind")); out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.form = Convert<std::optional<std::string>>::from(value.get("form")); out.parent = Convert<std::optional<std::string>>::from(value.get("parent")); out.x = Convert<std::optional<double>>::from(value.get("x")); out.y = Convert<std::optional<double>>::from(value.get("y")); out.width = Convert<std::optional<double>>::from(value.get("width")); out.height = Convert<std::optional<double>>::from(value.get("height")); out.text = Convert<std::optional<std::string>>::from(value.get("text")); out.items = Convert<std::optional<std::vector<std::string>>>::from(value.get("items")); out.value = Convert<std::optional<double>>::from(value.get("value")); out.min = Convert<std::optional<double>>::from(value.get("min")); out.max = Convert<std::optional<double>>::from(value.get("max")); out.selected_index = Convert<std::optional<double>>::from(value.get("selectedIndex")); out.checked = Convert<std::optional<bool>>::from(value.get("checked")); out.enabled = Convert<std::optional<bool>>::from(value.get("enabled")); out.visible = Convert<std::optional<bool>>::from(value.get("visible")); out.border = Convert<std::optional<bool>>::from(value.get("border")); out.group = Convert<std::optional<std::string>>::from(value.get("group")); out.image = Convert<std::optional<std::string>>::from(value.get("image")); out.fit = Convert<std::optional<std::string>>::from(value.get("fit")); out.mode = Convert<std::optional<std::string>>::from(value.get("mode")); out.filter = Convert<std::optional<std::string>>::from(value.get("filter")); return out; }
-    static Value to(const FormsControlSpec &value) { return record_of({{"kind", Convert<std::string>::to(value.kind)}, {"name", Convert<std::optional<std::string>>::to(value.name)}, {"form", Convert<std::optional<std::string>>::to(value.form)}, {"parent", Convert<std::optional<std::string>>::to(value.parent)}, {"x", Convert<std::optional<double>>::to(value.x)}, {"y", Convert<std::optional<double>>::to(value.y)}, {"width", Convert<std::optional<double>>::to(value.width)}, {"height", Convert<std::optional<double>>::to(value.height)}, {"text", Convert<std::optional<std::string>>::to(value.text)}, {"items", Convert<std::optional<std::vector<std::string>>>::to(value.items)}, {"value", Convert<std::optional<double>>::to(value.value)}, {"min", Convert<std::optional<double>>::to(value.min)}, {"max", Convert<std::optional<double>>::to(value.max)}, {"selectedIndex", Convert<std::optional<double>>::to(value.selected_index)}, {"checked", Convert<std::optional<bool>>::to(value.checked)}, {"enabled", Convert<std::optional<bool>>::to(value.enabled)}, {"visible", Convert<std::optional<bool>>::to(value.visible)}, {"border", Convert<std::optional<bool>>::to(value.border)}, {"group", Convert<std::optional<std::string>>::to(value.group)}, {"image", Convert<std::optional<std::string>>::to(value.image)}, {"fit", Convert<std::optional<std::string>>::to(value.fit)}, {"mode", Convert<std::optional<std::string>>::to(value.mode)}, {"filter", Convert<std::optional<std::string>>::to(value.filter)}}); }
+    static FormsControlSpec from(const Value &value) { FormsControlSpec out; if (value.is_nil()) return out; out.kind = Convert<std::string>::from(value.get("kind")); out.name = Convert<std::optional<std::string>>::from(value.get("name")); out.form = Convert<std::optional<std::string>>::from(value.get("form")); out.parent = Convert<std::optional<std::string>>::from(value.get("parent")); out.x = Convert<std::optional<double>>::from(value.get("x")); out.y = Convert<std::optional<double>>::from(value.get("y")); out.width = Convert<std::optional<double>>::from(value.get("width")); out.height = Convert<std::optional<double>>::from(value.get("height")); out.text = Convert<std::optional<std::string>>::from(value.get("text")); out.items = Convert<std::optional<std::vector<std::string>>>::from(value.get("items")); out.value = Convert<std::optional<double>>::from(value.get("value")); out.min = Convert<std::optional<double>>::from(value.get("min")); out.max = Convert<std::optional<double>>::from(value.get("max")); out.selected_index = Convert<std::optional<double>>::from(value.get("selectedIndex")); out.checked = Convert<std::optional<bool>>::from(value.get("checked")); out.enabled = Convert<std::optional<bool>>::from(value.get("enabled")); out.visible = Convert<std::optional<bool>>::from(value.get("visible")); out.border = Convert<std::optional<bool>>::from(value.get("border")); out.group = Convert<std::optional<std::string>>::from(value.get("group")); out.image = Convert<std::optional<std::string>>::from(value.get("image")); out.fit = Convert<std::optional<std::string>>::from(value.get("fit")); out.mode = Convert<std::optional<std::string>>::from(value.get("mode")); out.filter = Convert<std::optional<std::string>>::from(value.get("filter")); out.anchor = Convert<std::optional<std::string>>::from(value.get("anchor")); out.dock = Convert<std::optional<std::string>>::from(value.get("dock")); out.padding = Convert<std::optional<double>>::from(value.get("padding")); out.page = Convert<std::optional<double>>::from(value.get("page")); out.tooltip = Convert<std::optional<std::string>>::from(value.get("tooltip")); out.font = Convert<std::optional<std::string>>::from(value.get("font")); out.font_size = Convert<std::optional<double>>::from(value.get("fontSize")); out.bold = Convert<std::optional<bool>>::from(value.get("bold")); out.italic = Convert<std::optional<bool>>::from(value.get("italic")); out.underline = Convert<std::optional<bool>>::from(value.get("underline")); out.color = Convert<std::optional<std::string>>::from(value.get("color")); out.background = Convert<std::optional<std::string>>::from(value.get("background")); out.align = Convert<std::optional<std::string>>::from(value.get("align")); out.cursor = Convert<std::optional<std::string>>::from(value.get("cursor")); out.placeholder = Convert<std::optional<std::string>>::from(value.get("placeholder")); out.password = Convert<std::optional<bool>>::from(value.get("password")); out.read_only = Convert<std::optional<bool>>::from(value.get("readOnly")); out.max_length = Convert<std::optional<double>>::from(value.get("maxLength")); out.no_wrap = Convert<std::optional<bool>>::from(value.get("noWrap")); out.multi = Convert<std::optional<bool>>::from(value.get("multi")); out.editable = Convert<std::optional<bool>>::from(value.get("editable")); out.sortable = Convert<std::optional<bool>>::from(value.get("sortable")); out.vertical = Convert<std::optional<bool>>::from(value.get("vertical")); out.indeterminate = Convert<std::optional<bool>>::from(value.get("indeterminate")); out.step = Convert<std::optional<double>>::from(value.get("step")); out.decimals = Convert<std::optional<double>>::from(value.get("decimals")); out.url = Convert<std::optional<std::string>>::from(value.get("url")); out.columns = Convert<std::optional<std::vector<std::string>>>::from(value.get("columns")); out.rows = Convert<std::optional<std::vector<std::vector<std::string>>>>::from(value.get("rows")); out.tab_index = Convert<std::optional<double>>::from(value.get("tabIndex")); out.context_menu = Convert<std::optional<std::string>>::from(value.get("contextMenu")); return out; }
+    static Value to(const FormsControlSpec &value) { return record_of({{"kind", Convert<std::string>::to(value.kind)}, {"name", Convert<std::optional<std::string>>::to(value.name)}, {"form", Convert<std::optional<std::string>>::to(value.form)}, {"parent", Convert<std::optional<std::string>>::to(value.parent)}, {"x", Convert<std::optional<double>>::to(value.x)}, {"y", Convert<std::optional<double>>::to(value.y)}, {"width", Convert<std::optional<double>>::to(value.width)}, {"height", Convert<std::optional<double>>::to(value.height)}, {"text", Convert<std::optional<std::string>>::to(value.text)}, {"items", Convert<std::optional<std::vector<std::string>>>::to(value.items)}, {"value", Convert<std::optional<double>>::to(value.value)}, {"min", Convert<std::optional<double>>::to(value.min)}, {"max", Convert<std::optional<double>>::to(value.max)}, {"selectedIndex", Convert<std::optional<double>>::to(value.selected_index)}, {"checked", Convert<std::optional<bool>>::to(value.checked)}, {"enabled", Convert<std::optional<bool>>::to(value.enabled)}, {"visible", Convert<std::optional<bool>>::to(value.visible)}, {"border", Convert<std::optional<bool>>::to(value.border)}, {"group", Convert<std::optional<std::string>>::to(value.group)}, {"image", Convert<std::optional<std::string>>::to(value.image)}, {"fit", Convert<std::optional<std::string>>::to(value.fit)}, {"mode", Convert<std::optional<std::string>>::to(value.mode)}, {"filter", Convert<std::optional<std::string>>::to(value.filter)}, {"anchor", Convert<std::optional<std::string>>::to(value.anchor)}, {"dock", Convert<std::optional<std::string>>::to(value.dock)}, {"padding", Convert<std::optional<double>>::to(value.padding)}, {"page", Convert<std::optional<double>>::to(value.page)}, {"tooltip", Convert<std::optional<std::string>>::to(value.tooltip)}, {"font", Convert<std::optional<std::string>>::to(value.font)}, {"fontSize", Convert<std::optional<double>>::to(value.font_size)}, {"bold", Convert<std::optional<bool>>::to(value.bold)}, {"italic", Convert<std::optional<bool>>::to(value.italic)}, {"underline", Convert<std::optional<bool>>::to(value.underline)}, {"color", Convert<std::optional<std::string>>::to(value.color)}, {"background", Convert<std::optional<std::string>>::to(value.background)}, {"align", Convert<std::optional<std::string>>::to(value.align)}, {"cursor", Convert<std::optional<std::string>>::to(value.cursor)}, {"placeholder", Convert<std::optional<std::string>>::to(value.placeholder)}, {"password", Convert<std::optional<bool>>::to(value.password)}, {"readOnly", Convert<std::optional<bool>>::to(value.read_only)}, {"maxLength", Convert<std::optional<double>>::to(value.max_length)}, {"noWrap", Convert<std::optional<bool>>::to(value.no_wrap)}, {"multi", Convert<std::optional<bool>>::to(value.multi)}, {"editable", Convert<std::optional<bool>>::to(value.editable)}, {"sortable", Convert<std::optional<bool>>::to(value.sortable)}, {"vertical", Convert<std::optional<bool>>::to(value.vertical)}, {"indeterminate", Convert<std::optional<bool>>::to(value.indeterminate)}, {"step", Convert<std::optional<double>>::to(value.step)}, {"decimals", Convert<std::optional<double>>::to(value.decimals)}, {"url", Convert<std::optional<std::string>>::to(value.url)}, {"columns", Convert<std::optional<std::vector<std::string>>>::to(value.columns)}, {"rows", Convert<std::optional<std::vector<std::vector<std::string>>>>::to(value.rows)}, {"tabIndex", Convert<std::optional<double>>::to(value.tab_index)}, {"contextMenu", Convert<std::optional<std::string>>::to(value.context_menu)}}); }
 }; }
 namespace detail { template <> struct Convert<MeshVertexInputUv> {
     static MeshVertexInputUv from(const Value &value) { MeshVertexInputUv out; if (value.is_nil()) return out; out.u = Convert<double>::from(value.get("u")); out.v = Convert<double>::from(value.get("v")); return out; }
@@ -5978,6 +6261,14 @@ inline void InputModule::set_invert_mouse(bool invert_x, bool invert_y) const { 
 inline std::tuple<bool, bool> InputModule::get_invert_mouse() const { return detail::Convert<std::tuple<bool, bool>>::from(detail::invoke(*this, "getInvertMouse", {})); }
 inline std::optional<std::string> InputModule::get_last_key_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getLastKeyPressed", {})); }
 inline std::optional<std::string> InputModule::get_char_pressed() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getCharPressed", {})); }
+inline void InputModule::bind_action(std::string_view name, const Value & bindings) const { detail::invoke(*this, "bindAction", {Value(name), bindings}); }
+inline bool InputModule::unbind_action(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "unbindAction", {Value(name)})); }
+inline std::optional<std::vector<std::string>> InputModule::get_action_bindings(std::string_view name) const { return detail::Convert<std::optional<std::vector<std::string>>>::from(detail::invoke(*this, "getActionBindings", {Value(name)})); }
+inline bool InputModule::is_action_down(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionDown", {Value(name)})); }
+inline bool InputModule::is_action_pressed(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionPressed", {Value(name)})); }
+inline bool InputModule::is_action_released(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "isActionReleased", {Value(name)})); }
+inline double InputModule::get_axis(std::string_view negative, std::string_view positive) const { return detail::Convert<double>::from(detail::invoke(*this, "getAxis", {Value(negative), Value(positive)})); }
+inline std::tuple<double, double> InputModule::get_vector(std::string_view left, std::string_view right, std::string_view up, std::string_view down) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getVector", {Value(left), Value(right), Value(up), Value(down)})); }
 inline bool InputModule::show_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "showKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::open_keyboard(std::optional<bool> implicit) const { return detail::Convert<bool>::from(detail::invoke(*this, "openKeyboard", {detail::Convert<std::optional<bool>>::to(implicit)})); }
 inline bool InputModule::hide_keyboard(std::optional<bool> implicit_only) const { return detail::Convert<bool>::from(detail::invoke(*this, "hideKeyboard", {detail::Convert<std::optional<bool>>::to(implicit_only)})); }
@@ -6077,6 +6368,11 @@ inline std::vector<FsWalkEntry> FsModule::walk(std::optional<std::string_view> p
 inline void FsModule::rename(std::string_view from, std::string_view to) const { detail::invoke(*this, "rename", {Value(from), Value(to)}); }
 inline void FsModule::copy(std::string_view from, std::string_view to) const { detail::invoke(*this, "copy", {Value(from), Value(to)}); }
 inline bool FsModule::remove_file(std::string_view path) const { return detail::Convert<bool>::from(detail::invoke(*this, "removeFile", {Value(path)})); }
+inline void SavesModule::save(std::string_view name, const Value & data) const { detail::invoke(*this, "save", {Value(name), data}); }
+inline Value SavesModule::load(std::string_view name, const Value & default_) const { return detail::Convert<Value>::from(detail::invoke(*this, "load", {Value(name), default_})); }
+inline bool SavesModule::exists(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "exists", {Value(name)})); }
+inline bool SavesModule::delete_(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "delete", {Value(name)})); }
+inline std::vector<std::string> SavesModule::list() const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "list", {})); }
 inline bool AndroidModule::is_android() const { return detail::Convert<bool>::from(detail::invoke(*this, "isAndroid", {})); }
 inline std::optional<std::string> AndroidModule::get_device_id() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "getDeviceId", {})); }
 inline std::optional<double> AndroidModule::get_sdk_int() const { return detail::Convert<std::optional<double>>::from(detail::invoke(*this, "getSdkInt", {})); }
@@ -6272,6 +6568,12 @@ inline GpuBuffer GpuModule::new_buffer(const Value & values, std::optional<std::
 inline std::vector<PluginInfo> PluginsModule::list() const { return detail::Convert<std::vector<PluginInfo>>::from(detail::invoke(*this, "list", {})); }
 inline bool PluginsModule::has(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "has", {Value(name)})); }
 inline Value PluginsModule::require(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "require", {Value(name)})); }
+inline std::vector<PackageInfo> PackagesModule::list() const { return detail::Convert<std::vector<PackageInfo>>::from(detail::invoke(*this, "list", {})); }
+inline bool PackagesModule::has(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "has", {Value(name)})); }
+inline Value PackagesModule::require(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "require", {Value(name)})); }
+inline std::string PackagesModule::path(std::string_view name, std::optional<std::string_view> file) const { return detail::Convert<std::string>::from(detail::invoke(*this, "path", {Value(name), (file ? Value(*file) : Value())})); }
+inline std::vector<std::string> PackagesModule::files(std::string_view name, std::optional<std::string_view> folder) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "files", {Value(name), (folder ? Value(*folder) : Value())})); }
+inline Entity PackagesModule::spawn(std::string_view name, std::string_view prefab, const std::optional<Entity> & parent, const Value & fields) const { return detail::Convert<Entity>::from(detail::invoke(*this, "spawn", {Value(name), Value(prefab), detail::Convert<std::optional<Entity>>::to(parent), fields})); }
 inline Value EditorModule::option(std::string_view name) const { return detail::Convert<Value>::from(detail::invoke(*this, "option", {Value(name)})); }
 inline std::string EditorModule::scene_kind() const { return detail::Convert<std::string>::from(detail::invoke(*this, "sceneKind", {})); }
 inline std::vector<double> EditorModule::selection() const { return detail::Convert<std::vector<double>>::from(detail::invoke(*this, "selection", {})); }
@@ -6287,6 +6589,13 @@ inline double EditorModule::add_component(double entity, std::string_view compon
 inline void EditorModule::set_component(double entity, double index, const Value & properties) const { detail::invoke(*this, "setComponent", {Value(entity), Value(index), properties}); }
 inline void EditorModule::remove_component(double entity, double index) const { detail::invoke(*this, "removeComponent", {Value(entity), Value(index)}); }
 inline void EditorModule::message(std::string_view text) const { detail::invoke(*this, "message", {Value(text)}); }
+inline Value EditorModule::fetch_json(std::string_view url, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "fetchJson", {Value(url), options})); }
+inline std::string EditorModule::fetch_text(std::string_view url, const Value & options) const { return detail::Convert<std::string>::from(detail::invoke(*this, "fetchText", {Value(url), options})); }
+inline void EditorModule::download(std::string_view url, std::string_view path, const Value & options) const { detail::invoke(*this, "download", {Value(url), Value(path), options}); }
+inline std::vector<std::string> EditorModule::unzip(std::string_view path, std::string_view folder) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "unzip", {Value(path), Value(folder)})); }
+inline void EditorModule::pack_image(std::string_view path, const Value & channels) const { detail::invoke(*this, "packImage", {Value(path), channels}); }
+inline void EditorModule::convert_image(std::string_view path, std::string_view target) const { detail::invoke(*this, "convertImage", {Value(path), Value(target)}); }
+inline std::string EditorModule::temporary_folder() const { return detail::Convert<std::string>::from(detail::invoke(*this, "temporaryFolder", {})); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }
@@ -6389,6 +6698,18 @@ inline double TweeningModule::cancel_all() const { return detail::Convert<double
 inline double TweeningModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline double TweeningModule::ease(double t, std::optional<std::string_view> style, std::optional<std::string_view> direction) const { return detail::Convert<double>::from(detail::invoke(*this, "ease", {Value(t), (style ? Value(*style) : Value()), (direction ? Value(*direction) : Value())})); }
 inline void TweeningModule::set_update(std::function<void(double)> callback) const { Value::set("update", (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<double>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())); }
+inline bool TimerHandle::cancel() const { return detail::Convert<bool>::from(detail::invoke(*this, "cancel", {})); }
+inline bool TimerHandle::pause() const { return detail::Convert<bool>::from(detail::invoke(*this, "pause", {})); }
+inline bool TimerHandle::resume() const { return detail::Convert<bool>::from(detail::invoke(*this, "resume", {})); }
+inline bool TimerHandle::is_done() const { return detail::Convert<bool>::from(detail::invoke(*this, "isDone", {})); }
+inline bool TimerHandle::is_paused() const { return detail::Convert<bool>::from(detail::invoke(*this, "isPaused", {})); }
+inline double TimerHandle::remaining() const { return detail::Convert<double>::from(detail::invoke(*this, "remaining", {})); }
+inline TimerHandle TimersModule::after(double seconds, std::function<void()> callback, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "after", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline TimerHandle TimersModule::every(double seconds, std::function<void()> callback, std::optional<double> count, const std::optional<Entity> & owner) const { return detail::Convert<TimerHandle>::from(detail::invoke(*this, "every", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value()), detail::Convert<std::optional<double>>::to(count), detail::Convert<std::optional<Entity>>::to(owner)})); }
+inline double TimersModule::cancel_all() const { return detail::Convert<double>::from(detail::invoke(*this, "cancelAll", {})); }
+inline double TimersModule::pause_all() const { return detail::Convert<double>::from(detail::invoke(*this, "pauseAll", {})); }
+inline double TimersModule::resume_all() const { return detail::Convert<double>::from(detail::invoke(*this, "resumeAll", {})); }
+inline double TimersModule::count() const { return detail::Convert<double>::from(detail::invoke(*this, "count", {})); }
 inline std::optional<double> AnimationClip::duration() const { return detail::Convert<std::optional<double>>::from(Value::get("duration")); }
 inline void AnimationClip::set_duration(std::optional<double> value) const { Value::set("duration", detail::Convert<std::optional<double>>::to(value)); }
 inline std::optional<bool> AnimationClip::looping() const { return detail::Convert<std::optional<bool>>::from(Value::get("looping")); }
@@ -8562,6 +8883,8 @@ inline std::string FormsCanvas::get_pixel(double x, double y) const { return det
 inline double FormsCanvas::width() const { return detail::Convert<double>::from(detail::invoke(*this, "width", {})); }
 inline double FormsCanvas::height() const { return detail::Convert<double>::from(detail::invoke(*this, "height", {})); }
 inline void FormsCanvas::save(std::string_view path) const { detail::invoke(*this, "save", {Value(path)}); }
+inline void FormsCanvas::copy() const { detail::invoke(*this, "copy", {}); }
+inline bool FormsCanvas::paste(std::optional<double> x, std::optional<double> y) const { return detail::Convert<bool>::from(detail::invoke(*this, "paste", {detail::Convert<std::optional<double>>::to(x), detail::Convert<std::optional<double>>::to(y)})); }
 inline std::string FormsModule::platform() const { return detail::Convert<std::string>::from(Value::get("platform")); }
 inline void FormsModule::set_platform(std::string_view value) const { Value::set("platform", Value(value)); }
 inline bool FormsModule::unified() const { return detail::Convert<bool>::from(Value::get("unified")); }
@@ -8577,6 +8900,28 @@ inline void FormsModule::open(std::string_view form, std::optional<bool> modal) 
 inline void FormsModule::close(std::string_view form) const { detail::invoke(*this, "close", {Value(form)}); }
 inline bool FormsModule::is_open(std::string_view form) const { return detail::Convert<bool>::from(detail::invoke(*this, "isOpen", {Value(form)})); }
 inline void FormsModule::click(std::string_view control) const { detail::invoke(*this, "click", {Value(control)}); }
+inline std::optional<FormsEventInfo> FormsModule::event() const { return detail::Convert<std::optional<FormsEventInfo>>::from(detail::invoke(*this, "event", {})); }
+inline void FormsModule::cancel_event() const { detail::invoke(*this, "cancelEvent", {}); }
+inline void FormsModule::focus(std::string_view control) const { detail::invoke(*this, "focus", {Value(control)}); }
+inline std::optional<std::string> FormsModule::focused() const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "focused", {})); }
+inline double FormsModule::add_row(std::string_view table, const std::vector<std::string> & cells, std::optional<double> index) const { return detail::Convert<double>::from(detail::invoke(*this, "addRow", {Value(table), detail::Convert<std::vector<std::string>>::to(cells), detail::Convert<std::optional<double>>::to(index)})); }
+inline void FormsModule::remove_row(std::string_view table, double index) const { detail::invoke(*this, "removeRow", {Value(table), Value(index)}); }
+inline std::string FormsModule::get_cell(std::string_view table, double row, double column) const { return detail::Convert<std::string>::from(detail::invoke(*this, "getCell", {Value(table), Value(row), Value(column)})); }
+inline void FormsModule::set_cell(std::string_view table, double row, double column, std::string_view text) const { detail::invoke(*this, "setCell", {Value(table), Value(row), Value(column), Value(text)}); }
+inline void FormsModule::sort(std::string_view table, double column, std::optional<bool> descending) const { detail::invoke(*this, "sort", {Value(table), Value(column), detail::Convert<std::optional<bool>>::to(descending)}); }
+inline double FormsModule::add_item(std::string_view control, std::string_view text, std::optional<double> index) const { return detail::Convert<double>::from(detail::invoke(*this, "addItem", {Value(control), Value(text), detail::Convert<std::optional<double>>::to(index)})); }
+inline void FormsModule::remove_item(std::string_view control, double index) const { detail::invoke(*this, "removeItem", {Value(control), Value(index)}); }
+inline void FormsModule::set_menu(const std::vector<FormsMenuItem> & menu, std::optional<std::string_view> form) const { detail::invoke(*this, "setMenu", {detail::Convert<std::vector<FormsMenuItem>>::to(menu), (form ? Value(*form) : Value())}); }
+inline void FormsModule::popup(std::string_view menu, std::optional<std::string_view> form) const { detail::invoke(*this, "popup", {Value(menu), (form ? Value(*form) : Value())}); }
+inline std::string FormsModule::get_clipboard() const { return detail::Convert<std::string>::from(detail::invoke(*this, "getClipboard", {})); }
+inline void FormsModule::set_clipboard(std::string_view text) const { detail::invoke(*this, "setClipboard", {Value(text)}); }
+inline void FormsModule::open_url(std::string_view target) const { detail::invoke(*this, "openUrl", {Value(target)}); }
+inline void FormsModule::notify(std::string_view text, std::optional<std::string_view> title) const { detail::invoke(*this, "notify", {Value(text), (title ? Value(*title) : Value())}); }
+inline void FormsModule::set_tray(const std::optional<FormsTray> & tray) const { detail::invoke(*this, "setTray", {detail::Convert<std::optional<FormsTray>>::to(tray)}); }
+inline double FormsModule::run(std::string_view program, const std::optional<std::vector<std::string>> & arguments, std::function<void(FormsRunResult)> callback) const { return detail::Convert<double>::from(detail::invoke(*this, "run", {Value(program), detail::Convert<std::optional<std::vector<std::string>>>::to(arguments), (callback ? neo::function([callback](Args args) -> Value { callback(detail::Convert<FormsRunResult>::from(args.size() > 0 ? args[0] : Value())); return Value(); }) : Value())})); }
+inline void FormsModule::stop_run(double run) const { detail::invoke(*this, "stopRun", {Value(run)}); }
+inline std::vector<std::string> FormsModule::arguments() const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "arguments", {})); }
+inline std::string FormsModule::theme() const { return detail::Convert<std::string>::from(detail::invoke(*this, "theme", {})); }
 inline void FormsModule::message_box(std::string_view text, std::optional<std::string_view> title) const { detail::invoke(*this, "messageBox", {Value(text), (title ? Value(*title) : Value())}); }
 inline std::optional<std::string> FormsModule::open_file(const std::optional<FormsFileOptions> & options) const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "openFile", {detail::Convert<std::optional<FormsFileOptions>>::to(options)})); }
 inline std::vector<std::string> FormsModule::open_files(const std::optional<FormsFileOptions> & options) const { return detail::Convert<std::vector<std::string>>::from(detail::invoke(*this, "openFiles", {detail::Convert<std::optional<FormsFileOptions>>::to(options)})); }
@@ -8626,6 +8971,7 @@ inline AudioModule audio() { return detail::Convert<AudioModule>::from(neo::glob
 inline MediaModule media() { return detail::Convert<MediaModule>::from(neo::global("media")); }
 inline MicrophoneModule microphone() { return detail::Convert<MicrophoneModule>::from(neo::global("microphone")); }
 inline FsModule fs() { return detail::Convert<FsModule>::from(neo::global("fs")); }
+inline SavesModule saves() { return detail::Convert<SavesModule>::from(neo::global("saves")); }
 inline AndroidModule android() { return detail::Convert<AndroidModule>::from(neo::global("android")); }
 inline MobileModule mobile() { return detail::Convert<MobileModule>::from(neo::global("mobile")); }
 inline HttpModule http() { return detail::Convert<HttpModule>::from(neo::global("http")); }
@@ -8636,12 +8982,14 @@ inline DiscordModule discord() { return detail::Convert<DiscordModule>::from(neo
 inline ShadersModule shaders() { return detail::Convert<ShadersModule>::from(neo::global("shaders")); }
 inline GpuModule gpu() { return detail::Convert<GpuModule>::from(neo::global("gpu")); }
 inline PluginsModule plugins() { return detail::Convert<PluginsModule>::from(neo::global("plugins")); }
+inline PackagesModule packages() { return detail::Convert<PackagesModule>::from(neo::global("packages")); }
 inline EditorModule editor() { return detail::Convert<EditorModule>::from(neo::global("editor")); }
 inline EcsModule ecs() { return detail::Convert<EcsModule>::from(neo::global("ecs")); }
 inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo::global("prefabs")); }
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }
 inline TweeningModule tweening() { return detail::Convert<TweeningModule>::from(neo::global("tweening")); }
 inline TweeningModule tween() { return detail::Convert<TweeningModule>::from(neo::global("tween")); }
+inline TimersModule timers() { return detail::Convert<TimersModule>::from(neo::global("timers")); }
 inline AnimationModule animation() { return detail::Convert<AnimationModule>::from(neo::global("animation")); }
 inline AnimationModule animations() { return detail::Convert<AnimationModule>::from(neo::global("animations")); }
 inline TransformModule transform() { return detail::Convert<TransformModule>::from(neo::global("transform")); }

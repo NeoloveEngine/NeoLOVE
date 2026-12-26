@@ -1014,6 +1014,28 @@ class InputModule:
         ...
     def getCharPressed(self) -> str | None:
         ...
+    def bindAction(self, name: str, bindings: str | Iterable[str], /) -> None:
+        """Give an action the keys that trigger it, instead of those it had. Besides key
+        names there are 'mouse left', 'mouse right', 'mouse middle', 'wheel up' and 'wheel down'.
+        """
+        ...
+    def unbindAction(self, name: str, /) -> bool:
+        ...
+    def getActionBindings(self, name: str, /) -> EngineSequence[str] | None:
+        ...
+    def isActionDown(self, name: str, /) -> bool:
+        """An action goes down with the first of its keys and up with the last one."""
+        ...
+    def isActionPressed(self, name: str, /) -> bool:
+        ...
+    def isActionReleased(self, name: str, /) -> bool:
+        ...
+    def getAxis(self, negative: str, positive: str, /) -> float:
+        """-1, 0 or 1 for two opposite actions."""
+        ...
+    def getVector(self, left: str, right: str, up: str, down: str, /) -> tuple[float, float]:
+        """A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D."""
+        ...
     def showKeyboard(self, implicit: bool | None = ..., /) -> bool:
         ...
     def openKeyboard(self, implicit: bool | None = ..., /) -> bool:
@@ -1444,6 +1466,23 @@ class FsModule:
     def copy(self, from_: str, to: str, /) -> None:
         ...
     def removeFile(self, path: str, /) -> bool:
+        ...
+
+class SavesModule:
+    """Save games by name: letters, digits, '-' and '_'. They also last in web builds."""
+    def save(self, name: str, data: Any, /) -> None:
+        """Saves numbers, strings, booleans and tables of them, instead of what had that name."""
+        ...
+    def load(self, name: str, default: Any | None = ..., /) -> Any:
+        """What was saved, or `default` if there is no such save."""
+        ...
+    def exists(self, name: str, /) -> bool:
+        ...
+    def delete(self, name: str, /) -> bool:
+        """False if there was no such save."""
+        ...
+    def list(self) -> EngineSequence[str]:
+        """The names of all saves, sorted."""
         ...
 
 class AndroidModule:
@@ -2048,6 +2087,49 @@ class PluginsModule:
         """What the plugin's `main` script returned. Starts the plugin if it has not started yet."""
         ...
 
+class PackageInfo:
+    """A package in the project's `packages` folder."""
+    name: str
+    title: str
+    version: str
+    description: str
+    author: str
+    path: str
+    """Its folder, such as `packages/toolbox`."""
+PackageInfoDict = TypedDict('PackageInfoDict', {
+    'name': str,
+    'title': str,
+    'version': str,
+    'description': str,
+    'author': str,
+    'path': str,
+}, total=False)
+
+class PackagesModule:
+    """The packages of this project: libraries of scripts, prefabs and assets."""
+    def list(self) -> EngineSequence[PackageInfo]:
+        ...
+    def has(self, name: str, /) -> bool:
+        ...
+    def require(self, name: str, /) -> Any:
+        """What the package's `main` script returned. It runs when the game first asks for it.
+        `toolbox/math.luau` is a script of the package instead.
+        """
+        ...
+    def path(self, name: str, file: str | None = ..., /) -> str:
+        """The project path of a file in a package, for every function that takes one. Raises an
+        error if the package does not have it. Without a file, the package's folder.
+        """
+        ...
+    def files(self, name: str, folder: str | None = ..., /) -> EngineSequence[str]:
+        """The project paths of all files in a package, or in one of its folders."""
+        ...
+    def spawn(self, name: str, prefab: str, parent: Entity | Mapping[str, Any] | None = ..., fields: Mapping[str, Any] | None = ..., /) -> Entity:
+        """Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+        its components start.
+        """
+        ...
+
 class EditorComponent:
     """A component of an entity in the scene that is open in the editor."""
     name: str
@@ -2130,6 +2212,33 @@ class EditorModule:
         ...
     def message(self, text: str, /) -> None:
         """Shows a line in the editor's status bar when the command is done."""
+        ...
+    def fetchJson(self, url: str, options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+        `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+        """
+        ...
+    def fetchText(self, url: str, options: Mapping[str, Any] | None = ..., /) -> str:
+        """Downloads a text, such as a web page."""
+        ...
+    def download(self, url: str, path: str, options: Mapping[str, Any] | None = ..., /) -> None:
+        """Downloads a file to a path in the project."""
+        ...
+    def unzip(self, path: str, folder: str, /) -> EngineSequence[str]:
+        """Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+        Names that some systems can't have are changed.
+        """
+        ...
+    def packImage(self, path: str, channels: Mapping[str, Any], /) -> None:
+        """Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
+        Channels that are left out come from the picture `base`, or are 255.
+        """
+        ...
+    def convertImage(self, path: str, target: str, /) -> None:
+        """Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too."""
+        ...
+    def temporaryFolder(self) -> str:
+        """A folder of the project that is deleted when the command is done."""
         ...
 
 class TransformModule:
@@ -2321,6 +2430,38 @@ class TweeningModule:
     def ease(self, t: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., /) -> float:
         ...
     update: Callable[[float], None]
+
+class TimerHandle:
+    def cancel(self) -> bool:
+        """These return false if the timer is done, or already paused or running."""
+        ...
+    def pause(self) -> bool:
+        ...
+    def resume(self) -> bool:
+        ...
+    def isDone(self) -> bool:
+        ...
+    def isPaused(self) -> bool:
+        ...
+    def remaining(self) -> float:
+        """Seconds until the next run, or 0 if there is none."""
+        ...
+
+class TimersModule:
+    """Callbacks in game time. A timer with an owner ends when that entity is deleted."""
+    def after(self, seconds: float, callback: Callable[[], None], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        ...
+    def every(self, seconds: float, callback: Callable[[], None], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        """Runs `count` times, or until it is cancelled."""
+        ...
+    def cancelAll(self) -> float:
+        ...
+    def pauseAll(self) -> float:
+        ...
+    def resumeAll(self) -> float:
+        ...
+    def count(self) -> float:
+        ...
 
 class AnimationKeyframe:
     time: float
@@ -4781,7 +4922,47 @@ class NativeModule:
     def __getattr__(self, name: str) -> Any: ...
     def __setattr__(self, name: str, value: Any) -> None: ...
 
-FormsEvent: TypeAlias = Literal['click', 'change', 'mousedown', 'mousemove', 'mouseup', 'close']
+FormsEvent: TypeAlias = Literal['click', 'change', 'doubleclick', 'rightclick', 'mousedown', 'mousemove', 'mouseup', 'mouseenter', 'mouseleave', 'wheel', 'keydown', 'keyup', 'focus', 'blur', 'drop', 'resize', 'columnclick', 'edit', 'closing', 'close']
+
+class FormsEventInfo:
+    """forms.event(): details of the event being handled. Fields that the event has
+    no value for are 0, '', false or empty.
+    """
+    event: str
+    control: str
+    x: float
+    """The mouse, from the control's top left corner; the new size for resize."""
+    y: float
+    text: str
+    """edit: the new text of the cell."""
+    row: float
+    """edit and columnclick: the cell, from 0."""
+    column: float
+    key: str
+    """keydown and keyup: like 'S', 'Enter' or 'F5'."""
+    ctrl: bool
+    """Command on macOS counts as ctrl."""
+    shift: bool
+    alt: bool
+    wheel: float
+    """Notches the wheel turned; up is positive."""
+    files: EngineSequence[str]
+    """drop: full paths."""
+FormsEventInfoDict = TypedDict('FormsEventInfoDict', {
+    'event': str,
+    'control': str,
+    'x': float,
+    'y': float,
+    'text': str,
+    'row': float,
+    'column': float,
+    'key': str,
+    'ctrl': bool,
+    'shift': bool,
+    'alt': bool,
+    'wheel': float,
+    'files': Iterable[str],
+}, total=False)
 
 FormsColor: TypeAlias = str | Any
 """Pixel color: '#rgb', '#rrggbb', '#rrggbbaa', a name like 'red', or {r, g, b, a} (0-255)."""
@@ -4823,10 +5004,63 @@ class FormsCanvas:
     def save(self, path: str, /) -> None:
         """Save the drawing as a PNG (project-relative path)."""
         ...
+    def copy(self) -> None:
+        """Put the drawing on the clipboard."""
+        ...
+    def paste(self, x: float | None = ..., y: float | None = ..., /) -> bool:
+        """Draw the clipboard's picture; false when it holds none."""
+        ...
+
+class FormsMenuItem:
+    """One entry of a menu. Entries with a name raise 'click'."""
+    name: str | None
+    text: str | None
+    """'-' is a line; '&' marks the letter that Alt picks it with."""
+    shortcut: str | None
+    """Like 'Ctrl+Shift+S'; Ctrl is Command on macOS."""
+    checkable: bool | None
+    checked: bool | None
+    enabled: bool | None
+    items: EngineSequence[FormsMenuItem] | None
+FormsMenuItemDict = TypedDict('FormsMenuItemDict', {
+    'name': str,
+    'text': str,
+    'shortcut': str,
+    'checkable': bool,
+    'checked': bool,
+    'enabled': bool,
+    'items': Iterable[FormsMenuItem | FormsMenuItemDict],
+}, total=False)
+
+class FormsTray:
+    """forms.setTray options. menu names a context menu of the main form."""
+    icon: str | None
+    tooltip: str | None
+    menu: str | None
+FormsTrayDict = TypedDict('FormsTrayDict', {
+    'icon': str,
+    'tooltip': str,
+    'menu': str,
+}, total=False)
+
+class FormsRunResult:
+    """How a program started with forms.run ended."""
+    ok: bool
+    code: float
+    output: str
+    errors: str
+FormsRunResultDict = TypedDict('FormsRunResultDict', {
+    'ok': bool,
+    'code': float,
+    'output': str,
+    'errors': str,
+}, total=False)
 
 class FormsControlSpec:
     """forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
-    combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+    combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+    scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+    separator, colorbutton, toggle.
     """
     kind: str
     name: str | None
@@ -4857,6 +5091,45 @@ class FormsControlSpec:
     like 'Images: png jpg | All files: *'.
     """
     filter: str | None
+    anchor: str | None
+    """Edges it keeps its distance to: 'left top', 'all', 'none', ..."""
+    dock: str | None
+    """'none' | 'top' | 'bottom' | 'left' | 'right' | 'fill'"""
+    padding: float | None
+    """Containers: space around docked controls."""
+    page: float | None
+    """Inside tabs and split panes: which page or pane, from 0."""
+    tooltip: str | None
+    font: str | None
+    fontSize: float | None
+    bold: bool | None
+    italic: bool | None
+    underline: bool | None
+    color: str | None
+    """'#rrggbb'; empty for the system's."""
+    background: str | None
+    align: str | None
+    """'default' | 'left' | 'center' | 'right'"""
+    cursor: str | None
+    """'default' | 'hand' | 'text' | 'cross' | 'wait' | 'move' | 'horizontal' | 'vertical' | 'no'"""
+    placeholder: str | None
+    password: bool | None
+    readOnly: bool | None
+    maxLength: float | None
+    noWrap: bool | None
+    multi: bool | None
+    editable: bool | None
+    sortable: bool | None
+    vertical: bool | None
+    indeterminate: bool | None
+    step: float | None
+    decimals: float | None
+    url: str | None
+    columns: EngineSequence[str] | None
+    """Tables: 'Title', 'Title:width' or 'Title:width:right', and the cells."""
+    rows: EngineSequence[EngineSequence[str]] | None
+    tabIndex: float | None
+    contextMenu: str | None
 FormsControlSpecDict = TypedDict('FormsControlSpecDict', {
     'kind': str,
     'name': str,
@@ -4881,6 +5154,37 @@ FormsControlSpecDict = TypedDict('FormsControlSpecDict', {
     'fit': str,
     'mode': str,
     'filter': str,
+    'anchor': str,
+    'dock': str,
+    'padding': float,
+    'page': float,
+    'tooltip': str,
+    'font': str,
+    'fontSize': float,
+    'bold': bool,
+    'italic': bool,
+    'underline': bool,
+    'color': str,
+    'background': str,
+    'align': str,
+    'cursor': str,
+    'placeholder': str,
+    'password': bool,
+    'readOnly': bool,
+    'maxLength': float,
+    'noWrap': bool,
+    'multi': bool,
+    'editable': bool,
+    'sortable': bool,
+    'vertical': bool,
+    'indeterminate': bool,
+    'step': float,
+    'decimals': float,
+    'url': str,
+    'columns': Iterable[str],
+    'rows': Iterable[Iterable[str]],
+    'tabIndex': float,
+    'contextMenu': str,
 }, total=False)
 
 class FormsFileOptions:
@@ -4909,14 +5213,19 @@ class FormsModule:
         Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
         mouse position: callback(name, x, y). forms.on('dialog', 'close', fn)
         runs when the user closes a dialog window.
-        Controls on dialog forms are named 'form.control'.
+        Controls on dialog forms are named 'form.control'. Menu items raise
+        'click' by their names; 'tray' is the icon of forms.setTray.
         """
         ...
     def get(self, control: str, property: str, /) -> Any:
         """Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
         selectedItem, items, enabled, visible, x, y, width, height, image, fit,
-        group; parent and kind (read only). Hiding or disabling a panel or
-        group box hides or disables everything in it.
+        group, and everything forms.create takes; selectedIndexes, selectedPath
+        (trees), focused; parent and kind (read only). Hiding or disabling a
+        container hides or disables everything in it. Forms have title, x, y,
+        width, height, minWidth, minHeight, maxWidth, maxHeight, state, visible,
+        topmost, resizable, icon, status, padding; menu items have text, enabled,
+        checked, items.
         """
         ...
     def set(self, control: str, property: str, value: Any, /) -> None:
@@ -4949,6 +5258,66 @@ class FormsModule:
         ...
     def click(self, control: str, /) -> None:
         """Click a button, check box or radio button as the user would."""
+        ...
+    def event(self) -> FormsEventInfo | None:
+        """Details of the event being handled; nil outside handlers."""
+        ...
+    def cancelEvent(self) -> None:
+        """Keep the control from acting on the event (keydown, wheel, rightclick,
+        edit), or the window from closing (closing).
+        """
+        ...
+    def focus(self, control: str, /) -> None:
+        """Give a control the keyboard, and the name of the one that has it."""
+        ...
+    def focused(self) -> str | None:
+        ...
+    def addRow(self, table: str, cells: Iterable[str], index: float | None = ..., /) -> float:
+        """Rows and columns count from 0. Without an index, rows and items go last.
+        Both return where the new one is.
+        """
+        ...
+    def removeRow(self, table: str, index: float, /) -> None:
+        ...
+    def getCell(self, table: str, row: float, column: float, /) -> str:
+        ...
+    def setCell(self, table: str, row: float, column: float, text: str, /) -> None:
+        ...
+    def sort(self, table: str, column: float, descending: bool | None = ..., /) -> None:
+        ...
+    def addItem(self, control: str, text: str, index: float | None = ..., /) -> float:
+        ...
+    def removeItem(self, control: str, index: float, /) -> None:
+        ...
+    def setMenu(self, menu: Iterable[FormsMenuItem | FormsMenuItemDict], form: str | None = ..., /) -> None:
+        """Replace a form's menu bar."""
+        ...
+    def popup(self, menu: str, form: str | None = ..., /) -> None:
+        """Show one of a form's context menus at the mouse."""
+        ...
+    def getClipboard(self) -> str:
+        ...
+    def setClipboard(self, text: str, /) -> None:
+        ...
+    def openUrl(self, target: str, /) -> None:
+        """Open a web address, or a file or folder in the app it belongs to."""
+        ...
+    def notify(self, text: str, title: str | None = ..., /) -> None:
+        """A notification of the OS."""
+        ...
+    def setTray(self, tray: FormsTray | FormsTrayDict | None = ..., /) -> None:
+        """An icon by the clock (macOS: in the menu bar); nil removes it."""
+        ...
+    def run(self, program: str, arguments: Iterable[str] | None = ..., callback: Callable[[FormsRunResult], None] | None = ..., /) -> float:
+        """Run a program without waiting. callback gets its result once it ends."""
+        ...
+    def stopRun(self, run: float, /) -> None:
+        ...
+    def arguments(self) -> EngineSequence[str]:
+        """What the app was started with, such as files to open."""
+        ...
+    def theme(self) -> str:
+        """The OS's choice: 'light' or 'dark'."""
         ...
     def messageBox(self, text: str, title: str | None = ..., /) -> None:
         ...
@@ -5013,6 +5382,7 @@ audio: AudioModule
 media: MediaModule
 microphone: MicrophoneModule
 fs: FsModule
+saves: SavesModule
 android: AndroidModule
 mobile: MobileModule
 http: HttpModule
@@ -5023,12 +5393,14 @@ discord: DiscordModule
 shaders: ShadersModule
 gpu: GpuModule
 plugins: PluginsModule
+packages: PackagesModule
 editor: EditorModule
 ecs: EcsModule
 prefabs: PrefabsModule
 prefab: PrefabsModule
 tweening: TweeningModule
 tween: TweeningModule
+timers: TimersModule
 animation: AnimationModule
 animations: AnimationModule
 transform: TransformModule

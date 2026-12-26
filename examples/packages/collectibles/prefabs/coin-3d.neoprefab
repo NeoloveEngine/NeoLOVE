@@ -1,0 +1,689 @@
+[
+  {
+    "id": 1,
+    "name": "Coin",
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "position_z": 0.0,
+    "size_x": 100.0,
+    "size_y": 100.0,
+    "rotation": 0.0,
+    "rotation_x": 0.0,
+    "rotation_y": 0.0,
+    "rotation_z": 0.0,
+    "scale": 1.0,
+    "scale_x": 1.0,
+    "scale_y": 1.0,
+    "scale_z": 1.0,
+    "anchor_x": 0.0,
+    "anchor_y": 0.0,
+    "parent": null,
+    "enabled": true,
+    "components": [
+      {
+        "kind": "Script",
+        "path": "packages/collectibles/components/Collectible.luau",
+        "variables": [
+          {
+            "name": "kind",
+            "value": {
+              "type": "Text",
+              "value": "coin"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "worth",
+            "value": {
+              "type": "Number",
+              "value": 1.0
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "collector",
+            "value": {
+              "type": "Text",
+              "value": "Player"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "radius",
+            "value": {
+              "type": "Number",
+              "value": 1.2
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "sound",
+            "value": {
+              "type": "Audio",
+              "value": "packages/collectibles/sounds/coin.wav"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "Script",
+        "path": "packages/toolbox/components/Spin.luau",
+        "variables": [
+          {
+            "name": "speed",
+            "value": {
+              "type": "Number",
+              "value": 120.0
+            },
+            "control": {
+              "kind": "Field"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "name": "Model",
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "position_z": 0.0,
+    "size_x": 100.0,
+    "size_y": 100.0,
+    "rotation": 0.0,
+    "rotation_x": 90.0,
+    "rotation_y": 0.0,
+    "rotation_z": 0.0,
+    "scale": 1.0,
+    "scale_x": 0.8,
+    "scale_y": 0.1,
+    "scale_z": 0.8,
+    "anchor_x": 0.0,
+    "anchor_y": 0.0,
+    "parent": 1,
+    "enabled": true,
+    "components": [
+      {
+        "kind": "Core",
+        "name": "MeshRenderer3D",
+        "props": [
+          {
+            "name": "primitive",
+            "label": "Primitive",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "cylinder",
+                "options": [
+                  "none",
+                  "cube",
+                  "sphere",
+                  "plane",
+                  "quad",
+                  "cylinder",
+                  "capsule",
+                  "cone",
+                  "terrain"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "mesh_path",
+            "label": "Mesh",
+            "value": {
+              "t": "Mesh",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": true
+          },
+          {
+            "name": "material",
+            "label": "Material",
+            "value": {
+              "t": "Material",
+              "v": "packages/collectibles/materials/gold.neomaterial"
+            },
+            "advanced": false,
+            "optional": true
+          },
+          {
+            "name": "shader",
+            "label": "Shader",
+            "value": {
+              "t": "Shader",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": true
+          },
+          {
+            "name": "surface_shader",
+            "label": "Surface Shader",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "pbr",
+                "options": [
+                  "pbr",
+                  "toon",
+                  "rim",
+                  "unlit"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "texture",
+            "label": "Texture",
+            "value": {
+              "t": "Image",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "normal_texture",
+            "label": "Fallback Normal Map",
+            "value": {
+              "t": "Image",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "filter",
+            "label": "Scaling",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "inherit",
+                "options": [
+                  "inherit",
+                  "nearest",
+                  "linear",
+                  "smooth"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "color",
+            "label": "Tint",
+            "value": {
+              "t": "Color",
+              "v": [
+                255,
+                255,
+                255,
+                255
+              ]
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "metallic",
+            "label": "Fallback Metallic",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "roughness",
+            "label": "Fallback Roughness",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "visible",
+            "label": "Visible",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "casts_shadows",
+            "label": "Casts Shadows",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "receives_shadows",
+            "label": "Receives Shadows",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "double_sided",
+            "label": "Double Sided",
+            "value": {
+              "t": "Bool",
+              "v": false
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_size_x",
+            "label": "Primitive X",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_size_y",
+            "label": "Primitive Y",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_size_z",
+            "label": "Primitive Z",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_radius",
+            "label": "Primitive Radius",
+            "value": {
+              "t": "Number",
+              "v": 0.5
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_height",
+            "label": "Primitive Height",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "primitive_segments",
+            "label": "Primitive Segments",
+            "value": {
+              "t": "Int",
+              "v": 24
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "primitive_rings",
+            "label": "Primitive Rings",
+            "value": {
+              "t": "Int",
+              "v": 12
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_operation",
+            "label": "CSG Operation",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "none",
+                "options": [
+                  "none",
+                  "union",
+                  "difference",
+                  "intersection"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_primitive",
+            "label": "Brush Shape",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "cube",
+                "options": [
+                  "cube",
+                  "sphere",
+                  "cylinder",
+                  "capsule",
+                  "cone"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_position_x",
+            "label": "Brush X",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_position_y",
+            "label": "Brush Y",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_position_z",
+            "label": "Brush Z",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_rotation_x",
+            "label": "Brush Rotation X",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "csg_rotation_y",
+            "label": "Brush Rotation Y",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "csg_rotation_z",
+            "label": "Brush Rotation Z",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "csg_scale_x",
+            "label": "Brush Scale X",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_scale_y",
+            "label": "Brush Scale Y",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "csg_scale_z",
+            "label": "Brush Scale Z",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_size_x",
+            "label": "Terrain Width",
+            "value": {
+              "t": "Number",
+              "v": 64.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_size_z",
+            "label": "Terrain Depth",
+            "value": {
+              "t": "Number",
+              "v": 64.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_height",
+            "label": "Terrain Height",
+            "value": {
+              "t": "Number",
+              "v": 8.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_resolution",
+            "label": "Terrain Resolution",
+            "value": {
+              "t": "Int",
+              "v": 128
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_heightmap",
+            "label": "Terrain Heightmap",
+            "value": {
+              "t": "Image",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_seed",
+            "label": "Terrain Seed",
+            "value": {
+              "t": "Int",
+              "v": 1
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "terrain_frequency",
+            "label": "Terrain Noise Frequency",
+            "value": {
+              "t": "Number",
+              "v": 0.05
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "terrain_octaves",
+            "label": "Terrain Octaves",
+            "value": {
+              "t": "Number",
+              "v": 5.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "displacement_map",
+            "label": "Displacement Map",
+            "value": {
+              "t": "Image",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "displacement_strength",
+            "label": "Displacement Strength",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "displacement_midlevel",
+            "label": "Displacement Midlevel",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "animation",
+            "label": "Animation Clip",
+            "value": {
+              "t": "Text",
+              "v": ""
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "animation_autoplay",
+            "label": "Animation Autoplay",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "animation_looping",
+            "label": "Animation Loop",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "animation_playing",
+            "label": "Animation Playing",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "animation_speed",
+            "label": "Animation Speed",
+            "value": {
+              "t": "Number",
+              "v": 1.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "animation_blend_time",
+            "label": "Animation Blend (s)",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "enabled",
+            "label": "Enabled",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const EVERYTHING: &str = "everything";
 
-const IMAGES: [&str; 10] =
-    ["jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "dds", "ico"];
+const IMAGES: [&str; 11] =
+    ["jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "exr", "dds", "ico"];
 const SOUNDS: [&str; 3] = ["mp3", "flac", "vorbis"];
 const SYSTEMS: [&str; 6] =
     ["net", "capture", "scripting", "native-ui", "dialogs", "shader-compiler"];
@@ -152,7 +152,7 @@ fn inspect(path: &Path, bytes: &[u8], features: &mut BTreeSet<&'static str>) {
 /// The format of an image or sound from its first bytes. PNG and WAV are always
 /// supported, and TGA has no signature.
 fn format_of(bytes: &[u8]) -> Option<&'static str> {
-    const SIGNATURES: [(&[u8], &str); 15] = [
+    const SIGNATURES: [(&[u8], &str); 16] = [
         (b"\xff\xd8\xff", "jpeg"),
         (b"GIF8", "gif"),
         (b"BM", "bmp"),
@@ -162,7 +162,8 @@ fn format_of(bytes: &[u8]) -> Option<&'static str> {
         (b"P5\n", "pnm"),
         (b"P6\n", "pnm"),
         (b"P7\n", "pnm"),
-        (b"#?RADIANCE", "hdr"),
+        (b"#?", "hdr"),
+        (b"\x76\x2f\x31\x01", "exr"),
         (b"DDS ", "dds"),
         (b"\0\0\x01\0", "ico"),
         (b"ID3", "mp3"),
@@ -299,6 +300,8 @@ mod tests {
         assert_eq!(found("wrong.png", b"\xff\xd8\xff\xe0"), ["jpeg"]);
         assert_eq!(found("a.webp", b"RIFF\0\0\0\0WEBPVP8 "), ["webp"]);
         assert_eq!(found("a.tga", b"\0\0\x02"), ["tga"]);
+        assert_eq!(found("sky.bin", b"#?RGBE\n"), ["hdr"]);
+        assert_eq!(found("sky.bin", b"\x76\x2f\x31\x01\x02"), ["exr"]);
         assert_eq!(found("music.ogg", b"OggS"), ["vorbis"]);
         assert_eq!(found("model.glb", b"glTF....\xff\xd8\xff"), ["jpeg"]);
         assert_eq!(found("sky.fs", b"void main() {}"), ["shader-compiler"]);

@@ -6,8 +6,9 @@
 //! against live control values. Message boxes are recorded instead of shown, so
 //! nothing blocks. The MCP `run_native_test` tool drives this command.
 
-use super::api::{get_property, set_property};
-use super::{App, ERRORS, Event, EventKind, EventSink, Shared, dispatch};
+use super::properties::{from_json, get_property, set_property};
+use super::state::Target;
+use super::{App, ERRORS, Event, EventKind, EventSink, Scripts, Shared, dispatch};
 use crate::native_app::form::ControlKind;
 use mlua::{Lua, Value};
 use serde::Deserialize;
@@ -22,6 +23,9 @@ use std::time::{Duration, Instant};
 pub(crate) struct Job {
     #[serde(default)]
     pub steps: Vec<Step>,
+    /// What `forms.arguments()` returns.
+    #[serde(default)]
+    pub arguments: Vec<String>,
     /// Save a PNG of the window after the last step.
     #[serde(default)]
     pub screenshot: Option<PathBuf>,
@@ -41,6 +45,9 @@ pub(crate) struct Step {
     pub text: Option<String>,
     #[serde(default)]
     pub index: Option<i64>,
+    /// For edit: the table's column, from 0.
+    #[serde(default)]
+    pub column: Option<i64>,
     #[serde(default)]
     pub item: Option<String>,
     #[serde(default)]
@@ -72,6 +79,7 @@ struct Driver {
 }
 
 pub(crate) fn run(project_root: &Path, job: Job, report_path: &Path) -> Result<(), String> {
+    super::set_arguments(job.arguments);
     let report = match App::start(project_root, None, true) {
         Err(error) => json!({
             "passed": false,
@@ -91,10 +99,12 @@ pub(crate) fn run(project_root: &Path, job: Job, report_path: &Path) -> Result<(
             let (lua, state, scripts) = (app.lua.clone(), app.state.clone(), app.scripts.clone());
             let sink_driver = driver.clone();
             let sink: EventSink = Rc::new(move |event: Event| {
-                dispatch(&lua, &state, &scripts, event);
-                if event.kind == EventKind::Tick {
-                    advance(&lua, &state, &sink_driver);
+                let kind = event.kind;
+                let go_on = dispatch(&lua, &state, &scripts, event);
+                if kind == EventKind::Tick {
+                    advance(&lua, &state, &scripts, &sink_driver);
                 }
+                go_on
             });
             let (lua, state) = (app.lua.clone(), app.state.clone());
             let result = app.run(sink);
@@ -128,7 +138,7 @@ fn take_errors() -> Vec<String> {
 
 /// Run steps until one needs time to pass. One user action runs per tick so the
 /// toolkit and timers get to process it, like a person clicking.
-fn advance(lua: &Lua, state: &Shared, driver: &Rc<RefCell<Driver>>) {
+fn advance(lua: &Lua, state: &Shared, scripts: &Scripts, driver: &Rc<RefCell<Driver>>) {
     loop {
         let (step, index) = {
             let mut driver = driver.borrow_mut();
@@ -190,7 +200,7 @@ fn advance(lua: &Lua, state: &Shared, driver: &Rc<RefCell<Driver>>) {
                     }
                 }
             }
-            _ => Outcome::Action(act(lua, state, &step)),
+            _ => Outcome::Action(act(lua, state, scripts, &step)),
         };
         let mut driver = driver.borrow_mut();
         let (ok, result) = match outcome {
@@ -212,7 +222,7 @@ fn advance(lua: &Lua, state: &Shared, driver: &Rc<RefCell<Driver>>) {
         }
         driver.results.push(entry);
         driver.index += 1;
-        if matches!(step.action.as_str(), "click" | "type" | "set" | "select" | "drag" | "close" | "open") {
+        if matches!(step.action.as_str(), "click" | "type" | "set" | "select" | "drag" | "close" | "open" | "menu" | "key" | "doubleclick" | "rightclick" | "drop" | "resize" | "edit") {
             // Let the toolkit and timers settle before the next step.
             return;
         }
@@ -235,7 +245,11 @@ fn lua_error(error: mlua::Error) -> (String, Json) {
 }
 
 /// Perform a user action and raise the events the toolkit would.
-fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
+fn act(lua: &Lua, state: &Shared, scripts: &Scripts, step: &Step) -> Result<Json, (String, Json)> {
+    let raise = |event: Event| dispatch(lua, state, scripts, event);
+    if matches!(step.action.as_str(), "menu" | "drop" | "resize") || (step.action == "key" && step.control.is_none()) {
+        return act_on_window(state, step, &raise);
+    }
     if matches!(step.action.as_str(), "open" | "close") {
         let form = step
             .form
@@ -244,17 +258,18 @@ fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
         let window = state.borrow().resolve_window(form).map_err(lua_error)?;
         if step.action == "open" {
             let modal = state.borrow().windows[window].form.modal;
-            state.borrow_mut().windows[window].open = true;
-            let backend = state.borrow().backend.clone();
-            backend.show_window(window, true, modal);
+            state.borrow_mut().open_window(window, modal);
         } else {
             // The user closing the window with its title-bar button.
             if window == 0 {
                 return Err(("use forms.quit to end the app; closing main ends the test".into(), Json::Null));
             }
+            if !raise(Event::window(window, EventKind::Closing)) {
+                return Err((format!("{form} refused to close"), Json::Null));
+            }
             let backend = state.borrow().backend.clone();
             backend.show_window(window, false, false);
-            dispatch_event(lua, state, Event::new(window, EventKind::Close));
+            raise(Event::window(window, EventKind::Close));
         }
         return Ok(Json::Null);
     }
@@ -272,28 +287,50 @@ fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
         "click" if kind.is_bitmap() => {
             let (x, y) = (step.x.unwrap_or(0.0), step.y.unwrap_or(0.0));
             for kind in [EventKind::MouseDown, EventKind::MouseUp, EventKind::Click] {
-                dispatch_event(lua, state, Event { control: id, kind, x, y });
+                raise(Event::new(id, kind).at(x, y));
             }
+            return Ok(Json::Null);
+        }
+        "doubleclick" | "rightclick" => {
+            let event = if step.action == "doubleclick" { EventKind::DoubleClick } else { EventKind::RightClick };
+            raise(Event::new(id, event).at(step.x.unwrap_or(0.0), step.y.unwrap_or(0.0)));
+            return Ok(Json::Null);
+        }
+        "key" => {
+            let key = key(step)?;
+            raise(Event::new(id, EventKind::KeyDown).with_text(key.as_str()));
+            raise(Event::new(id, EventKind::KeyUp).with_text(key));
+            return Ok(Json::Null);
+        }
+        "edit" => {
+            if kind != ControlKind::Table || !state.borrow().control(id).editable {
+                return Err((format!("{name} is not an editable table"), Json::Null));
+            }
+            let (Some(row), Some(column), Some(text)) = (step.index, step.column, step.text.as_ref()) else {
+                return Err(("edit needs \"index\" (the row), \"column\" and \"text\"".into(), Json::Null));
+            };
+            raise(Event::new(id, EventKind::Edit).at(row as f64, column as f64).with_text(text));
             return Ok(Json::Null);
         }
         "click" => {
             if kind == ControlKind::FilePicker {
                 // Presses Browse...; queue the chosen path with an answer step.
-                if super::browse(state, id) {
-                    dispatch_event(lua, state, Event::new(id, EventKind::Change));
-                }
+                raise(Event::new(id, EventKind::Click));
                 return Ok(Json::Null);
             }
-            if !matches!(kind, ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton) {
-                return Err((format!("{} controls cannot be clicked", kind.label()), Json::Null));
+            if !super::api::clicks(kind) {
+                for kind in [EventKind::MouseDown, EventKind::MouseUp] {
+                    raise(Event::new(id, kind).at(step.x.unwrap_or(0.0), step.y.unwrap_or(0.0)));
+                }
+                return Ok(Json::Null);
             }
             let backend = state.borrow().backend.clone();
             backend.click(id);
             return Ok(Json::Null);
         }
         "drag" => {
-            if kind != ControlKind::Canvas {
-                return Err(("drag works on Canvas controls".into(), Json::Null));
+            if !matches!(kind, ControlKind::Canvas | ControlKind::Split) {
+                return Err(("drag works on Canvas and Split Panes controls".into(), Json::Null));
             }
             let points = step
                 .value
@@ -308,9 +345,9 @@ fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
                     0 => EventKind::MouseDown,
                     _ => EventKind::MouseMove,
                 };
-                dispatch_event(lua, state, Event { control: id, kind, x: pair[0], y: pair[1] });
+                raise(Event::new(id, kind).at(pair[0], pair[1]));
                 if index == count - 1 {
-                    dispatch_event(lua, state, Event { control: id, kind: EventKind::MouseUp, x: pair[0], y: pair[1] });
+                    raise(Event::new(id, EventKind::MouseUp).at(pair[0], pair[1]));
                 }
             }
             return Ok(Json::Null);
@@ -321,11 +358,11 @@ fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
             ("text".to_string(), Value::String(lua.create_string(&text).map_err(lua_error)?))
         }
         "select" => {
-            if !kind.has_items() {
+            if !kind.has_selection() {
                 return Err((format!("{} controls have no items", kind.label()), Json::Null));
             }
             let index = match (&step.item, step.index) {
-                (Some(item), _) => state.borrow().control(id).items
+                (Some(item), _) => item_texts(&state.borrow(), id)
                     .iter()
                     .position(|candidate| candidate == item)
                     .ok_or_else(|| (format!("{name} has no item {item:?}"), json!(state.borrow().control(id).items)))?
@@ -341,60 +378,115 @@ fn act(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
                 .clone()
                 .ok_or_else(|| ("set needs \"property\"".to_string(), Json::Null))?;
             let value = step.value.clone().unwrap_or(Json::Null);
-            (property, to_lua(lua, &value).map_err(lua_error)?)
+            (property, from_json(lua, &value).map_err(lua_error)?)
         }
         other => {
             return Err((
-                format!("unknown action {other:?}; use click, type, set, select, drag, open, close, answer, wait, expect, expect_message, expect_dialog"),
+                format!("unknown action {other:?}; use click, doubleclick, rightclick, type, key, set, select, edit, drag, menu, drop, resize, open, close, answer, wait, expect, expect_message, expect_dialog"),
                 Json::Null,
             ));
         }
     };
     set_property(&mut state.borrow_mut(), name, &property, &value).map_err(lua_error)?;
+    super::events::tell_resized(state);
     if matches!(property.as_str(), "text" | "checked" | "value" | "selectedIndex" | "selected" | "selectedItem") {
-        let event = if kind.has_checked() { EventKind::Click } else { EventKind::Change };
-        if kind == ControlKind::RadioButton {
-            super::select_radio(state, id);
-        }
-        super::call_handlers(state, id, event, name, None);
-        if event == EventKind::Click {
-            super::call_handlers(state, id, EventKind::Change, name, None);
-        }
+        raise(Event::new(id, if kind.has_checked() { EventKind::Click } else { EventKind::Change }));
     }
     state.borrow_mut().flush();
     Ok(Json::Null)
 }
 
-/// Raise an event without a running scripts handle: handlers only.
-fn dispatch_event(lua: &Lua, state: &Shared, event: Event) {
-    let _ = lua;
-    match event.kind {
-        EventKind::Close => {
-            let name = {
-                let mut state = state.borrow_mut();
-                state.windows[event.control].open = false;
-                state.windows[event.control].name.clone()
+fn key(step: &Step) -> Result<String, (String, Json)> {
+    let text = step.text.as_deref().unwrap_or_default();
+    super::menu::Shortcut::parse(text)
+        .map(|shortcut| shortcut.to_string())
+        .map_err(|error| (format!("key needs \"text\" like \"Ctrl+S\": {error}"), Json::Null))
+}
+
+/// Steps that are for a window: `form`, else the main one.
+fn act_on_window(state: &Shared, step: &Step, raise: &dyn Fn(Event) -> bool) -> Result<Json, (String, Json)> {
+    let window = match &step.form {
+        Some(form) => state.borrow().resolve_window(form).map_err(lua_error)?,
+        None => 0,
+    };
+    match step.action.as_str() {
+        "menu" => {
+            let item = step.item.as_deref().ok_or_else(|| ("menu needs \"item\"".to_string(), Json::Null))?;
+            let target = state.borrow_mut().target(item).map_err(lua_error)?;
+            let Target::Command(command) = target else {
+                return Err((format!("{item} is not a menu item"), Json::Null));
             };
-            super::call_handlers(state, super::WINDOW_KEY + event.control, EventKind::Close, &name, None);
+            if !state.borrow().command_item(command).is_some_and(|item| item.enabled) {
+                return Err((format!("{item} is disabled; a user could not choose it"), Json::Null));
+            }
+            let id = state.borrow_mut().command_choice(command);
+            if let Some(id) = id {
+                raise(Event::new(id, EventKind::Menu));
+            }
         }
-        kind => {
-            let name = state.borrow().display_name(event.control);
-            let position = state
-                .borrow()
-                .control(event.control)
-                .kind
-                .is_bitmap()
-                .then_some((event.x, event.y));
-            super::call_handlers(state, event.control, kind, &name, position);
+        "key" => {
+            let key = key(step)?;
+            // Without a control the shortcuts of the menu bar work too.
+            let choice = state.borrow_mut().menu_bar_shortcut(window, &key);
+            match choice {
+                Some(id) => drop(raise(Event::new(id, EventKind::Menu))),
+                None => {
+                    raise(Event::window(window, EventKind::KeyDown).with_text(key.as_str()));
+                    raise(Event::window(window, EventKind::KeyUp).with_text(key));
+                }
+            }
+        }
+        "drop" => {
+            let files = match &step.value {
+                Some(Json::String(path)) => vec![path.clone()],
+                Some(Json::Array(paths)) => paths.iter().filter_map(Json::as_str).map(str::to_string).collect(),
+                _ => Vec::new(),
+            };
+            if files.is_empty() {
+                return Err(("drop needs value: a path or a list of paths".into(), Json::Null));
+            }
+            let files: Vec<String> = files
+                .iter()
+                .map(|path| state.borrow().picture_path(path).to_string_lossy().into_owned())
+                .collect();
+            let mut place = (step.x.unwrap_or(0.0), step.y.unwrap_or(0.0));
+            if let Some(control) = &step.control {
+                let state = state.borrow();
+                let rect = state.window_rect(state.resolve(control).map_err(lua_error)?);
+                place = (place.0 + rect.x as f64 + 1.0, place.1 + rect.y as f64 + 1.0);
+            }
+            raise(Event::window(window, EventKind::Drop).at(place.0, place.1).with_text(files.join("\n")));
+        }
+        _ => {
+            let size = state.borrow().windows[window].size;
+            let size = (step.x.unwrap_or(size.0 as f64) as f32, step.y.unwrap_or(size.1 as f64) as f32);
+            state.borrow_mut().move_window(window, None, size);
+            super::events::tell_resized(state);
+            let name = state.borrow().windows[window].name.clone();
+            let event = Event::window(window, EventKind::Resize).at(size.0 as f64, size.1 as f64);
+            super::events::call_handlers(state, &Target::Window(window), EventKind::Resize, &name, &event, false);
         }
     }
-    state.borrow_mut().flush();
+    Ok(Json::Null)
+}
+
+/// What `select` can name: items, or the first cell of each row.
+fn item_texts(state: &super::state::State, id: usize) -> Vec<String> {
+    let control = state.control(id);
+    match control.kind {
+        ControlKind::Table => control.rows.iter().map(|row| row.first().cloned().unwrap_or_default()).collect(),
+        ControlKind::Tree => super::form::tree_items(&control.items)
+            .into_iter()
+            .map(|item| item.1.to_string())
+            .collect(),
+        _ => control.items.clone(),
+    }
 }
 
 fn expect(lua: &Lua, state: &Shared, step: &Step) -> Result<Json, (String, Json)> {
     let name = control(step)?;
     let property = step.property.as_deref().unwrap_or("text");
-    let actual = get_property(lua, &state.borrow(), name, property).map_err(lua_error)?;
+    let actual = get_property(lua, &mut state.borrow_mut(), name, property).map_err(lua_error)?;
     let actual = to_json(&actual);
     if let Some(expected) = &step.equals {
         if !same(&actual, expected) {
@@ -466,14 +558,19 @@ fn finish(lua: &Lua, state: &Shared, driver: &mut Driver, stopped: Option<String
             Err(error) => json!({"ok":false,"error":error}),
         }
     });
-    let state_ref = state.borrow();
+    let listed: Vec<(usize, String, super::form::Control)> = {
+        let state = state.borrow();
+        state
+            .alive()
+            .filter(|(_, live)| live.part.is_none())
+            .map(|(id, live)| (id, state.display_name(id), live.control.clone()))
+            .collect()
+    };
     let mut controls = serde_json::Map::new();
-    for (id, live) in state_ref.alive() {
-        let control = &live.control;
-        let display = state_ref.display_name(id);
+    for (id, display, control) in listed {
         let mut values = serde_json::Map::new();
         values.insert("kind".into(), json!(control.kind));
-        if !state_ref.shown(id) && control.visible {
+        if !state.borrow().shown(id) && control.visible {
             values.insert("hidden_by_container".into(), json!(true));
         }
         let mut properties = vec!["text", "enabled", "visible"];
@@ -487,15 +584,22 @@ fn finish(lua: &Lua, state: &Shared, driver: &mut Driver, stopped: Option<String
             properties.extend(["value", "min", "max"]);
         }
         if control.kind.has_items() {
-            properties.extend(["items", "selectedIndex", "selectedItem"]);
+            properties.push("items");
+        }
+        if control.kind == ControlKind::Table {
+            properties.extend(["columns", "rows"]);
+        }
+        if control.kind.has_selection() {
+            properties.extend(["selectedIndex", "selectedItem"]);
         }
         for property in properties {
-            if let Ok(value) = get_property(lua, &state_ref, &display, property) {
+            if let Ok(value) = get_property(lua, &mut state.borrow_mut(), &display, property) {
                 values.insert(property.into(), to_json(&value));
             }
         }
         controls.insert(display, Json::Object(values));
     }
+    let state_ref = state.borrow();
     let open_forms: Vec<_> = state_ref.windows.iter().filter(|w| w.open).map(|w| w.name.clone()).collect();
     let errors = take_errors();
     let passed = errors.is_empty() && driver.results.iter().all(|entry| entry["ok"] == true);
@@ -515,26 +619,6 @@ fn finish(lua: &Lua, state: &Shared, driver: &mut Driver, stopped: Option<String
         report["screenshot"] = screenshot;
     }
     report
-}
-
-fn to_lua(lua: &Lua, value: &Json) -> mlua::Result<Value> {
-    Ok(match value {
-        Json::Null => Value::Nil,
-        Json::Bool(flag) => Value::Boolean(*flag),
-        Json::Number(number) => match number.as_i64() {
-            Some(integer) => Value::Integer(integer),
-            None => Value::Number(number.as_f64().unwrap_or(0.0)),
-        },
-        Json::String(text) => Value::String(lua.create_string(text)?),
-        Json::Array(items) => {
-            let table = lua.create_table()?;
-            for (index, item) in items.iter().enumerate() {
-                table.raw_set(index + 1, to_lua(lua, item)?)?;
-            }
-            Value::Table(table)
-        }
-        Json::Object(_) => return Err(mlua::Error::external("objects are not control values")),
-    })
 }
 
 fn to_json(value: &Value) -> Json {

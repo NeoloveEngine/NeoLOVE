@@ -271,7 +271,7 @@ fn validate_scene(scene: &Scene) -> Result<(), String> {
         }
         for component in &entity.components {
             if let Component::Core { name, .. } = component {
-                if !scene::CORE_COMPONENTS.contains(&name.as_str()) {
+                if scene::core_component_props(name).is_empty() {
                     return Err(format!("unknown core component {name}"));
                 }
             }
@@ -728,7 +728,8 @@ fn tools() -> Vec<Json> {
             "Native projects: run the app headless and silently with the real OS toolkit (no window appears). Performs steps like a user, in order, and checks control values. Message boxes are recorded, not shown. Returns a PASSED/FAILED summary, step results, script errors, print output and every control's final values.",
             schema(
                 json!({
-                    "steps":{"type":"array","description":"Example: [{\"action\":\"type\",\"control\":\"nameBox\",\"text\":\"Ada\"},{\"action\":\"click\",\"control\":\"helloButton\"},{\"action\":\"expect\",\"control\":\"output\",\"property\":\"text\",\"equals\":\"Hello, Ada!\"}]. Actions: click (Image/Canvas: at x, y); type (text, raises change); select (item or index, raises change); set (property + value, raises change for user-editable values); drag (Canvas: value [x1, y1, x2, y2, ...] as mousedown/mousemove/mouseup); open / close (form: a dialog, close acts like the user closing its window); wait (seconds); expect (property defaults to text; equals or contains; within = seconds to keep retrying for async work); expect_message (contains: a recorded message box); answer (value: the reply for the next forms.openFile/openFiles/saveFile/pickFolder/confirm/pickColor dialog — a path, a list of paths, true/false or a color; null or no answer queued = the user cancelled; queue it before the step that opens the dialog); expect_dialog (contains: dialog kind such as saveFile, or its title). Dialog controls are named form.control. Hidden or disabled controls refuse actions, as for a user.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","select","set","drag","open","close","answer","wait","expect","expect_message","expect_dialog"]},"control":{"type":"string"},"form":{"type":"string"},"property":{"type":"string"},"value":{},"text":{"type":"string"},"index":{"type":"integer"},"item":{"type":"string"},"seconds":{"type":"number","minimum":0},"equals":{},"contains":{"type":"string"},"within":{"type":"number","minimum":0},"x":{"type":"number"},"y":{"type":"number"}},"required":["action"],"additionalProperties":false}},
+                    "steps":{"type":"array","description":"Example: [{\"action\":\"type\",\"control\":\"nameBox\",\"text\":\"Ada\"},{\"action\":\"click\",\"control\":\"helloButton\"},{\"action\":\"expect\",\"control\":\"output\",\"property\":\"text\",\"equals\":\"Hello, Ada!\"}]. Actions: click (Image/Canvas: at x, y); type (text, raises change); select (item or index, raises change); set (property + value, raises change for user-editable values); drag (Canvas: value [x1, y1, x2, y2, ...] as mousedown/mousemove/mouseup); open / close (form: a dialog, close acts like the user closing its window); wait (seconds); expect (property defaults to text; equals or contains; within = seconds to keep retrying for async work); expect_message (contains: a recorded message box); answer (value: the reply for the next forms.openFile/openFiles/saveFile/pickFolder/confirm/pickColor dialog — a path, a list of paths, true/false or a color; null or no answer queued = the user cancelled; queue it before the step that opens the dialog); expect_dialog (contains: dialog kind such as saveFile, or its title). Dialog controls are named form.control. Hidden or disabled controls refuse actions, as for a user. More actions: doubleclick / rightclick (x, y); key (text like \"Ctrl+S\"; without control, menu shortcuts work too); menu (item: a menu item's name); edit (table: index, column, text); drop (value: a path or list; control or x, y); resize (x, y: the form's new size); select also works on tables and trees; click on others raises mousedown and mouseup. openUrl, notify and setTray are recorded for expect_dialog, not done.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","doubleclick","rightclick","type","key","menu","select","set","edit","drag","drop","resize","open","close","answer","wait","expect","expect_message","expect_dialog"]},"control":{"type":"string"},"form":{"type":"string"},"property":{"type":"string"},"value":{},"text":{"type":"string"},"index":{"type":"integer"},"column":{"type":"integer"},"item":{"type":"string"},"seconds":{"type":"number","minimum":0},"equals":{},"contains":{"type":"string"},"within":{"type":"number","minimum":0},"x":{"type":"number"},"y":{"type":"number"}},"required":["action"],"additionalProperties":false}},
+                    "arguments":{"type":"array","items":{"type":"string"},"description":"What forms.arguments() returns"},
                     "screenshot":{"type":"boolean","default":false,"description":"Include a PNG of the window after the last step"},
                     "output":{"type":"string","description":"Save that PNG in the project"},
                     "visible":{"type":"boolean","default":false,"description":"Linux: show the window while testing instead of rendering offscreen"},
@@ -740,13 +741,13 @@ fn tools() -> Vec<Json> {
         ),
         tool(
             "read_form",
-            "Native projects: read a form as JSON with its revision, plus the list of forms. `form` names it (default main; others are dialog windows). Controls have name, kind, x, y, width, height, text, enabled, visible, checked, value, min, max, items, selected, group, parent (a panel/group box; x/y are then relative to it), image, fit and border.",
+            "Native projects: read a form as JSON with its revision, plus the list of forms. `form` names it (default main; others are dialog windows). Controls have name, kind, x, y, width, height, text, enabled, visible, checked, value, min, max, items, selected, group, parent (a container; x/y are then relative to it), image, fit, border and more; those with their usual value are left out. See edit_form.",
             schema(json!({"form":text,"path":path}), &[]),
             true,
         ),
         tool(
             "edit_form",
-            "Native projects: apply an atomic form edit batch. Operations: set_form {fields: title/width/height/resizable/modal/unify}, add_control {control: {kind, name?, x?, y?, parent?, ...}}, set_control {name, fields}, remove_control {name} (also removes what is inside it). Kinds: label, button, textbox, textarea, checkbox, radiobutton, combobox, listbox, progressbar, slider, numberbox, groupbox, image (image: project-relative picture, fit: contain/cover/stretch/center), canvas, panel (border), scrollbox (border; scrolls when its contents extend past it), filepicker (text = path; mode: open/save/folder; filter: \"Images: png jpg | All files: *\"). Put controls in a panel, group box or scroll box with parent; their x/y are relative to it. The result is validated; failures leave the file unchanged. Requires read_form revision.",
+            "Native projects: apply an atomic form edit batch. Operations: set_form {fields: title/width/height/resizable/modal/unify/minWidth/minHeight/maxWidth/maxHeight/padding/icon/topmost/remember/state/acceptButton/cancelButton/statusBar/status (\"left | right\")/contextMenu, and menu/toolbar/contextMenus: lists of {name, text (\"-\": a line), shortcut, image, tooltip, checkable, checked, enabled, items}; contextMenus' outermost entries have a name and items}, add_control {control: {kind, name?, x?, y?, parent?, ...}}, set_control {name, fields}, remove_control {name} (also removes what is inside it). Kinds: label, button, textbox, textarea, checkbox, radiobutton, combobox, listbox, progressbar, slider, numberbox, groupbox, image (image: project-relative picture, fit: contain/cover/stretch/center), canvas, panel (border), scrollbox (border; scrolls when its contents extend past it), filepicker (text = path; mode: open/save/folder; filter: \"Images: png jpg | All files: *\"), tabs (items: the tabs), split (value: where the bar is; vertical), table (columns: [\"Title:width:align\"], rows: [[cell]], sortable, editable, multi), tree (items; two spaces in front: one level in), datepicker (text: yyyy-mm-dd), timepicker (HH:MM), link (url), separator, colorbutton (text: a color), toggle. All: anchor (\"left top right bottom\", all, none), dock (top/bottom/left/right/fill), page (which tab or pane, from 0), tooltip, font, fontSize, bold, italic, underline, color, background, align, cursor, tabIndex, contextMenu; inputs: placeholder, password, readOnly, maxLength, noWrap; numberbox: step, decimals; combobox: editable; slider/progressbar: vertical; progressbar: indeterminate. Put controls in a panel, group box, scroll box, tabs or split with parent; their x/y are relative to it. The result is validated; failures leave the file unchanged. Requires read_form revision.",
             schema(
                 json!({"form":text,"path":path,"expected_revision":revision,"operations":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","properties":{"op":{"type":"string","enum":["set_form","add_control","set_control","remove_control"]},"name":text,"fields":object,"control":object},"required":["op"]}}}),
                 &["expected_revision", "operations"],
@@ -755,9 +756,9 @@ fn tools() -> Vec<Json> {
         ),
         tool(
             "add_event_handler",
-            "Native projects: add an event handler to the project's entry script, in the project's language (like double-clicking the control in the designer). Event defaults to the control's main event. Canvas/Image handlers receive x and y. For a dialog closing, omit control and pass form plus event close.",
+            "Native projects: add an event handler to the project's entry script, in the project's language (like double-clicking the control in the designer). Event defaults to the control's main event; control may also be a menu item (click). Mouse events pass x and y; forms.event() has the rest. For a form closing, omit control and pass form plus event closing (forms.cancelEvent() keeps it open) or close.",
             schema(
-                json!({"control":text,"form":{"type":"string","default":"main"},"event":{"type":"string","enum":["click","change","mousedown","mousemove","mouseup","close"]}}),
+                json!({"control":text,"form":{"type":"string","default":"main"},"event":{"type":"string","enum":["click","change","doubleclick","rightclick","mousedown","mousemove","mouseup","mouseenter","mouseleave","wheel","keydown","keyup","focus","blur","drop","resize","columnclick","edit","closing","close"]}}),
                 &[],
             ),
             false,
@@ -1391,12 +1392,17 @@ fn load_form(
 }
 
 /// Overlay JSON `fields` on a serializable value, keeping the type's validation.
-fn merge_fields<T: Serialize + serde::de::DeserializeOwned>(value: &T, fields: &Json) -> Result<T, String> {
+/// `known` lists its fields; those with their usual value are not written out.
+fn merge_fields<T: Serialize + serde::de::DeserializeOwned>(
+    value: &T,
+    fields: &Json,
+    known: &[&str],
+) -> Result<T, String> {
     let fields = fields.as_object().ok_or("fields must be an object")?;
     let mut merged = serde_json::to_value(value).map_err(|e| e.to_string())?;
     for (key, field) in fields {
-        if merged.get(key).is_none() {
-            return Err(format!("unknown field {key:?}"));
+        if !known.contains(&key.as_str()) {
+            return Err(format!("unknown field {key:?}; the fields are {}", known.join(", ")));
         }
         merged[key] = field.clone();
     }
@@ -1404,7 +1410,7 @@ fn merge_fields<T: Serialize + serde::de::DeserializeOwned>(value: &T, fields: &
 }
 
 fn edit_form(project: &Project, arguments: &Json) -> Result<Json, String> {
-    use crate::native_app::form::{Control, ControlKind};
+    use crate::native_app::form::{Control, ControlKind, Form};
     let _lock = project.lock()?;
     let (path, mut form, current) = load_form(project, arguments)?;
     if arguments.get("expected_revision").and_then(Json::as_str) != Some(current.as_str()) {
@@ -1431,7 +1437,7 @@ fn edit_form(project: &Project, arguments: &Json) -> Result<Json, String> {
                 if let Some(object) = fields.as_object_mut() {
                     object.remove("controls");
                 }
-                form = merge_fields(&form, &fields).map_err(fail)?;
+                form = merge_fields(&form, &fields, &Form::FIELDS).map_err(fail)?;
             }
             Some("add_control") => {
                 let spec = operation.get("control").ok_or_else(|| fail("control is required".into()))?;
@@ -1448,7 +1454,7 @@ fn edit_form(project: &Project, arguments: &Json) -> Result<Json, String> {
                     object.remove("kind");
                     object.remove("name");
                 }
-                let control = merge_fields(&base, &fields).map_err(fail)?;
+                let control = merge_fields(&base, &fields, &Control::FIELDS).map_err(fail)?;
                 form.controls.push(control);
                 added.push(name);
             }
@@ -1456,7 +1462,7 @@ fn edit_form(project: &Project, arguments: &Json) -> Result<Json, String> {
                 let index = find(&form)?;
                 let fields = operation.get("fields").ok_or_else(|| fail("fields is required".into()))?;
                 let old_name = form.controls[index].name.clone();
-                form.controls[index] = merge_fields(&form.controls[index], fields).map_err(fail)?;
+                form.controls[index] = merge_fields(&form.controls[index], fields, &Control::FIELDS).map_err(fail)?;
                 let new_name = form.controls[index].name.clone();
                 if new_name != old_name {
                     for control in &mut form.controls {
@@ -1946,7 +1952,7 @@ fn run_native_test(project: &Project, arguments: &Json) -> Result<Json, String> 
     };
     let want_image = arguments.get("screenshot").and_then(Json::as_bool).unwrap_or(false)
         || arguments.get("output").is_some();
-    let job = json!({"steps":arguments.get("steps").cloned().unwrap_or(json!([])),"screenshot":want_image.then(|| image.clone())});
+    let job = json!({"steps":arguments.get("steps").cloned().unwrap_or(json!([])),"arguments":arguments.get("arguments").cloned().unwrap_or(json!([])),"screenshot":want_image.then(|| image.clone())});
     // Reject malformed steps before starting a toolkit.
     serde_json::from_value::<crate::native_app::testing::Job>(job.clone()).map_err(|e| format!("steps: {e}"))?;
     fs::write(&job_path, job.to_string()).map_err(|e| e.to_string())?;
@@ -2120,26 +2126,36 @@ fn execute(
             let language = crate::project_language::ProjectLanguage::read(&project.root)?;
             let (target, event, pointer) = match arguments.get("control").and_then(Json::as_str) {
                 None => {
-                    if arguments.get("event").and_then(Json::as_str) != Some("close") {
-                        return Err("give control, or event \"close\" with form for a window closing".into());
-                    }
+                    let event = arguments
+                        .get("event")
+                        .and_then(Json::as_str)
+                        .filter(|event| matches!(*event, "close" | "closing"))
+                        .ok_or("give control, or event \"closing\" or \"close\" with form for a window closing")?;
                     load_form(project, &json!({"form":form_name}))?;
-                    (form_name.clone(), "close".to_string(), false)
+                    (form_name.clone(), event.to_string(), false)
                 }
                 Some(control) => {
                     let (_, form, _) = load_form(project, &json!({"form":form_name}))?;
-                    let index = form
-                        .find(control)
-                        .ok_or_else(|| format!("the {form_name} form has no control named {control:?}"))?;
-                    let kind = form.controls[index].kind;
-                    let event = match arguments.get("event").and_then(Json::as_str) {
-                        Some(event) if kind.events().contains(&event) => event.to_string(),
-                        Some(other) => {
-                            return Err(format!("{} controls raise {:?}, not {other:?}", kind.label(), kind.events()));
+                    let event = arguments.get("event").and_then(Json::as_str);
+                    let (event, pointer) = match form.find(control) {
+                        Some(index) => {
+                            let kind = form.controls[index].kind;
+                            let event = event.or(kind.default_event()).unwrap_or("click");
+                            if !kind.raises(event) {
+                                return Err(format!(
+                                    "{} controls raise {}, not {event:?}",
+                                    kind.label(),
+                                    [kind.events(), &crate::native_app::form::ControlKind::COMMON_EVENTS].concat().join(", ")
+                                ));
+                            }
+                            (event.to_string(), kind.passes_position(event))
                         }
-                        None => kind.default_event().ok_or_else(|| format!("{} controls raise no events", kind.label()))?.to_string(),
+                        None if form.has_command(control) => match event.unwrap_or("click") {
+                            "click" => ("click".to_string(), false),
+                            other => return Err(format!("menu items raise click, not {other:?}")),
+                        },
+                        None => return Err(format!("the {form_name} form has no control or menu item named {control:?}")),
                     };
-                    let pointer = kind.is_bitmap();
                     let target = if form_name == "main" { control.to_string() } else { format!("{form_name}.{control}") };
                     (target, event, pointer)
                 }
@@ -2660,6 +2676,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn scenes_with_advanced_components_can_be_read_and_edited() {
+        let mut fixture = Fixture::new();
+        let mut scene = Scene::default();
+        for name in scene::ADVANCED_COMPONENTS.iter().chain(&["Tag3D", "Skybox3D"]) {
+            scene.entities[0].components.push(Component::core(name));
+        }
+        scene.save(&fixture.root.join("ropes.neoscene")).unwrap();
+        let read = fixture.call("read_scene", json!({"scene":"ropes.neoscene"}));
+        fixture.call(
+            "edit_scene",
+            json!({"scene":"ropes.neoscene","expected_revision":read["revision"],
+                "operations":[{"op":"set_entity","entity":scene.entities[0].id,"fields":{"x":7}}]}),
+        );
+        let edited = Scene::load(&fixture.root.join("ropes.neoscene")).unwrap();
+        assert_eq!(edited.entities[0].x, 7.0);
+        assert!(validate_scene(&edited).is_ok());
+        scene.entities[0].components.push(Component::core("Nonsense"));
+        assert!(validate_scene(&scene).is_err());
     }
 
     #[test]

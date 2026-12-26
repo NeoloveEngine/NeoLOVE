@@ -9,9 +9,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use serde_json::Value as Json;
 
 use super::*;
-use crate::plugins::commands::{self, Job, Outcome};
+use crate::plugins::commands::{self, Job, Outcome, Task};
 use crate::plugins::packages::{self, Listing};
-use crate::plugins::{self, Plugin};
+use crate::plugins::{self, Family, Plugin};
 use crate::scene::Scene;
 
 const ROW: f32 = 66.0;
@@ -156,9 +156,7 @@ impl EditorApp {
         let job = Job {
             root: self.project_root.clone(),
             plugin: plugin.to_owned(),
-            command,
-            options,
-            selection: self.selection_ids_ordered(),
+            task: Task::Command { command, options, selection: self.selection_ids_ordered() },
         };
         self.plugins.before = Some(before);
         self.plugins.cancel = Arc::default();
@@ -372,17 +370,17 @@ impl EditorApp {
         self.plugins.status = "Searching GitHub…".into();
         let (tx, query) = (self.plugins.tx.clone(), query.to_owned());
         std::thread::spawn(move || {
-            let result = packages::search(&query);
+            let result = packages::search(Family::Plugin, &query);
             let _ = tx.send(Event::Found { query, result });
         });
     }
 
     fn look_for_newer_plugins(&mut self, installed: &[Plugin]) {
         self.plugins.looked_for_newer = Some(Instant::now());
-        let (tx, installed) = (self.plugins.tx.clone(), installed.to_vec());
+        let (tx, installed, root) = (self.plugins.tx.clone(), installed.to_vec(), self.project_root.clone());
         std::thread::spawn(move || {
             for plugin in installed {
-                let version = packages::newer(&plugin).ok().flatten().map(|release| release.version);
+                let version = packages::newer(&root, &plugin).ok().flatten().map(|newer| newer.version().to_owned());
                 let _ = tx.send(Event::Newer { name: plugin.manifest.name, version });
             }
         });
@@ -407,7 +405,7 @@ impl EditorApp {
     fn install_plugin(&mut self, repository: &str) {
         let what = repository.to_owned();
         self.change_plugins(repository, move |root| {
-            let installed = packages::add(root, &what, false)?;
+            let installed = packages::add(root, Family::Plugin, &what, false)?;
             let names: Vec<_> = installed
                 .iter()
                 .map(|plugin| format!("{} {}", plugin.title(), plugin.version))
@@ -417,7 +415,7 @@ impl EditorApp {
     }
 
     pub(super) fn create_plugin(&mut self, name: &str) {
-        self.status = match plugins::packages::create(&self.project_root, name.trim(), self.language) {
+        self.status = match plugins::packages::create(&self.project_root, Family::Plugin, name.trim(), self.language) {
             Ok(_) => {
                 self.refresh_project_browser();
                 format!("Created plugins/{0}; describe it in plugins/{0}/plugin.json", name.trim())
@@ -453,6 +451,11 @@ impl EditorApp {
         let close = Rect::new(panel.right() - 32.0, y + 7.0, 24.0, 24.0);
         let mut open = !(interactive && ui.icon_toggle(close, icon::CLOSE, false, theme.text_dim));
 
+        if Self::draw_add_on_switch(ui, panel, false, interactive) {
+            self.open_packages(0);
+            return;
+        }
+
         for (index, name) in ["In this project", "Get more"].into_iter().enumerate() {
             let tab = Rect::new(x + 12.0 + index as f32 * 126.0, y + 40.0, 122.0, 26.0);
             if interactive && ui.list_row(tab, name, browse == (index == 1), 0.0) && browse != (index == 1) {
@@ -480,6 +483,17 @@ impl EditorApp {
                 self.search_plugins(query.trim());
             }
         } else {
+            let file = Rect::new(side.right() - 268.0, side.y, 136.0, 26.0);
+            if interactive
+                && ui.icon_button(file, icon::FOLDER_OPEN, "Install a file…")
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose a plugin package")
+                    .add_filter("NeoLOVE plugin", &[Family::Plugin.extension()])
+                    .pick_file()
+            {
+                self.install_plugin(&path.to_string_lossy());
+            }
+            ui.tooltip(file, Family::Plugin.warning());
             let new = Rect::new(side.right() - 126.0, side.y, 126.0, 26.0);
             if interactive && ui.icon_button(new, icon::ADD, "New plugin") {
                 self.open_prompt("Name of the plugin, such as screen-shake", Pending::CreatePlugin, "");
@@ -553,7 +567,7 @@ impl EditorApp {
             ui.painter.text_wrapped(rect, &text, 14.0, 18.0, theme.text_dim);
         }
         let footer = if browse {
-            packages::WARNING.to_owned()
+            Family::Plugin.warning().to_owned()
         } else if let Some(problem) = problems.first() {
             problem.clone()
         } else if !self.plugins.status.is_empty() {
@@ -605,7 +619,7 @@ impl EditorApp {
                     self.plugins.removing = None;
                     let name = name.clone();
                     self.change_plugins(&name.clone(), move |root| {
-                        packages::remove(root, &name, false).map(|()| format!("Removed {name}"))
+                        packages::remove(root, Family::Plugin, &name, false).map(|_| format!("Removed {name}"))
                     });
                 } else {
                     self.plugins.removing = Some(name.clone());

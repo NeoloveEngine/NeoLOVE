@@ -1,10 +1,9 @@
 //! The `forms` global that scripts in every language use.
 
 use super::bitmap::{self, Canvas};
-use super::form::{Control, ControlKind, Fit, PickMode, Platform, is_valid_name};
-use super::{
-    EventKind, FileDialog, FileDialogKind, Prop, Shared, State, TICK_MS, Timer, WINDOW_KEY, lua_error,
-};
+use super::form::{ControlKind, Platform};
+use super::state::{State, Target};
+use super::{EventKind, FileDialog, FileDialogKind, Shared, TICK_MS, Timer, Tray, events, lua_error, properties, system};
 use mlua::{Function, Lua, MultiValue, Table, Value};
 use std::time::{Duration, Instant};
 
@@ -20,7 +19,7 @@ pub(super) fn arguments(args: MultiValue) -> Vec<Value> {
     values
 }
 
-fn string_arg(values: &[Value], index: usize, what: &str) -> mlua::Result<String> {
+pub(super) fn string_arg(values: &[Value], index: usize, what: &str) -> mlua::Result<String> {
     match values.get(index) {
         Some(Value::String(text)) => Ok(text.to_str()?.to_string()),
         Some(Value::Integer(number)) => Ok(number.to_string()),
@@ -32,7 +31,7 @@ fn string_arg(values: &[Value], index: usize, what: &str) -> mlua::Result<String
     }
 }
 
-fn number_arg(values: &[Value], index: usize, what: &str) -> mlua::Result<f64> {
+pub(super) fn number_arg(values: &[Value], index: usize, what: &str) -> mlua::Result<f64> {
     match values.get(index) {
         Some(Value::Integer(number)) => Ok(*number as f64),
         Some(Value::Number(number)) => Ok(*number),
@@ -77,7 +76,7 @@ fn function_arg(lua: &Lua, values: &[Value], index: usize) -> mlua::Result<Funct
     }
 }
 
-fn truthy(value: &Value) -> bool {
+pub(super) fn truthy(value: &Value) -> bool {
     match value {
         Value::Nil => false,
         Value::Boolean(value) => *value,
@@ -98,7 +97,7 @@ pub(super) fn value_to_string(value: &Value) -> mlua::Result<String> {
     })
 }
 
-fn string_list(value: &Value) -> mlua::Result<Vec<String>> {
+pub(super) fn string_list(value: &Value) -> mlua::Result<Vec<String>> {
     match value {
         Value::Table(table) => table
             .sequence_values::<Value>()
@@ -107,272 +106,6 @@ fn string_list(value: &Value) -> mlua::Result<Vec<String>> {
         Value::Nil => Ok(Vec::new()),
         _ => Err(lua_error("forms: items must be a list of strings")),
     }
-}
-
-fn numeric_prop(prop: &str) -> Option<Prop> {
-    Some(match prop {
-        "checked" => Prop::Checked,
-        "value" => Prop::Value,
-        "min" => Prop::Min,
-        "max" => Prop::Max,
-        "selectedIndex" | "selected" => Prop::Selected,
-        "scrollX" => Prop::ScrollX,
-        "scrollY" => Prop::ScrollY,
-        _ => return None,
-    })
-}
-
-const PROPERTIES: &str = "text, checked, value, min, max, selectedIndex, selectedItem, items, \
-     enabled, visible, x, y, width, height, image, fit, scrollX, scrollY, mode, filter, kind, parent";
-
-fn unknown_property(prop: &str) -> mlua::Error {
-    lua_error(format!("forms: unknown property {prop:?}; use {PROPERTIES}"))
-}
-
-pub(super) fn get_property(lua: &Lua, state: &State, name: &str, prop: &str) -> mlua::Result<Value> {
-    let id = state.resolve(name)?;
-    let control = state.control(id);
-    let backend = &state.backend;
-    let string = |text: &str| lua.create_string(text).map(Value::String);
-    match prop {
-        "text" => string(&backend.text(id)),
-        "items" => {
-            let list = lua.create_table()?;
-            for (index, item) in control.items.iter().enumerate() {
-                list.raw_set(index + 1, item.as_str())?;
-            }
-            Ok(Value::Table(list))
-        }
-        "selectedItem" => {
-            let index = backend.number(id, Prop::Selected);
-            match control.items.get(index as usize).filter(|_| index >= 0.0) {
-                Some(item) => string(item),
-                None => Ok(Value::Nil),
-            }
-        }
-        // A control's own flags; containers can still hide or disable it.
-        "visible" => Ok(Value::Boolean(control.visible)),
-        "enabled" => Ok(Value::Boolean(control.enabled)),
-        "x" => Ok(Value::Number(control.x as f64)),
-        "y" => Ok(Value::Number(control.y as f64)),
-        "width" => Ok(Value::Number(control.width as f64)),
-        "height" => Ok(Value::Number(control.height as f64)),
-        "image" => string(&control.image),
-        "fit" => string(control.fit.as_str()),
-        "mode" => string(control.mode.as_str()),
-        "filter" => string(&control.filter),
-        "parent" => string(&control.parent),
-        "group" => string(&control.group),
-        "kind" => string(&serde_json::to_value(control.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default()),
-        _ => {
-            let Some(numeric) = numeric_prop(prop) else {
-                return Err(unknown_property(prop));
-            };
-            let value = backend.number(id, numeric);
-            if numeric == Prop::Checked {
-                Ok(Value::Boolean(value != 0.0))
-            } else if numeric == Prop::Selected || value.fract() == 0.0 {
-                Ok(Value::Integer(value as i64))
-            } else {
-                Ok(Value::Number(value))
-            }
-        }
-    }
-}
-
-pub(super) fn set_property(state: &mut State, name: &str, prop: &str, value: &Value) -> mlua::Result<()> {
-    let id = state.resolve(name)?;
-    let backend = state.backend.clone();
-    let kind = state.control(id).kind;
-    match prop {
-        "text" => backend.set_text(id, &value_to_string(value)?),
-        "items" => {
-            let items = string_list(value)?;
-            backend.set_items(id, &items);
-            state.control_mut(id).items = items;
-        }
-        "selectedItem" => {
-            let wanted = value_to_string(value)?;
-            let index = state
-                .control(id)
-                .items
-                .iter()
-                .position(|item| *item == wanted)
-                .map(|index| index as f64)
-                .unwrap_or(-1.0);
-            backend.set_number(id, Prop::Selected, index);
-        }
-        "visible" | "enabled" => {
-            let flag = truthy(value);
-            let control = state.control_mut(id);
-            if prop == "visible" {
-                control.visible = flag;
-            } else {
-                control.enabled = flag;
-            }
-            state.sync_subtree(id);
-        }
-        "x" | "y" | "width" | "height" => {
-            let number = number_arg(std::slice::from_ref(value), 0, prop)? as f32;
-            if !number.is_finite() {
-                return Err(lua_error(format!("forms: {prop} must be a finite number")));
-            }
-            let control = state.control_mut(id);
-            match prop {
-                "x" => control.x = number,
-                "y" => control.y = number,
-                "width" => control.width = number.max(1.0),
-                _ => control.height = number.max(1.0),
-            }
-            state.sync_subtree(id);
-        }
-        "image" => {
-            if !kind.is_bitmap() {
-                return Err(lua_error(format!("forms: {name} is a {}, not an Image or Canvas", kind.label())));
-            }
-            state.control_mut(id).image = value_to_string(value)?;
-            state.load_picture(id).map_err(lua_error)?;
-            state.refresh_bitmap(id);
-        }
-        "fit" => {
-            let text = value_to_string(value)?;
-            let fit = Fit::parse(&text).ok_or_else(|| {
-                lua_error(format!("forms: fit must be contain, cover, stretch or center, not {text:?}"))
-            })?;
-            state.control_mut(id).fit = fit;
-            state.refresh_bitmap(id);
-        }
-        "group" => state.control_mut(id).group = value_to_string(value)?,
-        "mode" => {
-            let text = value_to_string(value)?;
-            let mode = PickMode::parse(&text).ok_or_else(|| {
-                lua_error(format!("forms: mode must be open, save or folder, not {text:?}"))
-            })?;
-            state.control_mut(id).mode = mode;
-        }
-        "filter" => state.control_mut(id).filter = value_to_string(value)?,
-        "scrollX" | "scrollY" if kind != ControlKind::ScrollBox => {
-            return Err(lua_error(format!("forms: {name} is a {}, not a Scroll Box", kind.label())));
-        }
-        _ => {
-            let Some(numeric) = numeric_prop(prop) else {
-                return Err(unknown_property(prop));
-            };
-            let number = if numeric == Prop::Checked {
-                if truthy(value) { 1.0 } else { 0.0 }
-            } else {
-                number_arg(std::slice::from_ref(value), 0, prop)?
-            };
-            backend.set_number(id, numeric, number);
-            if numeric == Prop::Checked && number != 0.0 && kind == ControlKind::RadioButton {
-                let (window, group) = {
-                    let live = state.live(id).expect("live");
-                    (live.window, live.control.group.clone())
-                };
-                for (index, other) in state.alive() {
-                    if index != id
-                        && other.window == window
-                        && other.control.kind == ControlKind::RadioButton
-                        && other.control.group == group
-                    {
-                        backend.set_number(index, Prop::Checked, 0.0);
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// `forms.create{ kind = ..., name = ..., form = ..., parent = ..., ... }`.
-fn create(state: &mut State, spec: &Table) -> mlua::Result<String> {
-    let kind_name: String = spec
-        .get::<Option<String>>("kind")?
-        .ok_or_else(|| lua_error("forms.create: kind is required, e.g. { kind = \"button\" }"))?;
-    let kind: ControlKind = serde_json::from_value(serde_json::Value::String(kind_name.clone()))
-        .map_err(|_| {
-            lua_error(format!(
-                "forms.create: unknown kind {kind_name:?}; use label, button, textbox, textarea, checkbox, radiobutton, combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel, scrollbox or filepicker"
-            ))
-        })?;
-    let window = match spec.get::<Option<String>>("form")? {
-        Some(form) => state.resolve_window(&form)?,
-        None => 0,
-    };
-    let name = match spec.get::<Option<String>>("name")? {
-        Some(name) => name,
-        None => {
-            let prefix = kind.name_prefix();
-            (1..)
-                .map(|index| format!("{prefix}{index}"))
-                .find(|name| state.find_in(window, name).is_none())
-                .expect("unbounded")
-        }
-    };
-    if !is_valid_name(&name) {
-        return Err(lua_error(format!(
-            "forms.create: {name:?} is not a valid name (letters, digits and _, not starting with a digit)"
-        )));
-    }
-    if state.find_in(window, &name).is_some() {
-        return Err(lua_error(format!("forms.create: a control named {name:?} already exists")));
-    }
-    let mut control = Control::new(kind, name.clone(), 0.0, 0.0);
-    if let Some(parent) = spec.get::<Option<String>>("parent")? {
-        let parent_id = state.find_in(window, &parent).ok_or_else(|| {
-            lua_error(format!("forms.create: no panel, group box or scroll box named {parent:?} on that form"))
-        })?;
-        if !state.control(parent_id).kind.is_container() {
-            return Err(lua_error(format!(
-                "forms.create: {parent} is a {}; only panels, group boxes and scroll boxes hold controls",
-                state.control(parent_id).kind.label()
-            )));
-        }
-        control.parent = parent;
-    }
-    for (key, field) in [("x", &mut control.x), ("y", &mut control.y), ("width", &mut control.width), ("height", &mut control.height)] {
-        if let Some(value) = spec.get::<Option<f64>>(key)? {
-            *field = value as f32;
-        }
-    }
-    if let Some(text) = spec.get::<Option<String>>("text")? {
-        control.text = text;
-    }
-    if let Some(items) = spec.get::<Option<Value>>("items")? {
-        control.items = string_list(&items)?;
-        control.selected = if control.items.is_empty() { -1 } else { 0 };
-    }
-    for (key, field) in [("value", &mut control.value), ("min", &mut control.min), ("max", &mut control.max)] {
-        if let Some(value) = spec.get::<Option<f64>>(key)? {
-            *field = value;
-        }
-    }
-    if let Some(selected) = spec.get::<Option<i64>>("selectedIndex")? {
-        control.selected = selected as i32;
-    }
-    for (key, field) in [("checked", &mut control.checked), ("enabled", &mut control.enabled), ("visible", &mut control.visible), ("border", &mut control.border)] {
-        if let Some(value) = spec.get::<Option<bool>>(key)? {
-            *field = value;
-        }
-    }
-    if let Some(group) = spec.get::<Option<String>>("group")? {
-        control.group = group;
-    }
-    if let Some(image) = spec.get::<Option<String>>("image")? {
-        control.image = image;
-    }
-    if let Some(mode) = spec.get::<Option<String>>("mode")? {
-        control.mode = PickMode::parse(&mode)
-            .ok_or_else(|| lua_error(format!("forms.create: mode must be open, save or folder, not {mode:?}")))?;
-    }
-    if let Some(filter) = spec.get::<Option<String>>("filter")? {
-        control.filter = filter;
-    }
-    if let Some(fit) = spec.get::<Option<String>>("fit")? {
-        control.fit = Fit::parse(&fit).ok_or_else(|| lua_error(format!("forms.create: unknown fit {fit:?}")))?;
-    }
-    state.build(window, control).map_err(lua_error)?;
-    Ok(name)
 }
 
 fn color_arg(values: &[Value], index: usize, default: [u8; 4]) -> mlua::Result<[u8; 4]> {
@@ -537,8 +270,8 @@ fn canvas_object(lua: &Lua, state: &Shared, id: usize, name: String) -> mlua::Re
     let object = lua.create_table()?;
     object.raw_set("__neolove_forms", true)?;
     object.raw_set("name", name.as_str())?;
-    type Draw = fn(&mut Canvas, &[Value], &State) -> mlua::Result<Value>;
-    let methods: [(&str, Draw); 15] = [
+    type Draw = fn(&mut Canvas, &[Value], &mut State) -> mlua::Result<Value>;
+    let methods: [(&str, Draw); 17] = [
         ("clear", |canvas, args, _| {
             canvas.clear(color_arg(args, 0, [255, 255, 255, 255])?);
             Ok(Value::Nil)
@@ -633,6 +366,20 @@ fn canvas_object(lua: &Lua, state: &Shared, id: usize, name: String) -> mlua::Re
             Ok(Value::Nil)
         }),
         ("getPixel", |_, _, _| Ok(Value::Nil)),
+        // To the clipboard, and from it: false when it holds no picture.
+        ("copy", |canvas, _, state| {
+            state.clipboard.set_picture(canvas.bitmap()).map_err(lua_error)?;
+            Ok(Value::Nil)
+        }),
+        ("paste", |canvas, args, state| {
+            let Some(picture) = state.clipboard.picture().map_err(lua_error)? else {
+                return Ok(Value::Boolean(false));
+            };
+            let picture = bitmap::pixmap_of(picture).ok_or_else(|| lua_error("forms canvas: the picture is empty"))?;
+            let (x, y) = (optional_number(args, 0, "x", 0.0)?, optional_number(args, 1, "y", 0.0)?);
+            canvas.draw_image(&picture, x as f32, y as f32, None);
+            Ok(Value::Boolean(true))
+        }),
         ("width", |canvas, _, _| Ok(Value::Integer(canvas.pixmap.width() as i64))),
         ("height", |canvas, _, _| Ok(Value::Integer(canvas.pixmap.height() as i64))),
         ("save", |canvas, args, state| {
@@ -672,6 +419,110 @@ fn canvas_object(lua: &Lua, state: &Shared, id: usize, name: String) -> mlua::Re
     Ok(object)
 }
 
+/// Controls that `forms.click` presses.
+pub(super) fn clicks(kind: ControlKind) -> bool {
+    kind.has_checked() || matches!(kind, ControlKind::Button | ControlKind::Link | ControlKind::ColorButton)
+}
+
+/// The form named by an argument that may be left out: the main one then.
+fn optional_window(state: &State, values: &[Value], index: usize) -> mlua::Result<usize> {
+    match values.get(index) {
+        None | Some(Value::Nil) => Ok(0),
+        _ => state.resolve_window(&string_arg(values, index, "form name")?),
+    }
+}
+
+/// Note something headless tests can look for instead of doing it. False when
+/// not testing.
+fn record(state: &Shared, what: &str, title: &str) -> bool {
+    let mut state = state.borrow_mut();
+    let Some(script) = state.dialog_script.as_mut() else {
+        return false;
+    };
+    println!("[{what}] {title}");
+    script.shown.push(serde_json::json!({ "dialog": what, "title": title, "answer": null }));
+    true
+}
+
+/// Open a web address, or a file or folder of the project or anywhere else.
+pub(super) fn open_target(state: &Shared, target: &str) -> mlua::Result<()> {
+    let target = if system::is_address(target) {
+        target.to_string()
+    } else {
+        let path = state.borrow().picture_path(target);
+        if !path.exists() {
+            return Err(lua_error(format!("forms.openUrl: {} does not exist", path.display())));
+        }
+        path.to_string_lossy().into_owned()
+    };
+    if record(state, "openUrl", &target) {
+        return Ok(());
+    }
+    system::open(&target).map_err(|error| lua_error(format!("forms.openUrl: {error}")))
+}
+
+/// The color picker's answer: "#rrggbb", or "#rrggbbaa" when the color is not
+/// opaque.
+pub(super) fn ask_color(state: &Shared, title: &str, initial: [u8; 4]) -> Option<String> {
+    let color = match scripted_answer(state, "pickColor", title) {
+        Some(answer) => answer.as_str().and_then(bitmap::parse_color),
+        None => {
+            let backend = state.borrow().backend.clone();
+            backend.pick_color(title, initial)
+        }
+    }?;
+    let mut text = bitmap::format_color(color);
+    if color[3] == 255 {
+        text.truncate(7);
+    }
+    Some(text)
+}
+
+/// `forms.setTray({ icon = ..., tooltip = ..., menu = ... })`; nil removes it.
+fn set_tray(state: &Shared, options: Option<&Value>) -> mlua::Result<()> {
+    let options = match options {
+        None | Some(Value::Nil) => {
+            let backend = state.borrow().backend.clone();
+            // Without a tray there is nothing to take away.
+            let _ = backend.set_tray(None);
+            return Ok(());
+        }
+        Some(Value::Table(options)) => options,
+        Some(_) => return Err(lua_error("forms.setTray: use a table like { icon = \"assets/tray.png\", menu = \"trayMenu\" }")),
+    };
+    let tray = {
+        let mut state = state.borrow_mut();
+        let icon = match options.get::<Option<String>>("icon")? {
+            Some(icon) => icon,
+            None if !state.windows[0].form.icon.is_empty() => state.windows[0].form.icon.clone(),
+            None => state.icon.clone(),
+        };
+        if icon.is_empty() {
+            return Err(lua_error("forms.setTray: icon is required, e.g. { icon = \"assets/tray.png\" }"));
+        }
+        let picture = bitmap::load_image(&state.picture_path(&icon)).map_err(lua_error)?;
+        let menu = match options.get::<Option<String>>("menu")? {
+            Some(name) => state
+                .context_menu(0, &name)
+                .ok_or_else(|| lua_error(format!("forms.setTray: the main form has no context menu named {name:?}")))?,
+            None => Vec::new(),
+        };
+        Tray {
+            icon: bitmap::fit_image(&picture, 32.0, 32.0, super::form::Fit::Contain),
+            tooltip: match options.get::<Option<String>>("tooltip")? {
+                Some(tooltip) => tooltip,
+                None => state.windows[0].form.title.clone(),
+            },
+            menu,
+        }
+    };
+    if record(state, "setTray", &tray.tooltip) {
+        return Ok(());
+    }
+    let backend = state.borrow().backend.clone();
+    backend.set_tray(Some(&tray)).map_err(|error| lua_error(format!("forms.setTray: {error}")))
+}
+
 pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
     let forms = lua.create_table()?;
     forms.raw_set("__neolove_forms", true)?;
@@ -686,6 +537,7 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
                 lua.create_function(move |$lua, args: MultiValue| {
                     #[allow(unused_variables)]
                     let $args = arguments(args);
+                    #[allow(unused_variables)]
                     let $state = &s;
                     #[allow(unused_variables)]
                     let $lua = $lua;
@@ -696,65 +548,237 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
     }
 
     function!("on", |lua, s, args| {
-        let target = string_arg(&args, 0, "control or form name")?;
+        let target = string_arg(&args, 0, "control, form or menu item name")?;
         let event_name = string_arg(&args, 1, "event name")?;
-        let event = EventKind::parse(&event_name).filter(|kind| *kind != EventKind::Tick).ok_or_else(|| {
+        let event = EventKind::parse(&event_name).ok_or_else(|| {
             lua_error(format!(
-                "forms.on: unknown event {event_name:?}; use click, change, mousedown, mousemove, mouseup, or close (for forms)"
+                "forms.on: unknown event {event_name:?}; use click, change, doubleclick, rightclick, mousedown, mousemove, mouseup, mouseenter, mouseleave, wheel, keydown, keyup, focus, blur, drop, resize, columnclick, edit, or closing and close (for forms)"
             ))
         })?;
         let callback = function_arg(lua, &args, 2)?;
         let mut state = s.borrow_mut();
-        let key = if event == EventKind::Close {
-            WINDOW_KEY + state.resolve_window(&target)?
+        let key = if matches!(event, EventKind::Close | EventKind::Closing) {
+            Target::Window(state.resolve_window(&target)?).key()
         } else {
-            state.resolve(&target)?
+            state.target(&target)?.key()
         };
         state.handlers.entry((key, event)).or_default().push(callback);
         Ok(())
     });
 
+    // Details of the event being handled.
+    function!("event", |lua, s, args| {
+        let Some(current) = s.borrow().current.clone() else {
+            return Ok(Value::Nil);
+        };
+        let table = lua.create_table()?;
+        table.set("event", current.kind.name())?;
+        table.set("control", current.name.as_str())?;
+        table.set("x", current.x)?;
+        table.set("y", current.y)?;
+        table.set("text", current.text.as_str())?;
+        table.set("row", current.row)?;
+        table.set("column", current.column)?;
+        let keyboard = matches!(current.kind, EventKind::KeyDown | EventKind::KeyUp);
+        let shortcut = keyboard.then(|| super::menu::Shortcut::parse(&current.text).ok()).flatten();
+        table.set("key", shortcut.as_ref().map_or("", |shortcut| shortcut.key.as_str()))?;
+        table.set("ctrl", shortcut.as_ref().is_some_and(|shortcut| shortcut.ctrl))?;
+        table.set("shift", shortcut.as_ref().is_some_and(|shortcut| shortcut.shift))?;
+        table.set("alt", shortcut.as_ref().is_some_and(|shortcut| shortcut.alt))?;
+        let wheel = if current.kind == EventKind::Wheel { current.text.parse().unwrap_or(0.0) } else { 0.0 };
+        table.set("wheel", wheel)?;
+        let files = lua.create_table()?;
+        if current.kind == EventKind::Drop {
+            for path in current.text.lines() {
+                files.raw_push(path)?;
+            }
+        }
+        table.set("files", files)?;
+        Ok(Value::Table(table))
+    });
+
+    function!("cancelEvent", |lua, s, args| {
+        s.borrow_mut().cancelled = true;
+        Ok(())
+    });
+
     function!("get", |lua, s, args| {
-        let name = string_arg(&args, 0, "control name")?;
+        let name = string_arg(&args, 0, "control, form or menu item name")?;
         let prop = string_arg(&args, 1, "property name")?;
-        get_property(lua, &s.borrow(), &name, &prop)
+        properties::get_property(lua, &mut s.borrow_mut(), &name, &prop)
     });
 
     function!("set", |lua, s, args| {
-        let name = string_arg(&args, 0, "control name")?;
+        let name = string_arg(&args, 0, "control, form or menu item name")?;
         let prop = string_arg(&args, 1, "property name")?;
         let value = args.get(2).cloned().unwrap_or(Value::Nil);
-        set_property(&mut s.borrow_mut(), &name, &prop, &value)
+        properties::set_property(&mut s.borrow_mut(), &name, &prop, &value)?;
+        events::tell_resized(s);
+        Ok(())
     });
 
     function!("click", |lua, s, args| {
-        let name = string_arg(&args, 0, "control name")?;
-        let (backend, id) = {
-            let state = s.borrow();
-            let id = state.resolve(&name)?;
-            if !matches!(
-                state.control(id).kind,
-                ControlKind::Button | ControlKind::CheckBox | ControlKind::RadioButton
-            ) {
-                return Err(lua_error(format!(
-                    "forms.click: {name} is not a button, check box or radio button"
-                )));
+        let name = string_arg(&args, 0, "control or menu item name")?;
+        let target = s.borrow_mut().target(&name)?;
+        // No borrow is held below: the click runs this control's handlers.
+        match target {
+            Target::Command(command) => {
+                events::choose_command(s, command);
+                return Ok(());
             }
-            (state.backend.clone(), id)
-        };
-        // No borrow is held: the click runs this control's handlers.
-        backend.click(id);
+            Target::Control(id) if clicks(s.borrow().control(id).kind) => {
+                let backend = s.borrow().backend.clone();
+                backend.click(id);
+                return Ok(());
+            }
+            _ => {}
+        }
+        Err(lua_error(format!(
+            "forms.click: {name} is not a button, check box, radio button, toggle, link or menu item"
+        )))
+    });
+
+    function!("focus", |lua, s, args| {
+        let name = string_arg(&args, 0, "control name")?;
+        let id = s.borrow().resolve(&name)?;
+        let backend = s.borrow().backend.clone();
+        backend.focus(id);
         Ok(())
+    });
+
+    function!("focused", |lua, s, args| {
+        let state = s.borrow();
+        match state.backend.focused().filter(|&id| state.live(id).is_some_and(|live| live.part.is_none())) {
+            Some(id) => Ok(Value::String(lua.create_string(state.display_name(id))?)),
+            None => Ok(Value::Nil),
+        }
+    });
+
+    // Rows of tables, items of lists, combo boxes, trees and tabs.
+    for (name, what) in [("addRow", "table name"), ("addItem", "control name")] {
+        let s = state.clone();
+        forms.set(
+            name,
+            lua.create_function(move |_, args: MultiValue| {
+                let args = arguments(args);
+                let control = string_arg(&args, 0, what)?;
+                let index = match args.get(2) {
+                    None | Some(Value::Nil) => None,
+                    _ => Some(number_arg(&args, 2, "index")?),
+                };
+                let value = args.get(1).cloned().unwrap_or(Value::Nil);
+                properties::add_item(&mut s.borrow_mut(), &control, &value, index)
+            })?,
+        )?;
+    }
+    for (name, what) in [("removeRow", "table name"), ("removeItem", "control name")] {
+        let s = state.clone();
+        forms.set(
+            name,
+            lua.create_function(move |_, args: MultiValue| {
+                let args = arguments(args);
+                let control = string_arg(&args, 0, what)?;
+                properties::remove_item(&mut s.borrow_mut(), &control, number_arg(&args, 1, "index")?)
+            })?,
+        )?;
+    }
+
+    function!("getCell", |lua, s, args| {
+        let name = string_arg(&args, 0, "table name")?;
+        properties::get_cell(&s.borrow(), &name, number_arg(&args, 1, "row")?, number_arg(&args, 2, "column")?)
+    });
+
+    function!("setCell", |lua, s, args| {
+        let name = string_arg(&args, 0, "table name")?;
+        let text = value_to_string(args.get(3).unwrap_or(&Value::Nil))?;
+        let (row, column) = (number_arg(&args, 1, "row")?, number_arg(&args, 2, "column")?);
+        properties::set_cell(&mut s.borrow_mut(), &name, row, column, text)
+    });
+
+    function!("sort", |lua, s, args| {
+        let name = string_arg(&args, 0, "table name")?;
+        let descending = args.get(2).is_some_and(truthy);
+        properties::sort_named(&mut s.borrow_mut(), &name, number_arg(&args, 1, "column")?, descending)
+    });
+
+    function!("setMenu", |lua, s, args| {
+        let mut state = s.borrow_mut();
+        let window = optional_window(&state, &args, 1)?;
+        properties::set_menu(&mut state, window, args.first().unwrap_or(&Value::Nil))
+    });
+
+    function!("popup", |lua, s, args| {
+        let menu = string_arg(&args, 0, "context menu name")?;
+        let window = optional_window(&s.borrow(), &args, 1)?;
+        if !events::popup(s, window, &menu) {
+            return Err(lua_error(format!("forms.popup: the form has no context menu named {menu:?}")));
+        }
+        Ok(())
+    });
+
+    function!("getClipboard", |lua, s, args| s.borrow_mut().clipboard.text().map_err(lua_error));
+
+    function!("setClipboard", |lua, s, args| {
+        let text = value_to_string(args.first().unwrap_or(&Value::Nil))?;
+        s.borrow_mut().clipboard.set_text(&text).map_err(lua_error)
+    });
+
+    function!("openUrl", |lua, s, args| {
+        let target = string_arg(&args, 0, "address or file")?;
+        open_target(s, &target)
+    });
+
+    function!("notify", |lua, s, args| {
+        let text = value_to_string(args.first().unwrap_or(&Value::Nil))?;
+        let title = match args.get(1) {
+            Some(value) if !value.is_nil() => value_to_string(value)?,
+            _ => s.borrow().windows[0].form.title.clone(),
+        };
+        if !record(s, "notify", &format!("{title}: {text}")) {
+            let backend = s.borrow().backend.clone();
+            backend.notify(&title, &text);
+        }
+        Ok(())
+    });
+
+    function!("setTray", |lua, s, args| set_tray(s, args.first()));
+
+    function!("run", |lua, s, args| {
+        let program = string_arg(&args, 0, "program")?;
+        let list = string_list(args.get(1).unwrap_or(&Value::Nil))
+            .map_err(|_| lua_error("forms.run: the arguments are a list of strings"))?;
+        let callback = match args.get(2) {
+            None | Some(Value::Nil) => None,
+            _ => Some(function_arg(lua, &args, 2)?),
+        };
+        let mut state = s.borrow_mut();
+        let id = state.next_timer;
+        state.next_timer += 1;
+        let process = system::start(id, &program, &list, &state.root, callback)
+            .map_err(|error| lua_error(format!("forms.run: {error}")))?;
+        state.processes.push(process);
+        Ok(id)
+    });
+
+    function!("stopRun", |lua, s, args| {
+        let id = number_arg(&args, 0, "run id")? as u64;
+        if let Some(process) = s.borrow().processes.iter().find(|process| process.id == id) {
+            process.stop();
+        }
+        Ok(())
+    });
+
+    function!("arguments", |lua, s, args| Ok(system::arguments()));
+
+    function!("theme", |lua, s, args| {
+        Ok(if s.borrow().backend.dark() { "dark" } else { "light" })
     });
 
     function!("controls", |lua, s, args| {
         let state = s.borrow();
-        let window = match args.first() {
-            Some(Value::String(form)) => state.resolve_window(&form.to_str()?)?,
-            _ => 0,
-        };
+        let window = optional_window(&state, &args, 0)?;
         let list = lua.create_table()?;
-        for (_, live) in state.alive().filter(|(_, live)| live.window == window) {
+        for (_, live) in state.alive().filter(|(_, live)| live.window == window && live.part.is_none()) {
             list.raw_set(list.raw_len() + 1, live.control.name.as_str())?;
         }
         Ok(list)
@@ -769,7 +793,7 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
         let Some(Value::Table(spec)) = args.first() else {
             return Err(lua_error("forms.create expects a table, e.g. { kind = \"button\", text = \"OK\", x = 10, y = 10 }"));
         };
-        create(&mut s.borrow_mut(), spec)
+        properties::create(&mut s.borrow_mut(), spec)
     });
 
     function!("destroy", |lua, s, args| {
@@ -809,8 +833,7 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
             Some(Value::Nil) | None => state.windows[window].form.modal,
             Some(value) => truthy(value),
         };
-        state.windows[window].open = true;
-        state.backend.show_window(window, true, modal);
+        state.open_window(window, modal);
         Ok(())
     });
 
@@ -819,12 +842,14 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
         let mut state = s.borrow_mut();
         let window = state.resolve_window(&name)?;
         if window == 0 {
+            state.remember_places();
+            state.quit_requested = true;
             drop(state);
-            s.borrow_mut().quit_requested = true;
             let backend = s.borrow().backend.clone();
             backend.quit();
             return Ok(());
         }
+        state.remember_places();
         state.windows[window].open = false;
         state.backend.show_window(window, false, false);
         Ok(())
@@ -881,22 +906,8 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
             Some(value) if !value.is_nil() => value_to_string(value)?,
             _ => "Choose a color".to_string(),
         };
-        let picked = match scripted_answer(s, "pickColor", &title) {
-            Some(answer) => answer.as_str().and_then(bitmap::parse_color),
-            None => {
-                let backend = s.borrow().backend.clone();
-                backend.pick_color(&title, initial)
-            }
-        };
-        match picked {
-            // "#rrggbb", or "#rrggbbaa" when the color is not opaque.
-            Some(color) => {
-                let mut text = bitmap::format_color(color);
-                if color[3] == 255 {
-                    text.truncate(7);
-                }
-                Ok(Value::String(lua.create_string(text)?))
-            }
+        match ask_color(s, &title, initial) {
+            Some(color) => Ok(Value::String(lua.create_string(color)?)),
             None => Ok(Value::Nil),
         }
     });
@@ -904,17 +915,18 @@ pub(super) fn install(lua: &Lua, state: &Shared) -> mlua::Result<()> {
     function!("setTitle", |lua, s, args| {
         let title = string_arg(&args, 0, "title")?;
         let mut state = s.borrow_mut();
-        let window = match args.get(1) {
-            Some(Value::String(form)) => state.resolve_window(&form.to_str()?)?,
-            _ => 0,
-        };
+        let window = optional_window(&state, &args, 1)?;
         state.backend.set_title(window, &title);
         state.windows[window].form.title = title;
         Ok(())
     });
 
     function!("quit", |lua, s, args| {
-        s.borrow_mut().quit_requested = true;
+        {
+            let mut state = s.borrow_mut();
+            state.remember_places();
+            state.quit_requested = true;
+        }
         let backend = s.borrow().backend.clone();
         backend.quit();
         Ok(())

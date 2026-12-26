@@ -23,9 +23,13 @@ mod generation_cache;
 #[cfg(target_os = "android")]
 mod gpu_compute;
 #[cfg(target_os = "android")]
+mod hdri;
+#[cfg(target_os = "android")]
 pub mod hierarchy;
 #[cfg(target_os = "android")]
 mod http;
+#[cfg(target_os = "android")]
+mod input_actions;
 #[cfg(target_os = "android")]
 mod lighting;
 #[cfg(target_os = "android")]
@@ -71,6 +75,8 @@ mod renderer;
 #[cfg(target_os = "android")]
 mod rng;
 #[cfg(target_os = "android")]
+mod saves;
+#[cfg(target_os = "android")]
 #[allow(dead_code)]
 #[path = "editor/scene.rs"]
 mod scene;
@@ -78,6 +84,8 @@ mod scene;
 mod servers;
 #[cfg(target_os = "android")]
 mod shader;
+#[cfg(target_os = "android")]
+mod timers;
 #[cfg(target_os = "android")]
 mod tweening;
 #[cfg(target_os = "android")]
