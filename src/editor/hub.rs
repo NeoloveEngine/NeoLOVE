@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -12,8 +13,9 @@ use winit::window::Window;
 use super::app::{self, EditorConfig};
 use super::language_icon::LanguageIcons;
 use crate::language_tools::{LanguageTools, State};
+use super::theme;
 use super::ui::{
-    self, Fonts, INSET_RADIUS, PANEL_RADIUS, Rect, Rgba, SCRIM, Theme, Ui, icon,
+    self, Fonts, INSET_RADIUS, PANEL_RADIUS, Rect, Theme, Ui, icon,
 };
 use super::{
     EditorFrameBuffer, EditorSurface, PendingInput, RecentProject, FramePacer,
@@ -59,6 +61,7 @@ pub fn run_hub() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     super::prepare_mac_app(&window);
 
+    theme::system::window_says(window.theme());
     let window=std::sync::Arc::new(window);
     let mut surface=EditorSurface::new(&event_loop,window.clone());
 
@@ -147,6 +150,11 @@ pub fn run_hub() -> Result<(), String> {
     });
 }
 
+#[path = "hub_projects.rs"]
+mod projects;
+#[path = "hub_settings.rs"]
+mod settings;
+
 pub(super) struct HubApp {
     onboarding: bool,
     config: EditorConfig,
@@ -167,7 +175,14 @@ pub(super) struct HubApp {
     parent_dir: String,
     status: String,
     recents: Vec<RecentProject>,
-    settings: Option<SettingsDraft>,
+    recent_languages: HashMap<PathBuf, Option<crate::ProjectLanguage>>,
+    recent_query: String,
+    recent_scroll: f32,
+    /// The recent project the arrow keys are on.
+    recent_row: Option<usize>,
+    settings: Option<settings::HubSettings>,
+    /// The system's setting when the theme was last matched to it.
+    system_dark: Option<bool>,
     focus: Option<String>,
     edit_buffer: String,
     edit_cursor: usize,
@@ -176,31 +191,6 @@ pub(super) struct HubApp {
     reload_fonts: bool,
     launch_project: Option<PathBuf>,
     should_quit: bool,
-}
-
-#[derive(Clone)]
-struct SettingsDraft {
-    theme_name: String,
-    font_path: String,
-    show_tooltips: bool,
-    show_window_bounds: bool,
-    show_transform_hud: bool,
-    autosave_before_run: bool,
-    autosave_before_build: bool,
-}
-
-impl SettingsDraft {
-    fn from_config(config: &EditorConfig) -> Self {
-        Self {
-            theme_name: config.settings.theme_name.clone(),
-            font_path: config.settings.font_path.clone(),
-            show_tooltips: config.settings.show_tooltips,
-            show_window_bounds: config.settings.show_window_bounds,
-            show_transform_hud: config.settings.show_transform_hud,
-            autosave_before_run: config.settings.autosave_before_run,
-            autosave_before_build: config.settings.autosave_before_build,
-        }
-    }
 }
 
 impl HubApp {
@@ -228,7 +218,12 @@ impl HubApp {
             parent_dir,
             status: String::new(),
             recents: load_recent_projects(),
+            recent_languages: HashMap::new(),
+            recent_query: String::new(),
+            recent_scroll: 0.0,
+            recent_row: None,
             settings: None,
+            system_dark: None,
             focus: None,
             edit_buffer: String::new(),
             edit_cursor: 0,
@@ -249,6 +244,15 @@ impl HubApp {
         ui.painter.clear(ui.theme.viewport_bg);
         let fade = ui.painter.set_fade(shown);
         ui.wants_redraw |= self.tools.poll();
+        if self.settings.is_none() && self.config.settings.theme_follow_system {
+            ui.wants_redraw |= theme::system::asking();
+            let dark = theme::system::prefers_dark();
+            if self.system_dark != dark {
+                self.system_dark = dark;
+                self.config.theme = theme::resolve(&self.config);
+                ui.wants_redraw = true;
+            }
+        }
         self.get_wanted_language();
         self.screen(ui, w, h);
         ui.painter.set_fade(fade);
@@ -331,11 +335,7 @@ impl HubApp {
         // Both the settings modal and the language dropdown swallow input
         // meant for the widgets they cover.
         let blocked = modal_open || menu_open;
-        let panel = ui.theme.panel;
-        let panel_alt = ui.theme.panel_alt;
         let line = ui.theme.border;
-        let accent = ui.theme.accent;
-
 
         if blocked {
             ui.set_input_clip(Rect::new(-1.0, -1.0, 0.0, 0.0));
@@ -347,7 +347,7 @@ impl HubApp {
             .text(26.0, 50.0, "Projects", 13.0, ui.theme.text_dim);
         if ui.button(
             Rect::new((w - 350.0).max(210.0), 24.0, 144.0, 32.0),
-            "Project defaults",
+            "New project defaults",
         ) && !blocked
         {
             self.onboarding = true;
@@ -355,7 +355,7 @@ impl HubApp {
             self.language_random = false;
         }
         let settings = Rect::new((w - 196.0).max(24.0), 24.0, 172.0, 32.0);
-        let settings_clicked = ui.icon_button(settings, icon::TUNE, "Editor Settings");
+        let settings_clicked = ui.quiet_icon_button(settings, icon::TUNE, "Editor settings");
         if !blocked && settings_clicked {
             self.open_settings();
         }
@@ -364,9 +364,9 @@ impl HubApp {
 
         if compact {
             let top = Rect::new(18.0, 90.0, w - 36.0, 340.0);
-            self.draw_new_project(ui, top, panel, panel_alt, accent, !blocked);
+            self.draw_new_project(ui, top, !blocked);
             let lower = Rect::new(18.0, top.bottom() + 18.0, w - 36.0, h - top.bottom() - 36.0);
-            self.draw_open_and_recent(ui, lower, panel, panel_alt, !blocked);
+            self.draw_open_and_recent(ui, lower, !blocked);
         } else {
             let left = Rect::new(24.0, 94.0, 330.0, h - 118.0);
             let right = Rect::new(
@@ -375,8 +375,8 @@ impl HubApp {
                 w - left.right() - 48.0,
                 h - 118.0,
             );
-            self.draw_new_project(ui, left, panel, panel_alt, accent, !blocked);
-            self.draw_open_and_recent(ui, right, panel, panel_alt, !blocked);
+            self.draw_new_project(ui, left, !blocked);
+            self.draw_open_and_recent(ui, right, !blocked);
         }
 
         self.draw_download_bar(ui, w, h);
@@ -406,7 +406,9 @@ impl HubApp {
             self.draw_language_menu(ui, anchor, w, h, menu_open);
         }
 
-        if modal_open {
+        if modal_open && self.settings.as_ref().is_some_and(|draft| draft.themes.is_editing()) {
+            self.draw_settings(ui, w, h);
+        } else if modal_open {
             let key = ui::motion::key("hub_settings", "", 0.0, 0.0);
             let appear = ui.begin_appear(key, w * 0.5, h * 0.5);
             self.draw_settings(ui, w, h);
@@ -489,7 +491,7 @@ impl HubApp {
         if folder.changed {
             self.parent_dir = folder.text;
         }
-        if ui.icon_button(
+        if ui.quiet_icon_button(
             Rect::new(x + field_w + 8.0, y, browse_w, 30.0),
             icon::FOLDER_OPEN,
             "",
@@ -670,167 +672,13 @@ impl HubApp {
         }
     }
 
-    fn draw_new_project(
-        &mut self,
-        ui: &mut Ui,
-        area: Rect,
-        panel: Rgba,
-        panel_alt: Rgba,
-        warm: Rgba,
-        interactive: bool,
-    ) {
-        ui.painter.fill_round_rect(area, PANEL_RADIUS, panel);
-        ui.painter
-            .stroke_round_rect(area, PANEL_RADIUS, ui.theme.border);
-        ui.painter
-            .icon_centered(area.x + 25.0, area.y + 29.0, icon::ADD_CIRCLE, 20.0, warm);
-        ui.painter.text(
-            area.x + 44.0,
-            area.y + 18.0,
-            "New Project",
-            17.0,
-            ui.theme.text,
-        );
-
-        let kind_gap = 4.0;
-        let kind_w = 44.0;
-        let native_w = 62.0;
-        let kind_x = area.right() - 14.0 - kind_w * 2.0 - native_w - kind_gap * 2.0;
-        let kind_y = area.y + 13.0;
-        let [two_d_color, three_d_color, native_color] =
-            [crate::ProjectKind::TwoD, crate::ProjectKind::ThreeD, crate::ProjectKind::Native]
-                .map(|kind| kind_color(ui, self.project_kind, kind));
-        let two_d = ui.button_colored(
-            Rect::new(kind_x, kind_y, kind_w, 30.0),
-            "2D",
-            two_d_color,
-            ui.theme.text,
-        );
-        let three_d = ui.button_colored(
-            Rect::new(kind_x + kind_w + kind_gap, kind_y, kind_w, 30.0),
-            "3D",
-            three_d_color,
-            ui.theme.text,
-        );
-        let native_rect = Rect::new(
-            kind_x + (kind_w + kind_gap) * 2.0,
-            kind_y,
-            native_w,
-            30.0,
-        );
-        let native = ui.button_colored(
-            native_rect,
-            "Native",
-            native_color,
-            ui.theme.text,
-        );
-        ui.tooltip(
-            native_rect,
-            "Native app: a desktop application with OS-native controls (Qt, Win32, AppKit), designed like WinForms. Builds for desktop only.",
-        );
-        if interactive && two_d {
-            self.project_kind = crate::ProjectKind::TwoD;
-        }
-        if interactive && three_d {
-            self.project_kind = crate::ProjectKind::ThreeD;
-        }
-        if interactive && native {
-            self.project_kind = crate::ProjectKind::Native;
-        }
-
-        let field_w = (area.w - 28.0).max(80.0);
-        let mut y = area.y + 58.0;
-        ui.painter
-            .text(area.x + 14.0, y - 18.0, "Name", 12.0, ui.theme.text_dim);
-        let name = ui.text_field(
-            "hub_project_name",
-            Rect::new(area.x + 14.0, y, field_w, 30.0),
-            &self.project_name,
-        );
-        if name.changed {
-            self.project_name = name.text;
-        }
-
-        y += 58.0;
-        ui.painter
-            .text(area.x + 14.0, y - 18.0, "Location", 12.0, ui.theme.text_dim);
-        let choose_w = 42.0;
-        let location_w = (field_w - choose_w - 8.0).max(80.0);
-        let location = ui.text_field(
-            "hub_parent_dir",
-            Rect::new(area.x + 14.0, y, location_w, 30.0),
-            &self.parent_dir,
-        );
-        if location.changed {
-            self.parent_dir = location.text;
-        }
-        let choose = Rect::new(area.x + 14.0 + location_w + 8.0, y, choose_w, 30.0);
-        let choose_clicked = ui.icon_button(choose, icon::FOLDER_OPEN, "");
-        if interactive && choose_clicked {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Choose Project Location")
-                .pick_folder()
-            {
-                self.parent_dir = path.to_string_lossy().to_string();
-            }
-        }
-
-        y += 52.0;
-        let preview_path = PathBuf::from(self.parent_dir.trim()).join(self.project_name.trim());
-        ui.painter.fill_round_rect(
-            Rect::new(area.x + 14.0, y, field_w, 24.0),
-            INSET_RADIUS,
-            panel_alt,
-        );
-        ui.painter.text_clipped(
-            area.x + 22.0,
-            y + 5.0,
-            &preview_path.to_string_lossy(),
-            12.0,
-            ui.theme.text_dim,
-            field_w - 16.0,
-        );
-
-        y += 36.0;
-        ui.painter
-            .text(area.x + 14.0, y + 8.0, "Language", 12.0, ui.theme.text_dim);
-        let field = Rect::new(
-            area.x + 90.0,
-            y,
-            (area.right() - 14.0 - (area.x + 90.0)).clamp(120.0, 202.0),
-            28.0,
-        );
-        if self.draw_language_field(ui, field) && interactive {
-            self.language_menu = Some(field);
-            ui.wants_redraw = true;
-        }
-        y += 38.0;
-        if let Some(value) = ui.checkbox(Rect::new(area.x + 14.0, y, 22.0, 22.0), self.git) {
-            if interactive {
-                self.git = value;
-                ui.wants_redraw = true;
-            }
-        }
-        ui.painter.text(
-            area.x + 44.0,
-            y + 4.0,
-            "Initialize Git repository",
-            12.0,
-            ui.theme.text,
-        );
-        let create = Rect::new(area.x + 14.0, area.bottom() - 44.0, field_w, 32.0);
-        let create_clicked = ui.icon_button(create, icon::ADD, "Create Project");
-        if interactive && (create_clicked || ui.input.enter) {
-            self.create_project();
-        }
-    }
-
     /// The closed language dropdown: the selected language's official logo,
     /// its name, and a chevron. Returns true when clicked.
     fn draw_language_field(&mut self, ui: &mut Ui, rect: Rect) -> bool {
         let hovered = rect.contains(ui.input.mouse_x, ui.input.mouse_y);
-        let (hover, open) = (ui.theme.button_hover, ui.theme.button_active);
-        ui.painter.fill_round_rect(rect, ui.theme.corner_radius, ui.theme.button);
+        let hover = ui::mix_rgba(ui.theme.field, ui.theme.text, 0.08);
+        let open = hover;
+        ui.painter.fill_round_rect(rect, ui.theme.corner_radius, ui.theme.field);
         let radius = ui.theme.corner_radius;
         ui.highlight("hub_language", "", rect, radius, hover, hovered);
         let open = ui.highlight("hub_language_open", "", rect, radius, open, self.language_menu.is_some());
@@ -944,84 +792,6 @@ impl HubApp {
         (!self.language_random).then_some(self.language)
     }
 
-    fn draw_open_and_recent(
-        &mut self,
-        ui: &mut Ui,
-        area: Rect,
-        panel: Rgba,
-        panel_alt: Rgba,
-        interactive: bool,
-    ) {
-        ui.painter.fill_round_rect(area, PANEL_RADIUS, panel);
-        ui.painter
-            .stroke_round_rect(area, PANEL_RADIUS, ui.theme.border);
-
-        let load = Rect::new(
-            area.x + 14.0,
-            area.y + 14.0,
-            178.0_f32.min(area.w - 28.0),
-            34.0,
-        );
-        let load_clicked = ui.icon_button(load, icon::FOLDER_OPEN, "Load Folder");
-        if interactive && load_clicked {
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Open NeoLOVE Project")
-                .pick_folder()
-            {
-                self.open_project(path);
-            }
-        }
-
-        ui.painter.icon_centered(
-            area.x + 24.0,
-            area.y + 78.0,
-            icon::HISTORY,
-            18.0,
-            ui.theme.text_dim,
-        );
-        ui.painter
-            .text(area.x + 42.0, area.y + 67.0, "Recents", 17.0, ui.theme.text);
-
-        let list_top = area.y + 100.0;
-        let row_h = 54.0;
-        let max_rows = ((area.bottom() - list_top - 14.0) / row_h).floor().max(0.0) as usize;
-        if self.recents.is_empty() {
-            let empty = Rect::new(area.x + 14.0, list_top, area.w - 28.0, 62.0);
-            ui.painter.fill_round_rect(empty, INSET_RADIUS, panel_alt);
-            ui.painter.text_clipped(
-                empty.x + 12.0,
-                empty.y + 21.0,
-                "No recent projects yet.",
-                14.0,
-                ui.theme.text_dim,
-                (empty.w - 24.0).max(0.0),
-            );
-            return;
-        }
-
-        let visible_count = self.recents.len().min(max_rows);
-        for idx in 0..visible_count {
-            let row = Rect::new(
-                area.x + 14.0,
-                list_top + idx as f32 * row_h,
-                area.w - 28.0,
-                row_h - 8.0,
-            );
-            let project = self.recents[idx].clone();
-            // Rows arrive one after another when the Hub opens.
-            let key = ui::motion::key("recent_row", &project.path.to_string_lossy(), 0.0, 0.0);
-            let shown = ui::motion::since_change(key, 0, 0.2 + idx.min(12) as f32 * 0.05, true);
-            ui.wants_redraw |= shown < 1.0;
-            let fade = ui.painter.set_fade(ui.painter.fade() * shown);
-            let row = Rect::new(row.x, row.y + (1.0 - shown) * 10.0, row.w, row.h);
-            let clicked = draw_recent_row(ui, row, &project, panel_alt);
-            ui.painter.set_fade(fade);
-            if clicked && interactive {
-                self.open_project(project.path);
-            }
-        }
-    }
-
     fn create_project(&mut self) {
         let name = self.project_name.trim();
         if name.is_empty() {
@@ -1081,136 +851,6 @@ impl HubApp {
 
     fn take_font_reload_request(&mut self) -> bool {
         std::mem::take(&mut self.reload_fonts)
-    }
-
-    fn open_settings(&mut self) {
-        let draft = SettingsDraft::from_config(&self.config);
-        self.focus = Some("hub_editor_font_path".to_string());
-        self.edit_buffer = draft.font_path.clone();
-        self.edit_cursor = self.edit_buffer.chars().count();
-        self.edit_selection_anchor = None;
-        self.settings = Some(draft);
-    }
-
-    fn draw_settings(&mut self, ui: &mut Ui, w: f32, h: f32) {
-        let Some(mut draft) = self.settings.take() else {
-            return;
-        };
-
-        ui.painter.fill_rect(Rect::new(0.0, 0.0, w, h), SCRIM);
-        let width = (w - 32.0).min(560.0).max(360.0);
-        let height = (h - 24.0).min(460.0).max(340.0);
-        let compact = height < 430.0;
-        let theme_row_h = if compact { 18.0 } else { 20.0 };
-        let theme_area_h = theme_row_h * app::theme_presets().len() as f32 + 8.0;
-        let toggle_step = if compact { 23.0 } else { 25.0 };
-        let px = (w - width) * 0.5;
-        let py = (h - height) * 0.5;
-        let panel = Rect::new(px, py, width, height);
-        ui.painter
-            .fill_round_rect(panel, PANEL_RADIUS, ui.theme.panel);
-        ui.painter
-            .stroke_round_rect(panel, PANEL_RADIUS, ui.theme.accent);
-        ui.painter
-            .text(px + 16.0, py + 14.0, "Editor Settings", 17.0, ui.theme.text);
-
-        let mut y = py + if compact { 40.0 } else { 46.0 };
-        ui.painter
-            .text(px + 16.0, y, "Theme", 14.0, ui.theme.text_dim);
-        y += if compact { 16.0 } else { 18.0 };
-        let theme_area = Rect::new(px + 16.0, y, width - 32.0, theme_area_h);
-        ui.painter.fill_rect(theme_area, ui.theme.field);
-        ui.painter.stroke_rect(theme_area, ui.theme.border);
-        let mut row_y = theme_area.y + 4.0;
-        for (name, label) in app::theme_presets() {
-            let row = Rect::new(theme_area.x + 4.0, row_y, theme_area.w - 8.0, theme_row_h);
-            if ui.list_row(row, label, draft.theme_name == *name, 0.0) {
-                draft.theme_name = (*name).to_string();
-            }
-            row_y += theme_row_h;
-        }
-
-        y = theme_area.bottom() + if compact { 10.0 } else { 12.0 };
-        ui.painter
-            .text(px + 16.0, y + 4.0, "Font Path", 13.0, ui.theme.text_dim);
-        let font_result = ui.text_field(
-            "hub_editor_font_path",
-            Rect::new(px + 106.0, y, width - 122.0, 22.0),
-            &draft.font_path,
-        );
-        if font_result.changed {
-            draft.font_path = font_result.text;
-        }
-        y += if compact { 28.0 } else { 32.0 };
-
-        for (label, value) in [
-            ("Show tooltips", &mut draft.show_tooltips),
-            ("Show default window bounds", &mut draft.show_window_bounds),
-            ("Show Scene transform HUD", &mut draft.show_transform_hud),
-            ("Autosave before Run", &mut draft.autosave_before_run),
-            ("Autosave before Build", &mut draft.autosave_before_build),
-        ] {
-            ui.painter.text_clipped(
-                px + 16.0,
-                y + 4.0,
-                label,
-                13.0,
-                ui.theme.text_dim,
-                214.0_f32.min(width - 48.0).max(0.0),
-            );
-            if let Some(next) = ui.checkbox(Rect::new(px + 240.0, y, 22.0, 22.0), *value) {
-                *value = next;
-            }
-            y += toggle_step;
-        }
-
-        let save = Rect::new(panel.right() - 204.0, panel.bottom() - 36.0, 92.0, 26.0);
-        let cancel = Rect::new(panel.right() - 104.0, panel.bottom() - 36.0, 90.0, 26.0);
-        if ui.button_colored(save, "Save", ui.theme.button, ui.theme.text) {
-            self.save_settings(draft);
-            return;
-        }
-        if ui.button(cancel, "Cancel") || ui.input.escape {
-            self.focus = None;
-            self.edit_buffer.clear();
-            self.edit_cursor = 0;
-            self.edit_selection_anchor = None;
-            return;
-        }
-
-        self.settings = Some(draft);
-    }
-
-    fn save_settings(&mut self, draft: SettingsDraft) {
-        self.config.settings.theme_name = draft.theme_name.clone();
-        self.config.settings.font_path = draft.font_path.trim().to_string();
-        self.config.settings.show_tooltips = draft.show_tooltips;
-        self.config.settings.show_window_bounds = draft.show_window_bounds;
-        self.config.settings.show_transform_hud = draft.show_transform_hud;
-        self.config.settings.autosave_before_run = draft.autosave_before_run;
-        self.config.settings.autosave_before_build = draft.autosave_before_build;
-        if let Some(theme) = app::theme_preset(&draft.theme_name) {
-            self.config.theme = theme;
-        }
-
-        match app::save_config(&self.config_path, &self.config) {
-            Ok(()) => {
-                self.status = format!(
-                    "Saved editor settings ({})",
-                    app::theme_label(&draft.theme_name)
-                );
-                self.settings = None;
-                self.focus = None;
-                self.edit_buffer.clear();
-                self.edit_cursor = 0;
-                self.edit_selection_anchor = None;
-                self.reload_fonts = true;
-            }
-            Err(error) => {
-                self.status = error;
-                self.settings = Some(draft);
-            }
-        }
     }
 }
 
@@ -1330,48 +970,6 @@ fn roll_language() -> crate::ProjectLanguage {
 }
 
 /// The accent moves between the project kinds.
-fn kind_color(ui: &mut Ui, selected: crate::ProjectKind, kind: crate::ProjectKind) -> Rgba {
-    let on = if selected == kind { 1.0 } else { 0.0 };
-    let on = ui.animate(ui::motion::key("project_kind", kind.as_str(), 0.0, 0.0), on, on);
-    ui::mix_rgba(ui.theme.button, ui.theme.accent, on)
-}
-
-fn draw_recent_row(ui: &mut Ui, row: Rect, project: &RecentProject, bg: Rgba) -> bool {
-    let hovered = row.contains(ui.input.mouse_x, ui.input.mouse_y);
-    ui.painter.fill_round_rect(row, INSET_RADIUS, bg);
-    let active = ui.theme.button_active;
-    let path = project.path.to_string_lossy();
-    let lit = ui.highlight("recent", &path, row, INSET_RADIUS, active, hovered);
-    if lit > 0.01 {
-        let accent = ui::with_alpha_scaled(ui.theme.accent, lit);
-        ui.painter.stroke_round_rect(row, INSET_RADIUS, accent);
-    }
-    ui.painter.icon_centered(
-        row.x + 20.0,
-        row.y + row.h * 0.5,
-        icon::FOLDER,
-        18.0 + lit * 2.0,
-        ui::mix_rgba(ui.theme.text_dim, ui.theme.accent, lit),
-    );
-    ui.painter.text_clipped(
-        row.x + 40.0 + lit * 3.0,
-        row.y + 8.0,
-        &project.name,
-        14.0,
-        ui.theme.text,
-        row.w - 52.0,
-    );
-    ui.painter.text_clipped(
-        row.x + 40.0 + lit * 3.0,
-        row.y + 27.0,
-        &path,
-        11.0,
-        ui.theme.text_dim,
-        row.w - 52.0,
-    );
-    hovered && ui.input.mouse_pressed
-}
-
 fn default_projects_dir() -> PathBuf {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -1443,12 +1041,26 @@ fn handle_hub_event(
                 VirtualKeyCode::V if input.ctrl => input.paste = true,
                 VirtualKeyCode::X if input.ctrl => input.cut = true,
                 VirtualKeyCode::A if input.ctrl => input.select_all = true,
-                VirtualKeyCode::Left => input.left = true,
-                VirtualKeyCode::Right => input.right = true,
+                VirtualKeyCode::Tab => input.tab = true,
+                VirtualKeyCode::Z if input.ctrl && input.shift => input.redo = true,
+                VirtualKeyCode::Z if input.ctrl => input.undo = true,
+                VirtualKeyCode::Y if input.ctrl => input.redo = true,
+                VirtualKeyCode::Left => (input.left, input.nudge_x) = (true, -1.0),
+                VirtualKeyCode::Right => (input.right, input.nudge_x) = (true, 1.0),
+                VirtualKeyCode::Up => input.nudge_y = -1.0,
+                VirtualKeyCode::Down => input.nudge_y = 1.0,
                 VirtualKeyCode::Home => input.home = true,
                 VirtualKeyCode::End => input.end = true,
                 _ => {}
             }
+            *redraw_pending = true;
+        }
+        WindowEvent::ThemeChanged(theme) => {
+            theme::system::window_says(Some(theme));
+            *redraw_pending = true;
+        }
+        WindowEvent::Focused(true) => {
+            theme::system::refresh();
             *redraw_pending = true;
         }
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => *redraw_pending = true,
