@@ -168,7 +168,7 @@ Run any of them from this folder, for example `neolove run examples/shader-galle
 
 - [3D lighting](examples/3d-lighting): three kinds of light and their shadows
 - [Packages](examples/packages): a [toolbox](examples/packages/toolbox) of code and components, and [coins, gems and hearts](examples/packages/collectibles) to pick up
-- [ambientCG materials](examples/plugins/ambientcg): a plugin that adds an online library to the editor's material picker
+- [Free Assets](examples/plugins/assets): a plugin that adds online libraries of art, sounds, models, skies and fonts to the editor
 - [CSG and HUD](examples/csg-hud): a hole cut out of a cube, a bouncing ball and a button that launches it
 - [2D physics](examples/physics-2d): stacks, moving platforms and compound bodies
 - Dodge, a small complete game, in [Python](examples/dodge-python) and [C#](examples/dodge-csharp)

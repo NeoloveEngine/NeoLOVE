@@ -145,9 +145,12 @@ fn manifests_say_what_is_wrong_with_them() {
         (r#", "main": "/x.luau""#, "in the plugin's folder"),
         (r#", "main": "x.txt""#, "must be a script"),
         (r#", "commands": [{"script": "x.luau"}]"#, "needs a title"),
-        (r#", "materials": [{"script": "x.luau"}]"#, "needs a title"),
         (
-            r#", "materials": [{"title": "X", "script": "../x.luau"}]"#,
+            r#", "libraries": [{"script": "x.luau", "types": ["font"]}]"#,
+            "needs a title",
+        ),
+        (
+            r#", "libraries": [{"title": "X", "types": ["font"], "script": "../x.luau"}]"#,
             "in the plugin's folder",
         ),
         (r#", "requires": {"../x": "a/b"}"#, "not a plugin's name"),

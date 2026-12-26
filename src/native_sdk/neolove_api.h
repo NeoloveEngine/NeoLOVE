@@ -11608,19 +11608,34 @@ static inline void neo_api_editor_module_message(NeoApiEditorModule object, cons
 }
 
 // Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
-static inline NeoValue neo_api_editor_module_fetch_json(NeoApiEditorModule object, const char * arg_0_url) {
-    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url) };
-    NeoValue result = neo_call(neo_get(object.raw, "fetchJson"), fixed, 1);
+// `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+static inline NeoValue neo_api_editor_module_fetch_json(NeoApiEditorModule object, const char * arg_0_url, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "fetchJson"), fixed, count);
     return result;
 }
 
+// Downloads a text, such as a web page.
+static inline const char * neo_api_editor_module_fetch_text(NeoApiEditorModule object, const char * arg_0_url, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "fetchText"), fixed, count);
+    return neo_api_string_from_value(result);
+}
+
 // Downloads a file to a path in the project.
-static inline void neo_api_editor_module_download(NeoApiEditorModule object, const char * arg_0_url, const char * arg_1_path) {
-    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url), neo_api_string_to_value(arg_1_path) };
-    (void)neo_call(neo_get(object.raw, "download"), fixed, 2);
+static inline void neo_api_editor_module_download(NeoApiEditorModule object, const char * arg_0_url, const char * arg_1_path, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_url), neo_api_string_to_value(arg_1_path), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "download"), fixed, count);
 }
 
 // Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+// Names that some systems can't have are changed.
 static inline NeoApiStringList neo_api_editor_module_unzip(NeoApiEditorModule object, const char * arg_0_path, const char * arg_1_folder) {
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), neo_api_string_to_value(arg_1_folder) };
     NeoValue result = neo_call(neo_get(object.raw, "unzip"), fixed, 2);
@@ -11632,6 +11647,12 @@ static inline NeoApiStringList neo_api_editor_module_unzip(NeoApiEditorModule ob
 static inline void neo_api_editor_module_pack_image(NeoApiEditorModule object, const char * arg_0_path, NeoValue arg_1_channels) {
     NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), arg_1_channels };
     (void)neo_call(neo_get(object.raw, "packImage"), fixed, 2);
+}
+
+// Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+static inline void neo_api_editor_module_convert_image(NeoApiEditorModule object, const char * arg_0_path, const char * arg_1_target) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), neo_api_string_to_value(arg_1_target) };
+    (void)neo_call(neo_get(object.raw, "convertImage"), fixed, 2);
 }
 
 // A folder of the project that is deleted when the command is done.

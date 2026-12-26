@@ -43,6 +43,7 @@ contract.
 - [Switch between scenes](recipe-scene-switching.md)
 - [Packages](packages.md): use libraries of prefabs, scripts and assets, and make your own
 - [Plugins](plugins.md): install them, write them and publish them
+- [Get assets](get-assets.md): free art, sounds, models, skies and fonts
 
 ## Runtime globals at a glance
 

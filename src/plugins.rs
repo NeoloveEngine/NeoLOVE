@@ -9,7 +9,7 @@
 //!   `plugins.require(name)` gives to the rest of the game.
 //! * `commands`: functions that the editor lists in its Plugins window. They change
 //!   the open scene through the `editor` module (see [`commands`]).
-//! * `materials`: online libraries for the editor's material picker.
+//! * `libraries`: online libraries for the editor's asset browser (see [`libraries`]).
 //! * `requires`: other plugins, installed along with this one.
 //!
 //! `plugins/plugins.json` ([`Record`]) says where each installed plugin came
@@ -49,6 +49,8 @@ pub(crate) mod content;
     not(target_os = "android")
 ))]
 pub(crate) mod export;
+#[cfg(not(any(neolove_packaged, target_arch = "wasm32", target_os = "android")))]
+pub(crate) mod libraries;
 #[cfg(all(
     not(neolove_packaged),
     not(target_arch = "wasm32"),
@@ -137,7 +139,7 @@ pub(crate) struct Manifest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) commands: Vec<Command>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) materials: Vec<Materials>,
+    pub(crate) libraries: Vec<Library>,
     /// Plugins this one uses: their names, and the repositories they are in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) requires: BTreeMap<String, String>,
@@ -186,13 +188,34 @@ pub(crate) struct Command {
     pub(crate) options: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A library of materials that the editor's material picker shows. Its script
-/// has the functions `search` and `install`.
+/// What a library can have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AssetType {
+    /// Has a `.neomaterial`, for 3D.
+    Material,
+    /// A picture that repeats.
+    Texture,
+    /// Characters, tiles, icons and other pictures for 2D.
+    Sprite,
+    Model,
+    /// A `.hdr` for the sky.
+    Hdri,
+    Sound,
+    Music,
+    Font,
+}
+
+/// An online library that the editor's asset browser shows. Its script has the
+/// functions `search` and `install`, and may have `details`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct Materials {
+pub(crate) struct Library {
     pub(crate) title: String,
     pub(crate) script: String,
+    pub(crate) types: Vec<AssetType>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) website: String,
 }
 
 /// An entry of `plugins/plugins.json` or `packages/packages.json`.
@@ -260,8 +283,16 @@ fn stays_inside(path: &str) -> bool {
 impl Manifest {
     pub(crate) fn parse(text: &str, family: Family) -> Result<Self, String> {
         let place = |error: String| format!("{}: {error}", family.manifest());
-        let manifest: Self =
-            serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
+        let manifest: Self = serde_json::from_str(text).map_err(|error| {
+            // The first plugins with materials, before there were other assets.
+            if family == Family::Plugin && error.to_string().contains("unknown field `materials`") {
+                return place(
+                    "this plugin is for an older NeoLOVE; get its newest version, with \"libraries\""
+                        .into(),
+                );
+            }
+            place(error.to_string())
+        })?;
         if family == Family::Package {
             let fields: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
@@ -307,7 +338,7 @@ impl Manifest {
         for script in std::iter::once(&self.main)
             .filter(|main| !main.is_empty())
             .chain(self.commands.iter().map(|command| &command.script))
-            .chain(self.materials.iter().map(|materials| &materials.script))
+            .chain(self.libraries.iter().map(|library| &library.script))
         {
             if script != NATIVE && (!stays_inside(script) || script_language(script).is_none()) {
                 return Err(format!(
@@ -323,12 +354,16 @@ impl Manifest {
         {
             return Err("every command needs a title".into());
         }
-        if self
-            .materials
-            .iter()
-            .any(|materials| materials.title.trim().is_empty())
-        {
-            return Err("every library of materials needs a title".into());
+        for library in &self.libraries {
+            if library.title.trim().is_empty() {
+                return Err("every library needs a title".into());
+            }
+            if library.types.is_empty() {
+                return Err(format!(
+                    "the library {:?} needs types, such as [\"sound\", \"music\"]",
+                    library.title
+                ));
+            }
         }
         if let Some(name) = self.requires.keys().find(|name| !valid_name(name)) {
             return Err(format!("requires {name:?}, which is not a plugin's name"));

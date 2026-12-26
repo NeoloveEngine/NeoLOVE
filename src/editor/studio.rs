@@ -1,67 +1,16 @@
-//! The 3D building workflow: a slim tool strip, a material picker that also
-//! shows the libraries of plugins, a colour palette for parts, a status line, and an
-//! on-screen hotkey card while dragging. The drag-and-turn controls follow
+//! The 3D building workflow: a slim tool strip, a material picker, a colour
+//! palette for parts, a status line, and an on-screen hotkey card while dragging. The drag-and-turn controls follow
 //! Roblox Studio so its users feel at home.
-
-use std::sync::mpsc::{Receiver, Sender, channel};
 
 use super::*;
 use crate::editor::ui::{motion, readable_text_color};
-use crate::plugins::commands::{self as plugin_commands, Material};
+use crate::plugins::libraries::AssetType;
 
 /// Height of the 3D tool strip under the main toolbar.
 pub(super) const RIBBON_H: f32 = 40.0;
 
-/// What libraries of materials send back to the editor.
-pub(super) enum StudioEvent {
-    Search {
-        library: Library,
-        query: String,
-        offset: usize,
-        result: Result<Vec<Material>, String>,
-    },
-    Preview {
-        library: Library,
-        id: String,
-        image: Option<image::RgbaImage>,
-    },
-    Installed {
-        library: Library,
-        material: Material,
-        result: Result<String, String>,
-        targets: Vec<u64>,
-    },
-}
-
-/// An online library of materials that a plugin adds to the picker.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct Library {
-    plugin: String,
-    /// Its place in the plugin's list.
-    index: usize,
-    title: String,
-}
-
-/// What the library that is open found.
 #[derive(Default)]
-pub(super) struct Found {
-    library: Option<Library>,
-    query: Option<String>,
-    materials: Vec<Material>,
-    searching: bool,
-    exhausted: bool,
-    status: String,
-    previews: HashMap<String, Option<Rc<image::RgbaImage>>>,
-}
-
 pub(super) struct StudioState {
-    tx: Sender<StudioEvent>,
-    rx: Receiver<StudioEvent>,
-    /// Read when the picker opens.
-    libraries: Vec<Library>,
-    found: Found,
-    /// Materials that are being downloaded, by their plugin and id.
-    downloading: HashSet<(String, String)>,
     /// The current 3D drag grabbed a part's body (not a gizmo handle).
     pub(super) body_drag: bool,
     /// Polygon editing of one part, when the Mesh tool is on.
@@ -75,68 +24,6 @@ pub(super) struct MaterialSwatch {
     pub image: Option<Rc<image::RgbaImage>>,
     pub tint: [u8; 4],
     pub name: String,
-}
-
-impl Default for StudioState {
-    fn default() -> Self {
-        let (tx, rx) = channel();
-        Self {
-            tx,
-            rx,
-            libraries: Vec::new(),
-            found: Found::default(),
-            downloading: HashSet::new(),
-            body_drag: false,
-            mesh_edit: None,
-            material_swatches: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-impl StudioState {
-    pub(super) fn library_titles(&self) -> Vec<&str> {
-        self.libraries.iter().map(|library| library.title.as_str()).collect()
-    }
-
-    /// As if a library had found materials with these names.
-    pub(super) fn pretend_found(&mut self, library: usize, names: &[&str]) {
-        self.found = Found {
-            library: Some(self.libraries[library].clone()),
-            query: Some(String::new()),
-            exhausted: true,
-            materials: names
-                .iter()
-                .map(|name| Material {
-                    id: name.to_string(),
-                    name: name.to_string(),
-                    path: Some(format!("{}.neomaterial", name.to_lowercase())),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
-    }
-}
-
-/// Where the picture at `url` is kept, for all projects.
-fn preview_cache_file(url: &str) -> PathBuf {
-    let name = crate::plugins::packages::sha256(url.as_bytes());
-    std::env::temp_dir().join("neolove-material-previews").join(format!("{name}.png"))
-}
-
-fn fetch_preview(url: &str) -> Option<image::RgbaImage> {
-    let cached = preview_cache_file(url);
-    if let Ok(image) = image::open(&cached) {
-        return Some(image.to_rgba8());
-    }
-    let (status, body) = crate::http::fetch_bytes_following_redirects(url).ok()?;
-    let image = (status == 200).then(|| image::load_from_memory(&body).ok()).flatten()?.to_rgba8();
-    if let Some(folder) = cached.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    let _ = image.save(&cached);
-    Some(image)
 }
 
 /// An evenly spread colour palette: 12 hues in 5 shades plus greys.
@@ -194,7 +81,7 @@ impl EditorApp {
         self.selection_ids_ordered()
     }
 
-    fn selected_renderers(&self) -> Vec<u64> {
+    pub(super) fn selected_renderers(&self) -> Vec<u64> {
         self.studio_selection()
             .into_iter()
             .filter(|id| {
@@ -317,144 +204,8 @@ impl EditorApp {
         };
     }
 
-    /// Takes what libraries of materials sent. Call once per frame.
-    pub(super) fn poll_studio_events(&mut self, ui: &mut Ui) {
-        while let Ok(event) = self.studio.rx.try_recv() {
-            ui.wants_redraw = true;
-            self.studio_event(event);
-        }
-        if !self.studio.downloading.is_empty() || self.studio.found.searching {
-            ui.wants_redraw = true;
-        }
-    }
-
-    fn studio_event(&mut self, event: StudioEvent) {
-        let found = &mut self.studio.found;
-        match event {
-            StudioEvent::Search { library, query, offset, result } => {
-                // Something else was looked for meanwhile.
-                if found.library.as_ref() != Some(&library) || found.query.as_ref() != Some(&query) {
-                    return;
-                }
-                found.searching = false;
-                match result {
-                    Ok(materials) => {
-                        if offset == 0 {
-                            found.materials.clear();
-                        }
-                        found.exhausted = materials.is_empty();
-                        found.materials.extend(materials);
-                        found.status = match found.materials.len() {
-                            0 => format!("No material of {} matches \"{query}\"", library.title),
-                            count => format!("{count} materials from {}", library.title),
-                        };
-                    }
-                    Err(error) => {
-                        // Scrolling must not ask again and again.
-                        found.exhausted = true;
-                        found.status = format!("{}: {error}", library.title);
-                    }
-                }
-            }
-            StudioEvent::Preview { library, id, image } => {
-                if found.library.as_ref() == Some(&library) {
-                    found.previews.insert(id, image.map(Rc::new));
-                }
-            }
-            StudioEvent::Installed { library, material, result, targets } => {
-                self.studio.downloading.remove(&(library.plugin, material.id));
-                let (name, title) = (material.name, library.title);
-                self.status = match result {
-                    Ok(path) => {
-                        self.refresh_project_browser();
-                        self.studio.material_swatches.remove(&path);
-                        match self.apply_material_to(&targets, &path) {
-                            0 => format!("Imported {name} from {title} to {path}"),
-                            changed => format!("Imported {name} from {title} and applied it to {changed} part(s)"),
-                        }
-                    }
-                    Err(error) => format!("{title}: importing {name} failed: {error}"),
-                };
-            }
-        }
-    }
-
     pub(super) fn open_materials(&mut self) {
-        let (plugins, _) = crate::plugins::find(&self.project_root);
-        self.studio.libraries = plugins
-            .iter()
-            .filter(|plugin| plugin.enabled())
-            .flat_map(|plugin| {
-                plugin.manifest.materials.iter().enumerate().map(|(index, materials)| Library {
-                    plugin: plugin.manifest.name.clone(),
-                    index,
-                    title: materials.title.clone(),
-                })
-            })
-            .collect();
-        self.popup = Some(Popup::MaterialBrowser { tab: 0, query: String::new(), scroll: 0.0 });
-    }
-
-    fn search_materials(&mut self, library: &Library, query: &str, offset: usize) {
-        let found = &mut self.studio.found;
-        if found.library.as_ref() != Some(library) {
-            *found = Found { library: Some(library.clone()), ..Default::default() };
-        }
-        if found.searching && found.query.as_deref() == Some(query) {
-            return;
-        }
-        found.query = Some(query.to_owned());
-        found.searching = true;
-        found.status = format!("Searching {}…", library.title);
-        if offset == 0 {
-            found.exhausted = false;
-            found.materials.clear();
-        }
-        let (tx, root) = (self.studio.tx.clone(), self.project_root.clone());
-        let (library, query) = (library.clone(), query.to_owned());
-        std::thread::spawn(move || {
-            let result = plugin_commands::search_materials(&root, &library.plugin, library.index, &query, offset);
-            let _ = tx.send(StudioEvent::Search { library, query, offset, result });
-        });
-    }
-
-    fn request_material_preview(&mut self, library: &Library, material: &Material) {
-        if self.studio.found.previews.contains_key(&material.id) {
-            return;
-        }
-        // Each is downloaded once.
-        self.studio.found.previews.insert(material.id.clone(), None);
-        let Some(url) = material.preview.clone() else {
-            return;
-        };
-        let (tx, library, id) = (self.studio.tx.clone(), library.clone(), material.id.clone());
-        std::thread::spawn(move || {
-            let image = fetch_preview(&url);
-            let _ = tx.send(StudioEvent::Preview { library, id, image });
-        });
-    }
-
-    /// The path of a library's material that is already in the project.
-    fn material_in_project(&self, material: &Material) -> Option<String> {
-        material.path.clone().filter(|path| self.project_root.join(path).is_file())
-    }
-
-    fn install_material(&mut self, library: &Library, material: &Material, targets: Vec<u64>) {
-        if let Some(path) = self.material_in_project(material) {
-            let changed = self.apply_material_to(&targets, &path);
-            self.status = format!("Applied {} to {changed} part(s)", material.name);
-            return;
-        }
-        if !self.studio.downloading.insert((library.plugin.clone(), material.id.clone())) {
-            return;
-        }
-        self.status = format!("Downloading {} from {}…", material.name, library.title);
-        let (tx, root) = (self.studio.tx.clone(), self.project_root.clone());
-        let (library, material) = (library.clone(), material.clone());
-        std::thread::spawn(move || {
-            let result = plugin_commands::install_material(&root, &library.plugin, library.index, &material);
-            let _ = tx.send(StudioEvent::Installed { library, material, result, targets });
-        });
+        self.popup = Some(Popup::MaterialBrowser { query: String::new(), scroll: 0.0 });
     }
 
     /// Thumbnail data for a project material path (cached).
@@ -833,7 +584,6 @@ impl EditorApp {
     pub(super) fn draw_material_browser(
         &mut self,
         ui: &mut Ui,
-        mut tab: usize,
         mut query: String,
         mut scroll: f32,
         w: f32,
@@ -882,37 +632,14 @@ impl EditorApp {
         let close_clicked =
             interactive && ui.icon_toggle(close, icon::CLOSE, false, self.config.theme.text_dim);
 
-        // Tabs.
-        let tab_y = y + 40.0;
-        let libraries = self.studio.libraries.clone();
-        tab = tab.min(libraries.len());
-        let mut titles = vec!["In this project"];
-        titles.extend(libraries.iter().map(|library| library.title.as_str()));
-        let most = ((width - 24.0 - 150.0) / titles.len() as f32 - 4.0).max(40.0);
-        let mut tab_x = x + 12.0;
-        for (index, title) in titles.into_iter().enumerate() {
-            let tab_w = (ui.painter.text_width(title, 14.0) + 24.0).min(most);
-            let rect = Rect::new(tab_x, tab_y, tab_w, 26.0);
-            tab_x += tab_w + 4.0;
-            if interactive && ui.list_row(rect, title, tab == index, 0.0) && tab != index {
-                tab = index;
-                scroll = 0.0;
-            }
+        let more = Rect::new(panel.right() - 122.0, y + 40.0, 110.0, 26.0);
+        if interactive && ui.icon_button(more, icon::CLOUD_DOWNLOAD, "Get more…") {
+            ui.clear_focus();
+            self.open_assets(Some(AssetType::Material));
+            return;
         }
-        if libraries.is_empty() {
-            let more = Rect::new(tab_x, tab_y, 110.0, 26.0);
-            if interactive && ui.icon_button(more, icon::EXTENSION, "Get more…") {
-                self.open_plugins();
-                self.popup = Some(Popup::Plugins { browse: true, query: "materials".into(), scroll: 0.0 });
-                return;
-            }
-            ui.tooltip(more, "Look for plugins with libraries of materials");
-            tab_x += 114.0;
-        }
-        let library = tab.checked_sub(1).map(|index| libraries[index].clone());
-        let online = library.is_some();
-        let search_x = tab_x + 6.0;
-        let search_rect = Rect::new(search_x, tab_y, (panel.right() - 12.0 - search_x).max(60.0), 26.0);
+        ui.tooltip(more, "Materials from online libraries");
+        let search_rect = Rect::new(x + 12.0, y + 40.0, more.x - x - 20.0, 26.0);
         let search = ui.text_field("material_browser_search", search_rect, &query);
         if search.changed {
             query = search.text;
@@ -922,13 +649,12 @@ impl EditorApp {
             ui.painter.text_clipped(
                 search_rect.x + 8.0,
                 search_rect.y + 5.0,
-                if online { "Search, then press Enter" } else { "Filter materials" },
+                "Filter the materials of this project",
                 12.0,
                 self.config.theme.text_dim,
                 search_rect.w - 16.0,
             );
         }
-        let submitted = ui.input.enter && ui.is_focused("material_browser_search");
 
         let grid = Rect::new(x + 12.0, y + 76.0, width - 24.0, height - 112.0);
         let tile_w = 96.0;
@@ -937,29 +663,13 @@ impl EditorApp {
         let mut clicked: Option<usize> = None;
         let mut hovered_label: Option<String> = None;
 
-        let count = if let Some(library) = &library {
-            // Enter also tries again what failed.
-            let found = &self.studio.found;
-            let failed = found.exhausted && found.materials.is_empty();
-            if found.library.as_ref() != Some(library)
-                || (submitted && (failed || found.query.as_deref() != Some(query.trim())))
-            {
-                self.search_materials(library, query.trim(), 0);
-            }
-            self.studio.found.materials.len()
-        } else {
-            0
-        };
-        let project_paths: Vec<String> = if online {
-            Vec::new()
-        } else {
-            let filter = query.trim().to_lowercase();
-            self.asset_paths(AssetKind::Material)
-                .into_iter()
-                .filter(|path| filter.is_empty() || path.to_lowercase().contains(&filter))
-                .collect()
-        };
-        let items = if online { count } else { project_paths.len() };
+        let filter = query.trim().to_lowercase();
+        let project_paths: Vec<String> = self
+            .asset_paths(AssetKind::Material)
+            .into_iter()
+            .filter(|path| filter.is_empty() || path.to_lowercase().contains(&filter))
+            .collect();
+        let items = project_paths.len();
         let rows = items.div_ceil(columns);
         let content_h = rows as f32 * (tile_h + 6.0);
         let max_scroll = (content_h - grid.h).max(0.0);
@@ -972,20 +682,8 @@ impl EditorApp {
         } else {
             scroll = scroll.clamp(0.0, max_scroll);
         }
-        // Get more materials near the end.
-        if let Some(library) = &library
-            && !self.studio.found.searching
-            && !self.studio.found.exhausted
-            && count > 0
-            && scroll >= max_scroll - tile_h
-        {
-            let query = self.studio.found.query.clone().unwrap_or_default();
-            self.search_materials(library, &query, count);
-        }
-
         let previous_clip = ui.painter.push_clip(grid);
-        #[allow(clippy::needless_range_loop)] // index picks from either list
-        for index in 0..items {
+        for (index, path) in project_paths.iter().enumerate() {
             let column = index % columns;
             let row = index / columns;
             let tile = Rect::new(
@@ -1000,7 +698,7 @@ impl EditorApp {
             let hovered = interactive
                 && grid.contains(ui.input.mouse_x, ui.input.mouse_y)
                 && tile.contains(ui.input.mouse_x, ui.input.mouse_y);
-            let key = ui::motion::key("material_tile", "", index as f32, f32::from(online as u8));
+            let key = ui::motion::key("material_tile", "", index as f32, 0.0);
             let lit = ui.animate(key, if hovered { 1.0 } else { 0.0 }, 0.0);
             ui.painter.fill_round_rect(
                 tile.shrink(-lit * 1.5),
@@ -1009,57 +707,10 @@ impl EditorApp {
             );
             let thumb = Rect::new(tile.x + 6.0, tile.y + 6.0, tile.w - 12.0, tile.w - 12.0)
                 .shrink(-lit * 2.0);
-            let (name, image, tint, badge) = if let Some(library) = &library {
-                let material = self.studio.found.materials[index].clone();
-                self.request_material_preview(library, &material);
-                let image = self.studio.found.previews.get(&material.id).cloned().flatten();
-                let badge = if self
-                    .studio
-                    .downloading
-                    .contains(&(library.plugin.clone(), material.id.clone()))
-                {
-                    Some("Downloading…")
-                } else if self.material_in_project(&material).is_some() {
-                    Some("In project")
-                } else {
-                    None
-                };
-                (material.name, image, [255, 255, 255, 255], badge)
-            } else {
-                let swatch = self.material_swatch(&project_paths[index]);
-                (swatch.name, swatch.image, swatch.tint, None)
-            };
-            // Previews fade in as they arrive.
-            let slot = ui::motion::key("material_preview", &name, 0.0, 0.0);
-            let shown = ui.since_change(slot, u64::from(image.is_some()), 0.25);
-            let tint = if image.is_some() { ui::with_alpha_scaled(tint, shown) } else { tint };
+            let MaterialSwatch { name, image, tint } = self.material_swatch(path);
             match &image {
                 Some(image) => ui.painter.draw_image(image.as_ref(), thumb, None, tint),
-                None => {
-                    ui.painter.fill_round_rect(thumb, 4.0, tint);
-                    if online {
-                        ui.icon(
-                            thumb.x + thumb.w * 0.5,
-                            thumb.y + thumb.h * 0.5,
-                            icon::CLOUD_DOWNLOAD,
-                            22.0,
-                            [90, 90, 96, 200],
-                        );
-                    }
-                }
-            }
-            if let Some(badge) = badge {
-                let badge_rect =
-                    Rect::new(thumb.x + 3.0, thumb.bottom() - 19.0, thumb.w - 6.0, 16.0);
-                ui.painter.fill_round_rect(badge_rect, 3.0, [0, 0, 0, 170]);
-                ui.painter.text_clipped(
-                    badge_rect.x + 4.0,
-                    badge_rect.y + 1.0,
-                    badge,
-                    11.0,
-                    [235, 235, 240, 255],
-                    badge_rect.w - 8.0,
-                );
+                None => ui.painter.fill_round_rect(thumb, 4.0, tint),
             }
             ui.painter.text_clipped(
                 tile.x + 6.0,
@@ -1070,16 +721,7 @@ impl EditorApp {
                 tile.w - 12.0,
             );
             if hovered {
-                hovered_label = Some(if online {
-                    let material = &self.studio.found.materials[index];
-                    if material.details.is_empty() {
-                        material.name.clone()
-                    } else {
-                        format!("{} · {}", material.name, material.details)
-                    }
-                } else {
-                    project_paths[index].clone()
-                });
+                hovered_label = Some(path.clone());
                 if ui.input.mouse_pressed {
                     clicked = Some(index);
                 }
@@ -1089,17 +731,15 @@ impl EditorApp {
         ui.scroll_thumb(grid, content_h, scroll);
 
         if items == 0 {
-            let message = if online {
-                self.studio.found.status.clone()
-            } else if query.trim().is_empty() {
-                "No materials yet. Create one in the project browser, or get a plugin that has some.".to_string()
+            let message = if filter.is_empty() {
+                "No materials yet. Create one in the project browser, or get more."
             } else {
-                "No material of this project matches".to_string()
+                "No material of this project matches"
             };
             ui.painter.text(
                 grid.x + 8.0,
                 grid.y + 10.0,
-                &message,
+                message,
                 13.0,
                 self.config.theme.text_dim,
             );
@@ -1107,12 +747,8 @@ impl EditorApp {
 
         // Footer: status or the hovered item.
         let footer = hovered_label.unwrap_or_else(|| {
-            if online {
-                self.studio.found.status.clone()
-            } else {
-                "Click a material to apply it. Textures tile at real-world scale on any part size."
-                    .to_string()
-            }
+            "Click a material to apply it. Textures tile at real-world scale on any part size."
+                .to_string()
         });
         ui.painter.text_clipped(
             x + 14.0,
@@ -1125,19 +761,14 @@ impl EditorApp {
 
         let mut keep_open = !close_clicked;
         if let Some(index) = clicked {
-            if let Some(library) = &library {
-                let material = self.studio.found.materials[index].clone();
-                self.install_material(library, &material, targets);
+            let path = &project_paths[index];
+            let changed = self.apply_material_to(&targets, path);
+            self.status = if changed > 0 {
+                keep_open = false;
+                format!("Applied {path} to {changed} part(s)")
             } else {
-                let path = project_paths[index].clone();
-                let changed = self.apply_material_to(&targets, &path);
-                self.status = if changed > 0 {
-                    keep_open = false;
-                    format!("Applied {path} to {changed} part(s)")
-                } else {
-                    "Select parts first, then pick a material".to_string()
-                };
-            }
+                "Select parts first, then pick a material".to_string()
+            };
         }
         if interactive
             && ui.input.mouse_pressed
@@ -1146,11 +777,7 @@ impl EditorApp {
             keep_open = false;
         }
         if keep_open {
-            self.popup = Some(Popup::MaterialBrowser {
-                tab,
-                query,
-                scroll,
-            });
+            self.popup = Some(Popup::MaterialBrowser { query, scroll });
         }
     }
 

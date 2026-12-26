@@ -234,6 +234,10 @@ mod native {
         Https,
     }
 
+    /// Is told how much of the body arrived, and its size if that is known.
+    /// `false` stops the download.
+    type Progress<'a> = &'a mut dyn FnMut(u64, Option<u64>) -> bool;
+
     struct ParsedHttpUrl {
         scheme: HttpScheme,
         host: String,
@@ -372,10 +376,41 @@ mod native {
         Ok(out)
     }
 
+    /// Reports how much of a body was read, and can stop there.
+    struct Watched<'a, R> {
+        reader: &'a mut R,
+        received: u64,
+        size: Option<u64>,
+        progress: Progress<'a>,
+    }
+
+    impl<R: BufRead> Read for Watched<'_, R> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let mut read = self.fill_buf()?;
+            let size = read.read(buffer)?;
+            self.consume(size);
+            Ok(size)
+        }
+    }
+
+    impl<R: BufRead> BufRead for Watched<'_, R> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            if !(self.progress)(self.received, self.size) {
+                return Err(std::io::Error::other("the download was stopped"));
+            }
+            self.reader.fill_buf()
+        }
+        fn consume(&mut self, size: usize) {
+            self.received += size as u64;
+            self.reader.consume(size);
+        }
+    }
+
     /// Reads one response and no further: the server may keep the connection open.
     fn read_http_response(
         reader: &mut impl BufRead,
         method: &str,
+        progress: Progress,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let (status, headers) = loop {
             let status_line = read_header_line(reader)?
@@ -419,12 +454,20 @@ mod native {
                     .split(',')
                     .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
         });
+        let length = header("content-length").and_then(|value| value.parse().ok());
+        let mut reader = Watched {
+            reader,
+            received: 0,
+            size: length.filter(|_| !is_chunked),
+            progress,
+        };
+        let reader = &mut reader;
         let mut body = Vec::new();
         if method == "HEAD" || matches!(status, 101 | 204 | 304) {
             // Never followed by a body, whatever the headers say.
         } else if is_chunked {
             body = decode_chunked_body(reader)?;
-        } else if let Some(length) = header("content-length").and_then(|value| value.parse().ok()) {
+        } else if let Some(length) = length {
             read_exactly(reader, length, &mut body)?;
         } else {
             reader
@@ -460,11 +503,21 @@ mod native {
         stream: &mut T,
         parsed: &ParsedHttpUrl,
         request: &ScriptHttpRequest,
+        progress: Progress,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let mut wire = format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: NeoLOVE\r\nConnection: close\r\nAccept: */*\r\n",
+            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n",
             request.method, parsed.path, parsed.host_header
         );
+        for (name, value) in [("User-Agent", "NeoLOVE"), ("Accept", "*/*")] {
+            if !request
+                .headers
+                .iter()
+                .any(|(own, _)| own.eq_ignore_ascii_case(name))
+            {
+                wire.push_str(&format!("{name}: {value}\r\n"));
+            }
+        }
         let mut has_content_type = false;
         let mut has_content_length = false;
         for (name, value) in &request.headers {
@@ -497,7 +550,7 @@ mod native {
                 .map_err(|err| format!("failed to send request body: {err}"))?;
         }
 
-        read_http_response(&mut BufReader::new(stream), &request.method)
+        read_http_response(&mut BufReader::new(stream), &request.method, progress)
     }
 
     /// Downloads `url` as raw bytes on the calling thread, for engine services
@@ -517,15 +570,34 @@ mod native {
     /// download services whose links point at a CDN.
     #[allow(dead_code)]
     pub(crate) fn fetch_bytes_following_redirects(url: &str) -> Result<(u16, Vec<u8>), String> {
+        fetch(url, &[], &mut |_, _| true)
+    }
+
+    /// Gets `url`, following redirects. Another server than the one that was
+    /// asked for does not get the headers.
+    #[allow(dead_code)]
+    pub(crate) fn fetch(
+        url: &str,
+        headers: &[(String, String)],
+        progress: Progress,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let first = parse_http_url(url)?.host;
         let mut current = url.to_string();
         for _ in 0..8 {
-            let request = ScriptHttpRequest {
+            let mut request = ScriptHttpRequest {
                 url: current.clone(),
                 method: "GET".to_string(),
                 headers: Vec::new(),
                 body: Vec::new(),
             };
-            let (status, headers, body) = perform_raw(&request)?;
+            if parse_http_url(&current)?.host == first {
+                for (name, value) in headers {
+                    let header = validate_header(name.clone(), value.clone())
+                        .map_err(|error| error.to_string())?;
+                    request.headers.push(header);
+                }
+            }
+            let (status, headers, body) = perform_with_progress(&request, progress)?;
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
                 return Ok((status, body));
             }
@@ -677,6 +749,13 @@ mod native {
     fn perform_raw(
         request: &ScriptHttpRequest,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+        perform_with_progress(request, &mut |_, _| true)
+    }
+
+    fn perform_with_progress(
+        request: &ScriptHttpRequest,
+        progress: Progress,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
         let parsed = parse_http_url(&request.url)?;
         let tcp_stream = TcpStream::connect((parsed.host.as_str(), parsed.port))
             .map_err(|err| format!("failed to connect: {err}"))?;
@@ -685,7 +764,7 @@ mod native {
         match parsed.scheme {
             HttpScheme::Http => {
                 let mut stream = tcp_stream;
-                perform_http_request(&mut stream, &parsed, request)
+                perform_http_request(&mut stream, &parsed, request, progress)
             }
             HttpScheme::Https => {
                 let server_name = ServerName::try_from(parsed.host.clone())
@@ -693,7 +772,7 @@ mod native {
                 let connection = ClientConnection::new(tls_client_config().clone(), server_name)
                     .map_err(|err| format!("failed to start TLS session: {err}"))?;
                 let mut stream = StreamOwned::new(connection, tcp_stream);
-                perform_http_request(&mut stream, &parsed, request)
+                perform_http_request(&mut stream, &parsed, request, progress)
             }
         }
     }
@@ -808,6 +887,24 @@ mod native {
             assert_eq!(parsed.host_header, "[::1]:8443");
             assert_eq!(parsed.port, 8443);
             assert_eq!(parsed.path, "/hello");
+        }
+
+        #[test]
+        fn a_download_reports_its_progress_and_can_be_stopped() {
+            let response = b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabcdef";
+            let mut seen = Vec::new();
+            let mut slow = BufReader::with_capacity(2, &response[..]);
+            let answer = read_http_response(&mut slow, "GET", &mut |received, size| {
+                seen.push((received, size));
+                true
+            });
+            assert_eq!(answer.expect("a response").2, b"abcdef");
+            assert_eq!(seen.first(), Some(&(0, Some(6))));
+            assert!(seen.len() > 2 && seen.is_sorted(), "{seen:?}");
+
+            let mut slow = BufReader::with_capacity(2, &response[..]);
+            let error = read_http_response(&mut slow, "GET", &mut |received, _| received < 3);
+            assert!(error.expect_err("stopped").contains("stopped"));
         }
     }
 }
@@ -970,12 +1067,12 @@ pub(crate) use native::add_http_module;
 #[cfg(not(target_os = "emscripten"))]
 #[allow(unused_imports)]
 pub(crate) use native::fetch_bytes;
-#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
-#[allow(unused_imports)]
-pub(crate) use native::fetch_bytes_following_redirects;
 #[cfg(all(
     not(any(target_arch = "wasm32", target_os = "android")),
     feature = "net"
 ))]
 #[allow(unused_imports)]
 pub(crate) use native::stream;
+#[cfg(all(not(target_os = "emscripten"), feature = "net"))]
+#[allow(unused_imports)]
+pub(crate) use native::{fetch, fetch_bytes_following_redirects};

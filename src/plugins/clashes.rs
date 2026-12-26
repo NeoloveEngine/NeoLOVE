@@ -130,8 +130,8 @@ impl<'a> Iterator for Words<'a> {
                 self.0 = after(text.find('\n'), 1);
             } else if text.starts_with("/*") {
                 self.0 = after(text.find("*/"), 2);
-            } else if text.starts_with("\"\"\"") {
-                self.0 = after(text[3..].find("\"\"\"").map(|place| place + 3), 3);
+            } else if let Some(rest) = text.strip_prefix("\"\"\"") {
+                self.0 = after(rest.find("\"\"\"").map(|place| place + 3), 3);
             } else if first == '"' || first == '\'' {
                 let mut escaped = false;
                 let end = text[1..].find(|c: char| {
