@@ -349,6 +349,7 @@ impl EditorApp {
                     }
                 }
                 Event::Changed { key, result } => {
+                    self.forget_plugin_windows();
                     self.plugins.busy.remove(&key);
                     self.plugins.installed = None;
                     self.refresh_project_browser();

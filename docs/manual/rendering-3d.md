@@ -769,8 +769,8 @@ repeats rather than stretching them. Both renderers support it.
 The material swatch on the tool strip opens the material picker, which lists the
 materials of the project. Click one to apply it to the selected parts.
 
-**Get more…** opens the [Get assets](get-assets.md) window on materials. If parts are
-selected, the material that you download there is applied to them. Its folder has the
+**Get more…** is there if a plugin has a window for materials, such as
+[Get Assets](get-assets.md), and opens it. If parts are selected, the material that you download there is applied to them. Its folder has the
 color, normal and roughness/AO textures, and a `.neomaterial` with box mapping that is as
 large as the scanned surface was.
 

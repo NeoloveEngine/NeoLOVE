@@ -579,6 +579,40 @@ typedef struct NeoApiEditorEntity {
     bool enabled;
     NeoApiEditorComponentList components;
 } NeoApiEditorEntity;
+typedef struct NeoApiEditorJob {
+    bool running;
+    // It was stopped with `editor.stop`.
+    bool stopped;
+    // Why it failed.
+    const char * error;
+    // What its function returned.
+    NeoValue result;
+    // The bytes that it downloaded so far.
+    double received;
+    // How much of the current file is there, from 0 to 1, if that is known.
+    NeoApiOptionalNumber part;
+} NeoApiEditorJob;
+typedef struct NeoApiStringList { NeoValue raw; } NeoApiStringList;
+typedef struct NeoApiEditorLibrary {
+    double id;
+    const char * title;
+    const char * website;
+    // Such as `sprite` and `sound`.
+    NeoApiStringList types;
+} NeoApiEditorLibrary;
+typedef struct NeoApiEditorInstalledAsset {
+    const char * folder;
+    bool installed;
+    // The most important file.
+    const char * main;
+    NeoApiStringList files;
+} NeoApiEditorInstalledAsset;
+typedef struct NeoApiEditorLicenseTerms {
+    // What it asks for, in a sentence.
+    const char * meaning;
+    // For `panel.badge`.
+    const char * color;
+} NeoApiEditorLicenseTerms;
 typedef struct NeoApiEditorModule { NeoValue raw; } NeoApiEditorModule;
 typedef struct NeoApiTransformModule { NeoValue raw; } NeoApiTransformModule;
 typedef struct NeoApiEcsModule { NeoValue raw; } NeoApiEcsModule;
@@ -1194,7 +1228,6 @@ typedef enum NeoApiFormsEvent {
     NEO_API_FORMS_EVENT_CLOSING,
     NEO_API_FORMS_EVENT_CLOSE,
 } NeoApiFormsEvent;
-typedef struct NeoApiStringList { NeoValue raw; } NeoApiStringList;
 typedef struct NeoApiFormsEventInfo {
     const char * event;
     const char * control;
@@ -1324,6 +1357,7 @@ typedef struct NeoApiFormsFileOptions {
     NeoApiStringListList filters;
 } NeoApiFormsFileOptions;
 typedef struct NeoApiFormsModule { NeoValue raw; } NeoApiFormsModule;
+typedef struct NeoApiPanelModule { NeoValue raw; } NeoApiPanelModule;
 typedef struct NeoApiOptionalPositionPivot { bool has_value; NeoApiPositionPivot value; } NeoApiOptionalPositionPivot;
 typedef struct NeoApiComponentInstanceList { NeoValue raw; } NeoApiComponentInstanceList;
 typedef struct NeoApiEntityListenCallbackCallback { NeoValue raw; } NeoApiEntityListenCallbackCallback;
@@ -1429,6 +1463,7 @@ typedef struct NeoApiPluginInfoList { NeoValue raw; } NeoApiPluginInfoList;
 typedef struct NeoApiPackageInfoList { NeoValue raw; } NeoApiPackageInfoList;
 typedef struct NeoApiEditorEntityList { NeoValue raw; } NeoApiEditorEntityList;
 typedef struct NeoApiOptionalEditorEntity { bool has_value; NeoApiEditorEntity value; } NeoApiOptionalEditorEntity;
+typedef struct NeoApiEditorLibraryList { NeoValue raw; } NeoApiEditorLibraryList;
 typedef struct NeoApiOptionalRaycastHit { bool has_value; NeoApiRaycastHit value; } NeoApiOptionalRaycastHit;
 typedef struct NeoApiOptionalRaycastOptions { bool has_value; NeoApiRaycastOptions value; } NeoApiOptionalRaycastOptions;
 typedef struct NeoApiPrefabTemplateList { NeoValue raw; } NeoApiPrefabTemplateList;
@@ -4589,6 +4624,175 @@ static inline NeoValue neo_api_editor_entity_to_value(NeoApiEditorEntity value) 
     return neo_record(pairs, count / 2);
 }
 
+static inline NeoApiEditorJob neo_api_editor_job_from_value(NeoValue value) {
+    NeoApiEditorJob result = {0};
+    if (neo_is_nil(value)) return result;
+    result.running = neo_api_boolean_from_value(neo_get(value, "running"));
+    result.stopped = neo_api_boolean_from_value(neo_get(value, "stopped"));
+    result.error = neo_api_string_from_value(neo_get(value, "error"));
+    result.result = neo_get(value, "result");
+    result.received = neo_api_number_from_value(neo_get(value, "received"));
+    result.part = neo_api_optional_number_from_value(neo_get(value, "part"));
+    return result;
+}
+static inline NeoValue neo_api_editor_job_to_value(NeoApiEditorJob value) {
+    NeoValue pairs[12];
+    size_t count = 0;
+    NeoValue running_value = neo_api_boolean_to_value(value.running);
+    if (!neo_is_nil(running_value)) {
+        pairs[count++] = neo_string("running");
+        pairs[count++] = running_value;
+    }
+    NeoValue stopped_value = neo_api_boolean_to_value(value.stopped);
+    if (!neo_is_nil(stopped_value)) {
+        pairs[count++] = neo_string("stopped");
+        pairs[count++] = stopped_value;
+    }
+    NeoValue error_value = neo_api_string_to_value(value.error);
+    if (!neo_is_nil(error_value)) {
+        pairs[count++] = neo_string("error");
+        pairs[count++] = error_value;
+    }
+    NeoValue result_value = value.result;
+    if (!neo_is_nil(result_value)) {
+        pairs[count++] = neo_string("result");
+        pairs[count++] = result_value;
+    }
+    NeoValue received_value = neo_api_number_to_value(value.received);
+    if (!neo_is_nil(received_value)) {
+        pairs[count++] = neo_string("received");
+        pairs[count++] = received_value;
+    }
+    NeoValue part_value = neo_api_optional_number_to_value(value.part);
+    if (!neo_is_nil(part_value)) {
+        pairs[count++] = neo_string("part");
+        pairs[count++] = part_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiStringList neo_api_string_list_from_value(NeoValue value) {
+    return (NeoApiStringList){value};
+}
+static inline NeoValue neo_api_string_list_to_value(NeoApiStringList value) { return value.raw; }
+static inline NeoApiStringList neo_api_string_list_none(void) { return neo_api_string_list_from_value(neo_nil()); }
+static inline bool neo_api_string_list_is_nil(NeoApiStringList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiStringList neo_api_string_list_keep(NeoApiStringList value) { return neo_api_string_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_string_list_release(NeoApiStringList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_string_list_length(NeoApiStringList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline const char * neo_api_string_list_at(NeoApiStringList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_string_from_value(value);
+}
+static inline NeoApiStringList neo_api_string_list_from_items(const char * *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_string_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_string_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_string_to_value(items[i]);
+    NeoApiStringList list = neo_api_string_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+static inline NeoApiEditorLibrary neo_api_editor_library_from_value(NeoValue value) {
+    NeoApiEditorLibrary result = {0};
+    if (neo_is_nil(value)) return result;
+    result.id = neo_api_number_from_value(neo_get(value, "id"));
+    result.title = neo_api_string_from_value(neo_get(value, "title"));
+    result.website = neo_api_string_from_value(neo_get(value, "website"));
+    result.types = neo_api_string_list_from_value(neo_get(value, "types"));
+    return result;
+}
+static inline NeoValue neo_api_editor_library_to_value(NeoApiEditorLibrary value) {
+    NeoValue pairs[8];
+    size_t count = 0;
+    NeoValue id_value = neo_api_number_to_value(value.id);
+    if (!neo_is_nil(id_value)) {
+        pairs[count++] = neo_string("id");
+        pairs[count++] = id_value;
+    }
+    NeoValue title_value = neo_api_string_to_value(value.title);
+    if (!neo_is_nil(title_value)) {
+        pairs[count++] = neo_string("title");
+        pairs[count++] = title_value;
+    }
+    NeoValue website_value = neo_api_string_to_value(value.website);
+    if (!neo_is_nil(website_value)) {
+        pairs[count++] = neo_string("website");
+        pairs[count++] = website_value;
+    }
+    NeoValue types_value = neo_api_string_list_to_value(value.types);
+    if (!neo_is_nil(types_value)) {
+        pairs[count++] = neo_string("types");
+        pairs[count++] = types_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiEditorInstalledAsset neo_api_editor_installed_asset_from_value(NeoValue value) {
+    NeoApiEditorInstalledAsset result = {0};
+    if (neo_is_nil(value)) return result;
+    result.folder = neo_api_string_from_value(neo_get(value, "folder"));
+    result.installed = neo_api_boolean_from_value(neo_get(value, "installed"));
+    result.main = neo_api_string_from_value(neo_get(value, "main"));
+    result.files = neo_api_string_list_from_value(neo_get(value, "files"));
+    return result;
+}
+static inline NeoValue neo_api_editor_installed_asset_to_value(NeoApiEditorInstalledAsset value) {
+    NeoValue pairs[8];
+    size_t count = 0;
+    NeoValue folder_value = neo_api_string_to_value(value.folder);
+    if (!neo_is_nil(folder_value)) {
+        pairs[count++] = neo_string("folder");
+        pairs[count++] = folder_value;
+    }
+    NeoValue installed_value = neo_api_boolean_to_value(value.installed);
+    if (!neo_is_nil(installed_value)) {
+        pairs[count++] = neo_string("installed");
+        pairs[count++] = installed_value;
+    }
+    NeoValue main_value = neo_api_string_to_value(value.main);
+    if (!neo_is_nil(main_value)) {
+        pairs[count++] = neo_string("main");
+        pairs[count++] = main_value;
+    }
+    NeoValue files_value = neo_api_string_list_to_value(value.files);
+    if (!neo_is_nil(files_value)) {
+        pairs[count++] = neo_string("files");
+        pairs[count++] = files_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
+static inline NeoApiEditorLicenseTerms neo_api_editor_license_terms_from_value(NeoValue value) {
+    NeoApiEditorLicenseTerms result = {0};
+    if (neo_is_nil(value)) return result;
+    result.meaning = neo_api_string_from_value(neo_get(value, "meaning"));
+    result.color = neo_api_string_from_value(neo_get(value, "color"));
+    return result;
+}
+static inline NeoValue neo_api_editor_license_terms_to_value(NeoApiEditorLicenseTerms value) {
+    NeoValue pairs[4];
+    size_t count = 0;
+    NeoValue meaning_value = neo_api_string_to_value(value.meaning);
+    if (!neo_is_nil(meaning_value)) {
+        pairs[count++] = neo_string("meaning");
+        pairs[count++] = meaning_value;
+    }
+    NeoValue color_value = neo_api_string_to_value(value.color);
+    if (!neo_is_nil(color_value)) {
+        pairs[count++] = neo_string("color");
+        pairs[count++] = color_value;
+    }
+    return neo_record(pairs, count / 2);
+}
+
 static inline NeoApiEditorModule neo_api_editor_module_from_value(NeoValue value) {
     return (NeoApiEditorModule){value};
 }
@@ -7586,35 +7790,6 @@ static inline NeoApiFormsEvent neo_api_forms_event_from_value(NeoValue value) {
     return NEO_API_FORMS_EVENT_UNKNOWN;
 }
 
-static inline NeoApiStringList neo_api_string_list_from_value(NeoValue value) {
-    return (NeoApiStringList){value};
-}
-static inline NeoValue neo_api_string_list_to_value(NeoApiStringList value) { return value.raw; }
-static inline NeoApiStringList neo_api_string_list_none(void) { return neo_api_string_list_from_value(neo_nil()); }
-static inline bool neo_api_string_list_is_nil(NeoApiStringList value) { return neo_is_nil(value.raw) != 0; }
-static inline NeoApiStringList neo_api_string_list_keep(NeoApiStringList value) { return neo_api_string_list_from_value(neo_keep(value.raw)); }
-static inline void neo_api_string_list_release(NeoApiStringList value) { neo_release(value.raw); }
-
-static inline size_t neo_api_string_list_length(NeoApiStringList list) {
-    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
-}
-static inline const char * neo_api_string_list_at(NeoApiStringList list, size_t index) {
-    NeoValue value = neo_nil();
-    if (index < (size_t)INT64_MAX) {
-        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
-    }
-    return neo_api_string_from_value(value);
-}
-static inline NeoApiStringList neo_api_string_list_from_items(const char * *items, size_t count) {
-    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_string_list_none(); }
-    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
-    if (count && !values) { neo_raise("list allocation failed"); return neo_api_string_list_none(); }
-    for (size_t i = 0; i < count; ++i) values[i] = neo_api_string_to_value(items[i]);
-    NeoApiStringList list = neo_api_string_list_from_value(neo_array(values, count));
-    free(values);
-    return list;
-}
-
 static inline NeoApiFormsEventInfo neo_api_forms_event_info_from_value(NeoValue value) {
     NeoApiFormsEventInfo result = {0};
     if (neo_is_nil(value)) return result;
@@ -8301,6 +8476,15 @@ static inline NeoApiFormsModule neo_api_forms_module_none(void) { return neo_api
 static inline bool neo_api_forms_module_is_nil(NeoApiFormsModule value) { return neo_is_nil(value.raw) != 0; }
 static inline NeoApiFormsModule neo_api_forms_module_keep(NeoApiFormsModule value) { return neo_api_forms_module_from_value(neo_keep(value.raw)); }
 static inline void neo_api_forms_module_release(NeoApiFormsModule value) { neo_release(value.raw); }
+
+static inline NeoApiPanelModule neo_api_panel_module_from_value(NeoValue value) {
+    return (NeoApiPanelModule){value};
+}
+static inline NeoValue neo_api_panel_module_to_value(NeoApiPanelModule value) { return value.raw; }
+static inline NeoApiPanelModule neo_api_panel_module_none(void) { return neo_api_panel_module_from_value(neo_nil()); }
+static inline bool neo_api_panel_module_is_nil(NeoApiPanelModule value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiPanelModule neo_api_panel_module_keep(NeoApiPanelModule value) { return neo_api_panel_module_from_value(neo_keep(value.raw)); }
+static inline void neo_api_panel_module_release(NeoApiPanelModule value) { neo_release(value.raw); }
 
 static inline double neo_api_vec2_get_x(NeoApiVec2 object) { return neo_api_number_from_value(neo_get(object.raw, "x")); }
 static inline bool neo_api_vec2_set_x(NeoApiVec2 object, double value) { return neo_set(object.raw, "x", neo_api_number_to_value(value)) != 0; }
@@ -12182,6 +12366,147 @@ static inline void neo_api_editor_module_convert_image(NeoApiEditorModule object
 static inline const char * neo_api_editor_module_temporary_folder(NeoApiEditorModule object) {
     NeoValue result = neo_call(neo_get(object.raw, "temporaryFolder"), NULL, 0);
     return neo_api_string_from_value(result);
+}
+
+// Calls a function of the window's script, or of another script, in the background.
+// Returns the job's number. Only windows can start jobs.
+static inline double neo_api_editor_module_start(NeoApiEditorModule object, const char * arg_0_function_name, NeoValue arg_1_argument, const char * arg_2_script) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_function_name), arg_1_argument, neo_api_string_to_value(arg_2_script) };
+    size_t count = 3;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "start"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+// How far a job is.
+static inline NeoApiEditorJob neo_api_editor_module_job(NeoApiEditorModule object, double arg_0_job) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_job) };
+    NeoValue result = neo_call(neo_get(object.raw, "job"), fixed, 1);
+    return neo_api_editor_job_from_value(result);
+}
+
+static inline void neo_api_editor_module_stop(NeoApiEditorModule object, double arg_0_job) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_job) };
+    (void)neo_call(neo_get(object.raw, "stop"), fixed, 1);
+}
+
+// What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones.
+static inline const char * neo_api_editor_module_use_label(NeoApiEditorModule object, const char * arg_0_path) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path) };
+    NeoValue result = neo_call(neo_get(object.raw, "useLabel"), fixed, 1);
+    return neo_api_string_from_value(result);
+}
+
+// Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+// `entities` stand in for the selection.
+static inline void neo_api_editor_module_use(NeoApiEditorModule object, const char * arg_0_path, NeoApiNumberList arg_1_entities) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path), neo_api_number_list_to_value(arg_1_entities) };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "use"), fixed, count);
+}
+
+// Shows a file or a folder in the Project panel.
+static inline void neo_api_editor_module_show_file(NeoApiEditorModule object, const char * arg_0_path) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_path) };
+    (void)neo_call(neo_get(object.raw, "showFile"), fixed, 1);
+}
+
+// Opens a web page.
+static inline void neo_api_editor_module_open_page(NeoApiEditorModule object, const char * arg_0_address) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_address) };
+    (void)neo_call(neo_get(object.raw, "openPage"), fixed, 1);
+}
+
+// Opens the Plugins window and searches there.
+static inline void neo_api_editor_module_find_plugins(NeoApiEditorModule object, const char * arg_0_query) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_query) };
+    size_t count = 1;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "findPlugins"), fixed, count);
+}
+
+// Where the window was opened: `menu`, `project` or `materials`.
+static inline const char * neo_api_editor_module_place(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "place"), NULL, 0);
+    return neo_api_string_from_value(result);
+}
+
+// Closes the window.
+static inline void neo_api_editor_module_close(NeoApiEditorModule object) {
+    (void)neo_call(neo_get(object.raw, "close"), NULL, 0);
+}
+
+static inline NeoApiEditorLibraryList neo_api_editor_library_list_from_value(NeoValue value) {
+    return (NeoApiEditorLibraryList){value};
+}
+static inline NeoValue neo_api_editor_library_list_to_value(NeoApiEditorLibraryList value) { return value.raw; }
+static inline NeoApiEditorLibraryList neo_api_editor_library_list_none(void) { return neo_api_editor_library_list_from_value(neo_nil()); }
+static inline bool neo_api_editor_library_list_is_nil(NeoApiEditorLibraryList value) { return neo_is_nil(value.raw) != 0; }
+static inline NeoApiEditorLibraryList neo_api_editor_library_list_keep(NeoApiEditorLibraryList value) { return neo_api_editor_library_list_from_value(neo_keep(value.raw)); }
+static inline void neo_api_editor_library_list_release(NeoApiEditorLibraryList value) { neo_release(value.raw); }
+
+static inline size_t neo_api_editor_library_list_length(NeoApiEditorLibraryList list) {
+    return neo_is_nil(list.raw) ? 0 : (size_t)neo_table_len(list.raw);
+}
+static inline NeoApiEditorLibrary neo_api_editor_library_list_at(NeoApiEditorLibraryList list, size_t index) {
+    NeoValue value = neo_nil();
+    if (index < (size_t)INT64_MAX) {
+        value = list.raw.tag == NEO_OBJECT ? neo_get_index(list.raw, (int64_t)index + 1) : neo_at(list.raw, index);
+    }
+    return neo_api_editor_library_from_value(value);
+}
+static inline NeoApiEditorLibraryList neo_api_editor_library_list_from_items(const NeoApiEditorLibrary *items, size_t count) {
+    if (count > SIZE_MAX / sizeof(NeoValue)) { neo_raise("list too large"); return neo_api_editor_library_list_none(); }
+    NeoValue *values = count ? (NeoValue *)malloc(count * sizeof(NeoValue)) : NULL;
+    if (count && !values) { neo_raise("list allocation failed"); return neo_api_editor_library_list_none(); }
+    for (size_t i = 0; i < count; ++i) values[i] = neo_api_editor_library_to_value(items[i]);
+    NeoApiEditorLibraryList list = neo_api_editor_library_list_from_value(neo_array(values, count));
+    free(values);
+    return list;
+}
+
+// The libraries of assets of all plugins.
+static inline NeoApiEditorLibraryList neo_api_editor_module_libraries(NeoApiEditorModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "libraries"), NULL, 0);
+    return neo_api_editor_library_list_from_value(result);
+}
+
+// Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`.
+static inline double neo_api_editor_module_search_library(NeoApiEditorModule object, double arg_0_library, NeoValue arg_1_search) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_library), arg_1_search };
+    NeoValue result = neo_call(neo_get(object.raw, "searchLibrary"), fixed, 2);
+    return neo_api_number_from_value(result);
+}
+
+// Asks a library for the rest of an asset with `more`. The job's result is the asset.
+static inline double neo_api_editor_module_asset_details(NeoApiEditorModule object, double arg_0_library, NeoValue arg_1_asset) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_library), arg_1_asset };
+    NeoValue result = neo_call(neo_get(object.raw, "assetDetails"), fixed, 2);
+    return neo_api_number_from_value(result);
+}
+
+// Downloads an asset into its folder. The job's result is the path of its most important file.
+static inline double neo_api_editor_module_install_asset(NeoApiEditorModule object, double arg_0_library, const char * arg_1_asset_type, NeoValue arg_2_asset, const char * arg_3_choice) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_library), neo_api_string_to_value(arg_1_asset_type), arg_2_asset, neo_api_string_to_value(arg_3_choice) };
+    size_t count = 4;
+    while (count > 3 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "installAsset"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+// Where an asset is, or would be.
+static inline NeoApiEditorInstalledAsset neo_api_editor_module_installed_asset(NeoApiEditorModule object, double arg_0_library, const char * arg_1_asset_type, const char * arg_2_asset) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_library), neo_api_string_to_value(arg_1_asset_type), neo_api_string_to_value(arg_2_asset) };
+    NeoValue result = neo_call(neo_get(object.raw, "installedAsset"), fixed, 3);
+    return neo_api_editor_installed_asset_from_value(result);
+}
+
+// What a license such as `CC-BY 4.0` asks for.
+static inline NeoApiEditorLicenseTerms neo_api_editor_module_license_terms(NeoApiEditorModule object, const char * arg_0_license) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_license) };
+    NeoValue result = neo_call(neo_get(object.raw, "licenseTerms"), fixed, 1);
+    return neo_api_editor_license_terms_from_value(result);
 }
 
 static inline NeoApiResultNumberNumber neo_api_transform_module_get_world_position(NeoApiTransformModule object, NeoApiEntity arg_0_entity) {
@@ -19544,6 +19869,232 @@ static inline void neo_api_forms_module_quit(NeoApiFormsModule object) {
     (void)neo_call(neo_get(object.raw, "quit"), NULL, 0);
 }
 
+// Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`.
+static inline void neo_api_panel_module_text(NeoApiPanelModule object, NeoValue arg_0_text, NeoValue arg_1_options) {
+    NeoValue fixed[] = { arg_0_text, arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "text"), fixed, count);
+}
+
+// Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`.
+static inline bool neo_api_panel_module_button(NeoApiPanelModule object, const char * arg_0_label, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "button"), fixed, count);
+    return neo_api_boolean_from_value(result);
+}
+
+// A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`.
+static inline const char * neo_api_panel_module_input(NeoApiPanelModule object, const char * arg_0_label, const char * arg_1_value, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_string_to_value(arg_1_value), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "input"), fixed, count);
+    return neo_api_string_from_value(result);
+}
+
+// A line of text that counts once Enter is pressed.
+static inline const char * neo_api_panel_module_search(NeoApiPanelModule object, const char * arg_0_label, const char * arg_1_value, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_string_to_value(arg_1_value), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "search"), fixed, count);
+    return neo_api_string_from_value(result);
+}
+
+// Options: `min`, `max`, `step`.
+static inline double neo_api_panel_module_number(NeoApiPanelModule object, const char * arg_0_label, double arg_1_value, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_number_to_value(arg_1_value), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "number"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+// Options: `min`, `max`, `step`.
+static inline double neo_api_panel_module_slider(NeoApiPanelModule object, const char * arg_0_label, double arg_1_value, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_number_to_value(arg_1_value), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "slider"), fixed, count);
+    return neo_api_number_from_value(result);
+}
+
+static inline bool neo_api_panel_module_checkbox(NeoApiPanelModule object, const char * arg_0_label, bool arg_1_value, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_boolean_to_value(arg_1_value), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "checkbox"), fixed, count);
+    return neo_api_boolean_from_value(result);
+}
+
+// `choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one.
+static inline NeoValue neo_api_panel_module_dropdown(NeoApiPanelModule object, const char * arg_0_label, NeoValue arg_1_value, NeoApiValueList arg_2_choices, NeoValue arg_3_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), arg_1_value, neo_api_value_list_to_value(arg_2_choices), arg_3_options };
+    size_t count = 4;
+    while (count > 3 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "dropdown"), fixed, count);
+    return result;
+}
+
+// Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`.
+static inline NeoValue neo_api_panel_module_tabs(NeoApiPanelModule object, const char * arg_0_name, NeoValue arg_1_value, NeoApiValueList arg_2_choices, NeoValue arg_3_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), arg_1_value, neo_api_value_list_to_value(arg_2_choices), arg_3_options };
+    size_t count = 4;
+    while (count > 3 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "tabs"), fixed, count);
+    return result;
+}
+
+// Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+// Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+static inline NeoValue neo_api_panel_module_grid(NeoApiPanelModule object, const char * arg_0_name, NeoApiValueList arg_1_items, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), neo_api_value_list_to_value(arg_1_items), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "grid"), fixed, count);
+    return result;
+}
+
+// Like `grid`, with a line for each item.
+static inline NeoValue neo_api_panel_module_list(NeoApiPanelModule object, const char * arg_0_name, NeoApiValueList arg_1_items, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name), neo_api_value_list_to_value(arg_1_items), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    NeoValue result = neo_call(neo_get(object.raw, "list"), fixed, count);
+    return result;
+}
+
+// Whether the person scrolled to the end of a grid with the option `more`.
+static inline bool neo_api_panel_module_wants_more(NeoApiPanelModule object, const char * arg_0_name) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_name) };
+    NeoValue result = neo_call(neo_get(object.raw, "wantsMore"), fixed, 1);
+    return neo_api_boolean_from_value(result);
+}
+
+// A picture from the internet or the project. Options: `width`, `height`, `icon`.
+static inline void neo_api_panel_module_image(NeoApiPanelModule object, const char * arg_0_source, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_source), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "image"), fixed, count);
+}
+
+// A short text with a dot. Options: `color`.
+static inline void neo_api_panel_module_badge(NeoApiPanelModule object, const char * arg_0_text, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_text), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "badge"), fixed, count);
+}
+
+// Opens a web page. Options: `icon`, `tooltip`.
+static inline void neo_api_panel_module_link(NeoApiPanelModule object, const char * arg_0_label, const char * arg_1_address, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_label), neo_api_string_to_value(arg_1_address), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "link"), fixed, count);
+}
+
+// A button that plays a sound from the internet or the project.
+static inline void neo_api_panel_module_listen(NeoApiPanelModule object, const char * arg_0_source, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_source), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "listen"), fixed, count);
+}
+
+// A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`.
+static inline void neo_api_panel_module_progress(NeoApiPanelModule object, NeoApiOptionalNumber arg_0_part, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_optional_number_to_value(arg_0_part), arg_1_options };
+    size_t count = 2;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "progress"), fixed, count);
+}
+
+// Says something in the middle of an empty window.
+static inline void neo_api_panel_module_notice(NeoApiPanelModule object, const char * arg_0_title, const char * arg_1_text, const char * arg_2_icon) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_title), neo_api_string_to_value(arg_1_text), neo_api_string_to_value(arg_2_icon) };
+    size_t count = 3;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "notice"), fixed, count);
+}
+
+static inline void neo_api_panel_module_separator(NeoApiPanelModule object) {
+    (void)neo_call(neo_get(object.raw, "separator"), NULL, 0);
+}
+
+static inline void neo_api_panel_module_space(NeoApiPanelModule object, NeoApiOptionalNumber arg_0_size) {
+    NeoValue fixed[] = { neo_api_optional_number_to_value(arg_0_size) };
+    size_t count = 1;
+    while (count > 0 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "space"), fixed, count);
+}
+
+// Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`.
+static inline void neo_api_panel_module_row(NeoApiPanelModule object, NeoApiTweeningModuleToOnCompleteCallback arg_0_content, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_tweening_module_to_on_complete_callback_to_value(arg_0_content), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "row"), fixed, count);
+}
+
+// Below each other, inside a row.
+static inline void neo_api_panel_module_column(NeoApiPanelModule object, NeoApiTweeningModuleToOnCompleteCallback arg_0_content, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_tweening_module_to_on_complete_callback_to_value(arg_0_content), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "column"), fixed, count);
+}
+
+// With a background of its own.
+static inline void neo_api_panel_module_box(NeoApiPanelModule object, NeoApiTweeningModuleToOnCompleteCallback arg_0_content, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_tweening_module_to_on_complete_callback_to_value(arg_0_content), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "box"), fixed, count);
+}
+
+// Scrolls when there is too much in it.
+static inline void neo_api_panel_module_scroll(NeoApiPanelModule object, NeoApiTweeningModuleToOnCompleteCallback arg_0_content, NeoValue arg_1_options) {
+    NeoValue fixed[] = { neo_api_tweening_module_to_on_complete_callback_to_value(arg_0_content), arg_1_options };
+    size_t count = 2;
+    while (count > 1 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "scroll"), fixed, count);
+}
+
+// With a title that folds it. Options: `open`.
+static inline void neo_api_panel_module_section(NeoApiPanelModule object, const char * arg_0_title, NeoApiTweeningModuleToOnCompleteCallback arg_1_content, NeoValue arg_2_options) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_title), neo_api_tweening_module_to_on_complete_callback_to_value(arg_1_content), arg_2_options };
+    size_t count = 3;
+    while (count > 2 && neo_is_nil(fixed[count - 1])) --count;
+    (void)neo_call(neo_get(object.raw, "section"), fixed, count);
+}
+
+// Changes the window's title.
+static inline void neo_api_panel_module_title(NeoApiPanelModule object, const char * arg_0_title) {
+    NeoValue fixed[] = { neo_api_string_to_value(arg_0_title) };
+    (void)neo_call(neo_get(object.raw, "title"), fixed, 1);
+}
+
+static inline double neo_api_panel_module_width(NeoApiPanelModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "width"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+static inline double neo_api_panel_module_height(NeoApiPanelModule object) {
+    NeoValue result = neo_call(neo_get(object.raw, "height"), NULL, 0);
+    return neo_api_number_from_value(result);
+}
+
+// Draws again after so many seconds, also if nothing happens.
+static inline void neo_api_panel_module_refresh(NeoApiPanelModule object, double arg_0_seconds) {
+    NeoValue fixed[] = { neo_api_number_to_value(arg_0_seconds) };
+    (void)neo_call(neo_get(object.raw, "refresh"), fixed, 1);
+}
+
 static inline NeoApiColor4Value neo_api_color4(double arg_0_r, double arg_1_g, double arg_2_b, NeoApiOptionalNumber arg_3_a) {
     NeoValue fixed[] = { neo_api_number_to_value(arg_0_r), neo_api_number_to_value(arg_1_g), neo_api_number_to_value(arg_2_b), neo_api_optional_number_to_value(arg_3_a) };
     size_t count = 4;
@@ -19613,6 +20164,7 @@ static inline NeoApiGpuModule neo_api_gpu(void) { return neo_api_gpu_module_from
 static inline NeoApiPluginsModule neo_api_plugins(void) { return neo_api_plugins_module_from_value(neo_global("plugins")); }
 static inline NeoApiPackagesModule neo_api_packages(void) { return neo_api_packages_module_from_value(neo_global("packages")); }
 static inline NeoApiEditorModule neo_api_editor(void) { return neo_api_editor_module_from_value(neo_global("editor")); }
+static inline NeoApiPanelModule neo_api_panel(void) { return neo_api_panel_module_from_value(neo_global("panel")); }
 static inline NeoApiEcsModule neo_api_ecs(void) { return neo_api_ecs_module_from_value(neo_global("ecs")); }
 static inline NeoApiPrefabsModule neo_api_prefabs(void) { return neo_api_prefabs_module_from_value(neo_global("prefabs")); }
 static inline NeoApiPrefabsModule neo_api_prefab(void) { return neo_api_prefabs_module_from_value(neo_global("prefab")); }

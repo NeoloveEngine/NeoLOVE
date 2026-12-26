@@ -1185,6 +1185,34 @@ type EditorEntity = {
     components: EngineSequence<EditorComponent>;
 };
 
+type EditorJob = {
+    running: boolean;
+    stopped: boolean;
+    error?: (string | null | undefined);
+    result: any;
+    received: number;
+    part?: (number | null | undefined);
+};
+
+type EditorLibrary = {
+    id: number;
+    title: string;
+    website: string;
+    types: EngineSequence<string>;
+};
+
+type EditorInstalledAsset = {
+    folder: string;
+    installed: boolean;
+    main?: (string | null | undefined);
+    files: EngineSequence<string>;
+};
+
+type EditorLicenseTerms = {
+    meaning: string;
+    color: string;
+};
+
 type EditorModule = {
     option: (name: string) => any;
     sceneKind: () => string;
@@ -1224,6 +1252,24 @@ type EditorModule = {
 }) => void;
     convertImage: (path: string, target: string) => void;
     temporaryFolder: () => string;
+    start: (functionName: string, argument?: (any | null | undefined), script?: (string | null | undefined)) => number;
+    job: (job: number) => EditorJob;
+    stop: (job: number) => void;
+    useLabel: (path: string) => (string | null | undefined);
+    use: (path: string, entities?: (EngineSequence<number> | null | undefined)) => void;
+    showFile: (path: string) => void;
+    openPage: (address: string) => void;
+    findPlugins: (query?: (string | null | undefined)) => void;
+    place: () => string;
+    close: () => void;
+    libraries: () => EngineSequence<EditorLibrary>;
+    searchLibrary: (library: number, search: {
+    [key: string]: any;
+}) => number;
+    assetDetails: (library: number, asset: any) => number;
+    installAsset: (library: number, assetType: string, asset: any, choice?: (string | null | undefined)) => number;
+    installedAsset: (library: number, assetType: string, asset: string) => EditorInstalledAsset;
+    licenseTerms: (license: string) => EditorLicenseTerms;
 };
 
 type TransformModule = {
@@ -3182,6 +3228,8 @@ declare const packages: PackagesModule;
 
 declare const editor: EditorModule;
 
+declare const panel: PanelModule;
+
 declare const ecs: EcsModule;
 
 declare const prefabs: PrefabsModule;
@@ -3470,6 +3518,80 @@ type FormsModule = {
 
 declare const forms: FormsModule;
 
+type PanelModule = {
+    text: (text: any, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    button: (label: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => boolean;
+    input: (label: string, value: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => string;
+    search: (label: string, value: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => string;
+    number: (label: string, value: number, options?: ({
+    [key: string]: any;
+} | null | undefined)) => number;
+    slider: (label: string, value: number, options?: ({
+    [key: string]: any;
+} | null | undefined)) => number;
+    checkbox: (label: string, value: boolean, options?: ({
+    [key: string]: any;
+} | null | undefined)) => boolean;
+    dropdown: (label: string, value: any, choices: EngineSequence<any>, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    tabs: (name: string, value: any, choices: EngineSequence<any>, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    grid: (name: string, items: EngineSequence<any>, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    list: (name: string, items: EngineSequence<any>, options?: ({
+    [key: string]: any;
+} | null | undefined)) => any;
+    wantsMore: (name: string) => boolean;
+    image: (source: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    badge: (text: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    link: (label: string, address: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    listen: (source: string, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    progress: (part?: (number | null | undefined), options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    notice: (title: string, text?: (string | null | undefined), icon?: (string | null | undefined)) => void;
+    separator: () => void;
+    space: (size?: (number | null | undefined)) => void;
+    row: (content: () => void, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    column: (content: () => void, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    box: (content: () => void, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    scroll: (content: () => void, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    section: (title: string, content: () => void, options?: ({
+    [key: string]: any;
+} | null | undefined)) => void;
+    title: (title: string) => void;
+    width: () => number;
+    height: () => number;
+    refresh: (seconds: number) => void;
+};
+
 // Desktop worker additions and restricted server-script globals.
 interface ServerScriptModule {
     addCallback(callback: (clientKey: string, payload: EngineBuffer) => void): void;
@@ -3523,6 +3645,7 @@ declare const neolove: {
     readonly plugins: typeof plugins;
     readonly packages: typeof packages;
     readonly editor: typeof editor;
+    readonly panel: typeof panel;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
     readonly prefab: typeof prefab;

@@ -593,6 +593,7 @@ class RngModule;
 class NavigationGrid;
 class FormsCanvas;
 class FormsModule;
+class PanelModule;
 class WindowApi;
 class PathfindingApi;
 class NativeApi;
@@ -639,6 +640,10 @@ struct PluginInfo;
 struct PackageInfo;
 struct EditorComponent;
 struct EditorEntity;
+struct EditorJob;
+struct EditorLibrary;
+struct EditorInstalledAsset;
+struct EditorLicenseTerms;
 struct AnimationKeyframe;
 struct AnimationTrack;
 struct ScreenPoint3D;
@@ -1747,8 +1752,8 @@ public:
     Entity spawn(std::string_view name, std::string_view prefab, const std::optional<Entity> & parent = {}, const Value & fields = {}) const;
 };
 
-/// Changes the scene that is open in the editor. Only commands of plugins have it.
-/// All changes of one command are undone together.
+/// Changes the scene that is open in the editor. Only commands and windows of plugins have it.
+/// All changes of one command are undone together, as are those of one drawing of a window.
 class EditorModule : public Value {
 public:
     EditorModule() = default;
@@ -1797,6 +1802,39 @@ public:
     void convert_image(std::string_view path, std::string_view target) const;
     /// A folder of the project that is deleted when the command is done.
     std::string temporary_folder() const;
+    /// Calls a function of the window's script, or of another script, in the background.
+    /// Returns the job's number. Only windows can start jobs.
+    double start(std::string_view function_name, const Value & argument = {}, std::optional<std::string_view> script = {}) const;
+    /// How far a job is.
+    EditorJob job(double job) const;
+    void stop(double job) const;
+    /// What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones.
+    std::optional<std::string> use_label(std::string_view path) const;
+    /// Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+    /// `entities` stand in for the selection.
+    void use(std::string_view path, const std::optional<std::vector<double>> & entities = {}) const;
+    /// Shows a file or a folder in the Project panel.
+    void show_file(std::string_view path) const;
+    /// Opens a web page.
+    void open_page(std::string_view address) const;
+    /// Opens the Plugins window and searches there.
+    void find_plugins(std::optional<std::string_view> query = {}) const;
+    /// Where the window was opened: `menu`, `project` or `materials`.
+    std::string place() const;
+    /// Closes the window.
+    void close() const;
+    /// The libraries of assets of all plugins.
+    std::vector<EditorLibrary> libraries() const;
+    /// Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`.
+    double search_library(double library, const Value & search) const;
+    /// Asks a library for the rest of an asset with `more`. The job's result is the asset.
+    double asset_details(double library, const Value & asset) const;
+    /// Downloads an asset into its folder. The job's result is the path of its most important file.
+    double install_asset(double library, std::string_view asset_type, const Value & asset, std::optional<std::string_view> choice = {}) const;
+    /// Where an asset is, or would be.
+    EditorInstalledAsset installed_asset(double library, std::string_view asset_type, std::string_view asset) const;
+    /// What a license such as `CC-BY 4.0` asks for.
+    EditorLicenseTerms license_terms(std::string_view license) const;
 };
 
 struct RaycastOptions {
@@ -4936,6 +4974,66 @@ public:
     void quit() const;
 };
 
+/// What a plugin's window shows. The parts go below each other, in the order of the calls.
+/// Fields return their new value, and buttons whether they were clicked.
+class PanelModule : public Value {
+public:
+    PanelModule() = default;
+    explicit PanelModule(const Value &value) : Value(value) {}
+    /// Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`.
+    void text(const Value & text, const Value & options = {}) const;
+    /// Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`.
+    bool button(std::string_view label, const Value & options = {}) const;
+    /// A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`.
+    std::string input(std::string_view label, std::string_view value, const Value & options = {}) const;
+    /// A line of text that counts once Enter is pressed.
+    std::string search(std::string_view label, std::string_view value, const Value & options = {}) const;
+    /// Options: `min`, `max`, `step`.
+    double slider(std::string_view label, double value, const Value & options = {}) const;
+    bool checkbox(std::string_view label, bool value, const Value & options = {}) const;
+    /// `choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one.
+    Value dropdown(std::string_view label, const Value & value, const std::vector<Value> & choices, const Value & options = {}) const;
+    /// Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`.
+    Value tabs(std::string_view name, const Value & value, const std::vector<Value> & choices, const Value & options = {}) const;
+    /// Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+    /// Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+    Value grid(std::string_view name, const std::vector<Value> & items, const Value & options = {}) const;
+    /// Like `grid`, with a line for each item.
+    Value list(std::string_view name, const std::vector<Value> & items, const Value & options = {}) const;
+    /// Whether the person scrolled to the end of a grid with the option `more`.
+    bool wants_more(std::string_view name) const;
+    /// A picture from the internet or the project. Options: `width`, `height`, `icon`.
+    void image(std::string_view source, const Value & options = {}) const;
+    /// A short text with a dot. Options: `color`.
+    void badge(std::string_view text, const Value & options = {}) const;
+    /// Opens a web page. Options: `icon`, `tooltip`.
+    void link(std::string_view label, std::string_view address, const Value & options = {}) const;
+    /// A button that plays a sound from the internet or the project.
+    void listen(std::string_view source, const Value & options = {}) const;
+    /// A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`.
+    void progress(std::optional<double> part = {}, const Value & options = {}) const;
+    /// Says something in the middle of an empty window.
+    void notice(std::string_view title, std::optional<std::string_view> text = {}, std::optional<std::string_view> icon = {}) const;
+    void separator() const;
+    void space(std::optional<double> size = {}) const;
+    /// Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`.
+    void row(std::function<void()> content, const Value & options = {}) const;
+    /// Below each other, inside a row.
+    void column(std::function<void()> content, const Value & options = {}) const;
+    /// With a background of its own.
+    void box(std::function<void()> content, const Value & options = {}) const;
+    /// Scrolls when there is too much in it.
+    void scroll(std::function<void()> content, const Value & options = {}) const;
+    /// With a title that folds it. Options: `open`.
+    void section(std::string_view title, std::function<void()> content, const Value & options = {}) const;
+    /// Changes the window's title.
+    void title(std::string_view title) const;
+    double width() const;
+    double height() const;
+    /// Draws again after so many seconds, also if nothing happens.
+    void refresh(double seconds) const;
+};
+
 class WindowApi : public Vec2 {
 public:
     WindowApi() = default;
@@ -5323,6 +5421,46 @@ struct EditorEntity {
     double rotation{};
     bool enabled{};
     std::vector<EditorComponent> components;
+};
+
+/// Work that a plugin's window started with `editor.start`.
+struct EditorJob {
+    bool running{};
+    /// It was stopped with `editor.stop`.
+    bool stopped{};
+    /// Why it failed.
+    std::optional<std::string> error;
+    /// What its function returned.
+    Value result;
+    /// The bytes that it downloaded so far.
+    double received{};
+    /// How much of the current file is there, from 0 to 1, if that is known.
+    std::optional<double> part;
+};
+
+/// An online library of assets that a plugin added.
+struct EditorLibrary {
+    double id{};
+    std::string title;
+    std::string website;
+    /// Such as `sprite` and `sound`.
+    std::vector<std::string> types;
+};
+
+/// Where an asset of a library is in the project.
+struct EditorInstalledAsset {
+    std::string folder;
+    bool installed{};
+    /// The most important file.
+    std::optional<std::string> main;
+    std::vector<std::string> files;
+};
+
+struct EditorLicenseTerms {
+    /// What it asks for, in a sentence.
+    std::string meaning;
+    /// For `panel.badge`.
+    std::string color;
 };
 
 struct AnimationKeyframe {
@@ -5900,6 +6038,22 @@ namespace detail { template <> struct Convert<EditorComponent> {
 namespace detail { template <> struct Convert<EditorEntity> {
     static EditorEntity from(const Value &value) { EditorEntity out; if (value.is_nil()) return out; out.id = Convert<double>::from(value.get("id")); out.name = Convert<std::string>::from(value.get("name")); out.parent = Convert<std::optional<double>>::from(value.get("parent")); out.x = Convert<double>::from(value.get("x")); out.y = Convert<double>::from(value.get("y")); out.position_z = Convert<double>::from(value.get("position_z")); out.size_x = Convert<double>::from(value.get("size_x")); out.size_y = Convert<double>::from(value.get("size_y")); out.rotation = Convert<double>::from(value.get("rotation")); out.enabled = Convert<bool>::from(value.get("enabled")); out.components = Convert<std::vector<EditorComponent>>::from(value.get("components")); return out; }
     static Value to(const EditorEntity &value) { return record_of({{"id", Convert<double>::to(value.id)}, {"name", Convert<std::string>::to(value.name)}, {"parent", Convert<std::optional<double>>::to(value.parent)}, {"x", Convert<double>::to(value.x)}, {"y", Convert<double>::to(value.y)}, {"position_z", Convert<double>::to(value.position_z)}, {"size_x", Convert<double>::to(value.size_x)}, {"size_y", Convert<double>::to(value.size_y)}, {"rotation", Convert<double>::to(value.rotation)}, {"enabled", Convert<bool>::to(value.enabled)}, {"components", Convert<std::vector<EditorComponent>>::to(value.components)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorJob> {
+    static EditorJob from(const Value &value) { EditorJob out; if (value.is_nil()) return out; out.running = Convert<bool>::from(value.get("running")); out.stopped = Convert<bool>::from(value.get("stopped")); out.error = Convert<std::optional<std::string>>::from(value.get("error")); out.result = Convert<Value>::from(value.get("result")); out.received = Convert<double>::from(value.get("received")); out.part = Convert<std::optional<double>>::from(value.get("part")); return out; }
+    static Value to(const EditorJob &value) { return record_of({{"running", Convert<bool>::to(value.running)}, {"stopped", Convert<bool>::to(value.stopped)}, {"error", Convert<std::optional<std::string>>::to(value.error)}, {"result", Convert<Value>::to(value.result)}, {"received", Convert<double>::to(value.received)}, {"part", Convert<std::optional<double>>::to(value.part)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorLibrary> {
+    static EditorLibrary from(const Value &value) { EditorLibrary out; if (value.is_nil()) return out; out.id = Convert<double>::from(value.get("id")); out.title = Convert<std::string>::from(value.get("title")); out.website = Convert<std::string>::from(value.get("website")); out.types = Convert<std::vector<std::string>>::from(value.get("types")); return out; }
+    static Value to(const EditorLibrary &value) { return record_of({{"id", Convert<double>::to(value.id)}, {"title", Convert<std::string>::to(value.title)}, {"website", Convert<std::string>::to(value.website)}, {"types", Convert<std::vector<std::string>>::to(value.types)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorInstalledAsset> {
+    static EditorInstalledAsset from(const Value &value) { EditorInstalledAsset out; if (value.is_nil()) return out; out.folder = Convert<std::string>::from(value.get("folder")); out.installed = Convert<bool>::from(value.get("installed")); out.main = Convert<std::optional<std::string>>::from(value.get("main")); out.files = Convert<std::vector<std::string>>::from(value.get("files")); return out; }
+    static Value to(const EditorInstalledAsset &value) { return record_of({{"folder", Convert<std::string>::to(value.folder)}, {"installed", Convert<bool>::to(value.installed)}, {"main", Convert<std::optional<std::string>>::to(value.main)}, {"files", Convert<std::vector<std::string>>::to(value.files)}}); }
+}; }
+namespace detail { template <> struct Convert<EditorLicenseTerms> {
+    static EditorLicenseTerms from(const Value &value) { EditorLicenseTerms out; if (value.is_nil()) return out; out.meaning = Convert<std::string>::from(value.get("meaning")); out.color = Convert<std::string>::from(value.get("color")); return out; }
+    static Value to(const EditorLicenseTerms &value) { return record_of({{"meaning", Convert<std::string>::to(value.meaning)}, {"color", Convert<std::string>::to(value.color)}}); }
 }; }
 namespace detail { template <> struct Convert<AnimationKeyframe> {
     static AnimationKeyframe from(const Value &value) { AnimationKeyframe out; if (value.is_nil()) return out; out.time = Convert<double>::from(value.get("time")); out.value = Convert<double>::from(value.get("value")); out.out_x = Convert<std::optional<double>>::from(value.get("out_x")); out.out_y = Convert<std::optional<double>>::from(value.get("out_y")); out.in_x = Convert<std::optional<double>>::from(value.get("in_x")); out.in_y = Convert<std::optional<double>>::from(value.get("in_y")); return out; }
@@ -6596,6 +6750,22 @@ inline std::vector<std::string> EditorModule::unzip(std::string_view path, std::
 inline void EditorModule::pack_image(std::string_view path, const Value & channels) const { detail::invoke(*this, "packImage", {Value(path), channels}); }
 inline void EditorModule::convert_image(std::string_view path, std::string_view target) const { detail::invoke(*this, "convertImage", {Value(path), Value(target)}); }
 inline std::string EditorModule::temporary_folder() const { return detail::Convert<std::string>::from(detail::invoke(*this, "temporaryFolder", {})); }
+inline double EditorModule::start(std::string_view function_name, const Value & argument, std::optional<std::string_view> script) const { return detail::Convert<double>::from(detail::invoke(*this, "start", {Value(function_name), argument, (script ? Value(*script) : Value())})); }
+inline EditorJob EditorModule::job(double job) const { return detail::Convert<EditorJob>::from(detail::invoke(*this, "job", {Value(job)})); }
+inline void EditorModule::stop(double job) const { detail::invoke(*this, "stop", {Value(job)}); }
+inline std::optional<std::string> EditorModule::use_label(std::string_view path) const { return detail::Convert<std::optional<std::string>>::from(detail::invoke(*this, "useLabel", {Value(path)})); }
+inline void EditorModule::use(std::string_view path, const std::optional<std::vector<double>> & entities) const { detail::invoke(*this, "use", {Value(path), detail::Convert<std::optional<std::vector<double>>>::to(entities)}); }
+inline void EditorModule::show_file(std::string_view path) const { detail::invoke(*this, "showFile", {Value(path)}); }
+inline void EditorModule::open_page(std::string_view address) const { detail::invoke(*this, "openPage", {Value(address)}); }
+inline void EditorModule::find_plugins(std::optional<std::string_view> query) const { detail::invoke(*this, "findPlugins", {(query ? Value(*query) : Value())}); }
+inline std::string EditorModule::place() const { return detail::Convert<std::string>::from(detail::invoke(*this, "place", {})); }
+inline void EditorModule::close() const { detail::invoke(*this, "close", {}); }
+inline std::vector<EditorLibrary> EditorModule::libraries() const { return detail::Convert<std::vector<EditorLibrary>>::from(detail::invoke(*this, "libraries", {})); }
+inline double EditorModule::search_library(double library, const Value & search) const { return detail::Convert<double>::from(detail::invoke(*this, "searchLibrary", {Value(library), search})); }
+inline double EditorModule::asset_details(double library, const Value & asset) const { return detail::Convert<double>::from(detail::invoke(*this, "assetDetails", {Value(library), asset})); }
+inline double EditorModule::install_asset(double library, std::string_view asset_type, const Value & asset, std::optional<std::string_view> choice) const { return detail::Convert<double>::from(detail::invoke(*this, "installAsset", {Value(library), Value(asset_type), asset, (choice ? Value(*choice) : Value())})); }
+inline EditorInstalledAsset EditorModule::installed_asset(double library, std::string_view asset_type, std::string_view asset) const { return detail::Convert<EditorInstalledAsset>::from(detail::invoke(*this, "installedAsset", {Value(library), Value(asset_type), Value(asset)})); }
+inline EditorLicenseTerms EditorModule::license_terms(std::string_view license) const { return detail::Convert<EditorLicenseTerms>::from(detail::invoke(*this, "licenseTerms", {Value(license)})); }
 inline std::tuple<double, double> TransformModule::get_world_position(const Entity & entity) const { return detail::Convert<std::tuple<double, double>>::from(detail::invoke(*this, "getWorldPosition", {detail::Convert<Entity>::to(entity)})); }
 inline double TransformModule::get_world_rotation(const Entity & entity) const { return detail::Convert<double>::from(detail::invoke(*this, "getWorldRotation", {detail::Convert<Entity>::to(entity)})); }
 inline std::tuple<double, double, double> TransformModule::get_world_position_3d(const Entity & entity) const { return detail::Convert<std::tuple<double, double, double>>::from(detail::invoke(*this, "getWorldPosition3D", {detail::Convert<Entity>::to(entity)})); }
@@ -8934,6 +9104,34 @@ inline double FormsModule::every(double seconds, std::function<void()> callback)
 inline double FormsModule::after(double seconds, std::function<void()> callback) const { return detail::Convert<double>::from(detail::invoke(*this, "after", {Value(seconds), (callback ? neo::function([callback](Args /*args*/) -> Value { callback(); return Value(); }) : Value())})); }
 inline void FormsModule::cancel(double timer) const { detail::invoke(*this, "cancel", {Value(timer)}); }
 inline void FormsModule::quit() const { detail::invoke(*this, "quit", {}); }
+inline void PanelModule::text(const Value & text, const Value & options) const { detail::invoke(*this, "text", {text, options}); }
+inline bool PanelModule::button(std::string_view label, const Value & options) const { return detail::Convert<bool>::from(detail::invoke(*this, "button", {Value(label), options})); }
+inline std::string PanelModule::input(std::string_view label, std::string_view value, const Value & options) const { return detail::Convert<std::string>::from(detail::invoke(*this, "input", {Value(label), Value(value), options})); }
+inline std::string PanelModule::search(std::string_view label, std::string_view value, const Value & options) const { return detail::Convert<std::string>::from(detail::invoke(*this, "search", {Value(label), Value(value), options})); }
+inline double PanelModule::slider(std::string_view label, double value, const Value & options) const { return detail::Convert<double>::from(detail::invoke(*this, "slider", {Value(label), Value(value), options})); }
+inline bool PanelModule::checkbox(std::string_view label, bool value, const Value & options) const { return detail::Convert<bool>::from(detail::invoke(*this, "checkbox", {Value(label), Value(value), options})); }
+inline Value PanelModule::dropdown(std::string_view label, const Value & value, const std::vector<Value> & choices, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "dropdown", {Value(label), value, detail::Convert<std::vector<Value>>::to(choices), options})); }
+inline Value PanelModule::tabs(std::string_view name, const Value & value, const std::vector<Value> & choices, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "tabs", {Value(name), value, detail::Convert<std::vector<Value>>::to(choices), options})); }
+inline Value PanelModule::grid(std::string_view name, const std::vector<Value> & items, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "grid", {Value(name), detail::Convert<std::vector<Value>>::to(items), options})); }
+inline Value PanelModule::list(std::string_view name, const std::vector<Value> & items, const Value & options) const { return detail::Convert<Value>::from(detail::invoke(*this, "list", {Value(name), detail::Convert<std::vector<Value>>::to(items), options})); }
+inline bool PanelModule::wants_more(std::string_view name) const { return detail::Convert<bool>::from(detail::invoke(*this, "wantsMore", {Value(name)})); }
+inline void PanelModule::image(std::string_view source, const Value & options) const { detail::invoke(*this, "image", {Value(source), options}); }
+inline void PanelModule::badge(std::string_view text, const Value & options) const { detail::invoke(*this, "badge", {Value(text), options}); }
+inline void PanelModule::link(std::string_view label, std::string_view address, const Value & options) const { detail::invoke(*this, "link", {Value(label), Value(address), options}); }
+inline void PanelModule::listen(std::string_view source, const Value & options) const { detail::invoke(*this, "listen", {Value(source), options}); }
+inline void PanelModule::progress(std::optional<double> part, const Value & options) const { detail::invoke(*this, "progress", {detail::Convert<std::optional<double>>::to(part), options}); }
+inline void PanelModule::notice(std::string_view title, std::optional<std::string_view> text, std::optional<std::string_view> icon) const { detail::invoke(*this, "notice", {Value(title), (text ? Value(*text) : Value()), (icon ? Value(*icon) : Value())}); }
+inline void PanelModule::separator() const { detail::invoke(*this, "separator", {}); }
+inline void PanelModule::space(std::optional<double> size) const { detail::invoke(*this, "space", {detail::Convert<std::optional<double>>::to(size)}); }
+inline void PanelModule::row(std::function<void()> content, const Value & options) const { detail::invoke(*this, "row", {(content ? neo::function([content](Args /*args*/) -> Value { content(); return Value(); }) : Value()), options}); }
+inline void PanelModule::column(std::function<void()> content, const Value & options) const { detail::invoke(*this, "column", {(content ? neo::function([content](Args /*args*/) -> Value { content(); return Value(); }) : Value()), options}); }
+inline void PanelModule::box(std::function<void()> content, const Value & options) const { detail::invoke(*this, "box", {(content ? neo::function([content](Args /*args*/) -> Value { content(); return Value(); }) : Value()), options}); }
+inline void PanelModule::scroll(std::function<void()> content, const Value & options) const { detail::invoke(*this, "scroll", {(content ? neo::function([content](Args /*args*/) -> Value { content(); return Value(); }) : Value()), options}); }
+inline void PanelModule::section(std::string_view title, std::function<void()> content, const Value & options) const { detail::invoke(*this, "section", {Value(title), (content ? neo::function([content](Args /*args*/) -> Value { content(); return Value(); }) : Value()), options}); }
+inline void PanelModule::title(std::string_view title) const { detail::invoke(*this, "title", {Value(title)}); }
+inline double PanelModule::width() const { return detail::Convert<double>::from(detail::invoke(*this, "width", {})); }
+inline double PanelModule::height() const { return detail::Convert<double>::from(detail::invoke(*this, "height", {})); }
+inline void PanelModule::refresh(double seconds) const { detail::invoke(*this, "refresh", {Value(seconds)}); }
 inline bool WindowApi::set_position(double x, double y) const { return detail::Convert<bool>::from(detail::invoke(*this, "setPosition", {Value(x), Value(y)})); }
 inline std::tuple<std::optional<double>, std::optional<double>> WindowApi::get_position() const { return detail::Convert<std::tuple<std::optional<double>, std::optional<double>>>::from(detail::invoke(*this, "getPosition", {})); }
 inline void WindowApi::set_decorations(bool enabled) const { detail::invoke(*this, "setDecorations", {Value(enabled)}); }
@@ -8984,6 +9182,7 @@ inline GpuModule gpu() { return detail::Convert<GpuModule>::from(neo::global("gp
 inline PluginsModule plugins() { return detail::Convert<PluginsModule>::from(neo::global("plugins")); }
 inline PackagesModule packages() { return detail::Convert<PackagesModule>::from(neo::global("packages")); }
 inline EditorModule editor() { return detail::Convert<EditorModule>::from(neo::global("editor")); }
+inline PanelModule panel() { return detail::Convert<PanelModule>::from(neo::global("panel")); }
 inline EcsModule ecs() { return detail::Convert<EcsModule>::from(neo::global("ecs")); }
 inline PrefabsModule prefabs() { return detail::Convert<PrefabsModule>::from(neo::global("prefabs")); }
 inline PrefabsModule prefab() { return detail::Convert<PrefabsModule>::from(neo::global("prefab")); }

@@ -56,8 +56,8 @@ const TOOLBAR_H: f32 = 40.0;
 mod package_window;
 #[path = "plugin_window.rs"]
 mod plugin_window;
-#[path = "asset_browser.rs"]
-mod asset_browser;
+#[path = "plugin_panel.rs"]
+pub(super) mod plugin_panel;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
@@ -265,6 +265,8 @@ pub(crate) enum EditorWidget {
     Hierarchy,
     Inspector,
     Project,
+    /// A window of a plugin.
+    Plugin(u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1301,7 +1303,9 @@ enum Action {
     OpenPlugins,
     OpenPackages,
     ExportPackage(Vec<PathBuf>),
-    OpenAssets,
+    /// A plugin's window, by its place in the plugin's list, and where it was
+    /// opened from.
+    OpenPluginWindow(String, usize, &'static str),
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
@@ -2150,11 +2154,6 @@ enum Popup {
         query: String,
         scroll: f32,
     },
-    /// Online libraries of assets, which plugins add.
-    Assets {
-        query: String,
-        scroll: f32,
-    },
     /// The packages of the project, of this computer, and that others published.
     Packages(package_window::PackageView),
     PackageExport(package_window::PackageForm),
@@ -2287,7 +2286,7 @@ enum Popup {
 pub struct EditorApp {
     /// Studio-style 3D workflow state: ribbon pickers and drags.
     studio: studio::StudioState,
-    assets: asset_browser::AssetBrowser,
+    panels: plugin_panel::PluginPanels,
     plugins: plugin_window::PluginState,
     packages: package_window::PackageState,
     docs: super::docs::Docs,
@@ -2604,7 +2603,7 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
-            assets: asset_browser::AssetBrowser::default(),
+            panels: plugin_panel::PluginPanels::default(),
             plugins: plugin_window::PluginState::default(),
             packages: Default::default(),
             docs: super::docs::Docs::default(),
@@ -2796,8 +2795,9 @@ impl EditorApp {
         self.config.theme.clone()
     }
 
-    pub(crate) fn widget_title(widget: EditorWidget) -> &'static str {
+    pub(crate) fn widget_title(&self, widget: EditorWidget) -> &str {
         match widget {
+            EditorWidget::Plugin(id) => self.plugin_panel_title(id).unwrap_or("NeoLOVE"),
             EditorWidget::Docs => "NeoLOVE - Docs",
             EditorWidget::Hierarchy => "NeoLOVE - Hierarchy",
             EditorWidget::Inspector => "NeoLOVE - Inspector",
@@ -2806,6 +2806,9 @@ impl EditorApp {
     }
 
     pub(crate) fn widget_undocked(&self, widget: EditorWidget) -> bool {
+        if let EditorWidget::Plugin(id) = widget {
+            return self.open_plugin_panels().contains(&id);
+        }
         widget.panel().map_or(self.show_docs, |panel| {
             self.config.layout.shown(panel) && self.config.layout.undocked(panel)
         })
@@ -2814,6 +2817,8 @@ impl EditorApp {
     pub(crate) fn close_detached_widget(&mut self, widget: EditorWidget) {
         if widget == EditorWidget::Docs {
             self.show_docs = false;
+        } else if let EditorWidget::Plugin(id) = widget {
+            self.close_plugin_panel(id);
         } else {
             self.dock_widget(widget);
         }
@@ -2839,6 +2844,10 @@ impl EditorApp {
             if self.config.settings.show_tooltips {
                 ui.draw_tooltip();
             }
+            return;
+        }
+        if let EditorWidget::Plugin(id) = widget {
+            self.frame_plugin_panel(ui, id);
             return;
         }
         // The window whose pointer went down last carries what is dragged.
@@ -3072,6 +3081,7 @@ impl EditorApp {
 
     fn mark_dirty(&mut self) {
         self.asset_watch_dirty = true;
+        self.panels.scene_changes += 1;
         self.undo_pending = true;
         self.world_transform_cache.borrow_mut().clear();
         self.world_model_3d_cache.borrow_mut().clear();
@@ -5289,7 +5299,7 @@ impl EditorApp {
         // Restore the real press for popup handling, then render the overlay.
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
-        self.poll_assets(ui);
+        self.poll_panels(ui);
         self.poll_plugins(ui);
         self.poll_packages(ui);
         ui.input_block = None;
@@ -15923,8 +15933,11 @@ impl EditorApp {
         let compact = area.w < docking::PROJECT_WIDE;
         // Buttons: new folder, new script, VS Code, reveal, up. A narrow panel
         // has them in a row under its header.
-        let step = if compact { ((area.w - 8.0) / 8.0).min(28.0) } else { 28.0 };
-        let tools_w = if compact { 0.0 } else { step * 8.0 + 8.0 };
+        let mut plugin_buttons = self.plugin_windows_at("project");
+        plugin_buttons.truncate(6);
+        let count = 7.0 + plugin_buttons.len() as f32;
+        let step = if compact { ((area.w - 8.0) / count).min(28.0) } else { 28.0 };
+        let tools_w = if compact { 0.0 } else { step * count + 8.0 };
         let buttons_x = self.panel_header(ui, area, Panel::Project, (area.w - 110.0).min(54.0), tools_w);
         let button_y = area.y + if compact { HEADER_H } else { 0.0 };
         if compact {
@@ -16012,8 +16025,14 @@ impl EditorApp {
             ui.tooltip(search, "Search files and folders in the project");
             bx -= step;
         }
-        if btn(ui, bx - step, icon::CLOUD_DOWNLOAD, "Get assets: art, sounds, models and more") {
-            self.open_assets(None);
+        for known in plugin_buttons {
+            bx -= step;
+            let about = &known.window.description;
+            let title = &known.window.title;
+            let tip = if about.is_empty() { title.clone() } else { format!("{title}: {about}") };
+            if btn(ui, bx, known.glyph(), &tip) {
+                self.open_plugin_window(&known.plugin, known.index, "project");
+            }
         }
         ui.painter.stroke_rect(area, self.config.theme.border);
 
@@ -16798,12 +16817,6 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
-                action: Action::OpenAssets,
-                glyph: icon::CLOUD_DOWNLOAD,
-                label: "Get Assets…".into(),
-                danger: false,
-            },
-            MenuItem {
                 action: Action::OpenPackages,
                 glyph: icon::WORKSPACES,
                 label: "Packages…".into(),
@@ -16897,6 +16910,9 @@ impl EditorApp {
                 danger: false,
             },
         ];
+        self.forget_plugin_windows();
+        let windows = self.plugin_windows();
+        items.extend(self.plugin_window_items(&windows, "menu"));
         items.extend(self.plugin_menu_items());
         self.popup = Some(Popup::Menu { x, y, items });
     }
@@ -17669,12 +17685,6 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
-                action: Action::OpenAssets,
-                glyph: icon::CLOUD_DOWNLOAD,
-                label: "Get Assets…".into(),
-                danger: false,
-            },
-            MenuItem {
                 action: Action::OpenPackages,
                 glyph: icon::WORKSPACES,
                 label: "Packages…".into(),
@@ -17719,6 +17729,8 @@ impl EditorApp {
                 },
             );
         }
+        let windows = self.plugin_windows_at("project");
+        items.extend(self.plugin_window_items(&windows, "project"));
         self.popup = Some(Popup::Menu { x, y, items });
     }
 
@@ -17977,9 +17989,6 @@ impl EditorApp {
             Popup::PackageExport(form) => self.draw_package_export(ui, form, w, h, interactive),
             Popup::MaterialBrowser { query, scroll } => {
                 self.draw_material_browser(ui, query, scroll, w, h, interactive)
-            }
-            Popup::Assets { query, scroll } => {
-                self.draw_assets(ui, query, scroll, w, h, interactive)
             }
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
@@ -20068,7 +20077,9 @@ impl EditorApp {
             Action::OpenPlugins => self.open_plugins(),
             Action::OpenPackages => self.open_packages(0),
             Action::ExportPackage(paths) => self.open_package_export(&paths),
-            Action::OpenAssets => self.open_assets(None),
+            Action::OpenPluginWindow(plugin, window, place) => {
+                self.open_plugin_window(&plugin, window, place)
+            }
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
             }
@@ -35714,9 +35725,24 @@ mod tests {
         let part = serde_json::to_string(harness.app.scene.entity(id).unwrap()).expect("json");
         assert!(part.contains("granite.neomaterial"), "{part}");
 
+        // Without a plugin that has more, there is no button.
         open(&mut harness, "");
         harness.click(left + 780.0 - 60.0, top + 50.0);
-        assert!(matches!(harness.app.popup, Some(Popup::Assets { .. })));
+        assert!(harness.app.open_plugin_panels().is_empty());
+        let plugin = harness.app.project_root.join("plugins/more");
+        std::fs::create_dir_all(&plugin).expect("a folder");
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name": "more", "version": "1.0.0", "windows": [
+                {"title": "More", "script": "more.luau", "places": ["materials"]}]}"#,
+        )
+        .expect("plugin.json");
+        std::fs::write(plugin.join("more.luau"), "return {}").expect("a script");
+        harness.app.forget_plugin_windows();
+        open(&mut harness, "");
+        harness.click(left + 780.0 - 60.0, top + 50.0);
+        assert!(harness.app.popup.is_none());
+        assert_eq!(harness.app.open_plugin_panels().len(), 1);
     }
 
     #[test]

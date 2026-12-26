@@ -2167,9 +2167,69 @@ EditorEntityDict = TypedDict('EditorEntityDict', {
     'components': Iterable[EditorComponent | EditorComponentDict],
 }, total=False)
 
+class EditorJob:
+    """Work that a plugin's window started with `editor.start`."""
+    running: bool
+    stopped: bool
+    """It was stopped with `editor.stop`."""
+    error: str | None
+    """Why it failed."""
+    result: Any
+    """What its function returned."""
+    received: float
+    """The bytes that it downloaded so far."""
+    part: float | None
+    """How much of the current file is there, from 0 to 1, if that is known."""
+EditorJobDict = TypedDict('EditorJobDict', {
+    'running': bool,
+    'stopped': bool,
+    'error': str,
+    'result': Any,
+    'received': float,
+    'part': float,
+}, total=False)
+
+class EditorLibrary:
+    """An online library of assets that a plugin added."""
+    id: float
+    title: str
+    website: str
+    types: EngineSequence[str]
+    """Such as `sprite` and `sound`."""
+EditorLibraryDict = TypedDict('EditorLibraryDict', {
+    'id': float,
+    'title': str,
+    'website': str,
+    'types': Iterable[str],
+}, total=False)
+
+class EditorInstalledAsset:
+    """Where an asset of a library is in the project."""
+    folder: str
+    installed: bool
+    main: str | None
+    """The most important file."""
+    files: EngineSequence[str]
+EditorInstalledAssetDict = TypedDict('EditorInstalledAssetDict', {
+    'folder': str,
+    'installed': bool,
+    'main': str,
+    'files': Iterable[str],
+}, total=False)
+
+class EditorLicenseTerms:
+    meaning: str
+    """What it asks for, in a sentence."""
+    color: str
+    """For `panel.badge`."""
+EditorLicenseTermsDict = TypedDict('EditorLicenseTermsDict', {
+    'meaning': str,
+    'color': str,
+}, total=False)
+
 class EditorModule:
-    """Changes the scene that is open in the editor. Only commands of plugins have it.
-    All changes of one command are undone together.
+    """Changes the scene that is open in the editor. Only commands and windows of plugins have it.
+    All changes of one command are undone together, as are those of one drawing of a window.
     """
     def option(self, name: str, /) -> Any:
         """What the person chose for one of the command's options."""
@@ -2239,6 +2299,57 @@ class EditorModule:
         ...
     def temporaryFolder(self) -> str:
         """A folder of the project that is deleted when the command is done."""
+        ...
+    def start(self, functionName: str, argument: Any | None = ..., script: str | None = ..., /) -> float:
+        """Calls a function of the window's script, or of another script, in the background.
+        Returns the job's number. Only windows can start jobs.
+        """
+        ...
+    def job(self, job: float, /) -> EditorJob:
+        """How far a job is."""
+        ...
+    def stop(self, job: float, /) -> None:
+        ...
+    def useLabel(self, path: str, /) -> str | None:
+        """What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones."""
+        ...
+    def use(self, path: str, entities: Iterable[float] | None = ..., /) -> None:
+        """Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+        `entities` stand in for the selection.
+        """
+        ...
+    def showFile(self, path: str, /) -> None:
+        """Shows a file or a folder in the Project panel."""
+        ...
+    def openPage(self, address: str, /) -> None:
+        """Opens a web page."""
+        ...
+    def findPlugins(self, query: str | None = ..., /) -> None:
+        """Opens the Plugins window and searches there."""
+        ...
+    def place(self) -> str:
+        """Where the window was opened: `menu`, `project` or `materials`."""
+        ...
+    def close(self) -> None:
+        """Closes the window."""
+        ...
+    def libraries(self) -> EngineSequence[EditorLibrary]:
+        """The libraries of assets of all plugins."""
+        ...
+    def searchLibrary(self, library: float, search: Mapping[str, Any], /) -> float:
+        """Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`."""
+        ...
+    def assetDetails(self, library: float, asset: Any, /) -> float:
+        """Asks a library for the rest of an asset with `more`. The job's result is the asset."""
+        ...
+    def installAsset(self, library: float, assetType: str, asset: Any, choice: str | None = ..., /) -> float:
+        """Downloads an asset into its folder. The job's result is the path of its most important file."""
+        ...
+    def installedAsset(self, library: float, assetType: str, asset: str, /) -> EditorInstalledAsset:
+        """Where an asset is, or would be."""
+        ...
+    def licenseTerms(self, license: str, /) -> EditorLicenseTerms:
+        """What a license such as `CC-BY 4.0` asks for."""
         ...
 
 class TransformModule:
@@ -5351,6 +5462,95 @@ class FormsModule:
         """Close the window and end the app."""
         ...
 
+class PanelModule:
+    """What a plugin's window shows. The parts go below each other, in the order of the calls.
+    Fields return their new value, and buttons whether they were clicked.
+    """
+    def text(self, text: Any, options: Mapping[str, Any] | None = ..., /) -> None:
+        """Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`."""
+        ...
+    def button(self, label: str, options: Mapping[str, Any] | None = ..., /) -> bool:
+        """Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`."""
+        ...
+    def input(self, label: str, value: str, options: Mapping[str, Any] | None = ..., /) -> str:
+        """A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`."""
+        ...
+    def search(self, label: str, value: str, options: Mapping[str, Any] | None = ..., /) -> str:
+        """A line of text that counts once Enter is pressed."""
+        ...
+    def number(self, label: str, value: float, options: Mapping[str, Any] | None = ..., /) -> float:
+        """Options: `min`, `max`, `step`."""
+        ...
+    def slider(self, label: str, value: float, options: Mapping[str, Any] | None = ..., /) -> float:
+        """Options: `min`, `max`, `step`."""
+        ...
+    def checkbox(self, label: str, value: bool, options: Mapping[str, Any] | None = ..., /) -> bool:
+        ...
+    def dropdown(self, label: str, value: Any, choices: Iterable[Any], options: Mapping[str, Any] | None = ..., /) -> Any:
+        """`choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one."""
+        ...
+    def tabs(self, name: str, value: Any, choices: Iterable[Any], options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`."""
+        ...
+    def grid(self, name: str, items: Iterable[Any], options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+        Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+        """
+        ...
+    def list(self, name: str, items: Iterable[Any], options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Like `grid`, with a line for each item."""
+        ...
+    def wantsMore(self, name: str, /) -> bool:
+        """Whether the person scrolled to the end of a grid with the option `more`."""
+        ...
+    def image(self, source: str, options: Mapping[str, Any] | None = ..., /) -> None:
+        """A picture from the internet or the project. Options: `width`, `height`, `icon`."""
+        ...
+    def badge(self, text: str, options: Mapping[str, Any] | None = ..., /) -> None:
+        """A short text with a dot. Options: `color`."""
+        ...
+    def link(self, label: str, address: str, options: Mapping[str, Any] | None = ..., /) -> None:
+        """Opens a web page. Options: `icon`, `tooltip`."""
+        ...
+    def listen(self, source: str, options: Mapping[str, Any] | None = ..., /) -> None:
+        """A button that plays a sound from the internet or the project."""
+        ...
+    def progress(self, part: float | None = ..., options: Mapping[str, Any] | None = ..., /) -> None:
+        """A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`."""
+        ...
+    def notice(self, title: str, text: str | None = ..., icon: str | None = ..., /) -> None:
+        """Says something in the middle of an empty window."""
+        ...
+    def separator(self) -> None:
+        ...
+    def space(self, size: float | None = ..., /) -> None:
+        ...
+    def row(self, content: Callable[[], object], options: Mapping[str, Any] | None = ..., /) -> None:
+        """Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`."""
+        ...
+    def column(self, content: Callable[[], object], options: Mapping[str, Any] | None = ..., /) -> None:
+        """Below each other, inside a row."""
+        ...
+    def box(self, content: Callable[[], object], options: Mapping[str, Any] | None = ..., /) -> None:
+        """With a background of its own."""
+        ...
+    def scroll(self, content: Callable[[], object], options: Mapping[str, Any] | None = ..., /) -> None:
+        """Scrolls when there is too much in it."""
+        ...
+    def section(self, title: str, content: Callable[[], object], options: Mapping[str, Any] | None = ..., /) -> None:
+        """With a title that folds it. Options: `open`."""
+        ...
+    def title(self, title: str, /) -> None:
+        """Changes the window's title."""
+        ...
+    def width(self) -> float:
+        ...
+    def height(self) -> float:
+        ...
+    def refresh(self, seconds: float, /) -> None:
+        """Draws again after so many seconds, also if nothing happens."""
+        ...
+
 def Color4(r: float, g: float, b: float, a: float | None = ..., /) -> Color4Value:
     ...
 def Inspector(defaultValue: _GT, max: float | None = ..., fractional: bool | None = ..., /) -> _GT:
@@ -5395,6 +5595,7 @@ gpu: GpuModule
 plugins: PluginsModule
 packages: PackagesModule
 editor: EditorModule
+panel: PanelModule
 ecs: EcsModule
 prefabs: PrefabsModule
 prefab: PrefabsModule

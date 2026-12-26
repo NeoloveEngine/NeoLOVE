@@ -1,11 +1,22 @@
 {
   "name": "assets",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "title": "Free Assets",
-  "description": "Materials, skies, models, 2D art, sounds, music and fonts from free libraries, in the editor's asset browser.",
+  "description": "Materials, skies, models, 2D art, sounds, music and fonts from free libraries, in a window of the editor.",
   "author": "NeoLOVE",
   "license": "MIT",
   "neolove": "0.1.0",
+  "windows": [
+    {
+      "title": "Get Assets",
+      "description": "art, sounds, models and more",
+      "script": "window.luau",
+      "icon": "cloud",
+      "width": 1040,
+      "height": 700,
+      "places": ["project", "materials"]
+    }
+  ],
   "libraries": [
     {
       "title": "OpenGameArt",

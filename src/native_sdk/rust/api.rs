@@ -140,6 +140,7 @@ pub fn gpu() -> Result<GpuModule> { FromValue::from_value(crate::global("gpu")?)
 pub fn plugins() -> Result<PluginsModule> { FromValue::from_value(crate::global("plugins")?) }
 pub fn packages() -> Result<PackagesModule> { FromValue::from_value(crate::global("packages")?) }
 pub fn editor() -> Result<EditorModule> { FromValue::from_value(crate::global("editor")?) }
+pub fn panel() -> Result<PanelModule> { FromValue::from_value(crate::global("panel")?) }
 pub fn ecs() -> Result<EcsModule> { FromValue::from_value(crate::global("ecs")?) }
 pub fn prefabs() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefabs")?) }
 pub fn prefab() -> Result<PrefabsModule> { FromValue::from_value(crate::global("prefab")?) }
@@ -2138,7 +2139,95 @@ impl From<&EditorEntity> for Value {
 impl From<EditorEntity> for Value { fn from(value: EditorEntity) -> Value { Value::from(&value) } }
 impl ToValue for EditorEntity { fn to_value(&self) -> Value { Value::from(self) } }
 
-handle!(#[doc = "Changes the scene that is open in the editor. Only commands of plugins have it."] #[doc = "All changes of one command are undone together."] EditorModule);
+/// Work that a plugin's window started with `editor.start`.
+#[derive(Clone, Debug, Default)]
+pub struct EditorJob {
+    pub running: bool,
+    /// It was stopped with `editor.stop`.
+    pub stopped: bool,
+    /// Why it failed.
+    pub error: Option<String>,
+    /// What its function returned.
+    pub result: Value,
+    /// The bytes that it downloaded so far.
+    pub received: f64,
+    /// How much of the current file is there, from 0 to 1, if that is known.
+    pub part: Option<f64>,
+}
+impl FromValue for EditorJob {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorJob, got nil".into())); }
+        Ok(Self { running: FromValue::from_value(value.get("running")?)?, stopped: FromValue::from_value(value.get("stopped")?)?, error: FromValue::from_value(value.get("error")?)?, result: FromValue::from_value(value.get("result")?)?, received: FromValue::from_value(value.get("received")?)?, part: FromValue::from_value(value.get("part")?)?, })
+    }
+}
+impl From<&EditorJob> for Value {
+    fn from(value: &EditorJob) -> Value { let mut fields = Vec::new(); push(&mut fields, "running", value.running.to_value()); push(&mut fields, "stopped", value.stopped.to_value()); push(&mut fields, "error", value.error.to_value()); push(&mut fields, "result", value.result.to_value()); push(&mut fields, "received", value.received.to_value()); push(&mut fields, "part", value.part.to_value()); Value::Record(fields) }
+}
+impl From<EditorJob> for Value { fn from(value: EditorJob) -> Value { Value::from(&value) } }
+impl ToValue for EditorJob { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// An online library of assets that a plugin added.
+#[derive(Clone, Debug, Default)]
+pub struct EditorLibrary {
+    pub id: f64,
+    pub title: String,
+    pub website: String,
+    /// Such as `sprite` and `sound`.
+    pub types: Vec<String>,
+}
+impl FromValue for EditorLibrary {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorLibrary, got nil".into())); }
+        Ok(Self { id: FromValue::from_value(value.get("id")?)?, title: FromValue::from_value(value.get("title")?)?, website: FromValue::from_value(value.get("website")?)?, types: FromValue::from_value(value.get("types")?)?, })
+    }
+}
+impl From<&EditorLibrary> for Value {
+    fn from(value: &EditorLibrary) -> Value { let mut fields = Vec::new(); push(&mut fields, "id", value.id.to_value()); push(&mut fields, "title", value.title.to_value()); push(&mut fields, "website", value.website.to_value()); push(&mut fields, "types", value.types.to_value()); Value::Record(fields) }
+}
+impl From<EditorLibrary> for Value { fn from(value: EditorLibrary) -> Value { Value::from(&value) } }
+impl ToValue for EditorLibrary { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// Where an asset of a library is in the project.
+#[derive(Clone, Debug, Default)]
+pub struct EditorInstalledAsset {
+    pub folder: String,
+    pub installed: bool,
+    /// The most important file.
+    pub main: Option<String>,
+    pub files: Vec<String>,
+}
+impl FromValue for EditorInstalledAsset {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorInstalledAsset, got nil".into())); }
+        Ok(Self { folder: FromValue::from_value(value.get("folder")?)?, installed: FromValue::from_value(value.get("installed")?)?, main: FromValue::from_value(value.get("main")?)?, files: FromValue::from_value(value.get("files")?)?, })
+    }
+}
+impl From<&EditorInstalledAsset> for Value {
+    fn from(value: &EditorInstalledAsset) -> Value { let mut fields = Vec::new(); push(&mut fields, "folder", value.folder.to_value()); push(&mut fields, "installed", value.installed.to_value()); push(&mut fields, "main", value.main.to_value()); push(&mut fields, "files", value.files.to_value()); Value::Record(fields) }
+}
+impl From<EditorInstalledAsset> for Value { fn from(value: EditorInstalledAsset) -> Value { Value::from(&value) } }
+impl ToValue for EditorInstalledAsset { fn to_value(&self) -> Value { Value::from(self) } }
+
+#[derive(Clone, Debug, Default)]
+pub struct EditorLicenseTerms {
+    /// What it asks for, in a sentence.
+    pub meaning: String,
+    /// For `panel.badge`.
+    pub color: String,
+}
+impl FromValue for EditorLicenseTerms {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected EditorLicenseTerms, got nil".into())); }
+        Ok(Self { meaning: FromValue::from_value(value.get("meaning")?)?, color: FromValue::from_value(value.get("color")?)?, })
+    }
+}
+impl From<&EditorLicenseTerms> for Value {
+    fn from(value: &EditorLicenseTerms) -> Value { let mut fields = Vec::new(); push(&mut fields, "meaning", value.meaning.to_value()); push(&mut fields, "color", value.color.to_value()); Value::Record(fields) }
+}
+impl From<EditorLicenseTerms> for Value { fn from(value: EditorLicenseTerms) -> Value { Value::from(&value) } }
+impl ToValue for EditorLicenseTerms { fn to_value(&self) -> Value { Value::from(self) } }
+
+handle!(#[doc = "Changes the scene that is open in the editor. Only commands and windows of plugins have it."] #[doc = "All changes of one command are undone together, as are those of one drawing of a window."] EditorModule);
 impl EditorModule {
     /// What the person chose for one of the command's options.
     pub fn option(&self, name: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("option", trim(vec![Value::from(name)]))?) }
@@ -2184,6 +2273,39 @@ impl EditorModule {
     pub fn convert_image(&self, path: &str, target: &str) -> Result<()> { FromValue::from_value(self.0.invoke("convertImage", trim(vec![Value::from(path), Value::from(target)]))?) }
     /// A folder of the project that is deleted when the command is done.
     pub fn temporary_folder(&self) -> Result<String> { FromValue::from_value(self.0.invoke("temporaryFolder", trim(vec![]))?) }
+    /// Calls a function of the window's script, or of another script, in the background.
+    /// Returns the job's number. Only windows can start jobs.
+    pub fn start(&self, function_name: &str, argument: Option<Value>, script: Option<&str>) -> Result<f64> { FromValue::from_value(self.0.invoke("start", trim(vec![Value::from(function_name), argument.unwrap_or_default(), script.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// How far a job is.
+    pub fn job(&self, job: f64) -> Result<EditorJob> { FromValue::from_value(self.0.invoke("job", trim(vec![Value::from(job)]))?) }
+    pub fn stop(&self, job: f64) -> Result<()> { FromValue::from_value(self.0.invoke("stop", trim(vec![Value::from(job)]))?) }
+    /// What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones.
+    pub fn use_label(&self, path: &str) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("useLabel", trim(vec![Value::from(path)]))?) }
+    /// Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+    /// `entities` stand in for the selection.
+    pub fn r#use(&self, path: &str, entities: Option<&[f64]>) -> Result<()> { FromValue::from_value(self.0.invoke("use", trim(vec![Value::from(path), entities.map(|v| Value::Array(v.iter().map(|item| Value::from(*item)).collect())).unwrap_or_default()]))?) }
+    /// Shows a file or a folder in the Project panel.
+    pub fn show_file(&self, path: &str) -> Result<()> { FromValue::from_value(self.0.invoke("showFile", trim(vec![Value::from(path)]))?) }
+    /// Opens a web page.
+    pub fn open_page(&self, address: &str) -> Result<()> { FromValue::from_value(self.0.invoke("openPage", trim(vec![Value::from(address)]))?) }
+    /// Opens the Plugins window and searches there.
+    pub fn find_plugins(&self, query: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("findPlugins", trim(vec![query.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Where the window was opened: `menu`, `project` or `materials`.
+    pub fn place(&self) -> Result<String> { FromValue::from_value(self.0.invoke("place", trim(vec![]))?) }
+    /// Closes the window.
+    pub fn close(&self) -> Result<()> { FromValue::from_value(self.0.invoke("close", trim(vec![]))?) }
+    /// The libraries of assets of all plugins.
+    pub fn libraries(&self) -> Result<Vec<EditorLibrary>> { FromValue::from_value(self.0.invoke("libraries", trim(vec![]))?) }
+    /// Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`.
+    pub fn search_library(&self, library: f64, search: impl Into<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("searchLibrary", trim(vec![Value::from(library), search.into()]))?) }
+    /// Asks a library for the rest of an asset with `more`. The job's result is the asset.
+    pub fn asset_details(&self, library: f64, asset: impl Into<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("assetDetails", trim(vec![Value::from(library), asset.into()]))?) }
+    /// Downloads an asset into its folder. The job's result is the path of its most important file.
+    pub fn install_asset(&self, library: f64, asset_type: &str, asset: impl Into<Value>, choice: Option<&str>) -> Result<f64> { FromValue::from_value(self.0.invoke("installAsset", trim(vec![Value::from(library), Value::from(asset_type), asset.into(), choice.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Where an asset is, or would be.
+    pub fn installed_asset(&self, library: f64, asset_type: &str, asset: &str) -> Result<EditorInstalledAsset> { FromValue::from_value(self.0.invoke("installedAsset", trim(vec![Value::from(library), Value::from(asset_type), Value::from(asset)]))?) }
+    /// What a license such as `CC-BY 4.0` asks for.
+    pub fn license_terms(&self, license: &str) -> Result<EditorLicenseTerms> { FromValue::from_value(self.0.invoke("licenseTerms", trim(vec![Value::from(license)]))?) }
 }
 
 handle!(TransformModule);
@@ -7586,6 +7708,64 @@ impl FormsModule {
     pub fn cancel(&self, timer: f64) -> Result<()> { FromValue::from_value(self.0.invoke("cancel", trim(vec![Value::from(timer)]))?) }
     /// Close the window and end the app.
     pub fn quit(&self) -> Result<()> { FromValue::from_value(self.0.invoke("quit", trim(vec![]))?) }
+}
+
+handle!(#[doc = "What a plugin's window shows. The parts go below each other, in the order of the calls."] #[doc = "Fields return their new value, and buttons whether they were clicked."] PanelModule);
+impl PanelModule {
+    /// Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`.
+    pub fn text(&self, text: impl Into<Value>, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("text", trim(vec![text.into(), options.unwrap_or_default()]))?) }
+    /// Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`.
+    pub fn button(&self, label: &str, options: Option<Value>) -> Result<bool> { FromValue::from_value(self.0.invoke("button", trim(vec![Value::from(label), options.unwrap_or_default()]))?) }
+    /// A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`.
+    pub fn input(&self, label: &str, value: &str, options: Option<Value>) -> Result<String> { FromValue::from_value(self.0.invoke("input", trim(vec![Value::from(label), Value::from(value), options.unwrap_or_default()]))?) }
+    /// A line of text that counts once Enter is pressed.
+    pub fn search(&self, label: &str, value: &str, options: Option<Value>) -> Result<String> { FromValue::from_value(self.0.invoke("search", trim(vec![Value::from(label), Value::from(value), options.unwrap_or_default()]))?) }
+    /// Options: `min`, `max`, `step`.
+    pub fn number(&self, label: &str, value: f64, options: Option<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("number", trim(vec![Value::from(label), Value::from(value), options.unwrap_or_default()]))?) }
+    /// Options: `min`, `max`, `step`.
+    pub fn slider(&self, label: &str, value: f64, options: Option<Value>) -> Result<f64> { FromValue::from_value(self.0.invoke("slider", trim(vec![Value::from(label), Value::from(value), options.unwrap_or_default()]))?) }
+    pub fn checkbox(&self, label: &str, value: bool, options: Option<Value>) -> Result<bool> { FromValue::from_value(self.0.invoke("checkbox", trim(vec![Value::from(label), Value::from(value), options.unwrap_or_default()]))?) }
+    /// `choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one.
+    pub fn dropdown(&self, label: &str, value: impl Into<Value>, choices: &[Value], options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("dropdown", trim(vec![Value::from(label), value.into(), Value::Array(choices.to_vec()), options.unwrap_or_default()]))?) }
+    /// Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`.
+    pub fn tabs(&self, name: &str, value: impl Into<Value>, choices: &[Value], options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("tabs", trim(vec![Value::from(name), value.into(), Value::Array(choices.to_vec()), options.unwrap_or_default()]))?) }
+    /// Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+    /// Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+    pub fn grid(&self, name: &str, items: &[Value], options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("grid", trim(vec![Value::from(name), Value::Array(items.to_vec()), options.unwrap_or_default()]))?) }
+    /// Like `grid`, with a line for each item.
+    pub fn list(&self, name: &str, items: &[Value], options: Option<Value>) -> Result<Value> { FromValue::from_value(self.0.invoke("list", trim(vec![Value::from(name), Value::Array(items.to_vec()), options.unwrap_or_default()]))?) }
+    /// Whether the person scrolled to the end of a grid with the option `more`.
+    pub fn wants_more(&self, name: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("wantsMore", trim(vec![Value::from(name)]))?) }
+    /// A picture from the internet or the project. Options: `width`, `height`, `icon`.
+    pub fn image(&self, source: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("image", trim(vec![Value::from(source), options.unwrap_or_default()]))?) }
+    /// A short text with a dot. Options: `color`.
+    pub fn badge(&self, text: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("badge", trim(vec![Value::from(text), options.unwrap_or_default()]))?) }
+    /// Opens a web page. Options: `icon`, `tooltip`.
+    pub fn link(&self, label: &str, address: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("link", trim(vec![Value::from(label), Value::from(address), options.unwrap_or_default()]))?) }
+    /// A button that plays a sound from the internet or the project.
+    pub fn listen(&self, source: &str, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("listen", trim(vec![Value::from(source), options.unwrap_or_default()]))?) }
+    /// A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`.
+    pub fn progress(&self, part: Option<f64>, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("progress", trim(vec![part.map(|v| Value::from(v)).unwrap_or_default(), options.unwrap_or_default()]))?) }
+    /// Says something in the middle of an empty window.
+    pub fn notice(&self, title: &str, text: Option<&str>, icon: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("notice", trim(vec![Value::from(title), text.map(|v| Value::from(v)).unwrap_or_default(), icon.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn separator(&self) -> Result<()> { FromValue::from_value(self.0.invoke("separator", trim(vec![]))?) }
+    pub fn space(&self, size: Option<f64>) -> Result<()> { FromValue::from_value(self.0.invoke("space", trim(vec![size.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`.
+    pub fn row(&self, content: impl FnMut() -> Result<()> + 'static, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("row", trim(vec![{ let mut callback = content; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, options.unwrap_or_default()]))?) }
+    /// Below each other, inside a row.
+    pub fn column(&self, content: impl FnMut() -> Result<()> + 'static, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("column", trim(vec![{ let mut callback = content; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, options.unwrap_or_default()]))?) }
+    /// With a background of its own.
+    pub fn r#box(&self, content: impl FnMut() -> Result<()> + 'static, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("box", trim(vec![{ let mut callback = content; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, options.unwrap_or_default()]))?) }
+    /// Scrolls when there is too much in it.
+    pub fn scroll(&self, content: impl FnMut() -> Result<()> + 'static, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("scroll", trim(vec![{ let mut callback = content; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, options.unwrap_or_default()]))?) }
+    /// With a title that folds it. Options: `open`.
+    pub fn section(&self, title: &str, content: impl FnMut() -> Result<()> + 'static, options: Option<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("section", trim(vec![Value::from(title), { let mut callback = content; crate::function(move |_args: &[Value]| {  Ok(Value::from(callback()?)) }) }, options.unwrap_or_default()]))?) }
+    /// Changes the window's title.
+    pub fn title(&self, title: &str) -> Result<()> { FromValue::from_value(self.0.invoke("title", trim(vec![Value::from(title)]))?) }
+    pub fn width(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("width", trim(vec![]))?) }
+    pub fn height(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("height", trim(vec![]))?) }
+    /// Draws again after so many seconds, also if nothing happens.
+    pub fn refresh(&self, seconds: f64) -> Result<()> { FromValue::from_value(self.0.invoke("refresh", trim(vec![Value::from(seconds)]))?) }
 }
 
 handle!(WindowApi);

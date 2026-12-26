@@ -21,7 +21,7 @@ mod frame_pacer;
 mod canvas;
 mod surface;
 use surface::EditorSurface;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 mod hub;
 pub(crate) mod inspector;
 mod language_icon;
@@ -400,6 +400,16 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
     let mut window_focused = true;
     let mut mouse_captured = false;
     window.request_redraw();
+    // A plugin's process said something for its window.
+    let news = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (told, proxy) = (news.clone(), Mutex::new(event_loop.create_proxy()));
+    app::plugin_panel::set_wake(move || {
+        if !told.swap(true, std::sync::atomic::Ordering::Relaxed)
+            && let Ok(proxy) = proxy.lock()
+        {
+            let _ = proxy.send_event(());
+        }
+    });
 
     event_loop.run(move |event, target, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -669,6 +679,11 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
             } if mouse_captured => {
                 pacer.wake(Instant::now());
                 input.locked_motion.device_moved(delta.0 as f32, delta.1 as f32);
+            }
+            Event::UserEvent(()) => {
+                news.store(false, std::sync::atomic::Ordering::Relaxed);
+                pacer.wake(Instant::now());
+                window.request_redraw();
             }
             Event::MainEventsCleared if !smoke_test => {
                 let capture = window_focused && editor.wants_mouse_locked();
@@ -1155,16 +1170,19 @@ struct DetachedWidgetWindow {
     surface: EditorSurface,
     frame_buffer: EditorFrameBuffer,
     input: PendingInput,
-    docs_input: Option<docs::InputState>,
+    /// What is typed in it, unless that is shared with the editor's window.
+    own_input: Option<docs::InputState>,
+    title: String,
 }
 
 fn create_detached_widget(
     event_loop: &EventLoopWindowTarget<()>,
     editor_surface: &EditorSurface,
     widget: EditorWidget,
+    title: &str,
     (width, height): (f32, f32),
 ) -> Result<DetachedWidgetWindow, String> {
-    let builder = editor_window_builder().with_title(EditorApp::widget_title(widget));
+    let builder = editor_window_builder().with_title(title);
     let builder = if widget == EditorWidget::Docs {
         builder
             .with_inner_size(LogicalSize::new(1000.0, 720.0))
@@ -1187,7 +1205,9 @@ fn create_detached_widget(
         surface,
         frame_buffer: EditorFrameBuffer::default(),
         input: PendingInput::default(),
-        docs_input: (widget == EditorWidget::Docs).then(docs::InputState::default),
+        own_input: matches!(widget, EditorWidget::Docs | EditorWidget::Plugin(_))
+            .then(docs::InputState::default),
+        title: title.to_owned(),
     })
 }
 
@@ -1202,14 +1222,22 @@ fn sync_detached_widgets(
     let previous_count = windows.len();
     windows.retain(|window| editor.widget_undocked(window.widget));
     let mut changed = windows.len() != previous_count;
-    for widget in [
+    let plugins = editor.open_plugin_panels().into_iter().map(EditorWidget::Plugin);
+    let fixed = [
         EditorWidget::Hierarchy,
         EditorWidget::Inspector,
         EditorWidget::Project,
         EditorWidget::Docs,
-    ] {
+    ];
+    for widget in fixed.into_iter().chain(plugins) {
         if editor.widget_undocked(widget) && !windows.iter().any(|window| window.widget == widget) {
-            match create_detached_widget(target, editor_surface, widget, editor.widget_window_size(widget)) {
+            match create_detached_widget(
+                target,
+                editor_surface,
+                widget,
+                editor.widget_title(widget),
+                editor.widget_window_size(widget),
+            ) {
                 Ok(window) => windows.push(window),
                 Err(error) => {
                     editor.close_detached_widget(widget);
@@ -1217,6 +1245,20 @@ fn sync_detached_widgets(
                 }
             }
             changed = true;
+        }
+    }
+    for window in windows.iter_mut() {
+        let EditorWidget::Plugin(id) = window.widget else {
+            continue;
+        };
+        if editor.take_plugin_panel_raise(id) {
+            window.window.set_minimized(false);
+            window.window.focus_window();
+        }
+        let title = editor.widget_title(window.widget);
+        if window.title != title {
+            window.window.set_title(title);
+            window.title = title.to_owned();
         }
     }
     changed
@@ -1347,8 +1389,8 @@ fn redraw_detached_widget(
     let painter=widget.surface.painter(&mut widget.frame_buffer,logical_width,logical_height,fonts.clone())?;
     let mut frame_input = widget.input.take_frame();
     frame_input.display_scale = 1.0;
-    if let Some(docs_input) = widget.docs_input.as_mut() {
-        docs_input.frame(painter, frame_input, editor.theme(), |ui| {
+    if let Some(own_input) = widget.own_input.as_mut() {
+        own_input.frame(painter, frame_input, editor.theme(), |ui| {
             editor.frame_detached_widget(ui, widget.widget);
         });
     } else {

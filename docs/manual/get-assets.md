@@ -1,9 +1,9 @@
 <!-- page: get-assets | Get assets -->
 # Get assets
 
-The **Get assets** window finds art, sounds, models and more in online libraries, and puts
-them in your project. The libraries come from [plugins](plugins.md). The plugin **Free
-Assets**, in `examples/plugins/assets`, adds these:
+The **Get Assets** window finds art, sounds, models and more in online libraries, and puts
+them in your project. It comes with the [plugin](plugins.md) **Free Assets**, which is in
+`examples/plugins/assets`. The plugin has these libraries:
 
 | Library | What it has | Licenses |
 | --- | --- | --- |
@@ -13,9 +13,9 @@ Assets**, in `examples/plugins/assets`, adds these:
 | [Openverse](https://openverse.org) | Sounds and music of Freesound, Jamendo and others | Many. Each asset has its own. |
 | [Fontsource](https://fontsource.org) | Fonts | Open source licenses, mostly OFL |
 
-None of them needs an account.
+None of them needs an account. Other plugins can add more.
 
-## Install the libraries
+## Install the plugin
 
 Open **Plugins…** in the menu at the top left, click **Install a file…** and choose
 `assets.neoplugin`. In a terminal, inside the project's folder:
@@ -26,8 +26,8 @@ neolove plugin add assets.neoplugin
 
 ## Find something and use it
 
-1. Open **Get Assets…** in the menu at the top left, or click the cloud in the Project
-   panel. It is the same in 2D and in 3D projects.
+1. Open **Get Assets** in the **Tools** menu, or click the cloud in the Project panel. It
+   is the same in 2D and in 3D projects.
 2. Choose what you need on the left, and a site above the list.
 3. Type what it is called and press Enter. Scroll to see more.
 4. Click a picture. You see who made it, its license, what it is about, and the versions
