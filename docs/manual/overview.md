@@ -41,6 +41,7 @@ contract.
 - [Write your own shader](recipe-shaders.md)
 - [Save and load progress](recipe-save-load.md)
 - [Switch between scenes](recipe-scene-switching.md)
+- [Packages](packages.md): use libraries of prefabs, scripts and assets, and make your own
 - [Plugins](plugins.md): install them, write them and publish them
 - [Get assets](get-assets.md): free art, sounds, models, skies and fonts
 
@@ -60,6 +61,7 @@ contract.
 | 3D physics | `physics3d`, `physics3D` |
 | Global helpers | `Color4`, `Inspector`, `die`, `softrequire`, `Rng` |
 | Native code | `native`, `requireNative` |
+| Packages | `packages` |
 | Plugins | `plugins`, and `editor` in their commands |
 | Editor declaration names | `IComponentPicker`, `IEntity`, `IComponent`, `IImage`, `IAudio`, `IShader`, `IAnimation` |
 

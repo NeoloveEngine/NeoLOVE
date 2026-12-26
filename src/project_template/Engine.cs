@@ -34,6 +34,7 @@ public static partial class Engine
     public static dynamic @shaders => Global("shaders");
     public static dynamic @gpu => Global("gpu");
     public static dynamic @plugins => Global("plugins");
+    public static dynamic @packages => Global("packages");
     public static dynamic @editor => Global("editor");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
@@ -97,6 +98,7 @@ public static partial class Engine
     public static ShadersModule Shaders => Engine.ReadGlobal<ShadersModule>("shaders");
     public static GpuModule Gpu => Engine.ReadGlobal<GpuModule>("gpu");
     public static PluginsModule Plugins => Engine.ReadGlobal<PluginsModule>("plugins");
+    public static PackagesModule Packages => Engine.ReadGlobal<PackagesModule>("packages");
     public static EditorModule Editor => Engine.ReadGlobal<EditorModule>("editor");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
@@ -151,6 +153,7 @@ public sealed partial class GameContext
     public dynamic @shaders => Global("shaders");
     public dynamic @gpu => Global("gpu");
     public dynamic @plugins => Global("plugins");
+    public dynamic @packages => Global("packages");
     public dynamic @editor => Global("editor");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
@@ -231,6 +234,8 @@ public sealed partial class GameContext
     public GpuModule Gpu => _gpu ??= Engine.ReadGlobal<GpuModule>("gpu");
     private PluginsModule _plugins;
     public PluginsModule Plugins => _plugins ??= Engine.ReadGlobal<PluginsModule>("plugins");
+    private PackagesModule _packages;
+    public PackagesModule Packages => _packages ??= Engine.ReadGlobal<PackagesModule>("packages");
     private EditorModule _editor;
     public EditorModule Editor => _editor ??= Engine.ReadGlobal<EditorModule>("editor");
     private EcsModule _ecs;
@@ -1759,6 +1764,44 @@ public partial class PluginsModule : EngineObject
     public bool Has(string name) => Call<bool>("has", name);
     /// <summary>What the plugin's `main` script returned. Starts the plugin if it has not started yet.</summary>
     public dynamic Require(string name) => Call<dynamic>("require", name);
+}
+
+/// <summary>A package in the project's `packages` folder.</summary>
+public partial class PackageInfo : IEngineRecord
+{
+    public PackageInfo() { }
+    [EngineField("name")] public string Name { get; set; }
+    [EngineField("title")] public string Title { get; set; }
+    [EngineField("version")] public string Version { get; set; }
+    [EngineField("description")] public string Description { get; set; }
+    [EngineField("author")] public string Author { get; set; }
+    /// <summary>Its folder, such as `packages/toolbox`.</summary>
+    [EngineField("path")] public string Path { get; set; }
+}
+
+/// <summary>The packages of this project: libraries of scripts, prefabs and assets.</summary>
+public partial class PackagesModule : EngineObject
+{
+    public PackagesModule(EngineValue handle) : base(handle) { }
+    public PackageInfo[] List() => Call<PackageInfo[]>("list");
+    public bool Has(string name) => Call<bool>("has", name);
+    /// <summary>
+    /// What the package's `main` script returned. It runs when the game first asks for it.
+    /// `toolbox/math.luau` is a script of the package instead.
+    /// </summary>
+    public dynamic Require(string name) => Call<dynamic>("require", name);
+    /// <summary>
+    /// The project path of a file in a package, for every function that takes one. Raises an
+    /// error if the package does not have it. Without a file, the package's folder.
+    /// </summary>
+    public string Path(string name, string file = null) => Call<string>("path", name, file);
+    /// <summary>The project paths of all files in a package, or in one of its folders.</summary>
+    public string[] Files(string name, string folder = null) => Call<string[]>("files", name, folder);
+    /// <summary>
+    /// Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+    /// its components start.
+    /// </summary>
+    public Entity Spawn(string name, string prefab, Entity parent = null, object fields = null) => Call<Entity>("spawn", name, prefab, parent, fields);
 }
 
 /// <summary>A component of an entity in the scene that is open in the editor.</summary>

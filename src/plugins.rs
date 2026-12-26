@@ -14,6 +14,11 @@
 //!
 //! `plugins/plugins.json` ([`Record`]) says where each installed plugin came
 //! from. A folder that is not in it is one that is being written.
+//!
+//! Packages are the other [`Family`]: libraries of scripts, prefabs and assets
+//! for games, in `packages/<name>/`. They share the manifest, the records, and
+//! how they are packed, installed and published. They add nothing to the editor,
+//! and run only when the game asks for them (see [`content`]).
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -30,7 +35,20 @@ use crate::project_language::ProjectLanguage;
     not(target_arch = "wasm32"),
     not(target_os = "android")
 ))]
+mod clashes;
+#[cfg(all(
+    not(neolove_packaged),
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 pub(crate) mod commands;
+pub(crate) mod content;
+#[cfg(all(
+    not(neolove_packaged),
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+pub(crate) mod export;
 #[cfg(not(any(neolove_packaged, target_arch = "wasm32", target_os = "android")))]
 pub(crate) mod libraries;
 #[cfg(all(
@@ -38,15 +56,65 @@ pub(crate) mod libraries;
     not(target_arch = "wasm32"),
     not(target_os = "android")
 ))]
+pub(crate) mod library;
+#[cfg(all(
+    not(neolove_packaged),
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
 pub(crate) mod packages;
+pub(crate) mod requirement;
+#[cfg(all(
+    not(neolove_packaged),
+    not(target_arch = "wasm32"),
+    not(target_os = "android")
+))]
+mod resolve;
 
-pub(crate) const FOLDER: &str = "plugins";
-pub(crate) const MANIFEST: &str = "plugin.json";
-const RECORDS: &str = "plugins.json";
+/// The two kinds of things that a project installs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Family {
+    /// Extends the editor, and starts with the game.
+    #[default]
+    Plugin,
+    /// Content and code that a game uses.
+    Package,
+}
+
+impl Family {
+    pub(crate) const ALL: [Self; 2] = [Self::Plugin, Self::Package];
+
+    pub(crate) fn folder(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugins",
+            Self::Package => "packages",
+        }
+    }
+    pub(crate) fn manifest(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin.json",
+            Self::Package => "package.json",
+        }
+    }
+    fn records(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugins.json",
+            Self::Package => "packages.json",
+        }
+    }
+    /// What to call one of them.
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Plugin => "plugin",
+            Self::Package => "package",
+        }
+    }
+}
+
 /// What `main` or a command's `script` says to use the plugin's native library.
 const NATIVE: &str = "native";
 
-/// `plugin.json`.
+/// `plugin.json` or `package.json`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Manifest {
@@ -75,7 +143,34 @@ pub(crate) struct Manifest {
     /// Plugins this one uses: their names, and the repositories they are in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) requires: BTreeMap<String, String>,
+    /// Packages this one uses: their names, and where they are from and which
+    /// versions will do, such as `owner/name@^1.2.0`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) dependencies: BTreeMap<String, String>,
+    /// Of a package: the kinds of projects it works in. None stands for all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) kinds: Vec<String>,
+    /// Of a package: a picture for lists of packages.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) icon: String,
 }
+
+/// What `package.json` can say. The rest is for plugins.
+const PACKAGE_FIELDS: [&str; 12] = [
+    "name",
+    "version",
+    "title",
+    "description",
+    "author",
+    "license",
+    "repository",
+    "neolove",
+    "main",
+    "dependencies",
+    "kinds",
+    "icon",
+];
+pub(crate) const KINDS: [&str; 3] = ["2d", "3d", "native"];
 
 /// Something a plugin can do in the editor.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -123,11 +218,11 @@ pub(crate) struct Library {
     pub(crate) website: String,
 }
 
-/// An entry of `plugins/plugins.json`.
+/// An entry of `plugins/plugins.json` or `packages/packages.json`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(crate) struct Record {
-    /// `owner/name` on GitHub, or the path it was copied from.
+    /// `owner/name` on GitHub, `library`, or the path it was copied from.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) source: String,
     /// SHA-256 of the package.
@@ -138,10 +233,15 @@ pub(crate) struct Record {
     pub(crate) files: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) disabled: bool,
+    /// Installed because another needed it, and removed along with that.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) automatic: bool,
 }
 
+/// A plugin or a package of a project.
 #[derive(Clone, Debug)]
 pub(crate) struct Plugin {
+    pub(crate) family: Family,
     pub(crate) manifest: Manifest,
     pub(crate) folder: PathBuf,
     /// `None` for a plugin that is written in this project.
@@ -181,30 +281,42 @@ fn stays_inside(path: &str) -> bool {
 }
 
 impl Manifest {
-    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+    pub(crate) fn parse(text: &str, family: Family) -> Result<Self, String> {
+        let place = |error: String| format!("{}: {error}", family.manifest());
         let manifest: Self = serde_json::from_str(text).map_err(|error| {
             // The first plugins with materials, before there were other assets.
-            if error.to_string().contains("unknown field `materials`") {
-                return format!(
-                    "{MANIFEST}: this plugin is for an older NeoLOVE; get its newest version, with \"libraries\""
+            if family == Family::Plugin && error.to_string().contains("unknown field `materials`") {
+                return place(
+                    "this plugin is for an older NeoLOVE; get its newest version, with \"libraries\""
+                        .into(),
                 );
             }
-            format!("{MANIFEST}: {error}")
+            place(error.to_string())
         })?;
-        manifest
-            .check()
-            .map_err(|error| format!("{MANIFEST}: {error}"))?;
+        if family == Family::Package {
+            let fields: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_str(text).map_err(|error| place(error.to_string()))?;
+            if let Some(field) = fields
+                .keys()
+                .find(|field| !PACKAGE_FIELDS.contains(&field.as_str()))
+            {
+                return Err(place(format!(
+                    "{field:?} is for plugins; packages add nothing to the editor and can't require plugins"
+                )));
+            }
+        }
+        manifest.check(family).map_err(place)?;
         Ok(manifest)
     }
 
-    pub(crate) fn read(folder: &Path) -> Result<Self, String> {
-        let path = folder.join(MANIFEST);
+    pub(crate) fn read(folder: &Path, family: Family) -> Result<Self, String> {
+        let path = folder.join(family.manifest());
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        Self::parse(&text)
+        Self::parse(&text, family)
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, family: Family) -> Result<(), String> {
         if !valid_name(&self.name) {
             return Err(format!(
                 "name {:?} must be lowercase letters, digits and dashes, and start with a letter",
@@ -230,7 +342,8 @@ impl Manifest {
         {
             if script != NATIVE && (!stays_inside(script) || script_language(script).is_none()) {
                 return Err(format!(
-                    "{script:?} must be a script in the plugin's folder, or \"{NATIVE}\""
+                    "{script:?} must be a script in the {}'s folder, or \"{NATIVE}\"",
+                    family.noun()
                 ));
             }
         }
@@ -255,6 +368,36 @@ impl Manifest {
         if let Some(name) = self.requires.keys().find(|name| !valid_name(name)) {
             return Err(format!("requires {name:?}, which is not a plugin's name"));
         }
+        for (name, text) in &self.dependencies {
+            if !valid_name(name) {
+                return Err(format!(
+                    "dependencies has {name:?}, which is not a package's name"
+                ));
+            }
+            if *name == self.name && family == Family::Package {
+                return Err("a package can't depend on itself".into());
+            }
+            requirement::Requirement::parse(text)
+                .map_err(|error| format!("dependencies: {name}: {error}"))?;
+        }
+        if family == Family::Plugin && !(self.kinds.is_empty() && self.icon.is_empty()) {
+            return Err("kinds and icon are for packages".into());
+        }
+        if let Some(kind) = self
+            .kinds
+            .iter()
+            .find(|kind| !KINDS.contains(&kind.as_str()))
+        {
+            return Err(format!(
+                "kinds has {kind:?}; the kinds of projects are \"2d\", \"3d\" and \"native\""
+            ));
+        }
+        if !self.icon.is_empty() && !stays_inside(&self.icon) {
+            return Err(format!(
+                "icon {:?} must be a picture in the package's folder",
+                self.icon
+            ));
+        }
         Ok(())
     }
 
@@ -263,6 +406,29 @@ impl Manifest {
             &self.name
         } else {
             &self.title
+        }
+    }
+
+    /// Whether it works in projects of `kind`, such as `2d`.
+    pub(crate) fn supports(&self, kind: &str) -> bool {
+        self.kinds.is_empty() || self.kinds.iter().any(|supported| supported == kind)
+    }
+
+    /// Such as `2D and 3D`.
+    pub(crate) fn kinds_text(&self) -> String {
+        let kinds: Vec<_> = self
+            .kinds
+            .iter()
+            .map(|kind| match kind.as_str() {
+                "2d" => "2D",
+                "3d" => "3D",
+                _ => "native",
+            })
+            .collect();
+        match &kinds[..] {
+            [] => "all kinds of".into(),
+            [first @ .., last] if !first.is_empty() => format!("{} and {last}", first.join(", ")),
+            _ => kinds.concat(),
         }
     }
 
@@ -283,6 +449,11 @@ impl Manifest {
 }
 
 impl Plugin {
+    /// Such as `plugins/screen-shake`.
+    pub(crate) fn place(&self) -> String {
+        format!("{}/{}", self.family.folder(), self.manifest.name)
+    }
+
     pub(crate) fn enabled(&self) -> bool {
         !self.record.as_ref().is_some_and(|record| record.disabled)
     }
@@ -290,7 +461,8 @@ impl Plugin {
     /// The path that loads `script`, from the project's folder.
     pub(crate) fn script_path(&self, script: &str) -> String {
         format!(
-            "{FOLDER}/{}/{}",
+            "{}/{}/{}",
+            self.family.folder(),
             self.manifest.name,
             if script == NATIVE { "native/" } else { script }
         )
@@ -298,7 +470,7 @@ impl Plugin {
 }
 
 /// The language of a script, or `None` for a file that is not one.
-fn script_language(path: &str) -> Option<ProjectLanguage> {
+pub(crate) fn script_language(path: &str) -> Option<ProjectLanguage> {
     Some(match path.rsplit_once('.')?.1 {
         "luau" | "lua" => ProjectLanguage::Luau,
         "py" => ProjectLanguage::Python,
@@ -312,8 +484,8 @@ fn script_language(path: &str) -> Option<ProjectLanguage> {
     })
 }
 
-pub(crate) fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
-    let path = root.join(FOLDER).join(RECORDS);
+pub(crate) fn records(root: &Path, family: Family) -> Result<BTreeMap<String, Record>, String> {
+    let path = root.join(family.folder()).join(family.records());
     match std::fs::read_to_string(&path) {
         Ok(text) => {
             serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
@@ -325,17 +497,22 @@ pub(crate) fn records(root: &Path) -> Result<BTreeMap<String, Record>, String> {
 
 /// Every plugin in the project, by name, and what is wrong with the others.
 pub(crate) fn find(root: &Path) -> (Vec<Plugin>, Vec<String>) {
+    find_all(root, Family::Plugin)
+}
+
+pub(crate) fn find_all(root: &Path, family: Family) -> (Vec<Plugin>, Vec<String>) {
+    let (directory, noun) = (family.folder(), family.noun());
     let mut errors = Vec::new();
-    let records = records(root).unwrap_or_else(|error| {
+    let records = records(root, family).unwrap_or_else(|error| {
         errors.push(error);
         BTreeMap::new()
     });
-    let mut folders: Vec<_> = std::fs::read_dir(root.join(FOLDER))
+    let mut folders: Vec<_> = std::fs::read_dir(root.join(directory))
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path())
-        .filter(|folder| folder.join(MANIFEST).is_file())
+        .filter(|folder| folder.join(family.manifest()).is_file())
         .collect();
     folders.sort();
     let mut plugins = Vec::new();
@@ -345,42 +522,68 @@ pub(crate) fn find(root: &Path) -> (Vec<Plugin>, Vec<String>) {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        match Manifest::read(&folder) {
+        match Manifest::read(&folder, family) {
             Ok(manifest) if manifest.name == name => {
                 let record = records.get(&name).cloned();
                 plugins.push(Plugin {
+                    family,
                     manifest,
                     folder,
                     record,
                 });
             }
             Ok(manifest) => errors.push(format!(
-                "{FOLDER}/{name} holds the plugin {}: a plugin's folder must have its name",
+                "{directory}/{name} holds the {noun} {}: a {noun}'s folder must have its name",
                 manifest.name
             )),
-            Err(error) => errors.push(format!("{FOLDER}/{name}: {error}")),
+            Err(error) => errors.push(format!("{directory}/{name}: {error}")),
         }
     }
     (plugins, errors)
 }
 
-/// The plugin a project path is in, and the rest of the path.
-pub(crate) fn split_path(path: &str) -> Option<(&str, &str)> {
+/// The plugin or package a project path is in, and the rest of the path.
+pub(crate) fn split_path(path: &str) -> Option<(Family, &str, &str)> {
     let path = path.strip_prefix("./").unwrap_or(path);
-    path.strip_prefix(FOLDER)?
-        .strip_prefix('/')?
-        .split_once('/')
-        .filter(|(name, _)| valid_name(name))
+    Family::ALL.into_iter().find_map(|family| {
+        path.strip_prefix(family.folder())?
+            .strip_prefix('/')?
+            .split_once('/')
+            .filter(|(name, _)| valid_name(name))
+            .map(|(name, rest)| (family, name, rest))
+    })
 }
 
-/// The folders of enabled plugins, whose `native/` is compiled like a project's.
+/// Whether `folder` is where a project keeps a plugin or a package.
+#[allow(dead_code)] // Only used on the web.
+pub(crate) fn is_installed_folder(folder: &Path) -> bool {
+    let parent = folder.parent().and_then(Path::file_name);
+    Family::ALL
+        .iter()
+        .any(|family| parent == Some(family.folder().as_ref()))
+}
+
+/// The folders of packages and enabled plugins, whose `native/` is compiled like a project's.
 pub(crate) fn enabled_folders(root: &Path) -> Vec<PathBuf> {
-    find(root)
-        .0
+    Family::ALL
         .into_iter()
+        .flat_map(|family| find_all(root, family).0)
         .filter(Plugin::enabled)
         .map(|plugin| plugin.folder)
         .collect()
+}
+
+/// The language of a plugin's or package's `main`, if that language does not
+/// run on the web and phones.
+#[allow(dead_code)] // Only used to export.
+pub(crate) fn needs_desktop(folder: &Path) -> Option<&'static str> {
+    let manifest = Family::ALL
+        .into_iter()
+        .find_map(|family| Manifest::read(folder, family).ok())?;
+    match script_language(&manifest.main)? {
+        ProjectLanguage::Luau => None,
+        language => Some(language.label()),
+    }
 }
 
 /// Whether `relative` is the folder of a plugin that is switched off, which
@@ -388,12 +591,12 @@ pub(crate) fn enabled_folders(root: &Path) -> Vec<PathBuf> {
 pub(crate) fn switched_off(root: &Path, relative: &Path) -> bool {
     relative
         .parent()
-        .is_some_and(|parent| parent == Path::new(FOLDER))
+        .is_some_and(|parent| parent == Path::new(Family::Plugin.folder()))
         && relative
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                records(root)
+                records(root, Family::Plugin)
                     .is_ok_and(|records| records.get(name).is_some_and(|record| record.disabled))
             })
 }
@@ -428,21 +631,23 @@ enum Loaded {
     Ready(Value),
 }
 
-/// The plugins of a game that is running.
+/// The plugins or the packages of a game that is running.
 pub(crate) struct Plugins {
+    family: Family,
     root: PathBuf,
     plugins: Vec<Plugin>,
     loaded: RefCell<HashMap<String, Loaded>>,
 }
 
 impl Plugins {
-    /// Installs the `plugins` module.
-    pub(crate) fn install(lua: &Lua, root: &Path) -> mlua::Result<Rc<Self>> {
-        let (plugins, errors) = find(root);
+    /// Installs the `plugins` or the `packages` module.
+    pub(crate) fn install(lua: &Lua, root: &Path, family: Family) -> mlua::Result<Rc<Self>> {
+        let (plugins, errors) = find_all(root, family);
         for error in errors {
-            eprintln!("Plugin ignored: {error}");
+            eprintln!("Ignored a {}: {error}", family.noun());
         }
         let plugins = Rc::new(Self {
+            family,
             root: root.to_path_buf(),
             plugins: plugins.into_iter().filter(Plugin::enabled).collect(),
             loaded: RefCell::default(),
@@ -469,8 +674,22 @@ impl Plugins {
             "require",
             lua.create_function(move |lua, name: String| get.get(lua, &name))?,
         )?;
-        lua.globals().set("plugins", module)?;
+        if family == Family::Package {
+            content::install(lua, &module, &plugins)?;
+        }
+        lua.globals().set(family.folder(), module)?;
         Ok(plugins)
+    }
+
+    fn missing(&self, name: &str) -> mlua::Error {
+        mlua::Error::external(match self.family {
+            Family::Plugin => format!(
+                "there is no plugin named {name:?} in plugins/, or it is switched off; plugins.has() tells"
+            ),
+            Family::Package => {
+                format!("there is no package named {name:?} in packages/; packages.has() tells")
+            }
+        })
     }
 
     fn plugin(&self, name: &str) -> Option<&Plugin> {
@@ -490,19 +709,23 @@ impl Plugins {
     /// What the plugin's `main` returned. One plugin can ask for another's
     /// before that one had its turn.
     fn get(&self, lua: &Lua, name: &str) -> mlua::Result<Value> {
+        let noun = self.family.noun();
         match self.loaded.borrow().get(name) {
             Some(Loaded::Ready(value)) => return Ok(value.clone()),
             Some(Loaded::Running) => {
                 return Err(mlua::Error::external(format!(
-                    "plugin {name} is still starting: two plugins can't wait for each other"
+                    "{noun} {name} is still starting: two {noun}s can't wait for each other"
                 )));
             }
             None => {}
         }
-        let Some(plugin) = self.plugin(name) else {
-            return Err(mlua::Error::external(format!(
-                "there is no plugin named {name:?} in {FOLDER}/, or it is switched off; plugins.has() tells"
-            )));
+        // A package's name, or that and one of its scripts.
+        let (owner, script) = match name.split_once('/') {
+            Some((owner, script)) if self.family == Family::Package => (owner, Some(script)),
+            _ => (name, None),
+        };
+        let Some(plugin) = self.plugin(owner) else {
+            return Err(self.missing(owner));
         };
         self.loaded
             .borrow_mut()
@@ -511,8 +734,11 @@ impl Plugins {
             .manifest
             .unsupported()
             .map_or(Ok(()), |reason| Err(mlua::Error::external(reason)))
-            .and_then(|()| match plugin.manifest.main.as_str() {
+            .and_then(|()| match script.unwrap_or(&plugin.manifest.main) {
                 "" => Ok(Value::Nil),
+                script if script != NATIVE && !stays_inside(script) => Err(mlua::Error::external(
+                    format!("{script:?} is not a script of the package"),
+                )),
                 main => load_script(lua, &self.root, &plugin.script_path(main)),
             });
         match result {
@@ -524,7 +750,7 @@ impl Plugins {
             }
             Err(error) => {
                 self.loaded.borrow_mut().remove(name);
-                let place = format!("plugin {name}: ");
+                let place = format!("{noun} {name}: ");
                 let error = error.to_string();
                 Err(mlua::Error::external(format!(
                     "{place}{}",
@@ -542,9 +768,11 @@ fn describe(lua: &Lua, plugin: &Plugin) -> mlua::Result<Table> {
     table.set("version", plugin.manifest.version.as_str())?;
     table.set("description", plugin.manifest.description.as_str())?;
     table.set("author", plugin.manifest.author.as_str())?;
-    table.set("path", format!("{FOLDER}/{}", plugin.manifest.name))?;
+    table.set("path", plugin.place())?;
     Ok(table)
 }
 
+#[cfg(all(test, not(neolove_packaged)))]
+mod package_tests;
 #[cfg(all(test, not(neolove_packaged)))]
 mod tests;

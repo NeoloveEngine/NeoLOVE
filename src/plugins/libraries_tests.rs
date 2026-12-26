@@ -12,7 +12,13 @@ impl Project {
         let root = dunce::canonicalize(root).expect("its path");
         std::fs::write(root.join("neolove.toml"), "[project]\n").expect("settings");
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/assets");
-        super::super::packages::add(&root, &example.to_string_lossy(), false).expect("installed");
+        super::super::packages::add(
+            &root,
+            crate::plugins::Family::Plugin,
+            &example.to_string_lossy(),
+            false,
+        )
+        .expect("installed");
         Self(root)
     }
 

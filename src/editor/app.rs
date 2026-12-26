@@ -50,6 +50,8 @@ use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, compa
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "package_window.rs"]
+mod package_window;
 #[path = "plugin_window.rs"]
 mod plugin_window;
 #[path = "asset_browser.rs"]
@@ -1263,6 +1265,8 @@ enum Action {
     OpenViewTools(f32, f32),
     OpenEditorSettings,
     OpenPlugins,
+    OpenPackages,
+    ExportPackage(Vec<PathBuf>),
     OpenAssets,
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
@@ -1816,6 +1820,7 @@ enum Pending {
     UpdateEngine,
     DownloadLanguage,
     CreatePlugin,
+    CreatePackage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2116,6 +2121,9 @@ enum Popup {
         query: String,
         scroll: f32,
     },
+    /// The packages of the project, of this computer, and that others published.
+    Packages(package_window::PackageView),
+    PackageExport(package_window::PackageForm),
     /// Installed plugins, or those that others published.
     Plugins {
         browse: bool,
@@ -2247,6 +2255,7 @@ pub struct EditorApp {
     studio: studio::StudioState,
     assets: asset_browser::AssetBrowser,
     plugins: plugin_window::PluginState,
+    packages: package_window::PackageState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2549,6 +2558,7 @@ impl EditorApp {
             studio: studio::StudioState::default(),
             assets: asset_browser::AssetBrowser::default(),
             plugins: plugin_window::PluginState::default(),
+            packages: Default::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -5173,6 +5183,7 @@ impl EditorApp {
         ui.input.right_pressed = raw_right;
         self.poll_assets(ui);
         self.poll_plugins(ui);
+        self.poll_packages(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -8057,6 +8068,7 @@ impl EditorApp {
 
         if !mesh_edit_used
             && !self.handle_mesh_drop_3d(ui, area)
+            && !self.handle_prefab_drop_3d(ui, area)
             && !self.handle_script_drop_3d(ui, area, &triangle_hits, &proxy_hits)
             && !self.handle_displacement_paint_3d(ui, area, view_projection)
         {
@@ -12146,6 +12158,26 @@ impl EditorApp {
             self.add_mesh_entity_at(&path, position);
         }
         self.mesh_drag = None;
+        true
+    }
+
+    fn handle_prefab_drop_3d(&mut self, ui: &mut Ui, area: Rect) -> bool {
+        let Some(path) = self.prefab_drag.clone() else {
+            return false;
+        };
+        let (x, y) = (ui.input.mouse_x, ui.input.mouse_y);
+        let inside = area.contains(x, y);
+        if ui.input.mouse_down {
+            if inside {
+                self.hint_drop("Add to the scene".to_string());
+            }
+            ui.wants_redraw = true;
+            return true;
+        }
+        if inside {
+            self.place_prefab_at(&path, x, y);
+        }
+        self.prefab_drag = None;
         true
     }
 
@@ -16501,6 +16533,10 @@ impl EditorApp {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rel.clone());
+            let label = match crate::plugins::split_path(&rel) {
+                Some((_, name, _)) => format!("{label} ({name})"),
+                None => label,
+            };
             out.push((label, rel));
         }
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -16688,6 +16724,12 @@ impl EditorApp {
                 action: Action::OpenAssets,
                 glyph: icon::CLOUD_DOWNLOAD,
                 label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
                 danger: false,
             },
             MenuItem {
@@ -17556,6 +17598,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectInVscode,
                 glyph: icon::CODE,
                 label: "Open in VS Code".into(),
@@ -17634,6 +17682,14 @@ impl EditorApp {
                 action: Action::OpenPath(path.clone()),
                 glyph: icon::OPEN_IN_NEW,
                 label: "Open".into(),
+                danger: false,
+            });
+        }
+        if crate::plugins::split_path(&self.project_relative_path(&path)).is_none() {
+            items.push(MenuItem {
+                action: Action::ExportPackage(vec![path]),
+                glyph: icon::WORKSPACES,
+                label: "Export as package…".into(),
                 danger: false,
             });
         }
@@ -17820,6 +17876,8 @@ impl EditorApp {
 
     fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
+            Popup::Packages(view) => self.draw_packages(ui, view, w, h, interactive),
+            Popup::PackageExport(form) => self.draw_package_export(ui, form, w, h, interactive),
             Popup::MaterialBrowser { query, scroll } => {
                 self.draw_material_browser(ui, query, scroll, w, h, interactive)
             }
@@ -21401,6 +21459,8 @@ impl EditorApp {
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
             Action::OpenPlugins => self.open_plugins(),
+            Action::OpenPackages => self.open_packages(0),
+            Action::ExportPackage(paths) => self.open_package_export(&paths),
             Action::OpenAssets => self.open_assets(None),
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
@@ -21773,6 +21833,7 @@ impl EditorApp {
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
             Pending::CreatePlugin => self.create_plugin(&value),
+            Pending::CreatePackage => self.create_package(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {
@@ -36820,6 +36881,89 @@ mod tests {
         harness.app.open_plugins();
         harness.frame(FrameInput::default());
         assert!(matches!(harness.app.popup, Some(Popup::Plugins { browse: false, .. })));
+    }
+
+    #[test]
+    fn packages_are_added_used_exported_and_removed_in_the_editor() {
+        use crate::plugins::{Family, find_all, library, packages};
+
+        let kept = unique_test_path("package-library");
+        library::TEST_FOLDER.set(Some(kept.clone()));
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages");
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        let root = harness.app.project_root.clone();
+        std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"2d\"\n").expect("a project");
+        for name in ["toolbox", "collectibles"] {
+            let package = examples.join(name).to_string_lossy().into_owned();
+            packages::add(&root, Family::Package, &package, false).expect(name);
+        }
+        let names = |root: &Path| -> Vec<String> {
+            let (found, _) = find_all(root, Family::Package);
+            found.into_iter().map(|package| package.manifest.name).collect()
+        };
+        let wait = |harness: &mut Harness| {
+            for _ in 0..500 {
+                harness.frame(FrameInput::default());
+                if !harness.app.packages.is_busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // Their components say which package they are from.
+        let components = harness.app.custom_picker_scripts();
+        assert!(components.iter().any(|(label, path)| {
+            label == "Spin (toolbox)" && path == "packages/toolbox/components/Spin.luau"
+        }), "{components:?}");
+
+        harness.app.perform(Action::OpenPackages);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("collectibles")));
+        harness.app.popup = None;
+        let coin = root.join("packages/collectibles/prefabs/coin.neoprefab");
+        harness.app.place_prefab(&coin);
+        let placed = harness.app.selected.and_then(|id| harness.app.scene.entity(id)).expect("a coin");
+        assert_eq!((placed.name.as_str(), placed.components.len()), ("Coin", 3));
+
+        // A package of what was made with them.
+        let made = root.join("prefabs/treasure.neoprefab");
+        std::fs::create_dir_all(root.join("prefabs")).expect("a folder");
+        crate::scene::save_prefab(&made, std::slice::from_ref(placed)).expect("a prefab");
+        harness.app.perform(Action::ExportPackage(vec![made]));
+        harness.frame(FrameInput::default());
+        let Some(Popup::PackageExport(form)) = harness.app.popup.take() else {
+            panic!("no window: {}", harness.app.status);
+        };
+        assert!(harness.app.finish_package_export(&form, true).is_ok_and(|text| text.is_some()));
+        assert_eq!(library::versions("treasure"), ["1.0.0"]);
+
+        // Removing asks first, because something uses it.
+        harness.app.open_packages(0);
+        harness.app.ask_to_remove_package("toolbox");
+        harness.frame(FrameInput::default());
+        let question = harness.app.packages.question_text().expect("a question");
+        assert!(question.contains("Collectibles needs it") && question.contains("treasure.neoprefab"), "{question}");
+        assert_eq!(names(&root).len(), 2);
+        harness.app.answer_package_question_with_yes();
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles"], "{}", harness.app.status);
+
+        // From the library, into a project.
+        harness.app.open_packages(1);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("treasure")));
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert!(harness.app.status.contains("toolbox"), "{}", harness.app.status);
+        packages::add(&root, Family::Package, &examples.join("toolbox").to_string_lossy(), false).expect("toolbox");
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles", "toolbox", "treasure"]);
+        library::TEST_FOLDER.set(None);
+        for folder in [root, kept] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
 
     #[test]

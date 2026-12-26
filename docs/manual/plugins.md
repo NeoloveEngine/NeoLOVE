@@ -10,12 +10,15 @@ write and publish your own in any of NeoLOVE's languages.
 A plugin works in every project, whatever language the game is written in. A Python
 game can use a plugin written in Rust, and the other way around.
 
+For prefabs, assets and code that games only use when they ask for it, see
+[Packages](packages.md).
+
 ## Install a plugin
 
 In the editor, open the menu at the top left, choose **Plugins…**, then **Get more**.
 Search, and click **Install**. You can also paste a GitHub repository, such as
 `owner/name`, to install a plugin that the search does not find. If someone gave you a
-package, a file that ends in `.neoplugin`, click **Install a file…** under **In this
+plugin file, which ends in `.neoplugin`, click **Install a file…** under **In this
 project**.
 
 In a terminal, inside the project's folder:
@@ -187,6 +190,7 @@ these files:
 | `commands` | What it adds to the editor's Tools menu. |
 | `libraries` | [Libraries of assets](#libraries-of-assets) that it adds to the editor's **Get assets** window. |
 | `requires` | Other plugins that it needs, with their repositories. They are installed along with it. |
+| `dependencies` | [Packages](packages.md#versions) that it uses, with their versions. They are added along with it. |
 
 Only `name` and `version` are needed until you publish. For code in Rust, C or C++,
 write `"native"` instead of the name of a script.
@@ -614,7 +618,7 @@ A native plugin has its own `native` folder, and becomes a library of its own: a
 Windows, an `.so` on Linux and a `.dylib` on a Mac. [Native code](native-code.md)
 describes that folder. NeoLOVE compiles it when it is needed.
 
-People who install the plugin do not need a compiler if the package has the library for
+People who install the plugin do not need a compiler if the plugin file has the library for
 their system. Packing and publishing add the one for the system that you are on. To add
 others, publish the same version again on each system, from the same files. On a system
 without a library, NeoLOVE compiles the code, which needs the
@@ -645,7 +649,7 @@ search shows it.
 For the next version, raise `version` and publish again. A version that is published can't
 be replaced, except to add native libraries for other systems.
 
-To give someone a plugin without publishing it, make a package and send them the file.
+To give someone a plugin without publishing it, pack it and send them the file.
 They install it with `neolove plugin add screen-shake.neoplugin`.
 
 ```sh
@@ -658,17 +662,18 @@ neolove plugin pack screen-shake
 | --- | --- |
 | `neolove plugin` | Lists the plugins of the project. |
 | `neolove plugin search [words]` | Looks for published plugins. |
-| `neolove plugin add <plugin>` | Installs `owner/name`, `owner/name@1.2.3`, a package or a folder. |
+| `neolove plugin add <plugin>` | Installs `owner/name`, `owner/name@1.2.3`, a `.neoplugin` file or a folder. |
 | `neolove plugin update [name]` | Updates one plugin, or all of them. |
 | `neolove plugin remove <name>` | Removes an installed plugin. |
 | `neolove plugin enable <name>` and `disable <name>` | Switches it on or off. |
 | `neolove plugin new <name>` | Starts a new plugin. |
 | `neolove plugin run <name> [command] --scene <file> [option=value]` | Runs a command on a scene file. |
-| `neolove plugin pack <name>` | Writes a package. |
+| `neolove plugin pack <name>` | Writes a `.neoplugin` file. |
 | `neolove plugin publish <name>` | Publishes it on GitHub. |
 
 ## Related pages
 
+- [Packages](packages.md)
 - [Programming languages](programming-languages.md)
 - [Native code](native-code.md)
 - [Get assets](get-assets.md)

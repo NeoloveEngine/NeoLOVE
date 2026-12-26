@@ -2087,6 +2087,49 @@ class PluginsModule:
         """What the plugin's `main` script returned. Starts the plugin if it has not started yet."""
         ...
 
+class PackageInfo:
+    """A package in the project's `packages` folder."""
+    name: str
+    title: str
+    version: str
+    description: str
+    author: str
+    path: str
+    """Its folder, such as `packages/toolbox`."""
+PackageInfoDict = TypedDict('PackageInfoDict', {
+    'name': str,
+    'title': str,
+    'version': str,
+    'description': str,
+    'author': str,
+    'path': str,
+}, total=False)
+
+class PackagesModule:
+    """The packages of this project: libraries of scripts, prefabs and assets."""
+    def list(self) -> EngineSequence[PackageInfo]:
+        ...
+    def has(self, name: str, /) -> bool:
+        ...
+    def require(self, name: str, /) -> Any:
+        """What the package's `main` script returned. It runs when the game first asks for it.
+        `toolbox/math.luau` is a script of the package instead.
+        """
+        ...
+    def path(self, name: str, file: str | None = ..., /) -> str:
+        """The project path of a file in a package, for every function that takes one. Raises an
+        error if the package does not have it. Without a file, the package's folder.
+        """
+        ...
+    def files(self, name: str, folder: str | None = ..., /) -> EngineSequence[str]:
+        """The project paths of all files in a package, or in one of its folders."""
+        ...
+    def spawn(self, name: str, prefab: str, parent: Entity | Mapping[str, Any] | None = ..., fields: Mapping[str, Any] | None = ..., /) -> Entity:
+        """Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+        its components start.
+        """
+        ...
+
 class EditorComponent:
     """A component of an entity in the scene that is open in the editor."""
     name: str
@@ -5122,6 +5165,7 @@ discord: DiscordModule
 shaders: ShadersModule
 gpu: GpuModule
 plugins: PluginsModule
+packages: PackagesModule
 editor: EditorModule
 ecs: EcsModule
 prefabs: PrefabsModule

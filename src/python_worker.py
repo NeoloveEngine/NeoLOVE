@@ -52,6 +52,11 @@ def real_path(path):
     return path
 
 
+def is_module(part):
+    # The folders of plugins and packages can have dashes in their names.
+    return part.replace("-", "_").isidentifier()
+
+
 def is_inside(root, path):
     try:
         return os.path.commonpath([root, path]) == root
@@ -436,7 +441,7 @@ def dispatch(message):
             runpy.run_path(path, init_globals={"print": engine_print}, run_name="__main__")
             return None
         parts = os.path.relpath(path, _root)[:-3].split(os.sep)
-        if all(part.isidentifier() for part in parts):
+        if all(is_module(part) for part in parts):
             module = importlib.import_module(".".join(parts))
         else:
             name = "__neolove_" + path

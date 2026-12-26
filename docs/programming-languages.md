@@ -883,7 +883,8 @@ fresh class instance for every attachment, so private fields are independent.
 Legacy static `Behaviour` prototypes remain supported.
 Each project starts the runtime of its own language. Another one starts when it is
 first needed: a game in any language can call `requirePython`, `requireCSharp`,
-`requireJavaScript` and `requireNative`, and use [plugins](manual/plugins.md) in other languages.
+`requireJavaScript` and `requireNative`, and use [packages](manual/packages.md)
+and [plugins](manual/plugins.md) in other languages.
 Values cross from one language to the other through the engine, so keep calls between
 languages few and large.
 

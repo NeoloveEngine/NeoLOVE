@@ -1,0 +1,18 @@
+{
+  "name": "collectibles",
+  "version": "1.0.0",
+  "title": "Collectibles",
+  "description": "Coins, gems and hearts to pick up, with pictures and sounds.",
+  "author": "NeoLOVE",
+  "license": "MIT",
+  "neolove": "0.1.0",
+  "main": "collectibles.luau",
+  "dependencies": {
+    "toolbox": "^1.0.0"
+  },
+  "kinds": [
+    "2d",
+    "3d"
+  ],
+  "icon": "icon.png"
+}

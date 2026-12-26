@@ -1144,6 +1144,26 @@ type PluginsModule = {
     require: (name: string) => any;
 };
 
+type PackageInfo = {
+    name: string;
+    title: string;
+    version: string;
+    description: string;
+    author: string;
+    path: string;
+};
+
+type PackagesModule = {
+    list: () => EngineSequence<PackageInfo>;
+    has: (name: string) => boolean;
+    require: (name: string) => any;
+    path: (name: string, file?: (string | null | undefined)) => string;
+    files: (name: string, folder?: (string | null | undefined)) => EngineSequence<string>;
+    spawn: (name: string, prefab: string, parent?: (Entity | null | undefined), fields?: ({
+    [key: string]: any;
+} | null | undefined)) => Entity;
+};
+
 type EditorComponent = {
     name: string;
     properties: {
@@ -3158,6 +3178,8 @@ declare const gpu: GpuModule;
 
 declare const plugins: PluginsModule;
 
+declare const packages: PackagesModule;
+
 declare const editor: EditorModule;
 
 declare const ecs: EcsModule;
@@ -3405,6 +3427,7 @@ declare const neolove: {
     readonly shaders: typeof shaders;
     readonly gpu: typeof gpu;
     readonly plugins: typeof plugins;
+    readonly packages: typeof packages;
     readonly editor: typeof editor;
     readonly ecs: typeof ecs;
     readonly prefabs: typeof prefabs;
