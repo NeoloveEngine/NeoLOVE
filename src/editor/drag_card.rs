@@ -1,5 +1,5 @@
 //! The card that follows the pointer while something is dragged: an entity,
-//! a component, a script, a mesh or a prefab.
+//! a component, a script, a mesh, an image or a prefab.
 
 use super::*;
 
@@ -36,6 +36,7 @@ pub(super) struct SetAsideDrags {
     prefab: Option<PathBuf>,
     script: Option<PathBuf>,
     mesh: Option<PathBuf>,
+    image: Option<PathBuf>,
 }
 
 impl EditorApp {
@@ -48,6 +49,7 @@ impl EditorApp {
             prefab: self.prefab_drag.take(),
             script: self.script_drag.take(),
             mesh: self.mesh_drag.take(),
+            image: self.image_drag.take(),
         })
     }
 
@@ -60,6 +62,7 @@ impl EditorApp {
         self.prefab_drag = aside.prefab.or(self.prefab_drag.take());
         self.script_drag = aside.script.or(self.script_drag.take());
         self.mesh_drag = aside.mesh.or(self.mesh_drag.take());
+        self.image_drag = aside.image.or(self.image_drag.take());
     }
 
     /// End what is being dragged when nothing took it.
@@ -67,6 +70,7 @@ impl EditorApp {
         if !ui.input.mouse_down {
             self.script_drag = None;
             self.mesh_drag = None;
+            self.image_drag = None;
             self.inspector_reference_drag = None;
             self.reparent_drag = None;
         }
@@ -96,6 +100,11 @@ impl EditorApp {
         self.drag_card.hint = Some(hint);
     }
 
+    #[cfg(test)]
+    pub(super) fn drop_hint(&self) -> Option<&str> {
+        self.drag_card.hint.as_deref()
+    }
+
     fn carried(&self) -> Option<Carried> {
         let file = |path: &Path, glyph: char| Carried {
             glyph,
@@ -107,6 +116,9 @@ impl EditorApp {
         }
         if let Some(path) = self.mesh_drag.as_ref().or(self.prefab_drag.as_ref()) {
             return Some(file(path, icon::VIEW_IN_AR));
+        }
+        if let Some(path) = &self.image_drag {
+            return Some(file(path, icon::IMAGE));
         }
         if let Some(InspectorReferenceDrag::Component(reference)) = &self.inspector_reference_drag {
             let component = self.scene.entity(reference.entity)?.components.get(reference.component)?;

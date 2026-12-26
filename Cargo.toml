@@ -15,7 +15,7 @@ path = "src/main_android.rs"
 # `vulkan` is the GPU renderer. Without it every 3D frame is drawn on the CPU,
 # so it is on by default; `--no-default-features --features everything`
 # builds a CPU-only engine.
-default = ["embedded-csharp", "vulkan", "everything", "exr"]
+default = ["embedded-csharp", "vulkan", "everything"]
 embedded-python = ["dep:pyo3"]
 embedded-csharp = []
 embedded-node = []
@@ -26,7 +26,7 @@ vulkan = ["naga?/spv-out", "dep:vulkano"]
 # src/export_features.rs, which must name every feature listed here.
 everything = [
     "net", "capture", "scripting", "native-ui", "dialogs", "shader-compiler",
-    "jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "dds", "ico",
+    "jpeg", "gif", "bmp", "tga", "tiff", "pnm", "webp", "hdr", "exr", "dds", "ico",
     "mp3", "flac", "vorbis",
 ]
 # http, websocket, servers (with Steam) and updater.
@@ -50,8 +50,7 @@ tiff = ["image/tiff"]
 pnm = ["image/pnm"]
 webp = ["image/webp"]
 hdr = ["image/hdr"]
-# Only for the editor, which turns downloaded skies into .hdr files.
-exr = ["image/exr"]
+exr = ["dep:exr", "image/exr"]
 dds = ["image/dds"]
 ico = ["image/ico"]
 mp3 = ["rodio/mp3"]
@@ -68,6 +67,7 @@ bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
 dunce = "1.0.5"
 image = { version = "0.24.9", default-features = false, features = ["png"] }
+exr = { version = "1.74.0", default-features = false, optional = true }
 base64 = "0.21.7"
 rodio = { version = "0.20.1", default-features = false, features = ["wav"] }
 vulkano = { version = "0.34.1", optional = true }
@@ -127,6 +127,7 @@ bytemuck = { version = "1.16.1", features = ["derive"] }
 fontdue = "0.9.3"
 dunce = "1.0.5"
 image = { version = "0.24.9", default-features = false, features = ["png"] }
+exr = { version = "1.74.0", default-features = false, optional = true }
 base64 = "0.21.7"
 flate2 = "1.1.9"
 serde = { version = "1.0.228", features = ["derive"] }

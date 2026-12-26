@@ -1817,6 +1817,7 @@ dependencies = [
  "cc",
  "cpal",
  "dunce",
+ "exr",
  "flate2",
  "fontdue",
  "hound",

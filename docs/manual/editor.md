@@ -57,7 +57,7 @@ dragged too.
 
 ## Editing entities
 
-What you drag — an entity, a component, a script, a mesh or a prefab — follows
+What you drag — an entity, a component, a script, a mesh, an image or a prefab — follows
 the pointer on a card, which also says what dropping it here does. Scripts can be
 dropped on a Hierarchy row or on an object in the Scene View. An entity can hold
 the same script more than once; each copy runs and has its own fields, so the
@@ -65,7 +65,9 @@ Inspector marks such scripts with **×2**.
 
 Hierarchy rows form a parent/child tree. Drag to reparent, drag a row to the
 Project panel to save a prefab, and drag `.neoprefab`, `.luau`, `.lua`, `.py`, or `.cs` files
-back into the Viewport or Hierarchy to instantiate or attach them.
+back into the Viewport or Hierarchy to instantiate or attach them. An image can be
+dropped on an image field in the Inspector, and a `.hdr` or `.exr` one into a 3D
+Scene View, where it becomes [the sky](component-environment3d.md#hdr-skies).
 
 The per-entity active checkbox controls scene export. An inactive entity and
 all descendants are omitted from runtime output. The eye and lock controls are
