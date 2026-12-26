@@ -278,7 +278,7 @@ Scripts handle the entries by name, on the form they belong to:
 ```luau
 forms.on("save", "click", function()
 	forms.set("save", "enabled", false)
-	forms.set("main", "status", "Saved | " .. forms.get("editor", "maxLength"))
+	forms.set("main", "status", "Saved | notes.txt")
 end)
 forms.on("wordWrap", "click", function()
 	forms.set("editor", "noWrap", not forms.get("wordWrap", "checked"))
@@ -294,7 +294,7 @@ from neolove import forms
 
 def save(name):
     forms.set("save", "enabled", False)
-    forms.set("main", "status", f"Saved | {forms.get('editor', 'maxLength')}")
+    forms.set("main", "status", "Saved | notes.txt")
 
 forms.on("save", "click", save)
 forms.on("wordWrap", "click",
@@ -310,7 +310,7 @@ var forms = game.forms;
 forms.on("save", "click", (Action<string>)(name =>
 {
     forms.set("save", "enabled", false);
-    forms.set("main", "status", $"Saved | {forms.get("editor", "maxLength")}");
+    forms.set("main", "status", "Saved | notes.txt");
 }));
 forms.on("wordWrap", "click", (Action<string>)(name =>
     forms.set("editor", "noWrap", !(bool)forms.get("wordWrap", "checked"))));
@@ -323,7 +323,7 @@ forms.on("recent", "click", (Action<string>)(name => game.Print($"open {game.For
 ```javascript
 forms.on("save", "click", () => {
     forms.set("save", "enabled", false);
-    forms.set("main", "status", `Saved | ${forms.get("editor", "maxLength")}`);
+    forms.set("main", "status", "Saved | notes.txt");
 });
 forms.on("wordWrap", "click", () => {
     forms.set("editor", "noWrap", !forms.get("wordWrap", "checked"));
@@ -337,7 +337,7 @@ forms.on("recent", "click", () => console.log("open", forms.event()?.text));
 ```typescript
 forms.on("save", "click", () => {
     forms.set("save", "enabled", false);
-    forms.set("main", "status", `Saved | ${forms.get("editor", "maxLength")}`);
+    forms.set("main", "status", "Saved | notes.txt");
 });
 forms.on("wordWrap", "click", () => {
     forms.set("editor", "noWrap", !forms.get("wordWrap", "checked"));
@@ -409,8 +409,8 @@ forms.set("folders", "items", ["Fruit", "  Apple", "  Pear"])
 == C#
 ```csharp
 var forms = game.Forms;
-forms.Set("files", "columns", new[] { "Name:200", "Size:80:right" });
-forms.Set("files", "rows", new[] { new[] { "notes.txt", "12" }, new[] { "photo.png", "900" } });
+game.forms.set("files", "columns", new[] { "Name:200", "Size:80:right" });
+game.forms.set("files", "rows", new[] { new[] { "notes.txt", "12" }, new[] { "photo.png", "900" } });
 forms.AddRow("files", new[] { "todo.txt", "3" });
 forms.SetCell("files", 0, 1, "15");
 forms.Sort("files", 1, true); // by size, the largest first
@@ -423,7 +423,7 @@ game.forms.on("files", "edit", (Action<string>)(name =>
 {
     if (forms.Event().Text == "") forms.CancelEvent(); // the cell keeps its text
 }));
-forms.Set("folders", "items", new[] { "Fruit", "  Apple", "  Pear" });
+game.forms.set("folders", "items", new[] { "Fruit", "  Apple", "  Pear" });
 ```
 
 == JavaScript
@@ -999,13 +999,13 @@ forms.Notify("The export is done");
 
 // An icon by the clock. Its menu is one of the main form's context menus.
 forms.SetTray(new FormsTray { Icon = "assets/icon.png", Tooltip = "My App", Menu = "trayMenu" });
-forms.On("tray", "click", (name, x, y) => forms.Set("main", "visible", true));
+forms.On("tray", "click", (name, x, y) => game.forms.set("main", "visible", true));
 
 // Run a program without freezing the window.
 forms.Run("git", new[] { "--version" }, result => game.Print($"{result.Ok} {result.Code} {result.Output}"));
 
 foreach (string path in forms.Arguments()) game.Print($"started with {path}");
-forms.Set("main", "state", "maximized"); // normal, minimized, maximized, fullscreen
+game.forms.set("main", "state", "maximized"); // normal, minimized, maximized, fullscreen
 ```
 
 == JavaScript
@@ -1055,8 +1055,8 @@ clipboard and `paste(x, y)` draws the clipboard's picture.
 
 ## Differences between systems
 
-- Only Linux desktops with a system tray show the icon of `forms.setTray` (GNOME needs an
-  extension). Without one, `setTray` raises an error.
+- Some Linux desktops have no system tray (GNOME needs an extension). There,
+  `forms.setTray` raises an error.
 - On macOS the menu bar is at the top of the screen, and either mouse button
   opens the tray icon's menu. Text areas show no `placeholder`, progress bars
   cannot be upright, and there is no `wait` pointer.

@@ -233,7 +233,7 @@ Scripts handle the entries by name, on the form they belong to:
 ```lua
 forms.on("save", "click", function()
 	forms.set("save", "enabled", false)
-	forms.set("main", "status", "Saved | " .. forms.get("editor", "maxLength"))
+	forms.set("main", "status", "Saved | notes.txt")
 end)
 forms.on("wordWrap", "click", function()
 	forms.set("editor", "noWrap", not forms.get("wordWrap", "checked"))
@@ -322,7 +322,7 @@ language and is available only in Native projects.
 | `forms.platform` | `"windows"`, `"macos"` or `"linux"`. |
 | `forms.unified` | Whether the form uses Unify UI. |
 
-The `fs`, `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
+The `fs`, `saves` (settings and documents that last), `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
 modules are also available. Game modules (`ecs`, `graphics`, `input`, ...) are
 not: there is no game window.
 
@@ -488,8 +488,8 @@ clipboard and `paste(x, y)` draws the clipboard's picture.
 
 ## Differences between systems
 
-- Only Linux desktops with a system tray show the icon of `forms.setTray` (GNOME needs an
-  extension). Without one, `setTray` raises an error.
+- Some Linux desktops have no system tray (GNOME needs an extension). There,
+  `forms.setTray` raises an error.
 - On macOS the menu bar is at the top of the screen, and either mouse button
   opens the tray icon's menu. Text areas show no `placeholder`, progress bars
   cannot be upright, and there is no `wait` pointer.
