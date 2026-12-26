@@ -66,9 +66,11 @@ Designer** instead of the scene editor.
   (Image controls follow), and drop files from the OS onto the window to copy
   them in. The arrow at its left folds it away.
 - **Properties** (right): the selected control's name, text, position, size,
-  enabled/visible state and kind-specific values. With nothing selected it
-  edits the form: title, size, resizable and Unify UI.
-- **Double-click a control** (or use **Edit click/change handler**) to add an
+  enabled/visible state and kind-specific values, then **Layout**, **Look**
+  and **Behavior**; click a heading to fold it, and turn the wheel to scroll.
+  With nothing selected it edits the form: title, size, window, menus,
+  toolbar and Unify UI.
+- **Double-click a control** (or use **Edit click/change handler**; **More events** lists the rest) to add an
   event handler for it to your script, in your project's language, and open
   the script, like WinForms' code-behind.
 - **Save** (`Ctrl+S`), **Run** (saves, then runs the app and shows its output),
@@ -105,19 +107,57 @@ font to their native controls; control shapes stay native there.
 | List Box | QListWidget / LISTBOX / NSTableView | `change` | `items`, `selectedIndex`, `selectedItem` |
 | Progress Bar | QProgressBar / msctls_progress32 / NSProgressIndicator | none | `value`, `min`, `max` |
 | Slider | QSlider / trackbar / NSSlider | `change` | `value`, `min`, `max` |
-| Number Box | QSpinBox / EDIT + up-down / NSTextField + NSStepper | `change` | `value`, `min`, `max` (whole numbers) |
+| Number Box | QDoubleSpinBox / EDIT + up-down / NSTextField + NSStepper | `change` | `value`, `min`, `max`, `step`, `decimals` |
 | Group Box | QGroupBox / BS_GROUPBOX / NSBox | none | `text` (the title); holds controls |
 | Panel | QFrame / STATIC (etched frame) / NSBox or NSView | none | `border`; holds controls |
 | Scroll Box | QScrollArea / scrolling child window / NSScrollView | none | `border`, `scrollX`, `scrollY`; holds controls and scrolls them |
 | File Picker | QLineEdit + QPushButton / EDIT + BUTTON / NSTextField + NSButton | `change` | `text` (the path), `mode`, `filter` |
 | Image | a picture view drawn by NeoLOVE in each toolkit | `click`, `mousedown`, `mouseup` (with x, y) | `image`, `fit` |
 | Canvas | a picture view drawn by NeoLOVE in each toolkit | `click`, `mousedown`, `mousemove`, `mouseup` (with x, y) | drawn with `forms.canvas` |
+| Tabs | tab bar + pages / SysTabControl32 / NSTabView | `change` | `items` (the tabs), `selectedIndex`; holds controls on each page |
+| Split Panes | two panes with a bar between them, by NeoLOVE | `change` | `value` (where the bar is), `vertical`; holds controls in each pane |
+| Table | QTableWidget / list view / NSTableView | `change`, `doubleclick`, `columnclick`, `edit` | `columns`, `rows`, `selectedIndex`, `selectedIndexes`, `sortable`, `editable`, `multi` |
+| Tree | QTreeWidget / tree view / NSOutlineView | `change` | `items`, `selectedIndex`, `selectedItem`, `selectedPath` |
+| Date Picker | QDateEdit / date picker / NSDatePicker | `change` | `text`, like `2026-12-25` |
+| Time Picker | QTimeEdit / date picker / NSDatePicker | `change` | `text`, like `14:30` |
+| Link | link label / SysLink / NSButton | `click` | `text`, `url` (opened when clicked) |
+| Separator | QFrame / STATIC / NSBox | none | a line, along its longer side |
+| Color Button | a button showing a color | `change` | `text` (the color); a click opens the color picker |
+| Toggle | a switch / a switch / NSSwitch | `click`, `change` | `checked` |
 
 Every control also has `enabled`, `visible`, `x`, `y`, `width` and `height`.
 Radio buttons with the same **Group** are mutually exclusive. Panels, group
-boxes and scroll boxes are containers: controls dropped on them are inside them
+boxes, scroll boxes, tabs and split panes are containers: controls dropped on them are inside them
 (the Controls list shows the hierarchy), and their `x`/`y` are relative to the
 container. `selectedIndex` is 0-based and `-1` means nothing is selected.
+
+Every control also takes these. Empty or 0 means what the system uses:
+
+| Property | Meaning |
+| --- | --- |
+| `anchor`, `dock`, `page`, `padding` | See [Layout](#layout) |
+| `tooltip` | Text shown when the pointer rests on it |
+| `font`, `fontSize`, `bold`, `italic`, `underline` | The text's font |
+| `color`, `background` | Colors like `"#2563eb"` or `"red"` |
+| `align` | `default`, `left`, `center` or `right` |
+| `cursor` | The pointer over it: `default`, `hand`, `text`, `cross`, `wait`, `move`, `horizontal`, `vertical`, `no` |
+| `tabIndex` | Order of the Tab key, smallest first |
+| `contextMenu` | The [context menu](#menus-toolbars-and-the-status-bar) of a right click |
+
+And some kinds have more:
+
+| Property | Controls |
+| --- | --- |
+| `placeholder` | Text boxes, text areas, number boxes, file pickers: shown while empty |
+| `password` | Text boxes: dots instead of the text |
+| `readOnly` | Text boxes, text areas, number boxes, file pickers |
+| `maxLength` | Text boxes and text areas: the most characters |
+| `noWrap` | Text areas: scroll sideways instead of wrapping |
+| `multi` | List boxes and tables: several rows can be selected (`selectedIndexes`) |
+| `editable` | Combo boxes: any text can be typed. Tables: cells can be edited |
+| `vertical` | Sliders, progress bars and split panes |
+| `indeterminate` | Progress bars: busy, without a value |
+| `step`, `decimals` | Number boxes: what the arrows add, and digits after the point |
 
 ### Scroll boxes
 
@@ -144,6 +184,97 @@ which dialog: `open` (an existing file), `save` (a new file name) or `folder`.
 `change` when a path is picked or typed; read it with `forms.get(name, "text")`.
 In headless tests, queue the path with an `answer` step and `click` the picker.
 
+## Layout
+
+Controls keep their place when the window is resized unless you say otherwise.
+Both ways work inside every container too, and the designer shows them as you
+resize the form.
+
+- **Anchor** (`anchor`) lists the edges a control keeps its distance to:
+  `"left top"` (the usual), `"right bottom"` for an OK button in the corner,
+  `"all"` for a text area that grows with the window, `"none"` to stay centered.
+- **Dock** (`dock`) puts a control against the `top`, `bottom`, `left` or
+  `right` of its container, or makes it `fill` the rest. Docked controls take
+  their strips in form order. **Padding** (`padding`) of the form or container
+  leaves space around them.
+
+**Tabs** and **Split Panes** divide their contents. A control in them has a
+`page`: which tab, or which pane, from 0. In the designer, click a tab to see
+its page and drop controls on it, and drop controls on either side of a split.
+The user drags the bar between two panes.
+
+Forms can have a smallest and largest size (`minWidth`, `minHeight`,
+`maxWidth`, `maxHeight`; 0 for none), and **Remember size and position** opens
+the window where the user left it.
+
+## Menus, toolbars and the status bar
+
+With nothing selected, the designer's **Menu bar**, **Toolbar** and **Context
+menus** sections edit a form's menus: **+** adds an entry below the chosen one,
+the arrows move it, and `<` `>` move it out of or into a submenu. **Edit click
+handler** adds its handler to your script.
+
+- An entry's **Name** is what scripts call it. Entries that share a name are
+  one command, so Save on the toolbar and in the menu need one handler, and
+  disabling or checking one does it to both.
+- **Shortcut** is a key such as `Ctrl+S`, `Ctrl+Shift+Z`, `F5` or `Alt+Enter`.
+  `Ctrl` is Command on macOS.
+- A text of `-` is a line. `&` marks the letter that Alt picks the entry with
+  (`&File`); write `&&` for a real one.
+- A toolbar entry with a **Picture** shows that, and its text as a tooltip.
+- **Has a check mark** makes choosing the entry switch it.
+
+A **context menu** opens on a right click on the controls (or form) that name it in
+**Right click**. **Show the status bar** adds a line of text at the bottom;
+`|` in it puts the rest at the right.
+
+Scripts handle the entries by name, on the form they belong to:
+
+```lua
+forms.on("save", "click", function()
+	forms.set("save", "enabled", false)
+	forms.set("main", "status", "Saved | " .. forms.get("editor", "maxLength"))
+end)
+forms.on("wordWrap", "click", function()
+	forms.set("editor", "noWrap", not forms.get("wordWrap", "checked"))
+end)
+-- The entries of a submenu can change while the app runs.
+forms.set("recent", "items", { "notes.txt", "todo.txt" })
+forms.on("recent", "click", function() print("open", forms.event().text) end)
+```
+
+`forms.setMenu(menu, form?)` replaces a whole menu bar and
+`forms.popup(menu, form?)` opens a context menu at the pointer.
+
+## Tables and trees
+
+A **Table**'s columns are written `Title`, `Title:width` or
+`Title:width:right`, and its rows are lists of cells. With **Headers sort**
+(`sortable`), a click on a header sorts by it, numbers by their value; with **Cells can be
+edited** (`editable`), the user types in the cells. Rows and columns count
+from 0.
+
+A **Tree**'s items are lines, each two spaces further in than the item it
+belongs to: `Fruit`, `  Apple`, `  Pear`. `selectedPath` is where the selected
+item is, like `Fruit/Apple`.
+
+```lua
+forms.set("files", "columns", { "Name:200", "Size:80:right" })
+forms.set("files", "rows", { { "notes.txt", "12" }, { "photo.png", "900" } })
+forms.addRow("files", { "todo.txt", "3" })
+forms.setCell("files", 0, 1, "15")
+forms.sort("files", 1, true) -- by size, the largest first
+forms.on("files", "change", function()
+	local row = forms.get("files", "selectedIndex")
+	if row >= 0 then print(forms.getCell("files", row, 0)) end
+end)
+forms.on("files", "edit", function()
+	local cell = forms.event()
+	if cell.text == "" then forms.cancelEvent() end -- the cell keeps its text
+end)
+forms.set("folders", "items", { "Fruit", "  Apple", "  Pear" })
+```
+
 ## The `forms` API
 
 Scripts drive the window through the `forms` global. It is the same in every
@@ -151,14 +282,29 @@ language and is available only in Native projects.
 
 | Member | Description |
 | --- | --- |
-| `forms.on(control, event, callback)` | Run `callback(controlName)` when the user clicks (`"click"`) or changes (`"change"`) the control. Image and Canvas controls also raise `"mousedown"`, `"mousemove"` (Canvas only) and `"mouseup"`, and their callbacks get the mouse position: `callback(name, x, y)`. `forms.on("settings", "close", fn)` runs when the user closes the `settings` dialog. |
-| `forms.get(control, property)` | Read a property: `text`, `checked`, `value`, `min`, `max`, `selectedIndex`, `selectedItem`, `items`, `enabled`, `visible`, `x`, `y`, `width`, `height`, `image`, `fit`, `group`, `parent`, `kind`. |
-| `forms.set(control, property, value)` | Change a property (all of the above except `parent` and `kind`). Script changes do not raise events. |
+| `forms.on(control, event, callback)` | Run `callback(controlName)` when the user clicks (`"click"`) or changes (`"change"`) the control. Image and Canvas controls also raise `"mousedown"`, `"mousemove"` (Canvas only) and `"mouseup"`, and their callbacks get the mouse position: `callback(name, x, y)`. See [Events](#events) for the others. `forms.on("settings", "close", fn)` runs when the user closes the `settings` dialog. |
+| `forms.get(control, property)` | Read a property: `text`, `checked`, `value`, `min`, `max`, `selectedIndex`, `selectedItem`, `items`, `enabled`, `visible`, `x`, `y`, `width`, `height`, `image`, `fit`, `group`, `parent`, `kind`, and everything under [Controls](#controls). Forms have `title`, `x`, `y`, `width`, `height`, `state`, `visible`, `status`, `topmost`, `resizable`, `icon` and the size limits; menu entries have `text`, `enabled`, `checked` and `items`. |
+| `forms.set(control, property, value)` | Change a property (all of these except `parent` and `kind`). Script changes do not raise events. |
 | `forms.click(control)` | Click a button, check box or radio button as the user would (raises its events). |
 | `forms.controls(form?)` | The names of the controls on a form (default `main`). |
-| `forms.create(spec)` | Add a control while the app runs and return its name. `spec` is a table with `kind` and any of `name`, `form`, `parent`, `x`, `y`, `width`, `height`, `text`, `items`, `value`, `min`, `max`, `selectedIndex`, `checked`, `enabled`, `visible`, `border`, `group`, `image`, `fit`. |
+| `forms.create(spec)` | Add a control while the app runs and return its name. `spec` is a table with `kind` and any of `name`, `form`, `parent`, `x`, `y`, `width`, `height`, `text`, `items`, `value`, `min`, `max`, `selectedIndex`, `checked`, `enabled`, `visible`, `border`, `group`, `image`, `fit`, or any other property of a form file. |
 | `forms.destroy(control)` | Remove a control. Destroying a panel, group box or scroll box removes everything in it. |
 | `forms.exists(control)` | Whether a control exists. |
+| `forms.event()` | Details of the event being handled (see [Events](#events)). |
+| `forms.cancelEvent()` | Stop what the event would do next. |
+| `forms.focus(control)` / `forms.focused()` | Give a control the keyboard; the name of the one that has it. |
+| `forms.addRow(table, cells, index?)` / `forms.removeRow(table, index)` | Add or remove a table row. |
+| `forms.getCell(table, row, column)` / `forms.setCell(table, row, column, text)` | A cell of a table. |
+| `forms.sort(table, column, descending?)` | Sort a table's rows. |
+| `forms.addItem(control, text, index?)` / `forms.removeItem(control, index)` | Items of lists, combo boxes, trees and tabs. |
+| `forms.setMenu(menu, form?)` / `forms.popup(menu, form?)` | Replace a menu bar; open a context menu at the pointer. |
+| `forms.getClipboard()` / `forms.setClipboard(text)` | The clipboard's text. |
+| `forms.openUrl(target)` | Open a web address, file or folder in its app. |
+| `forms.notify(text, title?)` | Show a notification. |
+| `forms.setTray(options)` | Show an icon by the clock; `nil` removes it. |
+| `forms.run(program, arguments?, callback?)` / `forms.stopRun(id)` | Run a program without waiting for it. |
+| `forms.arguments()` | What the app was started with. |
+| `forms.theme()` | `"light"` or `"dark"`, as the system is set. |
 | `forms.canvas(control)` | Drawing functions for a Canvas control (see [Canvas](#canvas)). |
 | `forms.forms()` | The names of every form: `main` first, then dialogs. |
 | `forms.open(form, modal?)` / `forms.close(form)` | Show or hide a dialog form. `modal` defaults to the form's **Modal** setting. Closing `main` ends the app. |
@@ -179,6 +325,47 @@ language and is available only in Native projects.
 The `fs`, `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
 modules are also available. Game modules (`ecs`, `graphics`, `input`, ...) are
 not: there is no game window.
+
+## Events
+
+Besides their own events, all controls and forms raise these:
+
+| Event | When |
+| --- | --- |
+| `click`, `doubleclick`, `rightclick` | The mouse, on any control |
+| `mousedown`, `mousemove`, `mouseup`, `mouseenter`, `mouseleave`, `wheel` | The mouse in detail |
+| `keydown`, `keyup` | A key, on the control with the keyboard and then on its form |
+| `focus`, `blur` | A control got or lost the keyboard |
+| `drop` | Files were dropped on the control, or anywhere on the form |
+| `resize` | The size changed |
+| `closing`, `close` | Forms: the user wants to close the window, and closed it |
+
+Mouse events pass their position from the control's corner: `callback(name, x, y)`. `forms.event()` has the
+rest while a handler runs: `text`, `row`, `column`, `key`, `ctrl`, `shift`,
+`alt`, `wheel` and `files`. `forms.cancelEvent()` stops what would happen next: a key
+is not typed, the wheel does not scroll, an edited cell goes back, and a
+window that is `closing` stays open.
+
+A form's `acceptButton` and `cancelButton` (**Enter presses** and **Escape
+presses**) need no events.
+
+```lua
+forms.on("main", "closing", function()
+	if unsaved and not forms.confirm("Quit without saving?") then
+		forms.cancelEvent()
+	end
+end)
+forms.on("main", "drop", function()
+	for _, path in forms.event().files do print("open", path) end
+end)
+forms.on("editor", "keydown", function()
+	local key = forms.event()
+	if key.ctrl and key.key == "Enter" then
+		forms.cancelEvent()
+		print("send")
+	end
+end)
+```
 
 ## Hiding, disabling and pages
 
@@ -273,6 +460,40 @@ user's answer with an `answer` step before the step that opens the dialog
 `openFiles`, `true`/`false` for `confirm`, a color for `pickColor`, `null` to
 cancel), and check with `expect_dialog`. A dialog with no queued answer is
 cancelled.
+
+## The system: clipboard, tray, other programs
+
+```lua
+forms.setClipboard("copied text")
+print(forms.getClipboard(), forms.theme()) -- "light" or "dark"
+forms.openUrl("https://example.com") -- or a file or folder
+forms.notify("The export is done")
+
+-- An icon by the clock. Its menu is one of the main form's context menus.
+forms.setTray({ icon = "assets/icon.png", tooltip = "My App", menu = "trayMenu" })
+forms.on("tray", "click", function() forms.set("main", "visible", true) end)
+
+-- Run a program without freezing the window.
+forms.run("git", { "--version" }, function(result)
+	print(result.ok, result.code, result.output, result.errors)
+end)
+
+for _, path in forms.arguments() do print("started with", path) end
+forms.set("main", "state", "maximized") -- normal, minimized, maximized, fullscreen
+```
+
+`forms.run` starts the program itself, not a shell, in the project's folder;
+`forms.stopRun(id)` ends it. A Canvas's `copy()` puts its picture on the
+clipboard and `paste(x, y)` draws the clipboard's picture.
+
+## Differences between systems
+
+- Only Linux desktops with a system tray show the icon of `forms.setTray` (GNOME needs an
+  extension). Without one, `setTray` raises an error.
+- On macOS the menu bar is at the top of the screen, and either mouse button
+  opens the tray icon's menu. Text areas show no `placeholder`, progress bars
+  cannot be upright, and there is no `wait` pointer.
+- Each form is one window: opening a form that is open brings it forward.
 
 ## Images
 
@@ -434,13 +655,34 @@ appended to the end of the script instead.
 
 Control `kind` values: `label`, `button`, `textbox`, `textarea`, `checkbox`,
 `radiobutton`, `combobox`, `listbox`, `progressbar`, `slider`, `numberbox`,
-`groupbox`, `panel`, `scrollbox`, `filepicker`, `image`, `canvas`. Other
+`groupbox`, `panel`, `scrollbox`, `filepicker`, `image`, `canvas`, `tabs`,
+`split`, `table`, `tree`, `datepicker`, `timepicker`, `link`, `separator`,
+`colorbutton`, `toggle`. Other
 fields (`enabled`, `visible`, `checked`, `value`, `min`, `max`, `items`,
-`selected`, `group`, `parent`, `image`, `fit`, `border`, `mode`, `filter`) are
-optional. A control with `parent` sits inside
+`selected`, `group`, `parent`, `image`, `fit`, `border`, `mode`, `filter`,
+and the properties under [Controls](#controls)) are optional; those with their
+usual value are left out. A control with `parent` sits inside
 that panel, group box or scroll box, and its `x`/`y` are relative to it. Dialog forms
 (`forms/settings.form.json`, ...) use the same format plus `"modal": true`. Names must start with a
 letter or `_`, contain only letters, digits and `_`, and be unique.
+
+Forms can also have `minWidth`, `minHeight`, `maxWidth`, `maxHeight`,
+`padding`, `icon`, `topmost`, `remember`, `state`, `acceptButton`,
+`cancelButton`, `statusBar`, `status`, `contextMenu`, and menus:
+
+```json
+{
+  "menu": [
+    { "text": "&File", "items": [
+      { "name": "save", "text": "&Save", "shortcut": "Ctrl+S" },
+      { "text": "-" },
+      { "name": "wordWrap", "text": "Word wrap", "checkable": true, "checked": true }
+    ] }
+  ],
+  "toolbar": [ { "name": "save", "text": "Save", "image": "assets/save.png" } ],
+  "contextMenus": [ { "name": "rowMenu", "items": [ { "name": "deleteRow", "text": "Delete" } ] } ]
+}
+```
 
 ## Building
 
