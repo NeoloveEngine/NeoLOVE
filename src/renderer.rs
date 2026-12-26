@@ -2974,16 +2974,11 @@ impl SoftwareRenderer {
                     .equirectangular
                     .as_ref()
                     .map(|image| {
-                        image
-                            .snapshot()
-                            .map(|snapshot| {
-                                crate::render3d::PbrEnvironment::new(
-                                    snapshot.into_parts().2,
-                                    environment.intensity,
-                                    environment.rotation_degrees,
-                                )
-                            })
-                            .map_err(|error| error.to_string())
+                        crate::render3d::PbrEnvironment::from_panorama(
+                            image,
+                            environment.intensity,
+                            environment.rotation_degrees,
+                        )
                     })
                     .transpose()?,
                 crate::environment3d::EnvironmentMode3D::Cubemap => environment

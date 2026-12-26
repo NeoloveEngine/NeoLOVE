@@ -557,7 +557,7 @@ impl EditorApp {
             let count = self.apply_material_to(&self.selected_renderers(), path);
             self.status = format!("Applied {} to {count} part(s)", file_name(path));
         } else if path.to_ascii_lowercase().ends_with(".hdr") {
-            self.use_as_sky(path);
+            self.use_as_sky(&self.project_root.join(path));
         } else if AssetKind::Mesh.accepts(file) {
             let area = self.last_viewport;
             let position = viewport_drop_position_3d(
@@ -654,34 +654,6 @@ impl EditorApp {
         self.select_only(id);
         self.mark_dirty();
         self.status = format!("Added {name} to the scene");
-    }
-
-    /// Shows a `.hdr` all around the scene, with the environment that is there.
-    pub(super) fn use_as_sky(&mut self, path: &str) {
-        let is_environment = |component: &Component| {
-            matches!(component, Component::Core { name, .. } if matches!(name.as_str(), "Environment3D" | "Skybox3D"))
-        };
-        let found = self
-            .scene
-            .entities
-            .iter()
-            .find(|entity| entity.components.iter().any(is_environment))
-            .map(|entity| entity.id);
-        let id = found.unwrap_or_else(|| {
-            self.add_environment_3d();
-            self.selected.unwrap_or_default()
-        });
-        for component in self.scene.entity_mut(id).into_iter().flat_map(|entity| &mut entity.components) {
-            if is_environment(component) {
-                component.set_core_text("mode", "equirectangular");
-                component.set_core_text("texture", path);
-                break;
-            }
-        }
-        self.preview_runtime = None;
-        self.select_only(id);
-        self.mark_dirty();
-        self.status = format!("{} is the sky now", file_name(path));
     }
 
     fn show_asset_folder(&mut self, folder: &str) {

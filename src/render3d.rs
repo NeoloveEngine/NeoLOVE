@@ -1973,6 +1973,9 @@ pub(crate) struct PbrEnvironment {
 #[derive(Clone)]
 enum PbrEnvironmentSource {
     Equirectangular(Arc<RgbaImage>),
+    /// Has its own blurred levels, see `shade_hdr_sky`. The samples that other
+    /// sources are lit with leave it out.
+    Hdr(Arc<crate::hdri::HdrImage>),
     Cubemap([Arc<RgbaImage>; 6]),
     Hemisphere,
 }
@@ -1995,6 +1998,25 @@ impl PbrEnvironment {
             blend_weight: 1.0,
             ambient: None,
         }
+    }
+
+    /// An image that is a panorama of the sky, as light if it has any.
+    pub(crate) fn from_panorama(
+        image: &crate::assets::ImageHandle,
+        intensity: f32,
+        rotation_degrees: f32,
+    ) -> Result<Self, String> {
+        let Some(hdr) = image.hdr() else {
+            let snapshot = image.snapshot().map_err(|error| error.to_string())?;
+            return Ok(Self::new(
+                snapshot.into_parts().2,
+                intensity,
+                rotation_degrees,
+            ));
+        };
+        let mut environment = Self::new(Arc::default(), intensity, rotation_degrees);
+        environment.source = PbrEnvironmentSource::Hdr(hdr);
+        Ok(environment)
     }
 
     pub(crate) fn new_cubemap(
@@ -2092,7 +2114,7 @@ impl PbrEnvironment {
                 );
                 self.sample_image(&faces[face], uv)
             }
-            PbrEnvironmentSource::Hemisphere => [0.0; 3],
+            PbrEnvironmentSource::Hdr(_) | PbrEnvironmentSource::Hemisphere => [0.0; 3],
         };
         if let Some([sky, ground]) = self.ambient {
             let t = (input_direction.normalized().y * 0.5 + 0.5).clamp(0.0, 1.0);
@@ -2112,6 +2134,63 @@ impl PbrEnvironment {
         std::array::from_fn(|channel| {
             global[channel] + (local[channel] - global[channel]) * self.blend_weight
         })
+    }
+
+    /// What an HDR sky adds to a surface: the light it scatters and the light
+    /// it reflects. Mirrors `hdr_sky_light` in the mesh shader.
+    fn shade_hdr_sky(
+        &self,
+        base: [f32; 4],
+        f0: [f32; 3],
+        metallic: f32,
+        roughness: f32,
+        normal: Vec3,
+        reflected: Vec3,
+        n_dot_v: f32,
+    ) -> [f32; 3] {
+        let (environment, share) = match self.fallback.as_deref() {
+            Some(global) => (global, 1.0 - self.blend_weight),
+            None => (self, 1.0),
+        };
+        let PbrEnvironmentSource::Hdr(image) = &environment.source else {
+            return [0.0; 3];
+        };
+        let (yaw_sin, yaw_cos) = environment.rotation_radians.sin_cos();
+        let light = |direction: Vec3, lod: f32| {
+            let uv = crate::hdri::direction_uv([
+                direction.x * yaw_cos - direction.z * yaw_sin,
+                direction.y,
+                direction.x * yaw_sin + direction.z * yaw_cos,
+            ]);
+            image.sample(uv, lod)
+        };
+        let roughest = image.roughest_level() as f32;
+        let scattered = light(normal, roughest + 1.0);
+        let mirrored = light(
+            reflected,
+            crate::hdri::reflection_level(roughest, roughness),
+        );
+        // How much of the light a rough surface reflects at this angle, fitted
+        // by Brian Karis.
+        let shadowing = (1.0 - roughness).powi(2).min((-9.28 * n_dot_v).exp2()) * (1.0 - roughness)
+            + 0.0425
+            - 0.0275 * roughness;
+        let scale = -1.04 * shadowing + 1.04 - 0.572 * roughness;
+        let offset = 1.04 * shadowing + 0.022 * roughness - 0.04;
+        std::array::from_fn(|channel| {
+            let reflectance = f0[channel] * scale + offset;
+            let diffuse = base[channel] * (1.0 - metallic) * (1.0 - reflectance);
+            (scattered[channel] * diffuse + mirrored[channel] * reflectance)
+                * environment.intensity
+                * share
+        })
+    }
+
+    /// Whether anything but an HDR sky gives light.
+    fn has_sampled_light(&self) -> bool {
+        self.fallback.is_some()
+            || self.ambient.is_some()
+            || !matches!(self.source, PbrEnvironmentSource::Hdr(_))
     }
 
     fn sample_lobe(&self, direction: Vec3, spread: f32) -> [f32; 3] {
@@ -2463,19 +2542,33 @@ pub(crate) fn shade_pbr_pixel_framed(
         }
     }
     if let Some(environment) = environment {
-        let diffuse_environment = environment.sample_lobe(normal, 0.8);
         let reflection_direction = normal
             .scale(2.0 * view_direction.dot(normal))
             .sub(view_direction)
             .normalized();
-        let specular_environment =
-            environment.sample_lobe(reflection_direction, roughness * roughness);
-        let fresnel_power = (1.0 - n_dot_v).powi(5);
+        if environment.has_sampled_light() {
+            let diffuse_environment = environment.sample_lobe(normal, 0.8);
+            let specular_environment =
+                environment.sample_lobe(reflection_direction, roughness * roughness);
+            let fresnel_power = (1.0 - n_dot_v).powi(5);
+            for channel in 0..3 {
+                let fresnel = f0[channel] + (1.0 - f0[channel]) * fresnel_power;
+                outgoing[channel] +=
+                    diffuse_environment[channel] * base[channel] * (1.0 - metallic) * 0.35;
+                outgoing[channel] += specular_environment[channel] * fresnel;
+            }
+        }
+        let sky = environment.shade_hdr_sky(
+            base,
+            f0,
+            metallic,
+            roughness,
+            normal,
+            reflection_direction,
+            n_dot_v,
+        );
         for channel in 0..3 {
-            let fresnel = f0[channel] + (1.0 - f0[channel]) * fresnel_power;
-            outgoing[channel] +=
-                diffuse_environment[channel] * base[channel] * (1.0 - metallic) * 0.35;
-            outgoing[channel] += specular_environment[channel] * fresnel;
+            outgoing[channel] += sky[channel];
         }
     }
     Some(finish_pbr_color(
@@ -4060,6 +4153,61 @@ mod tests {
         let blue_facing = shade(&rotated);
         assert!(red_facing[0] > red_facing[2] * 2.0, "{red_facing:?}");
         assert!(blue_facing[2] > blue_facing[0] * 2.0, "{blue_facing:?}");
+    }
+
+    #[test]
+    fn an_hdr_sky_lights_with_more_than_white() {
+        let light = |file: &[u8], intensity: f32| {
+            PbrEnvironment::from_panorama(&crate::assets::tests::hdr_image(file), intensity, 0.0)
+                .expect("sky")
+        };
+        let shade =
+            |environment: &PbrEnvironment, normal: [f32; 3], metallic: f32, roughness: f32| {
+                let mut material = MeshMaterial::named("under the sky");
+                material.base_color = [1.0; 4];
+                material.metallic = metallic;
+                material.roughness = roughness;
+                shade_pbr_pixel(
+                    None,
+                    SurfaceShader::Pbr,
+                    &material,
+                    [1.0; 4],
+                    [1.0; 4],
+                    None,
+                    None,
+                    None,
+                    [0.0; 3],
+                    normal,
+                    [0.0, 0.0, 1.0],
+                    1.0,
+                    Vec3::from_array(normal).scale(5.0),
+                    &[],
+                    Some(environment),
+                    1.0,
+                )
+                .expect("lit pixel")
+            };
+        // Under an even sky a white surface is as bright as the sky itself.
+        let even = light(
+            &crate::hdri::tests::radiance(8, 4, |_, _| [2.0, 1.0, 0.5]),
+            0.25,
+        );
+        for (metallic, roughness) in [(0.0, 1.0), (0.0, 0.3), (1.0, 0.05)] {
+            let seen = shade(&even, [0.0, 1.0, 0.0], metallic, roughness);
+            for (seen, sky) in seen.into_iter().zip([0.5f32, 0.25, 0.125]) {
+                let seen = seen.powf(2.2);
+                assert!(
+                    (seen - sky).abs() < sky * 0.12,
+                    "{metallic} {roughness}: {seen}, {sky}"
+                );
+            }
+        }
+        // The sun is a hundredth of a percent of the sky, and most of its light.
+        let sunny = light(&crate::hdri::tests::sunny_sky(1024), 0.5);
+        let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+        let facing = shade(&sunny, [diagonal, diagonal, 0.0], 0.0, 1.0);
+        let behind = shade(&sunny, [-diagonal, diagonal, 0.0], 0.0, 1.0);
+        assert!(facing[0] > behind[0] * 2.0, "{facing:?} {behind:?}");
     }
 
     #[test]

@@ -376,6 +376,11 @@ void main() {
         + texture(sampler2D(Source, SourceSampler), uv + texel * vec2(-0.5, 0.5)).rgb
         + texture(sampler2D(Source, SourceSampler), uv + texel * vec2(0.5, 0.5)).rgb
     ) * 0.25;
+    // The sun of an HDR sky is so bright that the blur would show its square
+    // edges around every glint.
+    if (settings.z > 0.0) {
+        source *= min(1.0, settings.z / max(max(source.r, source.g), max(source.b, 0.0001)));
+    }
     float luminance = dot(source, vec3(0.2126, 0.7152, 0.0722));
     float threshold = clamp(settings.x, 0.0, 1.0);
     float excess = luminance - threshold;
@@ -651,6 +656,60 @@ vec3 sample_environment_lobe(vec3 direction, float spread) {
     total += sample_environment(normalize(direction + bitangent * bounded_spread));
     total += sample_environment(normalize(direction - bitangent * bounded_spread));
     return total * 0.125;
+}
+
+vec3 hdr_sky(vec3 direction, float lod) {
+    float yaw_sin = sin(mesh_slots[15].w);
+    float yaw_cos = cos(mesh_slots[15].w);
+    direction = normalize(vec3(
+        direction.x * yaw_cos - direction.z * yaw_sin,
+        direction.y,
+        direction.x * yaw_sin + direction.z * yaw_cos
+    ));
+    // Straight up has no longitude, which atan leaves open.
+    if (direction.x == 0.0 && direction.z == 0.0) direction.x = 1.0e-9;
+    // The sampler repeats, which only the longitude may do. A pole is between
+    // the pixels on both sides of it.
+    int coarser = int(ceil(lod));
+    float edge = 0.5 / float(textureSize(sampler2D(EnvironmentMap, EnvironmentSampler), coarser).y);
+    float latitude = 0.5 - asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265359;
+    vec2 panorama_uv = vec2(
+        atan(direction.z, direction.x) / 6.28318530718 + 0.5,
+        clamp(latitude, edge, 1.0 - edge)
+    );
+    vec3 light = textureLod(sampler2D(EnvironmentMap, EnvironmentSampler), panorama_uv, lod).rgb;
+    float beyond = abs(latitude - panorama_uv.y) / (2.0 * edge);
+    if (beyond > 0.0) {
+        panorama_uv.x += 0.5;
+        light = mix(light, textureLod(sampler2D(EnvironmentMap, EnvironmentSampler),
+            panorama_uv, lod).rgb, beyond);
+    }
+    return light;
+}
+
+// Mirrors hdri::reflection_level.
+float hdr_reflection_level(float roughest, float roughness) {
+    float sharpest = max(roughest - 5.0, 0.0);
+    float first = roughest - 3.0;
+    return roughness < 0.25
+        ? mix(sharpest, first, roughness * 4.0)
+        : first + (min(roughness, 1.0) - 0.25) * 4.0;
+}
+
+// Mirrors PbrEnvironment::shade_hdr_sky.
+vec3 hdr_sky_light(vec3 base, vec3 f0, float metallic, float roughness, vec3 normal_value,
+        vec3 reflected, float n_dot_v) {
+    float roughest = mesh_slots[336].w;
+    vec3 scattered = hdr_sky(normal_value, roughest + 1.0);
+    vec3 mirrored = hdr_sky(reflected, hdr_reflection_level(roughest, roughness));
+    float smoothness = 1.0 - roughness;
+    float shadowing = min(smoothness * smoothness, exp2(-9.28 * n_dot_v)) * smoothness
+        + 0.0425 - 0.0275 * roughness;
+    vec3 reflectance = f0 * (-1.04 * shadowing + 1.04 - 0.572 * roughness)
+        + vec3(1.04 * shadowing + 0.022 * roughness - 0.04);
+    vec3 diffuse = base * (1.0 - metallic) * (vec3(1.0) - reflectance);
+    return min((scattered * diffuse + mirrored * reflectance) * max(mesh_slots[12].w, 0.0),
+        vec3(60000.0));
 }
 
 // Mirrors render3d::world_grid_factor: a world-space grid projected along
@@ -1031,14 +1090,24 @@ void main() {
     }
 
     if (mesh_slots[12].z > 0.5) {
-        vec3 diffuse_environment = sample_environment_lobe(normal_value, 0.8);
         vec3 reflection_direction = reflect(-view_direction, normal_value);
-        vec3 specular_environment = sample_environment_lobe(
-            reflection_direction, roughness * roughness
-        );
-        vec3 environment_fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - n_dot_v, 5.0);
-        outgoing += diffuse_environment * base.rgb * (1.0 - metallic) * 0.35;
-        outgoing += specular_environment * environment_fresnel;
+        bool is_hdr = mesh_slots[12].z > 3.5;
+        float probe_share = mesh_slots[275].w < 0.5 ? 0.0 : clamp(mesh_slots[275].x, 0.0, 1.0);
+        vec3 fill = mesh_slots[336].rgb + mesh_slots[337].rgb;
+        // Under an HDR sky, only probes and the ambient colours need these.
+        if (!is_hdr || probe_share > 0.0 || fill.r + fill.g + fill.b > 0.0) {
+            vec3 diffuse_environment = sample_environment_lobe(normal_value, 0.8);
+            vec3 specular_environment = sample_environment_lobe(
+                reflection_direction, roughness * roughness
+            );
+            vec3 environment_fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - n_dot_v, 5.0);
+            outgoing += diffuse_environment * base.rgb * (1.0 - metallic) * 0.35;
+            outgoing += specular_environment * environment_fresnel;
+        }
+        if (is_hdr) {
+            outgoing += hdr_sky_light(base.rgb, f0, metallic, roughness, normal_value,
+                reflection_direction, n_dot_v) * (1.0 - probe_share);
+        }
     }
 
     // Same linear-light surface modes as render3d::SurfaceShader.
@@ -1168,7 +1237,10 @@ void main() {
     float panorama_u = fract(atan(direction.z, direction.x) / 6.28318530718 + 0.5);
     float panorama_v = clamp(0.5 - asin(clamp(direction.y, -1.0, 1.0)) / 3.14159265359, 0.0, 1.0);
     vec4 sampled = texture(sampler2D(Texture, TextureSampler), vec2(panorama_u, panorama_v));
-    vec3 linear_sample = pow(max(sampled.rgb, vec3(0.0)), vec3(2.2));
+    // An HDR sky is light already. Keep it below what the scene can hold.
+    vec3 linear_sample = slots[4].y > 0.5
+        ? min(sampled.rgb, vec3(60000.0 / max(slots[4].x, 1.0)))
+        : pow(max(sampled.rgb, vec3(0.0)), vec3(2.2));
     f_color = vec4(linear_sample * max(slots[4].x, 0.0), sampled.a);
 }
 "#;
@@ -1564,6 +1636,8 @@ struct NativeEnvironmentLighting {
     mode: f32,
     intensity: f32,
     rotation_radians: f32,
+    /// The level of an HDR panorama that the roughest materials reflect.
+    hdr_level: f32,
     fog: Option<crate::environment3d::Fog3D>,
     ambient: Option<[[f32; 3]; 2]>,
     reflection_probe: Option<NativeReflectionProbeLighting>,
@@ -2184,6 +2258,8 @@ pub(crate) struct VulkanPresenter {
     frame_images: FastMap<usize, FrameImage>,
     image_cache_keys: FastMap<usize, TextureKey>,
     image_cache_last_used: FastMap<usize, u64>,
+    /// The skies among the images, by image, with the frame that last used them.
+    hdr_textures: FastMap<usize, (TextureKey, u64)>,
     pending_uploads: texture_uploads::PendingUploads,
     text_atlas: text_atlas::TextAtlas,
     /// Texts with a texture of their own.
@@ -2696,6 +2772,7 @@ impl VulkanPresenter {
             frame_images: FastMap::default(),
             image_cache_keys: FastMap::default(),
             image_cache_last_used: FastMap::default(),
+            hdr_textures: FastMap::default(),
             pending_uploads: Default::default(),
             text_atlas: Default::default(),
             text_cache: HashMap::new(),
@@ -4821,10 +4898,12 @@ impl VulkanPresenter {
             .map_err(|e| e.to_string())?;
 
         let bloom_output = if let Some(settings) = bloom {
+            let hdr_sky = self.hdr_textures.values().any(|(_, used)| *used == self.frame_serial);
+            let brightest = if hdr_sky { 8.0 } else { 0.0 };
             let extract_descriptor = self.descriptor_for_post_process(
                 self.bloom_extract_pipeline.clone(),
                 self.hdr_view.clone(),
-                [settings.threshold, settings.soft as u8 as f32, 0.0, 0.0],
+                [settings.threshold, settings.soft as u8 as f32, brightest, 0.0],
             )?;
             builder
                 .begin_render_pass(
@@ -5498,6 +5577,12 @@ impl VulkanPresenter {
             .ok_or_else(|| {
                 "native mesh environment texture is missing from the GPU cache".to_string()
             })?;
+        // The blurred levels of an HDR sky are small enough to show a seam.
+        let environment_sampler = if environment.view.format() == texture_uploads::HDR_FORMAT {
+            self.repeat_samplers[2].clone()
+        } else {
+            self.linear_sampler.clone()
+        };
         let environment_cubemap =
             self.cubemap_cache
                 .get(&environment_cubemap)
@@ -5545,7 +5630,7 @@ impl VulkanPresenter {
                 WriteDescriptorSet::image_view(9, self.shadow_view.clone()),
                 WriteDescriptorSet::sampler(10, self.nearest_sampler.clone()),
                 WriteDescriptorSet::image_view(11, environment.view.clone()),
-                WriteDescriptorSet::sampler(12, self.linear_sampler.clone()),
+                WriteDescriptorSet::sampler(12, environment_sampler),
                 WriteDescriptorSet::image_view(13, environment_cubemap.view.clone()),
                 WriteDescriptorSet::sampler(14, self.linear_sampler.clone()),
                 WriteDescriptorSet::image_view(15, reflection_probe_cubemap.view.clone()),
@@ -6538,13 +6623,14 @@ impl VulkanPresenter {
                 crate::environment3d::EnvironmentMode3D::Equirectangular => environment
                     .equirectangular
                     .as_ref()
-                    .and_then(|image| self.texture_for_image(image).ok())
-                    .map(|texture| NativeEnvironmentLighting {
+                    .and_then(|image| self.texture_for_panorama(image).ok())
+                    .map(|(texture, hdr_level)| NativeEnvironmentLighting {
                         panorama_texture: texture,
                         cubemap_texture: self.white_cubemap,
-                        mode: 1.0,
+                        mode: if hdr_level.is_some() { 4.0 } else { 1.0 },
                         intensity: environment_intensity,
                         rotation_radians: environment_rotation,
+                        hdr_level: hdr_level.unwrap_or(0.0),
                         fog,
                         ambient,
                         reflection_probe: None,
@@ -6560,6 +6646,7 @@ impl VulkanPresenter {
                         mode: 2.0,
                         intensity: environment_intensity,
                         rotation_radians: environment_rotation,
+                        hdr_level: 0.0,
                         fog,
                         ambient,
                         reflection_probe: None,
@@ -6577,6 +6664,7 @@ impl VulkanPresenter {
                 mode: if ambient.is_some() { 3.0 } else { 0.0 },
                 intensity: 0.0,
                 rotation_radians: 0.0,
+                hdr_level: 0.0,
                 fog,
                 ambient,
                 reflection_probe: None,
@@ -6661,6 +6749,7 @@ impl VulkanPresenter {
                                         mode: 0.0,
                                         intensity: 0.0,
                                         rotation_radians: 0.0,
+                                        hdr_level: 0.0,
                                         fog,
                                         ambient: None,
                                         reflection_probe: None,
@@ -6979,9 +7068,10 @@ impl VulkanPresenter {
                 let Some(image) = environment.equirectangular.as_ref() else {
                     return Some(gradient());
                 };
-                let Ok(texture) = self.texture_for_image(image) else {
+                let Ok((texture, hdr_level)) = self.texture_for_panorama(image) else {
                     return Some(gradient());
                 };
+                uniform_slots[4][1] = f32::from(u8::from(hdr_level.is_some()));
                 (
                     texture,
                     BuiltinShader::EquirectangularSky,
@@ -7203,6 +7293,14 @@ impl VulkanPresenter {
                 self.texture_cache.remove(&key);
             }
         }
+
+        self.hdr_textures.retain(|_, (key, last_used)| {
+            let used = frame.wrapping_sub(*last_used) <= GPU_TEXTURE_IDLE_FRAMES;
+            if !used {
+                self.texture_cache.remove(key);
+            }
+            used
+        });
 
         let mut stale_text: Vec<(u64, u64)> = self
             .text_cache_last_used
@@ -7607,6 +7705,7 @@ fn native_mesh_uniforms(
             slots[NATIVE_MESH_AMBIENT_SLOT + 1] = [ground[0], ground[1], ground[2], 0.0];
         }
         slots[12][3] = environment.intensity;
+        slots[NATIVE_MESH_AMBIENT_SLOT][3] = environment.hdr_level;
         slots[15][3] = environment.rotation_radians;
         if let Some(fog) = environment.fog {
             let fog = fog.sanitized();
@@ -8878,6 +8977,7 @@ mod environment_shader_tests {
                 mode: 1.0,
                 intensity: 2.5,
                 rotation_radians: 0.75,
+                hdr_level: 0.0,
                 fog: Some(crate::environment3d::Fog3D {
                     enabled: true,
                     mode: crate::environment3d::FogMode3D::ExponentialSquared,

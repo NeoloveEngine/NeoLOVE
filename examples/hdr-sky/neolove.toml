@@ -1,0 +1,12 @@
+[package]
+name = "hdr-sky"
+version = "0.1.0"
+
+[project]
+kind = "3d"
+
+[window]
+title = "HDR sky"
+width = 1280
+height = 720
+resizable = true

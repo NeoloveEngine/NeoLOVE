@@ -187,10 +187,16 @@ fn a_picture_and_a_sound_go_in_the_middle_of_a_2d_scene() {
 #[test]
 fn a_sky_a_model_and_a_material_find_their_place_in_3d() {
     let mut harness = harness(SceneKind::ThreeD, 1280, 760);
-    harness.app.use_as_sky("assets/hdris/haven/dawn/dawn_2k.hdr");
+    let folder = harness.app.project_root.join("assets/hdris/haven");
+    std::fs::create_dir_all(&folder).expect("a folder");
+    for name in ["dawn_2k.hdr", "noon_2k.hdr"] {
+        let sky = crate::hdri::tests::radiance(16, 8, |_, _| [2.0, 1.0, 0.5]);
+        std::fs::write(folder.join(name), sky).expect("a sky");
+    }
+    harness.app.use_asset("assets/hdris/haven/dawn_2k.hdr");
     let sky = component_json(&harness, "Environment3D");
     assert!(sky.contains("dawn_2k.hdr") && sky.contains("equirectangular"), "{sky}");
-    harness.app.use_as_sky("assets/hdris/haven/noon/noon_2k.hdr");
+    harness.app.use_asset("assets/hdris/haven/noon_2k.hdr");
     let sky = component_json(&harness, "Environment3D");
     assert!(sky.contains("noon_2k.hdr"), "the environment is used again: {sky}");
 

@@ -23,6 +23,8 @@ mod generation_cache;
 #[cfg(target_os = "android")]
 mod gpu_compute;
 #[cfg(target_os = "android")]
+mod hdri;
+#[cfg(target_os = "android")]
 pub mod hierarchy;
 #[cfg(target_os = "android")]
 mod http;

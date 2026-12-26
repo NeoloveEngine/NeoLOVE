@@ -16,6 +16,7 @@ mod generation_cache;
 mod gpu_compute;
 mod plugins;
 pub mod hierarchy;
+mod hdri;
 mod http;
 mod websocket;
 mod lighting;

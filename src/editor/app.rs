@@ -65,6 +65,8 @@ mod docking;
 pub use docking::{Panel, PanelPlace, Side};
 #[path = "drag_card.rs"]
 mod drag_card;
+#[path = "sky_drop.rs"]
+mod sky_drop;
 #[path = "outline.rs"]
 mod outline;
 #[path = "selection_motion.rs"]
@@ -1252,6 +1254,7 @@ enum Action {
     RevealInExplorer,
     OpenProjectInVscode,
     OpenPath(PathBuf),
+    UseAsSky(PathBuf),
     OpenAnimation(PathBuf),
     OpenMaterial(PathBuf),
     OpenPhysicsMaterial(PathBuf),
@@ -1867,7 +1870,7 @@ impl AssetKind {
                 extension,
                 &[
                     "png", "jpg", "jpeg", "bmp", "gif", "webp", "tga", "tif", "tiff", "pnm", "ppm",
-                    "pgm", "hdr", "dds",
+                    "pgm", "hdr", "exr", "dds",
                 ],
             ),
             Self::Font => matches_ignore_ascii_case(extension, &["ttf", "otf"]),
@@ -2417,6 +2420,8 @@ pub struct EditorApp {
     /// A model asset being dragged from the Project browser into a 3D scene or
     /// onto a hierarchy entity.
     mesh_drag: Option<PathBuf>,
+    /// Path of an image being dragged out of the project panel.
+    image_drag: Option<PathBuf>,
     /// The detached panel whose pointer is dragging, if not the main window's.
     drag_window: Option<EditorWidget>,
     drag_card: DragCard,
@@ -2652,6 +2657,7 @@ impl EditorApp {
             prefab_drag: None,
             script_drag: None,
             mesh_drag: None,
+            image_drag: None,
             drag_window: None,
             drag_card: DragCard::default(),
             tile_paint: None,
@@ -8057,6 +8063,7 @@ impl EditorApp {
 
         if !mesh_edit_used
             && !self.handle_mesh_drop_3d(ui, area)
+            && !self.handle_sky_drop_3d(ui, area)
             && !self.handle_script_drop_3d(ui, area, &triangle_hits, &proxy_hits)
             && !self.handle_displacement_paint_3d(ui, area, view_projection)
         {
@@ -11093,8 +11100,9 @@ impl EditorApp {
             .and_then(|(_, bytes)| {
                 image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()
             })
-            .or_else(|| image::open(&full).ok())
-            .map(|image| Rc::new(image.to_rgba8()));
+            .map(|image| image.to_rgba8())
+            .or_else(|| sky_drop::open_picture(&full))
+            .map(Rc::new);
         self.image_cache.borrow_mut().insert(
             path.to_string(),
             EditorImageCacheEntry {
@@ -11199,14 +11207,12 @@ impl EditorApp {
     }
 
     fn load_viewport_heightfield(full: &Path) -> crate::mesh::MeshResult<crate::mesh::HeightField> {
-        let image = image::open(full)
-            .map_err(|error| {
-                crate::mesh::MeshError::InvalidData(format!(
-                    "heightmap '{}' failed to load: {error}",
-                    full.display()
-                ))
-            })?
-            .to_rgba8();
+        let image = crate::assets::open_image(full).map_err(|error| {
+            crate::mesh::MeshError::InvalidData(format!(
+                "heightmap '{}' failed to load: {error}",
+                full.display()
+            ))
+        })?;
         crate::mesh::HeightField::from_rgba(&image)
     }
 
@@ -11375,9 +11381,8 @@ impl EditorApp {
             } else {
                 self.project_root.join(existing.trim())
             };
-            let image = image::open(&full)
-                .map_err(|error| format!("could not open heightmap {}: {error}", full.display()))?
-                .to_rgba8();
+            let image = crate::assets::open_image(&full)
+                .map_err(|error| format!("could not open heightmap {}: {error}", full.display()))?;
             let values = image
                 .pixels()
                 .map(|pixel| {
@@ -14443,6 +14448,13 @@ impl EditorApp {
         if result.changed {
             *value = result.text;
         }
+        let row = Rect::new(x, y, width, FIELD_H);
+        if matches!(kind, AssetKind::Image)
+            && let Some(path) = self.image_dropped_on(ui, row)
+        {
+            *value = path;
+            return true;
+        }
         result.changed
     }
 
@@ -16094,6 +16106,9 @@ impl EditorApp {
             if click && AssetKind::Mesh.accepts(path) {
                 start_mesh_drag = Some(path.clone());
             }
+            if click && AssetKind::Image.accepts(path) {
+                self.image_drag = Some(path.clone());
+            }
             if rc {
                 context = Some((path.clone(), ui.input.mouse_x, ui.input.mouse_y));
             }
@@ -17630,6 +17645,14 @@ impl EditorApp {
                 danger: false,
             });
         } else {
+            if self.scene.kind == SceneKind::ThreeD && sky_drop::is_hdr_image(&path) {
+                items.push(MenuItem {
+                    action: Action::UseAsSky(path.clone()),
+                    glyph: icon::IMAGE,
+                    label: "Use as Sky".into(),
+                    danger: false,
+                });
+            }
             items.push(MenuItem {
                 action: Action::OpenPath(path.clone()),
                 glyph: icon::OPEN_IN_NEW,
@@ -21390,6 +21413,7 @@ impl EditorApp {
             Action::RevealInExplorer => self.reveal_in_explorer(),
             Action::OpenProjectInVscode => self.open_project_in_vscode(),
             Action::OpenPath(p) => self.open_path(&p),
+            Action::UseAsSky(path) => self.use_as_sky(&path),
             Action::OpenAnimation(p) => self.open_animation_path(p),
             Action::OpenMaterial(p) => self.open_material_path(p),
             Action::OpenPhysicsMaterial(p) => self.open_physics_material_path(p),
@@ -28467,7 +28491,7 @@ fn file_icon(name: &str) -> char {
     let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "png" | "bmp" | "tga" | "webp" | "jpg" | "jpeg" | "pnm" | "ppm" | "pgm" | "gif" | "tif"
-        | "tiff" | "hdr" | "dds" => icon::IMAGE,
+        | "tiff" | "hdr" | "exr" | "dds" => icon::IMAGE,
         "wav" | "mp3" | "ogg" | "flac" | "aac" | "m4a" | "aiff" => icon::AUDIOTRACK,
         "ttf" | "otf" => icon::FONT_DOWNLOAD,
         "glsl" | "frag" | "vert" | "fs" | "vs" | "shader" => icon::DATA_OBJECT,
@@ -32245,6 +32269,86 @@ mod tests {
         }
         assert!(h.app.status.contains("2 times"), "{}", h.app.status);
         h.frame(at(0.0, 0.0, false, false));
+    }
+
+    #[test]
+    fn an_hdr_image_becomes_the_sky_or_fills_a_field() {
+        let mut h = Harness::new(Scene::new_starter(SceneKind::ThreeD));
+        h.app.config.onboarding.completed = true;
+        let sky = crate::hdri::tests::radiance(64, 32, |_, _| [3.0, 0.2, 0.1]);
+        let path = h.app.project_root.join("evening.hdr");
+        std::fs::write(&path, &sky).unwrap();
+        std::fs::write(h.app.project_root.join("broken.hdr"), &sky[..100]).unwrap();
+        std::fs::write(h.app.project_root.join("flat.png"), b"").unwrap();
+        assert!(AssetKind::Image.accepts(&path) && AssetKind::Image.accepts(Path::new("a.EXR")));
+        assert_eq!(file_icon("evening.hdr"), icon::IMAGE);
+        assert_eq!(h.app.load_image("evening.hdr").expect("preview").dimensions(), (64, 32));
+
+        let at = |x: f32, y: f32, down: bool| FrameInput {
+            mouse_x: x,
+            mouse_y: y,
+            mouse_down: down,
+            ..Default::default()
+        };
+        let environments = |h: &Harness| -> Vec<Vec<Prop>> {
+            h.app
+                .scene
+                .entities
+                .iter()
+                .flat_map(|entity| &entity.components)
+                .filter_map(|component| match component {
+                    Component::Core { name, props } if name == "Environment3D" => Some(props.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        h.frame(at(0.0, 0.0, false));
+        let view = h.app.last_viewport;
+        let drop = |h: &mut Harness, name: &str| {
+            h.app.image_drag = Some(h.app.project_root.join(name));
+            h.app.drag_card.moved = true;
+            h.frame(at(view.x + view.w * 0.5, view.y + view.h * 0.5, true));
+            h.frame(at(view.x + view.w * 0.5, view.y + view.h * 0.5, false));
+            assert!(h.app.image_drag.is_none());
+        };
+        let before = environments(&h).len();
+        drop(&mut h, "flat.png");
+        drop(&mut h, "broken.hdr");
+        assert!(h.app.status.contains("Can't use broken.hdr"), "{}", h.app.status);
+        assert_eq!(environments(&h).len(), before);
+        drop(&mut h, "evening.hdr");
+        // Again, by its menu: the same environment changes.
+        h.app.open_path_menu(path.clone(), 10.0, 10.0);
+        let Some(Popup::Menu { items, .. }) = h.app.popup.take() else {
+            panic!("no menu");
+        };
+        assert!(items.iter().any(|item| item.label == "Use as Sky"));
+        h.app.use_as_sky(&path);
+        let found = environments(&h);
+        assert_eq!(found.len(), before.max(1));
+        assert_eq!(prop_string_like(&found[0], &["mode"]).as_deref(), Some("equirectangular"));
+        assert_eq!(prop_string_like(&found[0], &["texture"]).as_deref(), Some("evening.hdr"));
+        // Its light replaces the fill light of the sky before it.
+        assert!(found[0].iter().any(|prop| {
+            prop.name == "ambient_intensity" && matches!(prop.value, PropValue::Number(value) if value == 0.0)
+        }));
+
+        // The Scene View shows it.
+        h.frame(at(0.0, 0.0, false));
+        let runtime = h.app.preview_runtime.as_ref().expect("preview");
+        let environment = runtime.render_state().lock().unwrap().environment_3d();
+        assert!(environment.equirectangular.expect("sky").hdr().is_some());
+
+        // Any image can be dropped on an Inspector field.
+        h.app.image_drag = Some(h.app.project_root.join("flat.png"));
+        h.app.drag_card.moved = true;
+        let row = (420..760).step_by(12).map(|y| y as f32).find(|&y| {
+            h.frame(at(1180.0, y, true));
+            h.app.drop_hint().is_some()
+        });
+        h.frame(at(1180.0, row.expect("the panorama field"), false));
+        let found = environments(&h);
+        assert_eq!(prop_string_like(&found[0], &["texture"]).as_deref(), Some("flat.png"));
     }
 
     #[test]

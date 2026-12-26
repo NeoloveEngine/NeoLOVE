@@ -191,7 +191,7 @@ extern "C" void game_start(void *) {
 | `color` | `Color4Value` | `Color4(20, 24, 32)` | Background for `"solid"`. |
 | `top_color` | `Color4Value` | `Color4(30, 47, 78)` | Gradient colour straight up. |
 | `bottom_color` | `Color4Value` | `Color4(8, 10, 16)` | Gradient colour straight down. |
-| `texture` | `ImageHandle?` | `nil` | 2:1 panorama for `"equirectangular"`. |
+| `texture` | `ImageHandle?` | `nil` | 2:1 panorama for `"equirectangular"`. A `.hdr` or `.exr` image also lights the scene with its full range; see [HDR skies](#hdr-skies). |
 | `texture_path` | `string` | `""` | Project path loaded into `texture` when `texture` is `nil`. |
 | `cubemap` | `CubemapHandle?` | `nil` | Six-face sky for `"cubemap"`, from `assets.loadCubemap`. |
 | `positive_x` … `negative_z` | `ImageHandle?` | `nil` | The six faces, used when `cubemap` is `nil`. All must be square and the same size. |
@@ -253,6 +253,179 @@ Ambient occlusion here is computed from object bounds, not from the depth buffer
 A mesh with `casts_shadows = false` does not darken others, and one with
 `receives_shadows = false` is not darkened. Details:
 [Environment and skybox control](rendering-3d.md#environment-and-skybox-control).
+
+## HDR skies
+
+A photo of the sky in an ordinary image cannot tell the sun from a white cloud:
+both are as bright as an image can be. An HDR image (HDRI) stores the light
+itself, so its sun can be thousands of times brighter than the sky around it.
+Use a `.hdr` (Radiance) or `.exr` (OpenEXR) panorama as the `texture`, and:
+
+- the sky lights the scene as it would in the photo. Surfaces that face the sun
+  are bright, and those that face away take the color of the rest of the sky.
+- shiny materials reflect a sharp sun, and rough ones a wide glow.
+- `intensity` changes how much light there is without losing detail. `0.5` is
+  one photographic stop darker, `2` one stop brighter.
+
+To use one in the editor, drag it from the Project panel into the Scene View of a
+3D scene, or right-click it and choose **Use as Sky**. Either sets the scene's
+Environment3D, or adds one. If it had another kind of sky, its `ambient_intensity`
+becomes `0`, because the new sky lights the scene itself. You can also pick the image in the Inspector, or drag
+it onto the **Panorama** field.
+
+::: tabs
+== Luau
+
+```luau
+local environment = ecs.newEntity("Environment", ecs.root)
+local sky = environment:AddComponent(core.Environment3D)
+sky.mode = "equirectangular"
+sky.texture = assets.loadImage("assets/evening.hdr")
+sky.rotation = 40
+sky.intensity = 0.8
+```
+
+== Python
+
+```python
+from neolove import assets, core, ecs
+
+environment = ecs.newEntity("Environment", ecs.root)
+sky = environment.AddComponent(core.Environment3D)
+sky.mode = "equirectangular"
+sky.texture = assets.loadImage("assets/evening.hdr")
+sky.rotation = 40
+sky.intensity = 0.8
+```
+
+== C#
+
+```csharp
+using NeoLOVE;
+
+public class Game : IGame
+{
+    public void Start(GameContext game)
+    {
+        Entity environment = game.Ecs.NewEntity("Environment", game.Ecs.Root);
+        Environment3D sky = environment.AddComponent(game.Core.Environment3D);
+        sky.Mode = "equirectangular";
+        sky.Texture = game.Assets.LoadImage("assets/evening.hdr");
+        sky.Rotation = 40;
+        sky.Intensity = 0.8;
+    }
+}
+```
+
+== JavaScript
+
+```javascript
+const environment = ecs.newEntity("Environment", ecs.root);
+const sky = environment.AddComponent(core.Environment3D);
+sky.mode = "equirectangular";
+sky.texture = assets.loadImage("assets/evening.hdr");
+sky.rotation = 40;
+sky.intensity = 0.8;
+```
+
+== TypeScript
+
+```typescript
+const environment = ecs.newEntity("Environment", ecs.root);
+const sky = environment.AddComponent(core.Environment3D);
+sky.mode = "equirectangular";
+sky.texture = assets.loadImage("assets/evening.hdr");
+sky.rotation = 40;
+sky.intensity = 0.8;
+```
+
+== Rust
+
+```rust
+use neolove::api::*;
+use neolove::Result;
+
+pub fn start() -> Result<()> {
+    let (ecs, core, assets) = (ecs()?, core()?, assets()?);
+    let environment = ecs.new_entity("Environment", Some(&ecs.root()?), None, None)?;
+    let sky = environment.add_component(&core.environment_3d()?)?;
+    sky.set_mode("equirectangular")?;
+    sky.set_texture(Some(&assets.load_image("assets/evening.hdr")?))?;
+    sky.set_rotation(40.0)?;
+    sky.set_intensity(0.8)?;
+    Ok(())
+}
+```
+
+== C
+
+```c
+#include "neolove_api.h"
+
+void game_start(void *user) {
+    (void)user;
+    NeoApiEcsModule ecs = neo_api_ecs();
+    NeoApiOptionalNumber none = neo_api_optional_number_none();
+    NeoApiEntity root = neo_api_ecs_module_get_root(ecs);
+    NeoApiEntity environment = neo_api_ecs_module_new_entity(ecs, "Environment", root, none, none);
+    NeoApiEnvironment3D sky = neo_api_entity_add_environment_3d(environment);
+    neo_api_environment_3d_set_mode(sky, NEO_API_ENVIRONMENT_3D_MODE_EQUIRECTANGULAR);
+    neo_api_environment_3d_set_texture(sky, neo_api_assets_module_load_image(neo_api_assets(), "assets/evening.hdr"));
+    neo_api_environment_3d_set_rotation(sky, 40);
+    neo_api_environment_3d_set_intensity(sky, 0.8);
+}
+```
+
+== C++
+
+```cpp
+#include "neolove_api.hpp"
+using namespace neo::api;
+
+extern "C" void game_start(void *) {
+    EcsModule world = ecs();
+    Entity environment = world.new_entity("Environment", world.root());
+    auto sky = environment.add_component(core().environment_3d());
+    sky.set_mode("equirectangular");
+    sky.set_texture(assets().load_image("assets/evening.hdr"));
+    sky.set_rotation(40);
+    sky.set_intensity(0.8);
+}
+```
+:::
+
+The project in `examples/hdr-sky` shows materials under an HDR sky and nothing
+else.
+
+**Getting HDRIs.** [Poly Haven](https://polyhaven.com/hdris) and
+[ambientCG](https://ambientcg.com/list?type=hdri) have hundreds that are free to
+use for anything (CC0). 2K is enough to light a scene and for a blurry
+background; 4K looks sharp as a background. Larger ones cost a lot of download
+and memory for little.
+
+What to know:
+
+- **Tone mapping.** What is brighter than the screen shows as white. Add the
+  [`exposure_tonemap`](post-processing.md) effect to keep color in bright parts,
+  and to set the exposure of the whole picture. Only the Vulkan renderer
+  has the light above white when that effect runs. The software and web
+  renderers cut it off first, so darken the sky with `intensity` there.
+- **Other lights** add to the light of the sky. If the scene is too bright, dim
+  them, or the sky with `intensity`.
+- **Shadows.** The sky's light casts none. Add a directional
+  [Light3D](component-light3d.md) that shines from where the sun is, and ambient
+  occlusion, to ground things.
+- **Memory.** A 4K panorama takes about 45 MB in memory and as much on the graphics
+  card. Images wider than 8192 pixels, or with more than 33.5 million, are
+  halved while they load. The largest file is 16384x8192.
+- **Brightness.** Light is kept up to 65408, which some photos of the bare sun
+  exceed.
+- **Cubemaps** and [reflection probes](component-reflectionprobe3d.md) use the
+  8-bit version of HDR images. Only a panorama lights with its full range.
+- **Shapes other than 2:1** are stretched over the whole sky.
+- **Files.** Radiance images in the RGBE and XYZE formats load, in either run-length
+  encoding or none. OpenEXR images need red, green and blue channels, and deep images
+  are not supported.
 
 ## A sky with sun, clouds and ground fog
 
