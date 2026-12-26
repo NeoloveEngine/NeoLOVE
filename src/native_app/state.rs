@@ -827,6 +827,7 @@ impl State {
     ///   `indeterminate`, `pressed`, `flat`: "1" or "0"
     /// - `maxlength`, `step`, `decimals`: numbers
     /// - `sort`: a table's column and "asc" or "desc"
+    /// - `page`: "1" for controls on a page of a tabs control
     pub(super) fn option_value(control: &Control, name: &str) -> String {
         let color = |text: &str| {
             bitmap::parse_color(text)
@@ -879,6 +880,17 @@ impl State {
         if control.kind == ControlKind::NumberBox && control.decimals > 0 {
             for (prop, value) in [(Prop::Min, control.min), (Prop::Max, control.max), (Prop::Value, control.value)] {
                 self.backend.set_number(id, prop, value);
+            }
+        }
+        let mut around = self.live(id).and_then(|live| live.parent).and_then(|parent| self.live(parent));
+        while let Some(live) = around {
+            match live.control.kind {
+                ControlKind::Tabs => {
+                    self.backend.set_option(id, "page", "1");
+                    break;
+                }
+                ControlKind::ScrollBox => break,
+                _ => around = live.parent.and_then(|parent| self.live(parent)),
             }
         }
         if control.kind == ControlKind::Split && control.cursor == Cursor::Default {
@@ -1171,6 +1183,19 @@ impl State {
 
     /// Make the Tab key follow the form's `tabIndex`es.
     pub(super) fn order_tabs(&mut self, window: usize) {
+        let depth = |id: usize| {
+            std::iter::successors(self.live(id), |live| live.parent.and_then(|parent| self.live(parent))).count()
+        };
+        let mut containers: Vec<(usize, usize)> = self
+            .alive()
+            .filter(|(_, live)| live.window == window && live.control.kind.is_container())
+            .map(|(id, _)| (depth(id), id))
+            .collect();
+        if !containers.is_empty() {
+            containers.sort_unstable();
+            let innermost_first: Vec<usize> = containers.into_iter().rev().map(|(_, id)| id).collect();
+            self.backend.stack(window, &innermost_first);
+        }
         let mut order: Vec<(i32, usize, usize)> = self
             .alive()
             .filter(|(_, live)| live.window == window && live.part.is_none())
@@ -1272,7 +1297,11 @@ impl State {
         let before = self.places();
         let mut places = before.clone();
         for (index, window) in self.windows.iter().enumerate() {
-            if !window.form.remember || !window.open {
+            // A window that fills the screen has no place worth keeping.
+            if !window.form.remember
+                || !window.open
+                || self.backend.window_state(index) == WindowState::FullScreen
+            {
                 continue;
             }
             let Some(frame) = self.backend.frame(index) else {

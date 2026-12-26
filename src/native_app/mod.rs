@@ -303,6 +303,11 @@ pub(crate) trait Backend {
     fn focused(&self) -> Option<usize> {
         None
     }
+    /// Put containers behind the controls drawn on them, for toolkits that
+    /// don't do so by themselves. The innermost come first.
+    fn stack(&self, window: usize, containers: &[usize]) {
+        let _ = (window, containers);
+    }
     fn set_tab_order(&self, window: usize, order: &[usize]) {
         let _ = (window, order);
     }

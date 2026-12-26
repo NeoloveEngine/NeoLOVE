@@ -50,6 +50,7 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
@@ -353,7 +354,12 @@ protected:
         return same;
     }
 
+    // Qt makes a new menu event, without a time, for each parent.
+    QPointer<QWidget> menu_from;
+    QPoint menu_at;
+
     bool eventFilter(QObject *object, QEvent *event) override {
+        if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::KeyPress) menu_from = nullptr;
         switch (event->type()) {
         case QEvent::MouseButtonPress:
         case QEvent::MouseButtonRelease:
@@ -412,7 +418,10 @@ protected:
         }
         case QEvent::ContextMenu: {
             auto *menu = static_cast<QContextMenuEvent *>(event);
-            if (!in_body || seen(menu)) return false;
+            if (menu_from && menu_at == menu->globalPos() && widget->isAncestorOf(menu_from)) return false;
+            menu_from = widget;
+            menu_at = menu->globalPos();
+            if (!in_body) return false;
             QPointF point = place(menu->pos());
             return !emit_event(target, RIGHT_CLICK, point.x(), point.y());
         }

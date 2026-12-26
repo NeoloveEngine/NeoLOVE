@@ -105,7 +105,7 @@ fn window_event(state: &Shared, event: Event) -> bool {
     let window = event.control;
     let name = {
         let mut state = state.borrow_mut();
-        let Some(name) = state.windows.get(window).map(|window| window.name.clone()) else {
+        let Some((name, size)) = state.windows.get(window).map(|window| (window.name.clone(), window.size)) else {
             return true;
         };
         match event.kind {
@@ -113,7 +113,13 @@ fn window_event(state: &Shared, event: Event) -> bool {
                 state.remember_places();
                 state.windows[window].open = false;
             }
-            EventKind::Resize => state.window_resized(window, event.x as f32, event.y as f32),
+            EventKind::Resize => {
+                state.window_resized(window, event.x as f32, event.y as f32);
+                // Toolkits also tell of the size they were asked for.
+                if state.windows[window].size == size {
+                    return true;
+                }
+            }
             _ => {}
         }
         name
