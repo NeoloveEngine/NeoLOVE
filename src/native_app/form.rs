@@ -593,10 +593,12 @@ macro_rules! words {
                 match self { $(Self::$variant => $word),+ }
             }
 
+            #[allow(dead_code)]
             pub(crate) fn parse(text: &str) -> Option<Self> {
                 Self::ALL.iter().copied().find(|value| value.as_str() == text)
             }
 
+            #[allow(dead_code)]
             pub(crate) fn choices() -> String {
                 Self::ALL.iter().map(|value| value.as_str()).collect::<Vec<_>>().join(", ")
             }
@@ -731,9 +733,6 @@ impl PickMode {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.as_str() == text)
-    }
 }
 
 /// Parse a File Picker filter, "Images: png jpg | All files: *", into
@@ -792,9 +791,6 @@ impl Fit {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|fit| fit.as_str() == text)
-    }
 }
 
 impl Default for Control {
@@ -937,7 +933,16 @@ impl Control {
                 return Err(format!("{}: {what} must be a number", self.name));
             }
         }
-        Ok(())
+        let problem = match self.kind {
+            _ if self.text.is_empty() => None,
+            ControlKind::DatePicker if parse_date(&self.text).is_none() => Some("a date like \"2026-12-25\""),
+            ControlKind::TimePicker if parse_time(&self.text).is_none() => Some("a time like \"14:30\""),
+            _ => None,
+        };
+        match problem {
+            Some(wanted) => Err(format!("{}: text {:?} is not {wanted}", self.name, self.text)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1209,6 +1214,18 @@ impl Form {
 
     pub(crate) fn find(&self, name: &str) -> Option<usize> {
         self.controls.iter().position(|control| control.name == name)
+    }
+
+    /// A menu, toolbar or context menu has an entry with this name.
+    pub(crate) fn has_command(&self, name: &str) -> bool {
+        let mut found = false;
+        let mut look = |item: &MenuItem| found |= item.name == name;
+        super::menu::visit(&self.menu, &mut look);
+        super::menu::visit(&self.toolbar, &mut look);
+        for menu in &self.context_menus {
+            super::menu::visit(&menu.items, &mut look);
+        }
+        found
     }
 
     /// The first free `prefixN` name, WinForms style.

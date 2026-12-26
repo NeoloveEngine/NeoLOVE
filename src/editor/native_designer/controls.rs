@@ -5,7 +5,7 @@ use super::{Zp, centered_text_y, dim};
 use crate::editor::ui::{Rect, icon};
 use crate::native_app::form::{Align, Column, Control, ControlKind, Form, Look, tree_items};
 use crate::native_app::layout;
-use crate::native_app::menu::MenuItem;
+use crate::native_app::menu::{MenuItem, plain_text};
 
 /// Text placed as the control's `align` says.
 pub(super) fn aligned_text(p: &mut Zp, rect: Rect, text: &str, size: f32, color: [u8; 4], align: Align) {
@@ -155,6 +155,26 @@ pub(super) fn draw(p: &mut Zp, control: &Control, rect: Rect, look: &Look, text:
     }
 }
 
+/// An upright slider or progress bar: its least value is at the bottom.
+pub(super) fn draw_upright(p: &mut Zp, control: &Control, rect: Rect, look: &Look) {
+    let span = (control.max - control.min).max(f64::EPSILON);
+    let fraction = ((control.value - control.min) / span).clamp(0.0, 1.0) as f32;
+    let accent = dim(look.accent, control.enabled);
+    let slider = control.kind == ControlKind::Slider;
+    let thumb = if slider { 9.0 } else { 0.0 };
+    let width = if slider { 4.0 } else { rect.w.min(20.0) };
+    let x = rect.x + rect.w * 0.5;
+    let track = Rect::new(x - width * 0.5, rect.y + thumb, width, (rect.h - thumb * 2.0).max(0.0));
+    p.fill_round_rect(track, 2.0, look.track);
+    let filled = track.h * fraction;
+    p.fill_round_rect(Rect::new(track.x, track.bottom() - filled, width, filled), 2.0, accent);
+    if slider {
+        let y = track.bottom() - filled;
+        p.fill_circle(x, y, thumb, look.button_border);
+        p.fill_circle(x, y, thumb - 1.0, look.button);
+    }
+}
+
 /// Each tab's place in its control, and its text.
 pub(super) fn tabs(control: &Control, width_of: impl Fn(&str) -> f32) -> Vec<(Rect, &str)> {
     let mut x = 0.0;
@@ -167,11 +187,6 @@ pub(super) fn tabs(control: &Control, width_of: impl Fn(&str) -> f32) -> Vec<(Re
             (tab, item.as_str())
         })
         .collect()
-}
-
-/// `&File` without the mark of its access key.
-pub(super) fn plain(text: &str) -> String {
-    text.replace("&&", "\0").replace('&', "").replace('\0', "&")
 }
 
 pub(super) const MENU_BAR_HEIGHT: f32 = 24.0;
@@ -194,7 +209,7 @@ pub(super) fn draw_bars(p: &mut Zp, form: &Form, client: Rect, look: &Look) {
         p.fill_rect(bar, look.window);
         let mut x = bar.x + 10.0;
         for item in &form.menu {
-            let text = plain(&item.text);
+            let text = plain_text(&item.text);
             p.text_clipped(x, centered_text_y(bar, size), &text, size, look.text, bar.right() - x);
             x += p.text_width(&text, size) + 18.0;
         }

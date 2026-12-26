@@ -59,10 +59,12 @@ impl MenuItem {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn separator() -> Self {
         Self::new("", "-", "")
     }
 
+    #[cfg(test)]
     pub(crate) fn submenu(text: &str, items: Vec<MenuItem>) -> Self {
         Self {
             text: text.into(),
@@ -175,7 +177,6 @@ impl std::fmt::Display for Shortcut {
 }
 
 /// A title without the "&" that marks its access key.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn plain_text(text: &str) -> String {
     text.replace("&&", "\0").replace('&', "").replace('\0', "&")
 }
