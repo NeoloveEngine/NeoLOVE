@@ -110,6 +110,10 @@ def rust(version):
             name = package["url"].rsplit("/", 1)[1].removesuffix(".tar.gz")
             inner = f"rust-std-{target}" if part == "rust-std" else part
             files.append(archive(package["url"], package["hash"], f"{name}/{inner}/"))
+        # The source of the standard library, which rust-analyzer needs to know its types.
+        source = channel["pkg"]["rust-src"]["target"]["*"]
+        name = source["url"].rsplit("/", 1)[1].removesuffix(".tar.gz")
+        files.append(archive(source["url"], source["hash"], f"{name}/rust-src/"))
         result[key] = files
     return result
 

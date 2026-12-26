@@ -495,7 +495,7 @@ type AppModule = {
     setTextureFilter: (mode?: (TextureFilterMode | null | undefined)) => void;
     getTextureFilter: () => TextureFilterMode;
     setAntiAliasing: (mode?: (("off" | "standard" | "high" | "ultra") | null | undefined)) => void;
-    getAntiAliasing: (() => "off") | "standard" | "high" | "ultra";
+    getAntiAliasing: () => "off" | "standard" | "high" | "ultra";
 };
 
 type InputModule = {
@@ -771,7 +771,7 @@ type FsModule = {
 
 type SavesModule = {
     save: (name: string, data: any) => void;
-    load: (name: string, default?: (any | null | undefined)) => any;
+    load: (name: string, default_?: (any | null | undefined)) => any;
     exists: (name: string) => boolean;
     delete: (name: string) => boolean;
     list: () => EngineSequence<string>;
@@ -800,8 +800,8 @@ type MobileModule = {
     isWifiEnabled: () => boolean;
     isCellularEnabled: () => boolean;
     isLowPowerMode: () => boolean;
-    getNetworkType: (() => "wifi") | "cellular" | "offline";
-    getOrientation: (() => "portrait") | "landscape";
+    getNetworkType: () => "wifi" | "cellular" | "offline";
+    getOrientation: () => "portrait" | "landscape";
     isLandscape: () => boolean;
     getDeviceSize: () => [number, number];
     getSafeAreaInsets: () => [number, number, number, number];

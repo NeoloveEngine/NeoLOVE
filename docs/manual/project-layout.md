@@ -10,12 +10,14 @@ New projects include an `assets/` folder and language-specific editor tooling.
 my-game/
 |-- .luaurc
 |-- .vscode/
+|   |-- extensions.json
 |   `-- settings.json
 |-- assets/
 |-- main.luau
 |-- neolove.toml
 `-- types/
-    `-- neolove_engine_api.d.luau
+    |-- neolove_engine_api.d.luau
+    `-- neolove_types.luau
 ```
 
 Use `.luau` files for modules and behaviour scripts. NeoLOVE also reads legacy
@@ -25,21 +27,24 @@ Use `.luau` files for modules and behaviour scripts. NeoLOVE also reads legacy
 ```text
 my-game/
 |-- .vscode/
+|   |-- extensions.json
 |   `-- settings.json
 |-- assets/
 |-- main.py
 |-- neolove.toml
+|-- pyrightconfig.json
 `-- types/
     `-- neolove.pyi
 ```
 
 Use `.py` files for modules and behaviour scripts. The `.pyi` file provides
-editor type information for `neolove`.
+editor type information for `neolove`, and `pyrightconfig.json` says where it is.
 
 == C#
 ```text
 my-game/
 |-- .vscode/
+|   |-- extensions.json
 |   `-- settings.json
 |-- assets/
 |-- main.cs
@@ -55,6 +60,7 @@ provides the engine's C# bindings.
 ```text
 my-game/
 |-- .vscode/
+|   |-- extensions.json
 |   `-- settings.json
 |-- assets/
 |-- main.js
@@ -71,6 +77,7 @@ provide editor completion for the JavaScript API.
 ```text
 my-game/
 |-- .vscode/
+|   |-- extensions.json
 |   `-- settings.json
 |-- assets/
 |-- main.ts
@@ -92,6 +99,7 @@ provide the engine API types.
 | `*.neoanim` | Numeric keyframe animation clip. |
 | `assets/` | Images, sounds, fonts, shaders, and other project resources. |
 | `dist/` | Generated build output. |
+| `.vscode/`, `types/` | Settings and declarations for [code editors](code-editors.md). |
 
 ## Resource and data roots
 

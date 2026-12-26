@@ -148,6 +148,12 @@
         "checksum": "ceaa1fd4662ec04a1d3008f3d4bfe9f781773ae6e25eedb3419b348a72a9db40",
         "size": 50193600,
         "prefix": "rust-std-1.100.1-x86_64-unknown-linux-gnu/rust-std-x86_64-unknown-linux-gnu/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.gz",
+        "checksum": "6371047fbdd595fa0df700f45b829d2c26e69b35e8556f8fe43b0c5ac6656e92",
+        "size": 9519946,
+        "prefix": "rust-src-1.100.1/rust-src/"
       }
     ],
     "linux-aarch64": [
@@ -168,6 +174,12 @@
         "checksum": "49d26d5591cb129588397dfb4fd3156206a9f5ab8323bb189533536f0fc88ba0",
         "size": 50310751,
         "prefix": "rust-std-1.100.1-aarch64-unknown-linux-gnu/rust-std-aarch64-unknown-linux-gnu/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.gz",
+        "checksum": "6371047fbdd595fa0df700f45b829d2c26e69b35e8556f8fe43b0c5ac6656e92",
+        "size": 9519946,
+        "prefix": "rust-src-1.100.1/rust-src/"
       }
     ],
     "macos-x86_64": [
@@ -188,6 +200,12 @@
         "checksum": "fc1eb9cee40d8bd0a1752330f23ac6e57c250e9cedc6345b52eba0da3a655eac",
         "size": 48733533,
         "prefix": "rust-std-1.100.1-x86_64-apple-darwin/rust-std-x86_64-apple-darwin/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.gz",
+        "checksum": "6371047fbdd595fa0df700f45b829d2c26e69b35e8556f8fe43b0c5ac6656e92",
+        "size": 9519946,
+        "prefix": "rust-src-1.100.1/rust-src/"
       }
     ],
     "macos-aarch64": [
@@ -208,6 +226,12 @@
         "checksum": "ef8d90d82e0b10592f1408c5626be69db3b2f84d08cd2ad972d86393eb63df99",
         "size": 48374772,
         "prefix": "rust-std-1.100.1-aarch64-apple-darwin/rust-std-aarch64-apple-darwin/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.gz",
+        "checksum": "6371047fbdd595fa0df700f45b829d2c26e69b35e8556f8fe43b0c5ac6656e92",
+        "size": 9519946,
+        "prefix": "rust-src-1.100.1/rust-src/"
       }
     ],
     "windows-x86_64": [
@@ -234,6 +258,12 @@
         "checksum": "3bceb0ec7f1082542dab7e746446f3c7d9e441f9a252894dd335bb20faac5421",
         "size": 9594897,
         "prefix": "rust-mingw-1.100.1-x86_64-pc-windows-gnu/rust-mingw/"
+      },
+      {
+        "url": "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.gz",
+        "checksum": "6371047fbdd595fa0df700f45b829d2c26e69b35e8556f8fe43b0c5ac6656e92",
+        "size": 9519946,
+        "prefix": "rust-src-1.100.1/rust-src/"
       }
     ]
   },

@@ -1,6 +1,10 @@
 {
   "luau-lsp.platform.type": "standard",
+  "luau-lsp.sourcemap.enabled": false,
+  "luau-lsp.fflags.sync": false,
   "luau-lsp.types.definitionFiles": {
     "neolove": "./types/neolove_engine_api.d.luau"
-  }
+  },
+  "luau-lsp.plugins.enabled": true,
+  "luau-lsp.plugins.paths": ["./types/neolove_types.luau"]
 }

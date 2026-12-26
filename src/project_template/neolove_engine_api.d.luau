@@ -174,24 +174,24 @@ export type Entity = {
 	Listen: (self: Entity, event: EntityListenEvent | string, callback: (entity: Entity, event: EntityListenInfo) -> ()) -> Connection,
 	delete: (self: Entity) -> (),
 	Delete: (self: Entity) -> (),
-	addComponent: (self: Entity, component: Component) -> ComponentInstance,
-	AddComponent: (self: Entity, component: Component) -> ComponentInstance,
+	addComponent: <T>(self: Entity, component: T) -> T & ComponentInstance,
+	AddComponent: <T>(self: Entity, component: T) -> T & ComponentInstance,
 	removeComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
 	RemoveComponent: (self: Entity, target: number | ComponentInstance) -> boolean,
 	-- The first component of a kind, such as `core.Rect2D`, a component's name or a script's file name; nil if there is none.
-	getComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
-	GetComponent: (self: Entity, component: Component | string) -> ComponentInstance?,
+	getComponent: ((self: Entity, component: string) -> ComponentInstance?) & (<T>(self: Entity, component: T) -> (T & ComponentInstance)?),
+	GetComponent: ((self: Entity, component: string) -> ComponentInstance?) & (<T>(self: Entity, component: T) -> (T & ComponentInstance)?),
 	-- Every component of a kind, or all of them, in a new list.
-	getComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
-	GetComponents: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+	getComponents: ((self: Entity, component: string?) -> { ComponentInstance }) & (<T>(self: Entity, component: T) -> { T & ComponentInstance }),
+	GetComponents: ((self: Entity, component: string?) -> { ComponentInstance }) & (<T>(self: Entity, component: T) -> { T & ComponentInstance }),
 	hasComponent: (self: Entity, component: Component | string) -> boolean,
 	HasComponent: (self: Entity, component: Component | string) -> boolean,
 	-- Like `getComponent`, but searches the entity and then everything below it.
-	getComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
-	GetComponentInChildren: (self: Entity, component: Component | string) -> ComponentInstance?,
+	getComponentInChildren: ((self: Entity, component: string) -> ComponentInstance?) & (<T>(self: Entity, component: T) -> (T & ComponentInstance)?),
+	GetComponentInChildren: ((self: Entity, component: string) -> ComponentInstance?) & (<T>(self: Entity, component: T) -> (T & ComponentInstance)?),
 	-- Like `getComponents`, but searches the entity and everything below it.
-	getComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
-	GetComponentsInChildren: (self: Entity, component: (Component | string)?) -> { ComponentInstance },
+	getComponentsInChildren: ((self: Entity, component: string?) -> { ComponentInstance }) & (<T>(self: Entity, component: T) -> { T & ComponentInstance }),
+	GetComponentsInChildren: ((self: Entity, component: string?) -> { ComponentInstance }) & (<T>(self: Entity, component: T) -> { T & ComponentInstance }),
 	duplicate: (self: Entity, parent: Entity?) -> Entity,
 	Duplicate: (self: Entity, parent: Entity?) -> Entity,
 	findFirstChild: (self: Entity, name: string) -> Entity?,
@@ -266,7 +266,16 @@ export type Component = {
 	[string]: any,
 }
 
-export type ComponentInstance = Component & {
+-- Has the fields of Component itself, because `Component & {}` would make every
+-- field that a script adds `any & any`, which Luau refuses to call.
+export type ComponentInstance = {
+	name: string?,
+	__neolove_component: string?,
+	awake: ((entity: Entity, component: ComponentInstance) -> ())?,
+	update: ((entity: Entity, component: ComponentInstance, dt: number) -> ())?,
+	destroy: ((entity: Entity, component: ComponentInstance) -> ())?,
+	onDestroy: ((entity: Entity, component: ComponentInstance) -> ())?,
+	NEOLOVE_RENDERING: boolean?,
 	entity: Entity?,
 	-- True unless something switches the component off; while it is off it neither updates nor draws.
 	enabled: boolean,

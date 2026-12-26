@@ -13,6 +13,8 @@ neolove api [project-dir]
 neolove language [install|remove <language>]
 neolove plugin [search|add|update|remove|new|run|pack|publish]
 neolove package [search|add|update|remove|new|export|library|pack|publish]
+neolove vscode
+neolove lsp
 neolove update
 neolove setup-path
 neolove setup-start-menu
@@ -38,10 +40,12 @@ the corresponding explicit setup command was requested.
 | `validate-3d` | zero or one project path, required baseline path, then validation options | Runs the isolated real 3D runtime headlessly, captures one lossless frame, writes a structured report, and exits nonzero on runtime or visual failure. |
 | `editor` | zero or one project path | Opens a directory in the visual editor; `main.luau` is not required. |
 | `build` | zero or one project path plus at most one target | Validates the selected entry point and writes a package under `dist/`. |
-| `api` | zero or one project path | Refreshes `types/neolove_engine_api.d.luau` for Luau (and an existing root copy), `types/neolove.pyi` for Python, C# declarations and `NeoLOVE.csproj`, or `types/neolove.d.ts` and a missing `tsconfig.json` for JavaScript/TypeScript. |
+| `api` | zero or one project path | Refreshes `types/neolove_engine_api.d.luau` for Luau (and an existing root copy), `types/neolove.pyi` for Python, C# declarations and `NeoLOVE.csproj`, or `types/neolove.d.ts` and a missing `tsconfig.json` for JavaScript/TypeScript. Adds missing settings for code editors in `.vscode/` and `pyrightconfig.json`. |
 | `language` | nothing, or `install`/`remove` and a language | Lists what each language needs and whether it was found. `install` downloads it for NeoLOVE only, and `remove` deletes that download. |
 | `plugin` | nothing, or what to do | Lists, installs, writes and publishes [plugins](plugins.md#command-reference). |
 | `package` | nothing, or what to do | Lists, adds, makes and publishes [packages](packages.md#command-reference). |
+| `vscode` | none | Installs the [extension for VS Code](code-editors.md) in every VS Code, VSCodium, Cursor and Windsurf it finds. |
+| `lsp` | none | Runs the [language server](code-editors.md#other-editors) on standard input and output, for code editors. |
 | `update` | none | Fast-forwards the tracked engine branch, rebuilds the same feature set, and replaces the executable. The source checkout must be clean. |
 | `setup-path` | none | Adds NeoLOVE to the user PATH if needed. |
 | `setup-start-menu` | none | Refreshes the per-user application-launcher entry. |

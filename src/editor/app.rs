@@ -1281,6 +1281,7 @@ enum Action {
     NewPhysicsMaterial,
     RevealInExplorer,
     OpenProjectInVscode,
+    InstallVscodeExtension,
     OpenPath(PathBuf),
     UseAsSky(PathBuf),
     OpenAnimation(PathBuf),
@@ -2520,6 +2521,7 @@ pub struct EditorApp {
     run_stage_dir: Option<PathBuf>,
     /// Receiver for the outcome of a launched `Build` (None when finished).
     build_rx: Option<std::sync::mpsc::Receiver<EditorBuildEvent>>,
+    vscode_rx: Option<std::sync::mpsc::Receiver<Result<Vec<&'static str>, String>>>,
     /// A freshly created logger IPC session waiting to be picked up by the
     /// windowing layer to open/show the logger window.
     /// The live connection to the running game, kept for the run.
@@ -2752,6 +2754,7 @@ impl EditorApp {
             game_view_size: (960, 540),
             run_stage_dir: None,
             build_rx: None,
+            vscode_rx: None,
             runtime_session: None,
             runtime_panel: None,
             runtime_tab_active: false,
@@ -17636,6 +17639,12 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::InstallVscodeExtension,
+                glyph: icon::CODE,
+                label: "Install VS Code Extension".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::RevealInExplorer,
                 glyph: icon::OPEN_IN_NEW,
                 label: "Reveal in File Manager".into(),
@@ -19995,6 +20004,7 @@ impl EditorApp {
             }
             Action::RevealInExplorer => self.reveal_in_explorer(),
             Action::OpenProjectInVscode => self.open_project_in_vscode(),
+            Action::InstallVscodeExtension => self.install_vscode_extension(),
             Action::OpenPath(p) => self.open_path(&p),
             Action::UseAsSky(path) => self.use_as_sky(&path),
             Action::OpenAnimation(p) => self.open_animation_path(p),
@@ -21312,7 +21322,7 @@ impl EditorApp {
             self.bin_dir.join(&name)
         };
         let native_template;
-        let template = "--!strict\n-- Values wrapped in Inspector appear in the visual editor.\n\nlocal Behaviour = {\n\tspeed = Inspector(100),\n\ttint = Inspector(Color4(255, 255, 255)),\n}\n\nfunction Behaviour.awake(entity, self)\nend\n\nfunction Behaviour.update(entity, self, dt)\nend\n\nreturn Behaviour\n";
+        let template = "--!strict\n-- Values wrapped in Inspector appear in the visual editor.\n\nlocal Behaviour = {\n\tspeed = Inspector(100),\n\ttint = Inspector(Color4(255, 255, 255)),\n}\n\nfunction Behaviour.awake(entity: Entity, self)\nend\n\nfunction Behaviour.update(entity: Entity, self, dt: number)\nend\n\nreturn Behaviour\n";
         let csharp_template;
         let template =
             if name.ends_with(".cs") {
@@ -21902,58 +21912,42 @@ impl EditorApp {
     }
 
     fn open_project_in_vscode(&mut self) {
-        for command in ["code", "code-insiders", "codium"] {
-            match std::process::Command::new(command)
-                .arg("--reuse-window")
-                .arg(&self.project_root)
-                .spawn()
-            {
-                Ok(_) => {
-                    self.status = format!("Opened project in {command}");
-                    return;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    self.status = format!("Failed to open VS Code: {error}");
-                    return;
-                }
+        self.status = match crate::vscode::open(&self.project_root) {
+            Ok(editor) => format!("Opened project in {editor}"),
+            Err(error) => error,
+        };
+    }
+
+    /// Installs NeoLOVE's extension. That takes VS Code a few seconds.
+    fn install_vscode_extension(&mut self) {
+        if self.vscode_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::vscode::install());
+        });
+        self.vscode_rx = Some(rx);
+        self.status = "Installing the VS Code extension…".into();
+    }
+
+    fn poll_vscode(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.vscode_rx else { return false };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => Err("The installation stopped unexpectedly.".into()),
+        };
+        self.vscode_rx = None;
+        match result {
+            Ok(editors) => self.status = format!("Installed the NeoLOVE extension in {}", editors.join(", ")),
+            Err(message) => {
+                self.status = "The VS Code extension was not installed".into();
+                self.popup = Some(Popup::Error { message, copied: false });
             }
         }
-
-        for (app_id, label) in [
-            ("com.visualstudio.code", "VS Code Flatpak"),
-            ("com.visualstudio.code.insiders", "VS Code Insiders Flatpak"),
-            ("com.vscodium.codium", "VSCodium Flatpak"),
-        ] {
-            match flatpak_app_installed(app_id) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-                Err(error) => {
-                    self.status = format!("Failed to query Flatpak VS Code apps: {error}");
-                    return;
-                }
-            }
-
-            match std::process::Command::new("flatpak")
-                .arg("run")
-                .arg(app_id)
-                .arg("--reuse-window")
-                .arg(&self.project_root)
-                .spawn()
-            {
-                Ok(_) => {
-                    self.status = format!("Opened project in {label}");
-                    return;
-                }
-                Err(error) => {
-                    self.status = format!("Failed to open {label}: {error}");
-                    return;
-                }
-            }
-        }
-
-        self.status = "VS Code command not found on PATH or Flatpak".to_string();
+        true
     }
 
     /// Open a file or folder with the OS default handler.
@@ -22519,6 +22513,11 @@ impl EditorApp {
         self.build_rx.is_some()
     }
 
+    /// True while something that [`Self::poll_build`] looks after is going on.
+    pub fn work_pending(&self) -> bool {
+        self.build_pending() || self.vscode_rx.is_some()
+    }
+
     /// Poll the running preview; returns true if it just finished (so the
     /// caller should redraw). On a failure an error popup is opened.
     pub fn poll_run(&mut self) -> bool {
@@ -22568,7 +22567,7 @@ impl EditorApp {
     pub fn poll_build(&mut self) -> bool {
         use std::sync::mpsc::TryRecvError;
 
-        let mut changed = false;
+        let mut changed = self.poll_vscode();
         while let Some(rx) = &self.build_rx {
             let outcome = match rx.try_recv() {
                 Ok(EditorBuildEvent::Progress { fraction, message }) => {
@@ -27225,16 +27224,6 @@ pub(crate) fn configured_start_scene_path(root: &Path) -> PathBuf {
     normalize_start_scene_setting(root, &settings.start_scene)
         .map(|setting| resolve_project_start_scene_path(root, &setting))
         .unwrap_or_else(|_| root.join(super::DEFAULT_SCENE_FILE))
-}
-
-fn flatpak_app_installed(app_id: &str) -> std::io::Result<bool> {
-    std::process::Command::new("flatpak")
-        .arg("info")
-        .arg(app_id)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
 }
 
 fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {

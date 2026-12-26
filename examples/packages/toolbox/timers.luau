@@ -1,6 +1,6 @@
 local Timers = {}
 
-local waiting = {}
+local waiting: { any } = {}
 local running = false
 
 local function start()

@@ -790,7 +790,7 @@ pub fn run_editor(project_root: PathBuf) -> Result<(), String> {
             // Background work is polled by the same cadence (and never later
             // than the previous 250 ms polling interval).
             let mut wake = pacer.next_frame().min(next_auxiliary_frame);
-            if editor.run_pending() || editor.build_pending() {
+            if editor.run_pending() || editor.work_pending() {
                 wake = wake.min(Instant::now() + BACKGROUND_POLL_INTERVAL);
             }
             *control_flow = ControlFlow::WaitUntil(wake);

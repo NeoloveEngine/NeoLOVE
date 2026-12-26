@@ -274,9 +274,9 @@ class Entity:
     parent: Entity | None
     children: EngineSequence[Entity]
     components: EngineSequence[ComponentInstance]
-    def listen(self, event: EntityListenEvent | str, callback: Callable[[Entity, EntityListenInfo], None], /) -> Connection:
+    def listen(self, event: EntityListenEvent | str, callback: Callable[[Entity, EntityListenInfo], object], /) -> Connection:
         ...
-    def Listen(self, event: EntityListenEvent | str, callback: Callable[[Entity, EntityListenInfo], None], /) -> Connection:
+    def Listen(self, event: EntityListenEvent | str, callback: Callable[[Entity, EntityListenInfo], object], /) -> Connection:
         ...
     def delete(self) -> None:
         ...
@@ -441,23 +441,23 @@ class Entity:
     def __setattr__(self, name: str, value: Any) -> None: ...
 
 class System:
-    awake: Callable[[], None] | None
-    update: Callable[[float], None] | None
-    lateUpdate: Callable[[float], None] | None
-    fixedUpdate: Callable[[float], None] | None
+    awake: Callable[[], object] | None
+    update: Callable[[float], object] | None
+    lateUpdate: Callable[[float], object] | None
+    fixedUpdate: Callable[[float], object] | None
     def __getattr__(self, name: str) -> Any: ...
     def __setattr__(self, name: str, value: Any) -> None: ...
 
-CollisionCallback: TypeAlias = Callable[[Entity, Collider2D, Entity, Collider2D, float], None]
+CollisionCallback: TypeAlias = Callable[[Entity, Collider2D, Entity, Collider2D, float], object]
 
 class Component:
     name: str | None
     __neolove_component: str | None
     enabled: bool | None
-    awake: Callable[[Entity, ComponentInstance], None] | None
-    update: Callable[[Entity, ComponentInstance, float], None] | None
-    destroy: Callable[[Entity, ComponentInstance], None] | None
-    onDestroy: Callable[[Entity, ComponentInstance], None] | None
+    awake: Callable[[Entity, ComponentInstance], object] | None
+    update: Callable[[Entity, ComponentInstance, float], object] | None
+    destroy: Callable[[Entity, ComponentInstance], object] | None
+    onDestroy: Callable[[Entity, ComponentInstance], object] | None
     NEOLOVE_RENDERING: bool | None
     def __getattr__(self, name: str) -> Any: ...
     def __setattr__(self, name: str, value: Any) -> None: ...
@@ -1363,12 +1363,12 @@ MediaAccessResultDict = TypedDict('MediaAccessResultDict', {
 }, total=False)
 
 class MicrophoneModule:
-    def listDevices(self, callback: Callable[[MediaDeviceResult], None], /) -> float:
+    def listDevices(self, callback: Callable[[MediaDeviceResult], object], /) -> float:
         ...
-    def enumerateDevices(self, callback: Callable[[MediaDeviceResult], None], /) -> float:
+    def enumerateDevices(self, callback: Callable[[MediaDeviceResult], object], /) -> float:
         ...
     requestAccess: Any
-    def requestDevice(self, deviceId: str, callback: Callable[[MediaAccessResult], None], /) -> float:
+    def requestDevice(self, deviceId: str, callback: Callable[[MediaAccessResult], object], /) -> float:
         ...
     def cancelRequest(self, requestId: float, /) -> bool:
         ...
@@ -1379,7 +1379,7 @@ class MicrophoneModule:
 
 class MediaModule:
     enumerateDevices: Any
-    def requestAccess(self, options: MediaRequestOptions | MediaRequestOptionsDict, callback: Callable[[MediaAccessResult], None], /) -> float:
+    def requestAccess(self, options: MediaRequestOptions | MediaRequestOptionsDict, callback: Callable[[MediaAccessResult], object], /) -> float:
         ...
     def cancelRequest(self, requestId: float, /) -> bool:
         ...
@@ -1606,7 +1606,7 @@ HttpRequestOptionsDict = TypedDict('HttpRequestOptionsDict', {
 
 class HttpModule:
     request: Any
-    def get(self, url: str, callback: Callable[[HttpResponse], None], /) -> float:
+    def get(self, url: str, callback: Callable[[HttpResponse], object], /) -> float:
         ...
     def _poll(self) -> None:
         ...
@@ -1664,9 +1664,9 @@ class ServerClientHandle:
     is_host: bool
     def send(self, payload: EngineBuffer | bytes | bytearray, /) -> bool:
         ...
-    def addCallback(self, callback: Callable[[EngineBuffer], None], /) -> None:
+    def addCallback(self, callback: Callable[[EngineBuffer], object], /) -> None:
         ...
-    def addcallback(self, callback: Callable[[EngineBuffer], None], /) -> None:
+    def addcallback(self, callback: Callable[[EngineBuffer], object], /) -> None:
         ...
     def disconnect(self) -> bool:
         ...
@@ -1680,13 +1680,13 @@ class ServerClientHandle:
         ...
 
 class ServerEventClientHandle(ServerClientHandle):
-    def on(self, eventName: str, callback: Callable[[Any, str, ServerEventClientHandle], None], /) -> Callable[[Any, str, ServerEventClientHandle], None]:
+    def on(self, eventName: str, callback: Callable[[Any, str, ServerEventClientHandle], object], /) -> Callable[[Any, str, ServerEventClientHandle], object]:
         ...
-    def once(self, eventName: str, callback: Callable[[Any, str, ServerEventClientHandle], None], /) -> Callable[[Any, str, ServerEventClientHandle], None]:
+    def once(self, eventName: str, callback: Callable[[Any, str, ServerEventClientHandle], object], /) -> Callable[[Any, str, ServerEventClientHandle], object]:
         ...
-    def off(self, eventName: str, callback: Callable[..., None], /) -> bool:
+    def off(self, eventName: str, callback: Callable[..., object], /) -> bool:
         ...
-    def onAny(self, callback: Callable[[str, Any, ServerEventClientHandle], None], /) -> Callable[[str, Any, ServerEventClientHandle], None]:
+    def onAny(self, callback: Callable[[str, Any, ServerEventClientHandle], object], /) -> Callable[[str, Any, ServerEventClientHandle], object]:
         ...
     def emit(self, eventName: str, data: Any, /) -> bool:
         ...
@@ -1735,10 +1735,10 @@ class ServerPeer:
 
 class ServerService:
     name: str | None
-    onStart: Callable[[HostedServerServiceHandle], None] | None
-    onConnect: Callable[[ServerPeer], None] | None
-    onMessage: Callable[[ServerPeer, str, Any], None] | None
-    onDisconnect: Callable[[ServerPeer], None] | None
+    onStart: Callable[[HostedServerServiceHandle], object] | None
+    onConnect: Callable[[ServerPeer], object] | None
+    onMessage: Callable[[ServerPeer, str, Any], object] | None
+    onDisconnect: Callable[[ServerPeer], object] | None
     def host(self, port: float, options: ServerHostOptions | ServerHostOptionsDict | None = ..., /) -> HostedServerServiceHandle:
         ...
     def connect(self, url: str, /) -> ServerEventClientHandle:
@@ -2415,11 +2415,11 @@ class TweenHandle:
         ...
 
 class TweeningModule:
-    def to(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], None] | None = ..., /) -> TweenHandle:
+    def to(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], object] | None = ..., /) -> TweenHandle:
         ...
-    def new(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], None] | None = ..., /) -> TweenHandle:
+    def new(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], object] | None = ..., /) -> TweenHandle:
         ...
-    def create(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], None] | None = ..., /) -> TweenHandle:
+    def create(self, target: Mapping[str, Any], key: Any, value: float, duration: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., onComplete: Callable[[], object] | None = ..., /) -> TweenHandle:
         ...
     def cancelAll(self) -> float:
         ...
@@ -2429,7 +2429,7 @@ class TweeningModule:
         ...
     def ease(self, t: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., /) -> float:
         ...
-    update: Callable[[float], None]
+    update: Callable[[float], object]
 
 class TimerHandle:
     def cancel(self) -> bool:
@@ -2449,9 +2449,9 @@ class TimerHandle:
 
 class TimersModule:
     """Callbacks in game time. A timer with an owner ends when that entity is deleted."""
-    def after(self, seconds: float, callback: Callable[[], None], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+    def after(self, seconds: float, callback: Callable[[], object], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
         ...
-    def every(self, seconds: float, callback: Callable[[], None], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+    def every(self, seconds: float, callback: Callable[[], object], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
         """Runs `count` times, or until it is cancelled."""
         ...
     def cancelAll(self) -> float:
@@ -3007,8 +3007,8 @@ class Rigidbody3D(ComponentInstance):
     ccd_normal_y: float
     ccd_normal_z: float
     ccd_quality: Physics3DContactQuality | None
-    onContact: Callable[[Physics3DBodyContact], None] | None
-    onTrigger: Callable[[Physics3DBodyContact], None] | None
+    onContact: Callable[[Physics3DBodyContact], object] | None
+    onTrigger: Callable[[Physics3DBodyContact], object] | None
     def setOnContact(self, callback: Physics3DContactCallback | None = ..., /) -> None:
         ...
     def setOnTrigger(self, callback: Physics3DContactCallback | None = ..., /) -> None:
@@ -3057,7 +3057,7 @@ Trigger3DOverlapDict = TypedDict('Trigger3DOverlapDict', {
     'exact': bool,
 }, total=False)
 
-Trigger3DCallback: TypeAlias = Callable[[Trigger3DOverlap], None]
+Trigger3DCallback: TypeAlias = Callable[[Trigger3DOverlap], object]
 
 class Trigger3D(ComponentInstance):
     """Dedicated non-resolving volume. Geometry and collision filtering use the
@@ -3083,9 +3083,9 @@ class Trigger3D(ComponentInstance):
     mask: float
     overlap_count: float
     overlapping_entity_ids: EngineSequence[float]
-    onEnter: Callable[[Trigger3DOverlap], None] | None
-    onStay: Callable[[Trigger3DOverlap], None] | None
-    onExit: Callable[[Trigger3DOverlap], None] | None
+    onEnter: Callable[[Trigger3DOverlap], object] | None
+    onStay: Callable[[Trigger3DOverlap], object] | None
+    onExit: Callable[[Trigger3DOverlap], object] | None
     def setOnEnter(self, callback: Trigger3DCallback | None = ..., /) -> None:
         ...
     def setOnStay(self, callback: Trigger3DCallback | None = ..., /) -> None:
@@ -3133,10 +3133,10 @@ class Joint3D(ComponentInstance):
     broken: bool
     position: float
     force: float
-    onBreak: Callable[[Joint3D], None] | None
+    onBreak: Callable[[Joint3D], object] | None
     def connect(self, entity: Entity | Mapping[str, Any] | None = ..., /) -> None:
         ...
-    def setOnBreak(self, callback: Callable[[Joint3D], None] | None = ..., /) -> None:
+    def setOnBreak(self, callback: Callable[[Joint3D], object] | None = ..., /) -> None:
         ...
 
 class CharacterController3D(ComponentInstance):
@@ -3169,15 +3169,15 @@ class CharacterController3D(ComponentInstance):
     ground_normal_y: float
     ground_normal_z: float
     collision_count: float
-    onCollision: Callable[[Physics3DSweepHit], None] | None
-    onGrounded: Callable[[Physics3DGroundHit], None] | None
+    onCollision: Callable[[Physics3DSweepHit], object] | None
+    onGrounded: Callable[[Physics3DGroundHit], object] | None
     def move(self, x: float, y: float, z: float, /) -> CharacterController3DMoveResult:
         ...
     def Move(self, x: float, y: float, z: float, /) -> CharacterController3DMoveResult:
         ...
-    def setOnCollision(self, callback: Callable[[Physics3DSweepHit], None] | None = ..., /) -> None:
+    def setOnCollision(self, callback: Callable[[Physics3DSweepHit], object] | None = ..., /) -> None:
         ...
-    def setOnGrounded(self, callback: Callable[[Physics3DGroundHit], None] | None = ..., /) -> None:
+    def setOnGrounded(self, callback: Callable[[Physics3DGroundHit], object] | None = ..., /) -> None:
         ...
 
 class Raycast3D(ComponentInstance):
@@ -3206,10 +3206,10 @@ class Raycast3D(ComponentInstance):
     normal_x: float
     normal_y: float
     normal_z: float
-    onHit: Callable[[Physics3DRaycastHit], None] | None
+    onHit: Callable[[Physics3DRaycastHit], object] | None
     def cast(self) -> Physics3DRaycastHit | None:
         ...
-    def setOnHit(self, callback: Callable[[Physics3DRaycastHit], None] | None = ..., /) -> None:
+    def setOnHit(self, callback: Callable[[Physics3DRaycastHit], object] | None = ..., /) -> None:
         ...
 
 Shape2DShape: TypeAlias = Literal['box', 'circle', 'triangle', 'right_triangle', 'righttriangle', 'rightangledtriangle']
@@ -3583,10 +3583,10 @@ class TextInput(BaseDrawableComponent, UiTextStyle):
         ...
     def Blur(self) -> None:
         ...
-    onChanged: Callable[[Entity, TextInput, str], None] | None
-    onSubmit: Callable[[Entity, TextInput, str], None] | None
-    onFocus: Callable[[Entity, TextInput], None] | None
-    onBlur: Callable[[Entity, TextInput], None] | None
+    onChanged: Callable[[Entity, TextInput, str], object] | None
+    onSubmit: Callable[[Entity, TextInput, str], object] | None
+    onFocus: Callable[[Entity, TextInput], object] | None
+    onBlur: Callable[[Entity, TextInput], object] | None
 
 class Panel(BaseDrawableComponent):
     """A customizable UI container. Defaults match Visual Studio Code's Dark+ theme."""
@@ -3646,13 +3646,13 @@ class Button(BaseDrawableComponent, UiTextStyle):
         ...
     def Blur(self) -> None:
         ...
-    onClick: Callable[[Entity, Button], None] | None
-    onPress: Callable[[Entity, Button], None] | None
-    onRelease: Callable[[Entity, Button], None] | None
-    onHoverEnter: Callable[[Entity, Button], None] | None
-    onHoverLeave: Callable[[Entity, Button], None] | None
-    onFocus: Callable[[Entity, Button], None] | None
-    onBlur: Callable[[Entity, Button], None] | None
+    onClick: Callable[[Entity, Button], object] | None
+    onPress: Callable[[Entity, Button], object] | None
+    onRelease: Callable[[Entity, Button], object] | None
+    onHoverEnter: Callable[[Entity, Button], object] | None
+    onHoverLeave: Callable[[Entity, Button], object] | None
+    onFocus: Callable[[Entity, Button], object] | None
+    onBlur: Callable[[Entity, Button], object] | None
 
 class Slider(BaseDrawableComponent):
     """A draggable value slider. Hover colours for the track, fill, and thumb are
@@ -3704,9 +3704,9 @@ class Slider(BaseDrawableComponent):
         ...
     def Blur(self) -> None:
         ...
-    onChanged: Callable[[Entity, Slider, float], None] | None
-    onFocus: Callable[[Entity, Slider], None] | None
-    onBlur: Callable[[Entity, Slider], None] | None
+    onChanged: Callable[[Entity, Slider, float], object] | None
+    onFocus: Callable[[Entity, Slider], object] | None
+    onBlur: Callable[[Entity, Slider], object] | None
 
 class Dropdown(BaseDrawableComponent, UiTextStyle):
     """A selectable dropdown with a scrollable popup menu."""
@@ -3768,9 +3768,9 @@ class Dropdown(BaseDrawableComponent, UiTextStyle):
         ...
     def Blur(self) -> None:
         ...
-    onChanged: Callable[[Entity, Dropdown, float, str], None] | None
-    onFocus: Callable[[Entity, Dropdown], None] | None
-    onBlur: Callable[[Entity, Dropdown], None] | None
+    onChanged: Callable[[Entity, Dropdown, float, str], object] | None
+    onFocus: Callable[[Entity, Dropdown], object] | None
+    onBlur: Callable[[Entity, Dropdown], object] | None
 
 class ScrollListItem:
     text: str | None
@@ -3853,9 +3853,9 @@ class ScrollList(BaseDrawableComponent, UiTextStyle):
         ...
     def Blur(self) -> None:
         ...
-    onChanged: Callable[[Entity, ScrollList, float, str], None] | None
-    onFocus: Callable[[Entity, ScrollList], None] | None
-    onBlur: Callable[[Entity, ScrollList], None] | None
+    onChanged: Callable[[Entity, ScrollList, float, str], object] | None
+    onFocus: Callable[[Entity, ScrollList], object] | None
+    onBlur: Callable[[Entity, ScrollList], object] | None
 
 class Sprite2D(BaseDrawableComponent):
     filter: Literal['inherit', 'nearest', 'linear', 'smooth'] | None
@@ -4007,12 +4007,12 @@ class Collider2D(ComponentInstance):
     friction: float
     touching: bool
     last_hit_id: float
-    onCollisionEnter: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
-    onCollisionStay: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
-    onCollisionExit: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
-    onTriggerEnter: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
-    onTriggerStay: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
-    onTriggerExit: Callable[[Entity, Collider2D, Entity, Collider2D, float], None] | None
+    onCollisionEnter: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
+    onCollisionStay: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
+    onCollisionExit: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
+    onTriggerEnter: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
+    onTriggerStay: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
+    onTriggerExit: Callable[[Entity, Collider2D, Entity, Collider2D, float], object] | None
     def setOnCollisionEnter(self, callback: CollisionCallback | None = ..., /) -> None:
         ...
     def setOnCollisionStay(self, callback: CollisionCallback | None = ..., /) -> None:
@@ -4381,7 +4381,7 @@ Physics3DBodyContactDict = TypedDict('Physics3DBodyContactDict', {
     'time_fraction': float,
 }, total=False)
 
-Physics3DContactCallback: TypeAlias = Callable[[Physics3DBodyContact], None]
+Physics3DContactCallback: TypeAlias = Callable[[Physics3DBodyContact], object]
 
 class Physics3DResolveOptions:
     response: bool | None
@@ -5208,7 +5208,7 @@ class FormsModule:
     """Host OS: 'windows', 'macos' or 'linux'. Native projects only."""
     unified: bool
     """True when the form uses Unify UI (one look on every OS)."""
-    def on(self, control: str, event: FormsEvent, callback: Callable[[str, float, float], None], /) -> None:
+    def on(self, control: str, event: FormsEvent, callback: Callable[[str], object] | Callable[[str, float, float], object], /) -> None:
         """Run callback(controlName) when the user clicks or changes a control.
         Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
         mouse position: callback(name, x, y). forms.on('dialog', 'close', fn)
@@ -5308,7 +5308,7 @@ class FormsModule:
     def setTray(self, tray: FormsTray | FormsTrayDict | None = ..., /) -> None:
         """An icon by the clock (macOS: in the menu bar); nil removes it."""
         ...
-    def run(self, program: str, arguments: Iterable[str] | None = ..., callback: Callable[[FormsRunResult], None] | None = ..., /) -> float:
+    def run(self, program: str, arguments: Iterable[str] | None = ..., callback: Callable[[FormsRunResult], object] | None = ..., /) -> float:
         """Run a program without waiting. callback gets its result once it ends."""
         ...
     def stopRun(self, run: float, /) -> None:
@@ -5340,10 +5340,10 @@ class FormsModule:
         ...
     def setTitle(self, title: str, form: str | None = ..., /) -> None:
         ...
-    def every(self, seconds: float, callback: Callable[[], None], /) -> float:
+    def every(self, seconds: float, callback: Callable[[], object], /) -> float:
         """Repeating / one-shot timers; both return an id for cancel."""
         ...
-    def after(self, seconds: float, callback: Callable[[], None], /) -> float:
+    def after(self, seconds: float, callback: Callable[[], object], /) -> float:
         ...
     def cancel(self, timer: float, /) -> None:
         ...
