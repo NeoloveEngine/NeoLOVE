@@ -19,5 +19,7 @@ Build with `neolove build --webasm`, then serve `dist/webasm` over HTTP(S).
 - 2D fragment shaders use WebGL when available and software otherwise. WebGL uses edge multisampling for 2D shader geometry, and ordinary 2D geometry, images and text composite in draw order. Custom 3D fragment shaders require WebGL.
 - Keyboard and mouse names match the Input reference.
 
-Use relative URLs/assets and avoid assuming host filesystem paths. Persisted
-browser storage depends on the host page and Emscripten filesystem setup.
+Use relative URLs/assets and avoid assuming host filesystem paths. Files written
+with `fs` last until the page is closed, unless the host page sets up persistent
+storage. Use [saves](saves.md) for data that must last: it is kept in
+`localStorage`.

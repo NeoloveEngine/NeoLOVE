@@ -110,6 +110,8 @@ pub mod icon {
     pub const PHONE_ANDROID: char = '\u{e324}';
     pub const VIDEOCAM: char = '\u{e04b}';
     pub const SCREEN_ROTATION: char = '\u{e1c1}';
+    pub const WB_SUNNY: char = '\u{e430}';
+    pub const VOLUME_UP: char = '\u{e050}';
     pub const CLOSE: char = '\u{e5cd}';
     /// Rates a language's relative runtime speed in the Hub.
     pub const BOLT: char = '\u{ea0b}';
@@ -1503,6 +1505,11 @@ impl<'a> Painter<'a> {
         truncated.push('…');
         self.text(x, y, &truncated, size, color);
         self.set_clip_raw(previous_clip);
+    }
+
+    /// The lines that [`Self::text_wrapped`] makes of a text.
+    pub fn wrapped_lines(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        wrap_text_lines(self, text, size, width)
     }
 
     /// Draw text word-wrapped inside `rect`, hard-breaking a single overlong

@@ -599,6 +599,19 @@ export type InputModule = {
 	getInvertMouse: () -> (boolean, boolean),
 	getLastKeyPressed: () -> string?,
 	getCharPressed: () -> string?,
+	-- Give an action the keys that trigger it, instead of those it had. Besides key
+	-- names there are "mouse left", "mouse right", "mouse middle", "wheel up" and "wheel down".
+	bindAction: (name: string, bindings: string | { string }) -> (),
+	unbindAction: (name: string) -> boolean,
+	getActionBindings: (name: string) -> { string }?,
+	-- An action goes down with the first of its keys and up with the last one.
+	isActionDown: (name: string) -> boolean,
+	isActionPressed: (name: string) -> boolean,
+	isActionReleased: (name: string) -> boolean,
+	-- -1, 0 or 1 for two opposite actions.
+	getAxis: (negative: string, positive: string) -> number,
+	-- A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D.
+	getVector: (left: string, right: string, up: string, down: string) -> (number, number),
 	showKeyboard: (implicit: boolean?) -> boolean,
 	openKeyboard: (implicit: boolean?) -> boolean,
 	hideKeyboard: (implicitOnly: boolean?) -> boolean,
@@ -847,6 +860,19 @@ export type FsModule = {
 	rename: (from: string, to: string) -> (),
 	copy: (from: string, to: string) -> (),
 	removeFile: (path: string) -> boolean,
+}
+
+-- Save games by name: letters, digits, "-" and "_". They also last in web builds.
+export type SavesModule = {
+	-- Saves numbers, strings, booleans and tables of them, instead of what had that name.
+	save: (name: string, data: any) -> (),
+	-- What was saved, or `default` if there is no such save.
+	load: (name: string, default: any?) -> any,
+	exists: (name: string) -> boolean,
+	-- False if there was no such save.
+	delete: (name: string) -> boolean,
+	-- The names of all saves, sorted.
+	list: () -> { string },
 }
 
 export type AndroidModule = {
@@ -1229,6 +1255,34 @@ export type PluginsModule = {
 	require: (name: string) -> any,
 }
 
+-- A package in the project's `packages` folder.
+export type PackageInfo = {
+	name: string,
+	title: string,
+	version: string,
+	description: string,
+	author: string,
+	-- Its folder, such as `packages/toolbox`.
+	path: string,
+}
+
+-- The packages of this project: libraries of scripts, prefabs and assets.
+export type PackagesModule = {
+	list: () -> { PackageInfo },
+	has: (name: string) -> boolean,
+	-- What the package's `main` script returned. It runs when the game first asks for it.
+	-- `toolbox/math.luau` is a script of the package instead.
+	require: (name: string) -> any,
+	-- The project path of a file in a package, for every function that takes one. Raises an
+	-- error if the package does not have it. Without a file, the package's folder.
+	path: (name: string, file: string?) -> string,
+	-- The project paths of all files in a package, or in one of its folders.
+	files: (name: string, folder: string?) -> { string },
+	-- Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+	-- its components start.
+	spawn: (name: string, prefab: string, parent: Entity?, fields: { [string]: any }?) -> Entity,
+}
+
 -- A component of an entity in the scene that is open in the editor.
 export type EditorComponent = {
 	-- Such as `Rect2D`, or the path of a script.
@@ -1282,14 +1336,20 @@ export type EditorModule = {
 	-- Shows a line in the editor's status bar when the command is done.
 	message: (text: string) -> (),
 	-- Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
-	fetchJson: (url: string) -> any,
+	-- `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+	fetchJson: (url: string, options: { [string]: any }?) -> any,
+	-- Downloads a text, such as a web page.
+	fetchText: (url: string, options: { [string]: any }?) -> string,
 	-- Downloads a file to a path in the project.
-	download: (url: string, path: string) -> (),
+	download: (url: string, path: string, options: { [string]: any }?) -> (),
 	-- Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+	-- Names that some systems can't have are changed.
 	unzip: (path: string, folder: string) -> { string },
 	-- Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
 	-- Channels that are left out come from the picture `base`, or are 255.
 	packImage: (path: string, channels: { [string]: any }) -> (),
+	-- Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too.
+	convertImage: (path: string, target: string) -> (),
 	-- A folder of the project that is deleted when the command is done.
 	temporaryFolder: () -> string,
 }
@@ -1446,6 +1506,28 @@ export type TweeningModule = {
 	count: () -> number,
 	ease: (t: number, style: EasingStyle?, direction: EasingDirection?) -> number,
 	update: (dt: number) -> (),
+}
+
+export type TimerHandle = {
+	-- These return false if the timer is done, or already paused or running.
+	cancel: (self: TimerHandle) -> boolean,
+	pause: (self: TimerHandle) -> boolean,
+	resume: (self: TimerHandle) -> boolean,
+	isDone: (self: TimerHandle) -> boolean,
+	isPaused: (self: TimerHandle) -> boolean,
+	-- Seconds until the next run, or 0 if there is none.
+	remaining: (self: TimerHandle) -> number,
+}
+
+-- Callbacks in game time. A timer with an owner ends when that entity is deleted.
+export type TimersModule = {
+	after: (seconds: number, callback: () -> (), owner: Entity?) -> TimerHandle,
+	-- Runs `count` times, or until it is cancelled.
+	every: (seconds: number, callback: () -> (), count: number?, owner: Entity?) -> TimerHandle,
+	cancelAll: () -> number,
+	pauseAll: () -> number,
+	resumeAll: () -> number,
+	count: () -> number,
 }
 
 export type AnimationKeyframe = {
@@ -3475,6 +3557,7 @@ declare audio: AudioModule
 declare media: MediaModule
 declare microphone: MicrophoneModule
 declare fs: FsModule
+declare saves: SavesModule
 declare android: AndroidModule
 declare mobile: MobileModule
 declare http: HttpModule
@@ -3485,12 +3568,14 @@ declare discord: DiscordModule
 declare shaders: ShadersModule
 declare gpu: GpuModule
 declare plugins: PluginsModule
+declare packages: PackagesModule
 declare editor: EditorModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
 declare prefab: PrefabsModule
 declare tweening: TweeningModule
 declare tween: TweeningModule
+declare timers: TimersModule
 declare animation: AnimationModule
 declare animations: AnimationModule
 declare transform: TransformModule

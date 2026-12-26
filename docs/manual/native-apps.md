@@ -508,7 +508,7 @@ language and is available only in Native projects.
 | `forms.platform` | `"windows"`, `"macos"` or `"linux"`. |
 | `forms.unified` | Whether the form uses Unify UI. |
 
-The `fs`, `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
+The `fs`, `saves`, `http`, `websocket`, `Rng`, `native`/`requireNative` and `require`
 modules are also available. Game modules (`ecs`, `graphics`, `input`, ...) are
 not: there is no game window.
 

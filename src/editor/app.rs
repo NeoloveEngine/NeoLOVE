@@ -50,8 +50,12 @@ use super::visual_regression3d::{VisualBaselineMetadata, VisualDiffReport, compa
 
 const TOOLBAR_H: f32 = 40.0;
 
+#[path = "package_window.rs"]
+mod package_window;
 #[path = "plugin_window.rs"]
 mod plugin_window;
+#[path = "asset_browser.rs"]
+mod asset_browser;
 #[path = "studio.rs"]
 mod studio;
 #[path = "settings_dialog.rs"]
@@ -1261,6 +1265,9 @@ enum Action {
     OpenViewTools(f32, f32),
     OpenEditorSettings,
     OpenPlugins,
+    OpenPackages,
+    ExportPackage(Vec<PathBuf>),
+    OpenAssets,
     /// A plugin's command, by its place in the plugin's list.
     RunPluginCommand(String, usize),
     OpenProjectWindowSettings,
@@ -1813,6 +1820,7 @@ enum Pending {
     UpdateEngine,
     DownloadLanguage,
     CreatePlugin,
+    CreatePackage,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2103,12 +2111,19 @@ struct ComponentPickerEntry {
 
 #[derive(Clone)]
 enum Popup {
-    /// Material picker: the project's materials, then the libraries of plugins.
+    /// The project's materials.
     MaterialBrowser {
-        tab: usize,
         query: String,
         scroll: f32,
     },
+    /// Online libraries of assets, which plugins add.
+    Assets {
+        query: String,
+        scroll: f32,
+    },
+    /// The packages of the project, of this computer, and that others published.
+    Packages(package_window::PackageView),
+    PackageExport(package_window::PackageForm),
     /// Installed plugins, or those that others published.
     Plugins {
         browse: bool,
@@ -2236,9 +2251,11 @@ enum Popup {
 }
 
 pub struct EditorApp {
-    /// Studio-style 3D workflow state: ribbon pickers, libraries of materials, drags.
+    /// Studio-style 3D workflow state: ribbon pickers and drags.
     studio: studio::StudioState,
+    assets: asset_browser::AssetBrowser,
     plugins: plugin_window::PluginState,
+    packages: package_window::PackageState,
     docs: super::docs::Docs,
     show_docs: bool,
     project_root: PathBuf,
@@ -2539,7 +2556,9 @@ impl EditorApp {
         let external_marker = crate::project_changes::marker(&project_root);
         let mut app = Self {
             studio: studio::StudioState::default(),
+            assets: asset_browser::AssetBrowser::default(),
             plugins: plugin_window::PluginState::default(),
+            packages: Default::default(),
             docs: super::docs::Docs::default(),
             show_docs: false,
             bin_dir: project_root.clone(),
@@ -5162,8 +5181,9 @@ impl EditorApp {
         // Restore the real press for popup handling, then render the overlay.
         ui.input.mouse_pressed = raw_left;
         ui.input.right_pressed = raw_right;
-        self.poll_studio_events(ui);
+        self.poll_assets(ui);
         self.poll_plugins(ui);
+        self.poll_packages(ui);
         ui.input_block = None;
         ui.reset_input_clip();
         self.popup_block = None;
@@ -8048,6 +8068,7 @@ impl EditorApp {
 
         if !mesh_edit_used
             && !self.handle_mesh_drop_3d(ui, area)
+            && !self.handle_prefab_drop_3d(ui, area)
             && !self.handle_script_drop_3d(ui, area, &triangle_hits, &proxy_hits)
             && !self.handle_displacement_paint_3d(ui, area, view_projection)
         {
@@ -12140,6 +12161,26 @@ impl EditorApp {
         true
     }
 
+    fn handle_prefab_drop_3d(&mut self, ui: &mut Ui, area: Rect) -> bool {
+        let Some(path) = self.prefab_drag.clone() else {
+            return false;
+        };
+        let (x, y) = (ui.input.mouse_x, ui.input.mouse_y);
+        let inside = area.contains(x, y);
+        if ui.input.mouse_down {
+            if inside {
+                self.hint_drop("Add to the scene".to_string());
+            }
+            ui.wants_redraw = true;
+            return true;
+        }
+        if inside {
+            self.place_prefab_at(&path, x, y);
+        }
+        self.prefab_drag = None;
+        true
+    }
+
     fn handle_tilemap_paint(&mut self, ui: &mut Ui, area: Rect) -> bool {
         let Some((entity_id, component_index)) = self.tile_paint else {
             return false;
@@ -15796,8 +15837,8 @@ impl EditorApp {
         let compact = area.w < docking::PROJECT_WIDE;
         // Buttons: new folder, new script, VS Code, reveal, up. A narrow panel
         // has them in a row under its header.
-        let step = if compact { ((area.w - 8.0) / 7.0).min(28.0) } else { 28.0 };
-        let tools_w = if compact { 0.0 } else { step * 7.0 + 8.0 };
+        let step = if compact { ((area.w - 8.0) / 8.0).min(28.0) } else { 28.0 };
+        let tools_w = if compact { 0.0 } else { step * 8.0 + 8.0 };
         let buttons_x = self.panel_header(ui, area, Panel::Project, (area.w - 110.0).min(54.0), tools_w);
         let button_y = area.y + if compact { HEADER_H } else { 0.0 };
         if compact {
@@ -15883,6 +15924,10 @@ impl EditorApp {
                 ui.wants_redraw = true;
             }
             ui.tooltip(search, "Search files and folders in the project");
+            bx -= step;
+        }
+        if btn(ui, bx - step, icon::CLOUD_DOWNLOAD, "Get assets: art, sounds, models and more") {
+            self.open_assets(None);
         }
         ui.painter.stroke_rect(area, self.config.theme.border);
 
@@ -16488,6 +16533,10 @@ impl EditorApp {
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_else(|| rel.clone());
+            let label = match crate::plugins::split_path(&rel) {
+                Some((_, name, _)) => format!("{label} ({name})"),
+                None => label,
+            };
             out.push((label, rel));
         }
         out.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
@@ -16669,6 +16718,18 @@ impl EditorApp {
                 action: Action::OpenMobileEmulator,
                 glyph: icon::PHONE_ANDROID,
                 label: "Mobile Emulator…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
                 danger: false,
             },
             MenuItem {
@@ -17531,6 +17592,18 @@ impl EditorApp {
                 danger: false,
             },
             MenuItem {
+                action: Action::OpenAssets,
+                glyph: icon::CLOUD_DOWNLOAD,
+                label: "Get Assets…".into(),
+                danger: false,
+            },
+            MenuItem {
+                action: Action::OpenPackages,
+                glyph: icon::WORKSPACES,
+                label: "Packages…".into(),
+                danger: false,
+            },
+            MenuItem {
                 action: Action::OpenProjectInVscode,
                 glyph: icon::CODE,
                 label: "Open in VS Code".into(),
@@ -17609,6 +17682,14 @@ impl EditorApp {
                 action: Action::OpenPath(path.clone()),
                 glyph: icon::OPEN_IN_NEW,
                 label: "Open".into(),
+                danger: false,
+            });
+        }
+        if crate::plugins::split_path(&self.project_relative_path(&path)).is_none() {
+            items.push(MenuItem {
+                action: Action::ExportPackage(vec![path]),
+                glyph: icon::WORKSPACES,
+                label: "Export as package…".into(),
                 danger: false,
             });
         }
@@ -17795,11 +17876,14 @@ impl EditorApp {
 
     fn draw_popup(&mut self, ui: &mut Ui, popup: Popup, w: f32, h: f32, interactive: bool) {
         match popup {
-            Popup::MaterialBrowser {
-                tab,
-                query,
-                scroll,
-            } => self.draw_material_browser(ui, tab, query, scroll, w, h, interactive),
+            Popup::Packages(view) => self.draw_packages(ui, view, w, h, interactive),
+            Popup::PackageExport(form) => self.draw_package_export(ui, form, w, h, interactive),
+            Popup::MaterialBrowser { query, scroll } => {
+                self.draw_material_browser(ui, query, scroll, w, h, interactive)
+            }
+            Popup::Assets { query, scroll } => {
+                self.draw_assets(ui, query, scroll, w, h, interactive)
+            }
             Popup::Plugins { browse, query, scroll } => {
                 self.draw_plugins(ui, browse, query, scroll, w, h, interactive)
             }
@@ -21375,6 +21459,9 @@ impl EditorApp {
             Action::OpenViewTools(x, y) => self.open_view_tools(x, y),
             Action::OpenEditorSettings => self.open_editor_settings(),
             Action::OpenPlugins => self.open_plugins(),
+            Action::OpenPackages => self.open_packages(0),
+            Action::ExportPackage(paths) => self.open_package_export(&paths),
+            Action::OpenAssets => self.open_assets(None),
             Action::RunPluginCommand(plugin, command) => {
                 self.start_plugin_command(&plugin, command)
             }
@@ -21746,6 +21833,7 @@ impl EditorApp {
             Pending::CreateAnimation => self.create_animation(&value),
             Pending::CreateMaterial => self.create_material(&value),
             Pending::CreatePlugin => self.create_plugin(&value),
+            Pending::CreatePackage => self.create_package(&value),
             Pending::CreatePhysicsMaterial => self.create_physics_material(&value),
             Pending::RenameEntity(id) => {
                 if let Some(e) = self.scene.entity_mut(id) {
@@ -22358,7 +22446,7 @@ impl EditorApp {
                     document.dirty = false;
                 }
                 if self.document_kind == DocumentKind::Prefab {
-                    self.propagate_saved_prefab();
+                    self.propagate_saved_prefab(self.active_document);
                 }
                 let cleanup_error = if self.scene.kind == SceneKind::ThreeD {
                     remove_recovery_snapshot(&self.project_root, &self.scene_path).err()
@@ -22478,10 +22566,11 @@ impl EditorApp {
             .replace('\\', "/")
     }
 
-    fn propagate_saved_prefab(&mut self) {
-        let source = self.prefab_source_key(&self.scene_path);
-        let prototype = self.scene.entities.clone();
+    /// Refreshes the instances of the prefab in the document at `index`.
+    fn propagate_saved_prefab(&mut self, index: usize) {
         self.sync_active_document();
+        let source = self.prefab_source_key(&self.documents[index].path);
+        let prototype = self.documents[index].scene.entities.clone();
         let mut updated = 0usize;
         for document in &mut self.documents {
             if document.kind != DocumentKind::Scene {
@@ -22507,6 +22596,8 @@ impl EditorApp {
         self.scene = active.scene;
         self.preview_runtime = None;
         self.scene_dirty = active.dirty;
+        self.undo_pending = true;
+        self.prune_selection();
 
         let mut disk_paths = Vec::new();
         collect_files_with_extension(&self.project_root, "neoscene", &mut disk_paths);
@@ -22534,12 +22625,26 @@ impl EditorApp {
         if trimmed.is_empty() {
             return;
         }
-        self.scene.name = trimmed.to_string();
-        self.mark_dirty();
+        if self.document_kind == DocumentKind::Prefab {
+            self.status = "A prefab is named after its file".to_string();
+            return;
+        }
         // Rename the on-disk file to match (slugified).
         let slug = slugify(trimmed);
-        let new_path = self.project_root.join(format!("{slug}.neoscene"));
         let old_path = self.scene_path.clone();
+        let new_path = old_path.with_file_name(format!("{slug}.neoscene"));
+        let taken = new_path != old_path
+            && (self.documents.iter().any(|document| document.path == new_path)
+                // Elsewhere than on Linux, this may be the same file in other case.
+                || new_path.exists()
+                    && !crate::fs_module::is_inside(&old_path, &new_path));
+        if taken {
+            self.status = format!("Another scene is already saved as {slug}.neoscene");
+            return;
+        }
+        self.scene.name = trimmed.to_string();
+        self.mark_dirty();
+        let was_start_scene = self.configured_start_scene_path() == old_path;
         if old_path.exists() && new_path != old_path {
             if let Err(error) = std::fs::rename(&old_path, &new_path) {
                 self.status = format!("Scene name changed, but file rename failed: {error}");
@@ -22547,6 +22652,12 @@ impl EditorApp {
             }
         }
         self.scene_path = new_path.clone();
+        let mut settings_saved = Ok(());
+        if was_start_scene && new_path != old_path {
+            self.project_window.start_scene = project_relative_path(&self.project_root, &new_path);
+            settings_saved =
+                save_project_window_settings(&self.project_root, &self.project_window);
+        }
         match self.scene.save(&new_path) {
             Ok(()) => {
                 self.scene_dirty = false;
@@ -22561,7 +22672,10 @@ impl EditorApp {
                     let _ = remove_recovery_snapshot(&self.project_root, &old_path);
                     let _ = remove_recovery_snapshot(&self.project_root, &new_path);
                 }
-                self.status = format!("Renamed scene to {}", new_path.display());
+                self.status = match settings_saved {
+                    Ok(()) => format!("Renamed scene to {}", new_path.display()),
+                    Err(error) => format!("Renamed scene, but not the start scene: {error}"),
+                };
             }
             Err(error) => {
                 if let Some(document) = self.documents.get_mut(self.active_document) {
@@ -23417,7 +23531,15 @@ impl EditorApp {
             .entity(id)
             .map(|e| e.name.clone())
             .unwrap_or_else(|| "prefab".to_string());
-        let path = self.bin_dir.join(format!("{}.neoprefab", slugify(&name)));
+        let slug = slugify(&name);
+        let linked = self.scene.entity(id).and_then(|entity| entity.prefab_source.clone());
+        let mut path = self.bin_dir.join(format!("{slug}.neoprefab"));
+        let mut number = 2;
+        // Only the prefab this entity came from may be replaced.
+        while path.exists() && linked.as_deref() != Some(&self.prefab_source_key(&path)) {
+            path = self.bin_dir.join(format!("{slug}_{number}.neoprefab"));
+            number += 1;
+        }
         for entity in &mut entities {
             entity.prefab_source = None;
         }
@@ -23473,6 +23595,9 @@ impl EditorApp {
                     self.documents[index].dirty = false;
                     self.documents[index].baseline_scene = self.documents[index].scene.clone();
                     self.documents[index].disk_stamp = crate::project_changes::stamp(&path);
+                    if self.documents[index].kind == DocumentKind::Prefab {
+                        self.propagate_saved_prefab(index);
+                    }
                     if is_three_d
                         && let Err(error) = remove_recovery_snapshot(&self.project_root, &path)
                     {
@@ -23488,7 +23613,7 @@ impl EditorApp {
                 }
             }
         }
-        ok
+        ok && !self.documents[self.active_document].dirty
     }
 
     fn run_scene(&mut self) {
@@ -28678,15 +28803,6 @@ fn parse_toml_bool(value: &str) -> Option<bool> {
     }
 }
 
-fn parse_toml_string(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
-        return None;
-    }
-    let value = &value[1..value.len() - 1];
-    Some(value.replace("\\\"", "\"").replace("\\\\", "\\"))
-}
-
 fn toml_string_literal(value: &str) -> String {
     let mut out = String::from("\"");
     for ch in value.chars() {
@@ -28786,7 +28902,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
     };
     let mut section = String::new();
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or_default().trim();
+        let line = crate::project_language::without_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
@@ -28800,7 +28916,7 @@ fn load_project_window_settings(root: &Path) -> ProjectWindowSettings {
         let key = key.trim().to_ascii_lowercase();
         match (section.as_str(), key.as_str()) {
             ("project", "start_scene") => {
-                if let Some(value) = parse_toml_string(value)
+                if let Some(value) = crate::project_language::parse_toml_string(value)
                     && let Ok(value) = normalize_start_scene_setting(root, &value)
                 {
                     settings.start_scene = value;
@@ -29232,19 +29348,19 @@ mod tests {
         });
     }
 
-    struct Harness {
-        app: EditorApp,
+    pub(super) struct Harness {
+        pub(super) app: EditorApp,
         fonts: Fonts,
-        w: usize,
-        h: usize,
-        buffer: Vec<u32>,
+        pub(super) w: usize,
+        pub(super) h: usize,
+        pub(super) buffer: Vec<u32>,
     }
 
     impl Harness {
-        fn new(scene: Scene) -> Self {
+        pub(super) fn new(scene: Scene) -> Self {
             Self::with_size(scene, 1280, 760)
         }
-        fn with_size(scene: Scene, w: usize, h: usize) -> Self {
+        pub(super) fn with_size(scene: Scene, w: usize, h: usize) -> Self {
             let dir = unique_test_path("harness");
             let _ = std::fs::create_dir_all(&dir);
             let mut app = EditorApp::new(
@@ -29263,7 +29379,7 @@ mod tests {
                 buffer: vec![0u32; w * h],
             }
         }
-        fn frame(&mut self, input: FrameInput) {
+        pub(super) fn frame(&mut self, input: FrameInput) {
             let painter = Painter::new(&mut self.buffer, self.w, self.h, self.fonts.clone());
             let theme = self.app.theme();
             let mut ui = Ui::new(
@@ -29280,7 +29396,7 @@ mod tests {
             let (f, e, c, a, p) = ui.into_focus_state();
             self.app.set_focus(f, e, c, a, p);
         }
-        fn click(&mut self, x: f32, y: f32) {
+        pub(super) fn click(&mut self, x: f32, y: f32) {
             self.frame(FrameInput {
                 mouse_x: x,
                 mouse_y: y,
@@ -32791,6 +32907,117 @@ mod tests {
             }
         }
         assert_eq!(parse_hex("#1A2B3C"), Some([0x1a, 0x2b, 0x3c, 255]));
+    }
+
+    #[test]
+    fn renaming_a_scene_never_replaces_another_document() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let mut other = Scene::default();
+        other.entities[0].name = "Precious".into();
+        other.save(&root.join("level_2.neoscene")).unwrap();
+        h.app.save();
+        let name = h.app.scene.name.clone();
+        h.app.rename_scene("Level 2".into());
+        assert_eq!(
+            Scene::load(&root.join("level_2.neoscene")).unwrap().entities[0].name,
+            "Precious"
+        );
+        assert_eq!(h.app.scene.name, name);
+        assert_eq!(h.app.scene_path, root.join("scene.neoscene"));
+
+        // A free name works, and the project still starts with the scene.
+        h.app.rename_scene("Level 3".into());
+        assert!(root.join("level_3.neoscene").is_file());
+        assert!(!root.join("scene.neoscene").exists());
+        assert_eq!(h.app.configured_start_scene_path(), root.join("level_3.neoscene"));
+        assert_eq!(
+            super::configured_start_scene_path(&root),
+            root.join("level_3.neoscene")
+        );
+
+        // A scene in a folder stays there.
+        std::fs::create_dir_all(root.join("levels")).unwrap();
+        other.save(&root.join("levels/a.neoscene")).unwrap();
+        h.app.load_scene_file(root.join("levels/a.neoscene"));
+        h.app.rename_scene("b".into());
+        assert!(root.join("levels/b.neoscene").is_file());
+
+        // A prefab does not turn into a scene.
+        let prefab = root.join("hero.neoprefab");
+        save_prefab_file(&prefab, &other.entities).unwrap();
+        h.app.open_prefab_path(prefab.clone());
+        h.app.rename_scene("Villain".into());
+        assert!(prefab.is_file());
+        assert_eq!(h.app.scene_path, prefab);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_start_scene_with_a_hash_sign_survives_saving_the_settings() {
+        let root = unique_test_path("hash");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut settings = ProjectWindowSettings::default();
+        settings.start_scene = "levels/#1.neoscene".into();
+        save_project_window_settings(&root, &settings).unwrap();
+        assert_eq!(load_project_window_settings(&root).start_scene, "levels/#1.neoscene");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn saving_a_prefab_keeps_another_one_of_the_same_name() {
+        let mut h = Harness::new(Scene::default());
+        let first = h.app.scene.entities[0].id;
+        let second = h.app.scene.add_entity("Hero", 0.0, 0.0).id;
+        h.app.scene.entity_mut(first).unwrap().name = "Hero".into();
+        h.app.scene.entity_mut(first).unwrap().x = 11.0;
+        h.app.scene.entity_mut(second).unwrap().x = 22.0;
+        let x = |h: &Harness, name: &str| {
+            load_prefab_file(&h.app.bin_dir.join(name)).map(|entities| entities[0].x)
+        };
+        h.app.save_prefab(first);
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(22.0));
+        // Saving a linked entity again updates its own prefab.
+        h.app.scene.entity_mut(second).unwrap().x = 33.0;
+        h.app.save_prefab(second);
+        assert_eq!(x(&h, "hero.neoprefab"), Ok(11.0));
+        assert_eq!(x(&h, "hero_2.neoprefab"), Ok(33.0));
+        std::fs::remove_dir_all(&h.app.project_root).unwrap();
+    }
+
+    #[test]
+    fn a_prefab_saved_from_a_background_tab_refreshes_its_instances() {
+        let mut h = Harness::new(Scene::default());
+        let root = h.app.project_root.clone();
+        let prefab = root.join("hero.neoprefab");
+        let mut hero = Entity::new(1, "Hero", 0.0, 0.0);
+        save_prefab_file(&prefab, std::slice::from_ref(&hero)).unwrap();
+        let instance = h
+            .app
+            .scene
+            .instantiate_linked(vec![hero.clone()], "hero.neoprefab")
+            .unwrap();
+        h.app.save();
+
+        hero.size_x = 777.0;
+        let edited = Scene::from_prefab("hero", vec![hero]);
+        h.app.documents.push(OpenDocument {
+            path: prefab.clone(),
+            baseline_scene: edited.clone(),
+            disk_stamp: crate::project_changes::stamp(&prefab),
+            scene: edited,
+            kind: DocumentKind::Prefab,
+            dirty: true,
+        });
+        assert!(h.app.save_all_open_documents());
+        assert_eq!(h.app.scene.entity(instance).unwrap().size_x, 777.0);
+        assert_eq!(h.app.document_kind, DocumentKind::Scene);
+        let saved = Scene::load(&h.app.scene_path).unwrap();
+        assert_eq!(saved.entity(instance).unwrap().size_x, 777.0);
+        assert!(!h.app.documents.iter().any(|document| document.dirty));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -36657,43 +36884,111 @@ mod tests {
     }
 
     #[test]
-    fn plugins_add_libraries_to_the_material_picker() {
+    fn packages_are_added_used_exported_and_removed_in_the_editor() {
+        use crate::plugins::{Family, find_all, library, packages};
+
+        let kept = unique_test_path("package-library");
+        library::TEST_FOLDER.set(Some(kept.clone()));
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/packages");
+        let mut harness = Harness::new(Scene::new_for_kind(SceneKind::TwoD));
+        let root = harness.app.project_root.clone();
+        std::fs::write(root.join("neolove.toml"), "[project]\nkind = \"2d\"\n").expect("a project");
+        for name in ["toolbox", "collectibles"] {
+            let package = examples.join(name).to_string_lossy().into_owned();
+            packages::add(&root, Family::Package, &package, false).expect(name);
+        }
+        let names = |root: &Path| -> Vec<String> {
+            let (found, _) = find_all(root, Family::Package);
+            found.into_iter().map(|package| package.manifest.name).collect()
+        };
+        let wait = |harness: &mut Harness| {
+            for _ in 0..500 {
+                harness.frame(FrameInput::default());
+                if !harness.app.packages.is_busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // Their components say which package they are from.
+        let components = harness.app.custom_picker_scripts();
+        assert!(components.iter().any(|(label, path)| {
+            label == "Spin (toolbox)" && path == "packages/toolbox/components/Spin.luau"
+        }), "{components:?}");
+
+        harness.app.perform(Action::OpenPackages);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("collectibles")));
+        harness.app.popup = None;
+        let coin = root.join("packages/collectibles/prefabs/coin.neoprefab");
+        harness.app.place_prefab(&coin);
+        let placed = harness.app.selected.and_then(|id| harness.app.scene.entity(id)).expect("a coin");
+        assert_eq!((placed.name.as_str(), placed.components.len()), ("Coin", 3));
+
+        // A package of what was made with them.
+        let made = root.join("prefabs/treasure.neoprefab");
+        std::fs::create_dir_all(root.join("prefabs")).expect("a folder");
+        crate::scene::save_prefab(&made, std::slice::from_ref(placed)).expect("a prefab");
+        harness.app.perform(Action::ExportPackage(vec![made]));
+        harness.frame(FrameInput::default());
+        let Some(Popup::PackageExport(form)) = harness.app.popup.take() else {
+            panic!("no window: {}", harness.app.status);
+        };
+        assert!(harness.app.finish_package_export(&form, true).is_ok_and(|text| text.is_some()));
+        assert_eq!(library::versions("treasure"), ["1.0.0"]);
+
+        // Removing asks first, because something uses it.
+        harness.app.open_packages(0);
+        harness.app.ask_to_remove_package("toolbox");
+        harness.frame(FrameInput::default());
+        let question = harness.app.packages.question_text().expect("a question");
+        assert!(question.contains("Collectibles needs it") && question.contains("treasure.neoprefab"), "{question}");
+        assert_eq!(names(&root).len(), 2);
+        harness.app.answer_package_question_with_yes();
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles"], "{}", harness.app.status);
+
+        // From the library, into a project.
+        harness.app.open_packages(1);
+        harness.frame(FrameInput::default());
+        assert!(matches!(&harness.app.popup, Some(Popup::Packages(view)) if view.chosen.as_deref() == Some("treasure")));
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert!(harness.app.status.contains("toolbox"), "{}", harness.app.status);
+        packages::add(&root, Family::Package, &examples.join("toolbox").to_string_lossy(), false).expect("toolbox");
+        harness.app.install_package("treasure");
+        wait(&mut harness);
+        assert_eq!(names(&root), ["collectibles", "toolbox", "treasure"]);
+        library::TEST_FOLDER.set(None);
+        for folder in [root, kept] {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+
+    #[test]
+    fn material_picker_applies_materials_of_the_project_and_leads_to_more() {
         let mut scene = Scene::new_for_kind(SceneKind::ThreeD);
         let id = scene.add_entity("Part", 0.0, 0.0).id;
         scene.entity_mut(id).unwrap().components.push(Component::core("MeshRenderer3D"));
         let mut harness = Harness::new(scene);
-        harness.app.select_only(id);
-        harness.app.open_materials();
-        harness.frame(FrameInput::default());
-        assert!(harness.app.studio.library_titles().is_empty());
-
-        let folder = harness.app.project_root.join("plugins/stones");
-        std::fs::create_dir_all(&folder).expect("a folder");
-        let manifest = r#"{"name": "stones", "version": "1.0.0", "materials": [
-            {"title": "Stones", "script": "a.luau"}, {"title": "Pebbles", "script": "b.luau"}]}"#;
-        std::fs::write(folder.join("plugin.json"), manifest).expect("a manifest");
-        harness.app.open_materials();
-        assert_eq!(harness.app.studio.library_titles(), ["Stones", "Pebbles"]);
-
-        // Its materials are shown, and one that is in the project is applied at once.
         std::fs::write(harness.app.project_root.join("granite.neomaterial"), "{}").expect("a material");
-        harness.app.studio.pretend_found(0, &["Granite", "Slate"]);
-        harness.app.popup = Some(Popup::MaterialBrowser { tab: 1, query: String::new(), scroll: 0.0 });
-        harness.frame(FrameInput::default());
-        let (w, h) = (harness.w as f32, harness.h as f32);
-        let (x, y) = ((w - 780.0) * 0.5 + 60.0, (h - 560.0) * 0.5 + 130.0);
-        harness.frame(FrameInput { mouse_x: x, mouse_y: y, ..Default::default() });
-        harness.frame(FrameInput { mouse_x: x, mouse_y: y, mouse_pressed: true, ..Default::default() });
-        assert_eq!(harness.app.status, "Applied Granite to 1 part(s)");
+        harness.app.select_only(id);
+        let open = |harness: &mut Harness, query: &str| {
+            harness.app.popup = Some(Popup::MaterialBrowser { query: query.into(), scroll: 0.0 });
+            harness.frame(FrameInput::default());
+        };
+        let (left, top) = ((harness.w as f32 - 780.0) * 0.5, (harness.h as f32 - 560.0) * 0.5);
+        open(&mut harness, "granite");
+        harness.click(left + 60.0, top + 130.0);
+        assert_eq!(harness.app.status, "Applied granite.neomaterial to 1 part(s)");
+        assert!(harness.app.popup.is_none());
         let part = serde_json::to_string(harness.app.scene.entity(id).unwrap()).expect("json");
         assert!(part.contains("granite.neomaterial"), "{part}");
 
-        // A tab that is gone is not shown.
-        std::fs::remove_dir_all(folder).expect("removed");
-        harness.app.open_materials();
-        harness.app.popup = Some(Popup::MaterialBrowser { tab: 2, query: String::new(), scroll: 0.0 });
-        harness.frame(FrameInput::default());
-        assert!(matches!(harness.app.popup, Some(Popup::MaterialBrowser { tab: 0, .. })));
+        open(&mut harness, "");
+        harness.click(left + 780.0 - 60.0, top + 50.0);
+        assert!(matches!(harness.app.popup, Some(Popup::Assets { .. })));
     }
 
     #[test]

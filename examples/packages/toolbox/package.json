@@ -1,0 +1,10 @@
+{
+  "name": "toolbox",
+  "version": "1.0.0",
+  "title": "Toolbox",
+  "description": "Timers, state machines, smooth movement and four components for 2D and 3D games.",
+  "author": "NeoLOVE",
+  "license": "MIT",
+  "neolove": "0.1.0",
+  "main": "toolbox.luau"
+}

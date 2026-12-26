@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "name": "Gold",
+  "base_color": [1.0, 0.72, 0.18, 1.0],
+  "metallic": 0.85,
+  "roughness": 0.28
+}

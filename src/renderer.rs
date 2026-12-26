@@ -111,7 +111,7 @@ pub(crate) enum TextWrapMode {
     Char,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct TextStyleRange {
     pub start: usize,
     pub end: usize,
@@ -265,7 +265,9 @@ pub(crate) struct RenderState {
     hud_commands: Vec<DrawCommand>,
     hud_start: Option<usize>,
     screen_space: bool,
-    last_frame_commands: Option<Arc<[DrawCommand]>>,
+    last_frame_commands: Option<Arc<Vec<DrawCommand>>>,
+    /// The emptied commands of the frame before that, whose memory is used again.
+    spare_commands: Vec<DrawCommand>,
     // Lighting: `config` persists across frames; lights and occluders are
     // re-queued every frame by their components and drained with the commands.
     lighting: crate::lighting::LightConfig,
@@ -445,24 +447,21 @@ impl RenderState {
 
     pub(crate) fn drain(&mut self) -> Vec<DrawCommand> {
         let out = self.drain_without_remembering();
-        self.last_frame_commands = Some(Arc::from(out.clone().into_boxed_slice()));
+        self.remember_last_frame(Arc::new(out.clone()));
         out
     }
 
-    fn drain_and_remember_shared(&mut self) -> Arc<[DrawCommand]> {
-        let out = self.drain_without_remembering();
-        let out = Arc::from(out.into_boxed_slice());
-        self.last_frame_commands = Some(Arc::clone(&out));
+    fn drain_and_remember_shared(&mut self) -> Arc<Vec<DrawCommand>> {
+        let out = Arc::new(self.drain_without_remembering());
+        self.remember_last_frame(Arc::clone(&out));
         out
     }
 
     fn drain_without_remembering(&mut self) -> Vec<DrawCommand> {
-        let mut out = Vec::with_capacity(
-            self.commands.len() + self.hud_commands.len() + self.overlay_commands.len(),
-        );
+        let mut out = std::mem::take(&mut self.spare_commands);
         let Vec2 { x, y } = self.camera_offset;
         if x == 0.0 && y == 0.0 {
-            out.append(&mut self.commands);
+            std::mem::swap(&mut out, &mut self.commands);
         } else {
             out.extend(
                 self.commands
@@ -479,8 +478,12 @@ impl RenderState {
         out
     }
 
-    fn remember_last_frame(&mut self, commands: Vec<DrawCommand>) {
-        self.last_frame_commands = Some(Arc::from(commands.into_boxed_slice()));
+    fn remember_last_frame(&mut self, commands: Arc<Vec<DrawCommand>>) {
+        let last = self.last_frame_commands.replace(commands);
+        if let Some(mut last) = last.and_then(Arc::into_inner) {
+            last.clear();
+            self.spare_commands = last;
+        }
     }
 
     pub(crate) fn queue_light(&mut self, light: crate::lighting::Light) {
@@ -996,7 +999,7 @@ pub(crate) fn drain_commands_without_remembering(
 
 pub(crate) fn drain_commands_and_remember(
     render_state: &SharedRenderState,
-) -> Result<Arc<[DrawCommand]>, String> {
+) -> Result<Arc<Vec<DrawCommand>>, String> {
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
@@ -1010,12 +1013,12 @@ pub(crate) fn remember_last_frame_commands(
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
-        .map(|mut state| state.remember_last_frame(commands))
+        .map(|mut state| state.remember_last_frame(Arc::new(commands)))
 }
 
 pub(crate) fn last_frame_commands(
     render_state: &SharedRenderState,
-) -> Result<Option<Arc<[DrawCommand]>>, String> {
+) -> Result<Option<Arc<Vec<DrawCommand>>>, String> {
     render_state
         .lock()
         .map_err(|_| "render state lock poisoned".to_string())
@@ -1619,6 +1622,10 @@ pub(crate) fn text_letter_bounds(request: &TextRenderRequest) -> Vec<Rect> {
         .unwrap_or_default()
 }
 
+fn blend_text_alpha(source: f32, destination: f32) -> f32 {
+    source + destination * (1.0 - source)
+}
+
 fn blend_text_pixel(image: &mut RgbaImage, x: u32, y: u32, source: [u8; 4]) {
     let destination = image.get_pixel(x, y).0;
     if destination[3] == 0 || source[3] == 255 {
@@ -1628,7 +1635,7 @@ fn blend_text_pixel(image: &mut RgbaImage, x: u32, y: u32, source: [u8; 4]) {
     }
     let source_alpha = source[3] as f32 / 255.0;
     let destination_alpha = destination[3] as f32 / 255.0;
-    let output_alpha = source_alpha + destination_alpha * (1.0 - source_alpha);
+    let output_alpha = blend_text_alpha(source_alpha, destination_alpha);
     if output_alpha <= f32::EPSILON {
         return;
     }
@@ -1758,6 +1765,182 @@ fn glyph_mask(font: &Font, source: &FontHandle, ch: char, px: f32, samples: u32)
     mask
 }
 
+/// What the letters of a text are drawn on, some samples per pixel.
+struct TextCanvas<'a> {
+    request: &'a TextRenderRequest,
+    layout: &'a PreparedTextLayout,
+    font: &'a Font,
+    left: f32,
+    top: f32,
+    border: u32,
+    supersample: u32,
+    width: u32,
+    height: u32,
+    /// Whether two samples along each axis become one pixel.
+    halve: bool,
+}
+
+impl TextCanvas<'_> {
+    fn has_one_color(&self) -> bool {
+        self.request.color.a != 0
+            && self
+                .request
+                .rich_text
+                .iter()
+                .all(|range| range.color.is_none())
+    }
+
+    /// The same image as [`Self::draw_in_colors`]. Only alpha differs between
+    /// the pixels, so this works out just that.
+    fn draw_in_one_color(&self) -> RgbaImage {
+        let width = self.width as usize;
+        let mut alphas = vec![0u8; width * self.height as usize];
+        self.draw_glyphs(|x, y, [.., source]| {
+            let alpha = &mut alphas[y as usize * width + x as usize];
+            *alpha = if *alpha == 0 || source == 255 {
+                source
+            } else {
+                let [source, destination] = [source, *alpha].map(|alpha| f32::from(alpha) / 255.0);
+                (blend_text_alpha(source, destination) * 255.0).round() as u8
+            };
+        });
+        let (mut width, mut height) = (self.width, self.height);
+        if self.halve {
+            (width, height) = (width / 2, height / 2);
+            alphas = halve_alphas(&alphas, width as usize);
+        }
+        let Color { r, g, b, .. } = self.request.color;
+        let extend = !matches!(self.request.antialiasing, TextAntialiasing::Off);
+        let mut image = RgbaImage::new(width, height);
+        for (pixel, alpha) in image.as_chunks_mut::<4>().0.iter_mut().zip(alphas) {
+            if extend || alpha != 0 {
+                *pixel = [r, g, b, alpha];
+            }
+        }
+        image
+    }
+
+    fn draw_in_colors(&self) -> RgbaImage {
+        let mut image = RgbaImage::new(self.width, self.height);
+        self.draw_glyphs(|x, y, color| blend_text_pixel(&mut image, x, y, color));
+        if self.halve {
+            image = halve_text_image(&image);
+        }
+        if !matches!(self.request.antialiasing, TextAntialiasing::Off) {
+            extend_glyph_colors(&mut image, self.request);
+        }
+        image
+    }
+
+    /// Call `blend` for the samples that letters and underlines cover.
+    fn draw_glyphs(&self, mut blend: impl FnMut(u32, u32, [u8; 4])) {
+        for glyph in &self.layout.glyphs {
+            let px = glyph.style.scale.max(1.0);
+            let override_font = if glyph.style.font == self.request.font {
+                None
+            } else {
+                load_font(&glyph.style.font)
+            };
+            let glyph_font = override_font.as_deref().unwrap_or(self.font);
+            let mask = glyph_mask(
+                glyph_font,
+                &glyph.style.font,
+                glyph.ch,
+                px,
+                self.supersample,
+            );
+            let GlyphMask {
+                layout: layout_metrics,
+                metrics,
+                coverage: bitmap,
+            } = &*mask;
+            let glyph_origin_x = glyph.x - layout_metrics.xmin as f32;
+            let glyph_baseline_y =
+                glyph.y + layout_metrics.height as f32 + layout_metrics.ymin as f32;
+            let base_x = ((glyph_origin_x - self.left) * self.supersample as f32
+                + metrics.xmin as f32)
+                .round() as i32
+                + (self.border * self.supersample) as i32;
+            let top_y = ((glyph_baseline_y - self.top) * self.supersample as f32
+                - metrics.height as f32
+                - metrics.ymin as f32)
+                .round() as i32
+                + (self.border * self.supersample) as i32;
+            let passes = if glyph.style.bold { 2 } else { 1 };
+            let color = glyph.style.color;
+            for pass in 0..passes {
+                for gy in 0..metrics.height {
+                    let ty = top_y + gy as i32;
+                    if ty < 0 || ty >= self.height as i32 {
+                        continue;
+                    }
+                    let slant = if glyph.style.italic {
+                        ((metrics.height - gy) as f32 * 0.18).round() as i32
+                    } else {
+                        0
+                    };
+                    let left = base_x + pass * self.supersample as i32 + slant;
+                    // The part of the row that is inside the image.
+                    let columns = (-left).clamp(0, metrics.width as i32) as usize
+                        ..(self.width as i32 - left).clamp(0, metrics.width as i32) as usize;
+                    let row = &bitmap[gy * metrics.width..][..metrics.width];
+                    for gx in columns {
+                        let coverage = if matches!(self.request.antialiasing, TextAntialiasing::Off)
+                        {
+                            if row[gx] >= 128 { 255 } else { 0 }
+                        } else {
+                            row[gx]
+                        };
+                        let alpha = modulate_alpha(coverage, color.a);
+                        if alpha != 0 {
+                            blend(
+                                (left + gx as i32) as u32,
+                                ty as u32,
+                                [color.r, color.g, color.b, alpha],
+                            );
+                        }
+                    }
+                }
+            }
+            if glyph.style.underline {
+                let y = (top_y + metrics.height as i32 + self.supersample as i32)
+                    .clamp(0, self.height as i32 - 1);
+                let end_x = (base_x + (glyph.bounds.w * self.supersample as f32).ceil() as i32)
+                    .min(self.width as i32);
+                for underline_y in y..(y + self.supersample as i32).min(self.height as i32) {
+                    for x in base_x.max(0)..end_x {
+                        blend(
+                            x as u32,
+                            underline_y as u32,
+                            [
+                                glyph.style.color.r,
+                                glyph.style.color.g,
+                                glyph.style.color.b,
+                                glyph.style.color.a,
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Averages blocks of 2×2, for rows of `width` averages.
+fn halve_alphas(alphas: &[u8], width: usize) -> Vec<u8> {
+    let mut output = Vec::with_capacity(alphas.len() / 4);
+    for rows in alphas.chunks_exact(width * 4) {
+        let (top, bottom) = rows.split_at(width * 2);
+        let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
+        output.extend(pairs.map(|(top, bottom)| {
+            let sum =
+                u16::from(top[0]) + u16::from(top[1]) + u16::from(bottom[0]) + u16::from(bottom[1]);
+            ((sum + 2) / 4) as u8
+        }));
+    }
+    output
+}
+
 pub(crate) fn rasterize_text_sprite(request: &TextRenderRequest) -> Option<RasterizedTextSprite> {
     let local = local_text_sprite_request(request);
     let mut sprite = rasterize_local_text_sprite(&local)?;
@@ -1802,100 +1985,26 @@ fn rasterize_local_text_sprite(request: &TextRenderRequest) -> Option<Rasterized
         TextAntialiasing::High => 2u32,
         TextAntialiasing::Off | TextAntialiasing::Standard => 1u32,
     };
-    let mut text_image = RgbaImage::new(width * supersample, height * supersample);
-
-    for glyph in &layout.glyphs {
-        let px = glyph.style.scale.max(1.0);
-        let override_font = if glyph.style.font == request.font {
-            None
-        } else {
-            load_font(&glyph.style.font)
-        };
-        let glyph_font = override_font.as_deref().unwrap_or(&font);
-        let mask = glyph_mask(glyph_font, &glyph.style.font, glyph.ch, px, supersample);
-        let GlyphMask {
-            layout: layout_metrics,
-            metrics,
-            coverage: bitmap,
-        } = &*mask;
-        let glyph_origin_x = glyph.x - layout_metrics.xmin as f32;
-        let glyph_baseline_y = glyph.y + layout_metrics.height as f32 + layout_metrics.ymin as f32;
-        let base_x = ((glyph_origin_x - min_x) * supersample as f32 + metrics.xmin as f32).round()
-            as i32
-            + (border * supersample) as i32;
-        let top_y = ((glyph_baseline_y - min_y) * supersample as f32
-            - metrics.height as f32
-            - metrics.ymin as f32)
-            .round() as i32
-            + (border * supersample) as i32;
-        let passes = if glyph.style.bold { 2 } else { 1 };
-        let color = glyph.style.color;
-        for pass in 0..passes {
-            for gy in 0..metrics.height {
-                let ty = top_y + gy as i32;
-                if ty < 0 || ty >= text_image.height() as i32 {
-                    continue;
-                }
-                let slant = if glyph.style.italic {
-                    ((metrics.height - gy) as f32 * 0.18).round() as i32
-                } else {
-                    0
-                };
-                let left = base_x + pass * supersample as i32 + slant;
-                // The part of the row that is inside the image.
-                let columns = (-left).clamp(0, metrics.width as i32) as usize
-                    ..(text_image.width() as i32 - left).clamp(0, metrics.width as i32) as usize;
-                let row = &bitmap[gy * metrics.width..][..metrics.width];
-                for gx in columns {
-                    let coverage = if matches!(request.antialiasing, TextAntialiasing::Off) {
-                        if row[gx] >= 128 { 255 } else { 0 }
-                    } else {
-                        row[gx]
-                    };
-                    let alpha = modulate_alpha(coverage, color.a);
-                    if alpha != 0 {
-                        blend_text_pixel(
-                            &mut text_image,
-                            (left + gx as i32) as u32,
-                            ty as u32,
-                            [color.r, color.g, color.b, alpha],
-                        );
-                    }
-                }
-            }
-        }
-        if glyph.style.underline {
-            let y = (top_y + metrics.height as i32 + supersample as i32)
-                .clamp(0, text_image.height() as i32 - 1);
-            let end_x = (base_x + (glyph.bounds.w * supersample as f32).ceil() as i32)
-                .min(text_image.width() as i32);
-            for underline_y in y..(y + supersample as i32).min(text_image.height() as i32) {
-                for x in base_x.max(0)..end_x {
-                    blend_text_pixel(
-                        &mut text_image,
-                        x as u32,
-                        underline_y as u32,
-                        [
-                            glyph.style.color.r,
-                            glyph.style.color.g,
-                            glyph.style.color.b,
-                            glyph.style.color.a,
-                        ],
-                    );
-                }
-            }
-        }
-    }
-
-    let transformed = rotated || stretched;
-    if supersample > 1 && !transformed {
-        text_image = halve_text_image(&text_image);
-    }
-
+    let canvas = TextCanvas {
+        request,
+        layout: &layout,
+        font: &font,
+        left: min_x,
+        top: min_y,
+        border,
+        supersample,
+        width: width * supersample,
+        height: height * supersample,
+        halve: supersample > 1 && !rotated && !stretched,
+    };
+    let text_image = if canvas.has_one_color() {
+        canvas.draw_in_one_color()
+    } else {
+        canvas.draw_in_colors()
+    };
     let filter = if matches!(request.antialiasing, TextAntialiasing::Off) {
         TextureFilter::Nearest
     } else {
-        extend_glyph_colors(&mut text_image, request);
         TextureFilter::Linear
     };
 
@@ -2739,7 +2848,7 @@ impl SoftwareRenderer {
         render_state
             .lock()
             .map_err(|_| "render state lock poisoned".to_string())?
-            .remember_last_frame(commands);
+            .remember_last_frame(Arc::new(commands));
         Ok(())
     }
 
@@ -4923,6 +5032,105 @@ mod tests {
         assert!(sprite.image.height() > 0);
     }
 
+    fn styled_text_request() -> TextRenderRequest {
+        TextRenderRequest {
+            text: "Score 1234 AV".to_string(),
+            bounds: Rect::default(),
+            rotation: 0.0,
+            pivot: Vec2::default(),
+            color: Color::rgba(201, 77, 13, 255),
+            font: FontHandle::Default,
+            scale: 17.0,
+            min_scale: 16.0,
+            text_scale: TextScaleMode::None,
+            align_x: TextAlignX::Left,
+            align_y: TextAlignY::Top,
+            wrap: TextWrapMode::None,
+            padding_x: 0.0,
+            padding_y: 0.0,
+            line_spacing: 1.0,
+            letter_spacing: 0.0,
+            tab_size: 4.0,
+            stretch_width: 0.0,
+            stretch_height: 0.0,
+            rich_text: Vec::new(),
+            antialiasing: TextAntialiasing::High,
+        }
+    }
+
+    #[test]
+    fn text_in_one_color_matches_drawing_every_channel() {
+        let mut request = styled_text_request();
+        // Letters overlap, also themselves.
+        request.letter_spacing = -4.0;
+        request.rich_text = vec![TextStyleRange {
+            start: 2,
+            end: 9,
+            bold: true,
+            italic: true,
+            underline: true,
+            ..Default::default()
+        }];
+        let layout = prepare_text_layout(&request).expect("layout");
+        let font = load_font(&request.font).expect("font");
+        let (left, top, right, bottom) = layout.pixel_bounds.expect("bounds");
+        for antialiasing in [
+            TextAntialiasing::Off,
+            TextAntialiasing::Standard,
+            TextAntialiasing::High,
+        ] {
+            for (alpha, border) in [(255, 0), (255, 1), (140, 0), (3, 1)] {
+                request.color.a = alpha;
+                request.antialiasing = antialiasing;
+                let supersample = if matches!(antialiasing, TextAntialiasing::High) {
+                    2
+                } else {
+                    1
+                };
+                // A clipped canvas too.
+                for height in [bottom - top, (bottom - top) * 0.6] {
+                    let canvas = TextCanvas {
+                        request: &request,
+                        layout: &layout,
+                        font: &font,
+                        left,
+                        top,
+                        border,
+                        supersample,
+                        width: ((right - left) as u32 + border * 2) * supersample,
+                        height: (height as u32 + border * 2) * supersample,
+                        halve: supersample > 1 && border == 0,
+                    };
+                    assert!(canvas.has_one_color());
+                    let image = canvas.draw_in_one_color();
+                    assert!(image.pixels().any(|pixel| pixel[3] != 0));
+                    assert_eq!(image, canvas.draw_in_colors(), "{antialiasing:?} {alpha}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "performance benchmark; run in release mode with --ignored --nocapture"]
+    fn benchmark_changing_text() {
+        let mut request = styled_text_request();
+        let mut times: Vec<_> = (0..100)
+            .map(|frame| {
+                let start = std::time::Instant::now();
+                for label in 0..200 {
+                    request.text = format!("Score {}", frame * 7 + label * 1000);
+                    std::hint::black_box(rasterize_text_sprite(&request));
+                }
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        eprintln!(
+            "200 new labels: {:?} best, {:?} median",
+            times[0], times[50]
+        );
+    }
+
     #[test]
     fn fitted_text_rasterizes_at_used_scale() {
         let request = TextRenderRequest {
@@ -6230,6 +6438,50 @@ mod tests {
                     start.elapsed() / 100
                 );
             }
+        }
+    }
+
+    #[test]
+    fn drained_frames_reuse_memory_without_mixing_their_commands() {
+        let circle = |x| DrawCommand::Circle {
+            center: Vec2 { x, y: 0.0 },
+            radius: 1.0,
+            color: Color::WHITE,
+            shader: None,
+        };
+        let places = |commands: &[DrawCommand]| -> Vec<f32> {
+            let x = |command: &DrawCommand| match command {
+                DrawCommand::Circle { center, .. } => center.x,
+                _ => f32::NEG_INFINITY,
+            };
+            commands.iter().map(x).collect()
+        };
+        let mut state = RenderState::default();
+        let mut held = Vec::new();
+        for frame in 0..8 {
+            let first = frame as f32 * 100.0;
+            state.camera_offset.x = (frame % 3) as f32;
+            let count = [5, 40, 0, 7][frame % 4];
+            state.queue_all((0..count).map(|index| circle(first + index as f32)));
+            state.set_screen_space(true);
+            state.queue(circle(first + 90.0));
+            state.set_screen_space(false);
+            let mut expected: Vec<f32> = (0..count)
+                .map(|index| first + (index + frame % 3) as f32)
+                .collect();
+            expected.extend([f32::NEG_INFINITY, first + 90.0]);
+            let commands = state.drain_without_remembering();
+            assert_eq!(places(&commands), expected);
+            state.remember_last_frame(Arc::new(commands));
+            let last = state.last_frame_commands.clone().expect("a last frame");
+            assert_eq!(places(&last), expected);
+            // Someone may still look at an older frame.
+            if frame % 2 == 0 {
+                held.push((last, expected));
+            }
+        }
+        for (commands, expected) in held {
+            assert_eq!(places(&commands), expected);
         }
     }
 

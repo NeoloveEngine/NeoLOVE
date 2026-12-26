@@ -1014,6 +1014,28 @@ class InputModule:
         ...
     def getCharPressed(self) -> str | None:
         ...
+    def bindAction(self, name: str, bindings: str | Iterable[str], /) -> None:
+        """Give an action the keys that trigger it, instead of those it had. Besides key
+        names there are 'mouse left', 'mouse right', 'mouse middle', 'wheel up' and 'wheel down'.
+        """
+        ...
+    def unbindAction(self, name: str, /) -> bool:
+        ...
+    def getActionBindings(self, name: str, /) -> EngineSequence[str] | None:
+        ...
+    def isActionDown(self, name: str, /) -> bool:
+        """An action goes down with the first of its keys and up with the last one."""
+        ...
+    def isActionPressed(self, name: str, /) -> bool:
+        ...
+    def isActionReleased(self, name: str, /) -> bool:
+        ...
+    def getAxis(self, negative: str, positive: str, /) -> float:
+        """-1, 0 or 1 for two opposite actions."""
+        ...
+    def getVector(self, left: str, right: str, up: str, down: str, /) -> tuple[float, float]:
+        """A direction of length 0 or 1 for four actions. Down is positive, like `y` in 2D."""
+        ...
     def showKeyboard(self, implicit: bool | None = ..., /) -> bool:
         ...
     def openKeyboard(self, implicit: bool | None = ..., /) -> bool:
@@ -1444,6 +1466,23 @@ class FsModule:
     def copy(self, from_: str, to: str, /) -> None:
         ...
     def removeFile(self, path: str, /) -> bool:
+        ...
+
+class SavesModule:
+    """Save games by name: letters, digits, '-' and '_'. They also last in web builds."""
+    def save(self, name: str, data: Any, /) -> None:
+        """Saves numbers, strings, booleans and tables of them, instead of what had that name."""
+        ...
+    def load(self, name: str, default: Any | None = ..., /) -> Any:
+        """What was saved, or `default` if there is no such save."""
+        ...
+    def exists(self, name: str, /) -> bool:
+        ...
+    def delete(self, name: str, /) -> bool:
+        """False if there was no such save."""
+        ...
+    def list(self) -> EngineSequence[str]:
+        """The names of all saves, sorted."""
         ...
 
 class AndroidModule:
@@ -2048,6 +2087,49 @@ class PluginsModule:
         """What the plugin's `main` script returned. Starts the plugin if it has not started yet."""
         ...
 
+class PackageInfo:
+    """A package in the project's `packages` folder."""
+    name: str
+    title: str
+    version: str
+    description: str
+    author: str
+    path: str
+    """Its folder, such as `packages/toolbox`."""
+PackageInfoDict = TypedDict('PackageInfoDict', {
+    'name': str,
+    'title': str,
+    'version': str,
+    'description': str,
+    'author': str,
+    'path': str,
+}, total=False)
+
+class PackagesModule:
+    """The packages of this project: libraries of scripts, prefabs and assets."""
+    def list(self) -> EngineSequence[PackageInfo]:
+        ...
+    def has(self, name: str, /) -> bool:
+        ...
+    def require(self, name: str, /) -> Any:
+        """What the package's `main` script returned. It runs when the game first asks for it.
+        `toolbox/math.luau` is a script of the package instead.
+        """
+        ...
+    def path(self, name: str, file: str | None = ..., /) -> str:
+        """The project path of a file in a package, for every function that takes one. Raises an
+        error if the package does not have it. Without a file, the package's folder.
+        """
+        ...
+    def files(self, name: str, folder: str | None = ..., /) -> EngineSequence[str]:
+        """The project paths of all files in a package, or in one of its folders."""
+        ...
+    def spawn(self, name: str, prefab: str, parent: Entity | Mapping[str, Any] | None = ..., fields: Mapping[str, Any] | None = ..., /) -> Entity:
+        """Puts a prefab of a package in the game. `fields`, such as `x` and `y`, are set before
+        its components start.
+        """
+        ...
+
 class EditorComponent:
     """A component of an entity in the scene that is open in the editor."""
     name: str
@@ -2131,19 +2213,29 @@ class EditorModule:
     def message(self, text: str, /) -> None:
         """Shows a line in the editor's status bar when the command is done."""
         ...
-    def fetchJson(self, url: str, /) -> Any:
-        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails."""
+    def fetchJson(self, url: str, options: Mapping[str, Any] | None = ..., /) -> Any:
+        """Downloads JSON and returns its values. Waits for it, and raises an error if it fails.
+        `options` can have `headers`, a table of names and texts, and `cache`: for how many seconds an earlier answer will do.
+        """
         ...
-    def download(self, url: str, path: str, /) -> None:
+    def fetchText(self, url: str, options: Mapping[str, Any] | None = ..., /) -> str:
+        """Downloads a text, such as a web page."""
+        ...
+    def download(self, url: str, path: str, options: Mapping[str, Any] | None = ..., /) -> None:
         """Downloads a file to a path in the project."""
         ...
     def unzip(self, path: str, folder: str, /) -> EngineSequence[str]:
-        """Unpacks a zip archive of the project into a folder, and returns the paths of its files."""
+        """Unpacks a zip archive of the project into a folder, and returns the paths of its files.
+        Names that some systems can't have are changed.
+        """
         ...
     def packImage(self, path: str, channels: Mapping[str, Any], /) -> None:
         """Writes a PNG whose channels `r`, `g`, `b` and `a` are each the brightness of another picture, or a number up to 255.
         Channels that are left out come from the picture `base`, or are 255.
         """
+        ...
+    def convertImage(self, path: str, target: str, /) -> None:
+        """Turns a picture of the project into another format: `.png`, `.jpg` or `.hdr`. It reads `.exr`, too."""
         ...
     def temporaryFolder(self) -> str:
         """A folder of the project that is deleted when the command is done."""
@@ -2338,6 +2430,38 @@ class TweeningModule:
     def ease(self, t: float, style: EasingStyle | None = ..., direction: EasingDirection | None = ..., /) -> float:
         ...
     update: Callable[[float], None]
+
+class TimerHandle:
+    def cancel(self) -> bool:
+        """These return false if the timer is done, or already paused or running."""
+        ...
+    def pause(self) -> bool:
+        ...
+    def resume(self) -> bool:
+        ...
+    def isDone(self) -> bool:
+        ...
+    def isPaused(self) -> bool:
+        ...
+    def remaining(self) -> float:
+        """Seconds until the next run, or 0 if there is none."""
+        ...
+
+class TimersModule:
+    """Callbacks in game time. A timer with an owner ends when that entity is deleted."""
+    def after(self, seconds: float, callback: Callable[[], None], owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        ...
+    def every(self, seconds: float, callback: Callable[[], None], count: float | None = ..., owner: Entity | Mapping[str, Any] | None = ..., /) -> TimerHandle:
+        """Runs `count` times, or until it is cancelled."""
+        ...
+    def cancelAll(self) -> float:
+        ...
+    def pauseAll(self) -> float:
+        ...
+    def resumeAll(self) -> float:
+        ...
+    def count(self) -> float:
+        ...
 
 class AnimationKeyframe:
     time: float
@@ -5258,6 +5382,7 @@ audio: AudioModule
 media: MediaModule
 microphone: MicrophoneModule
 fs: FsModule
+saves: SavesModule
 android: AndroidModule
 mobile: MobileModule
 http: HttpModule
@@ -5268,12 +5393,14 @@ discord: DiscordModule
 shaders: ShadersModule
 gpu: GpuModule
 plugins: PluginsModule
+packages: PackagesModule
 editor: EditorModule
 ecs: EcsModule
 prefabs: PrefabsModule
 prefab: PrefabsModule
 tweening: TweeningModule
 tween: TweeningModule
+timers: TimersModule
 animation: AnimationModule
 animations: AnimationModule
 transform: TransformModule

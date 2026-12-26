@@ -1,0 +1,227 @@
+[
+  {
+    "id": 1,
+    "name": "Heart",
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "position_z": 0.0,
+    "size_x": 48.0,
+    "size_y": 48.0,
+    "rotation": 0.0,
+    "rotation_x": 0.0,
+    "rotation_y": 0.0,
+    "rotation_z": 0.0,
+    "scale": 1.0,
+    "scale_x": 1.0,
+    "scale_y": 1.0,
+    "scale_z": 1.0,
+    "anchor_x": 0.0,
+    "anchor_y": 0.0,
+    "parent": null,
+    "enabled": true,
+    "components": [
+      {
+        "kind": "Core",
+        "name": "Sprite2D",
+        "props": [
+          {
+            "name": "image",
+            "label": "Image",
+            "value": {
+              "t": "Image",
+              "v": "packages/collectibles/images/heart.png"
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "color",
+            "label": "Tint",
+            "value": {
+              "t": "Color",
+              "v": [
+                255,
+                255,
+                255,
+                255
+              ]
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "visible",
+            "label": "Visible",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "shader",
+            "label": "Shader",
+            "value": {
+              "t": "Shader",
+              "v": ""
+            },
+            "advanced": true,
+            "optional": true
+          },
+          {
+            "name": "filter",
+            "label": "Scaling",
+            "value": {
+              "t": "Enum",
+              "v": {
+                "value": "inherit",
+                "options": [
+                  "inherit",
+                  "nearest",
+                  "linear",
+                  "smooth"
+                ]
+              }
+            },
+            "advanced": false,
+            "optional": false
+          },
+          {
+            "name": "source_x",
+            "label": "Source X",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "source_y",
+            "label": "Source Y",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "source_w",
+            "label": "Source W",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "source_h",
+            "label": "Source H",
+            "value": {
+              "t": "Number",
+              "v": 0.0
+            },
+            "advanced": true,
+            "optional": false
+          },
+          {
+            "name": "enabled",
+            "label": "Enabled",
+            "value": {
+              "t": "Bool",
+              "v": true
+            },
+            "advanced": false,
+            "optional": false
+          }
+        ]
+      },
+      {
+        "kind": "Script",
+        "path": "packages/collectibles/components/Collectible.luau",
+        "variables": [
+          {
+            "name": "kind",
+            "value": {
+              "type": "Text",
+              "value": "heart"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "worth",
+            "value": {
+              "type": "Number",
+              "value": 1.0
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "collector",
+            "value": {
+              "type": "Text",
+              "value": "Player"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "radius",
+            "value": {
+              "type": "Number",
+              "value": 48.0
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "sound",
+            "value": {
+              "type": "Audio",
+              "value": "packages/collectibles/sounds/heart.wav"
+            },
+            "control": {
+              "kind": "Field"
+            }
+          }
+        ]
+      },
+      {
+        "kind": "Script",
+        "path": "packages/toolbox/components/Bob.luau",
+        "variables": [
+          {
+            "name": "height",
+            "value": {
+              "type": "Number",
+              "value": 6.0
+            },
+            "control": {
+              "kind": "Field"
+            }
+          },
+          {
+            "name": "seconds",
+            "value": {
+              "type": "Number",
+              "value": 1.2
+            },
+            "control": {
+              "kind": "Field"
+            }
+          }
+        ]
+      }
+    ]
+  }
+]

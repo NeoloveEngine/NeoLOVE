@@ -15,7 +15,7 @@ path = "src/main_android.rs"
 # `vulkan` is the GPU renderer. Without it every 3D frame is drawn on the CPU,
 # so it is on by default; `--no-default-features --features everything`
 # builds a CPU-only engine.
-default = ["embedded-csharp", "vulkan", "everything"]
+default = ["embedded-csharp", "vulkan", "everything", "exr"]
 embedded-python = ["dep:pyo3"]
 embedded-csharp = []
 embedded-node = []
@@ -50,6 +50,8 @@ tiff = ["image/tiff"]
 pnm = ["image/pnm"]
 webp = ["image/webp"]
 hdr = ["image/hdr"]
+# Only for the editor, which turns downloaded skies into .hdr files.
+exr = ["image/exr"]
 dds = ["image/dds"]
 ico = ["image/ico"]
 mp3 = ["rodio/mp3"]

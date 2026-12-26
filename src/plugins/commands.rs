@@ -1,5 +1,5 @@
-//! Runs the commands that plugins add to the editor, and their libraries of
-//! materials.
+//! Runs the commands that plugins add to the editor, and the scripts of their
+//! [`libraries`].
 //!
 //! A command runs in a process of its own (`neolove plugin-command <job>`), on a
 //! copy of the scene. The editor takes over the result when it is done, as one
@@ -19,7 +19,10 @@ use std::{
 use mlua::{IntoLuaMulti, Lua, Table, Value};
 use serde_json::{Map, Value as Json};
 
-use super::{Plugin, packages};
+use super::{
+    AssetType, Plugin,
+    libraries::{self, LicenseFilter},
+};
 use crate::scene::{Component, Scene, ScriptVar};
 
 /// What a command is to do.
@@ -38,31 +41,32 @@ pub(crate) enum Task {
         options: Map<String, Json>,
         selection: Vec<u64>,
     },
-    SearchMaterials {
+    Search {
         library: usize,
+        kind: AssetType,
+        license: LicenseFilter,
         query: String,
         offset: usize,
     },
-    InstallMaterial {
+    Details {
         library: usize,
-        material: Json,
+        asset: Json,
+    },
+    Install {
+        library: usize,
+        kind: AssetType,
+        asset: Json,
     },
 }
 
-/// A material of a library, as `search` describes it.
-#[derive(Clone, Debug, Default, serde::Deserialize)]
-#[serde(default)]
-pub(crate) struct Material {
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) details: String,
-    /// The address of a small picture.
-    pub(crate) preview: Option<String>,
-    /// Where `install` puts it. It is not installed again if that exists.
-    pub(crate) path: Option<String>,
-    /// All of it, also what only the plugin knows, for `install`.
-    #[serde(skip)]
-    pub(crate) all: Json,
+/// How far the downloads of a command are, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Progress {
+    /// Of all files.
+    pub(crate) received: u64,
+    /// Of the current file, and its size if that is known.
+    pub(crate) current: u64,
+    pub(crate) size: Option<u64>,
 }
 
 /// What a command did.
@@ -71,7 +75,7 @@ pub(crate) struct Outcome {
     pub(crate) error: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) selection: Option<Vec<u64>>,
-    /// What a library of materials answered.
+    /// What a library answered.
     #[serde(default)]
     pub(crate) answer: Json,
     /// What it printed.
@@ -88,88 +92,25 @@ pub(crate) fn run(
     scene: &Scene,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Outcome, Option<Scene>), String> {
+    run_watched(job, scene, cancel, &|_| ())
+}
+
+/// Like [`run`], and tells `watch` about downloads.
+pub(super) fn run_watched(
+    job: &Job,
+    scene: &Scene,
+    cancel: &Arc<AtomicBool>,
+    watch: &dyn Fn(Progress),
+) -> Result<(Outcome, Option<Scene>), String> {
     let folder = job
         .root
         .join(".neolove")
         .join("plugin-commands")
         .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let result = run_in(&folder, job, scene, cancel);
+    let result = run_in(&folder, job, scene, cancel, watch);
     let _ = std::fs::remove_dir_all(&folder);
     result
-}
-
-/// Asks a library of materials. Blocks until it answers.
-fn ask(root: &Path, plugin: &str, task: Task) -> Result<Json, String> {
-    let job = Job {
-        root: root.to_owned(),
-        plugin: plugin.to_owned(),
-        task,
-    };
-    let (outcome, _) = run(&job, &Scene::default(), &Arc::default())?;
-    match outcome.error {
-        Some(error) => Err(error),
-        None => Ok(outcome.answer),
-    }
-}
-
-/// The materials that match `query`, after the first `offset` of them.
-pub(crate) fn search_materials(
-    root: &Path,
-    plugin: &str,
-    library: usize,
-    query: &str,
-    offset: usize,
-) -> Result<Vec<Material>, String> {
-    let task = Task::SearchMaterials {
-        library,
-        query: query.to_owned(),
-        offset,
-    };
-    materials(ask(root, plugin, task)?)
-}
-
-fn materials(answer: Json) -> Result<Vec<Material>, String> {
-    // An empty Luau table is not known to be a list.
-    let Json::Array(list) = answer else {
-        return Ok(Vec::new());
-    };
-    list.into_iter()
-        .map(|all| {
-            let mut material: Material = serde_json::from_value(all.clone())
-                .map_err(|error| format!("search returned a wrong material: {error}"))?;
-            if material.id.is_empty() {
-                return Err("search returned a material without an id".into());
-            }
-            if material.name.is_empty() {
-                material.name.clone_from(&material.id);
-            }
-            material.all = all;
-            Ok(material)
-        })
-        .collect()
-}
-
-/// Puts a material in the project, and returns its path there.
-pub(crate) fn install_material(
-    root: &Path,
-    plugin: &str,
-    library: usize,
-    material: &Material,
-) -> Result<String, String> {
-    let task = Task::InstallMaterial {
-        library,
-        material: material.all.clone(),
-    };
-    installed_path(root, &ask(root, plugin, task)?)
-}
-
-fn installed_path(root: &Path, answer: &Json) -> Result<String, String> {
-    answer
-        .as_str()
-        .filter(|path| super::stays_inside(path) && root.join(path).is_file())
-        .map(str::to_owned)
-        .ok_or_else(|| "install did not return the path of a material in the project".into())
 }
 
 /// Never leaves the process behind.
@@ -186,6 +127,7 @@ fn run_in(
     job: &Job,
     scene: &Scene,
     cancel: &Arc<AtomicBool>,
+    watch: &dyn Fn(Progress),
 ) -> Result<(Outcome, Option<Scene>), String> {
     let text = |error: std::io::Error| format!("could not run the command: {error}");
     let before = scene.to_bytes()?;
@@ -203,12 +145,19 @@ fn run_in(
         .stderr(log);
     crate::language_tools::hide_console(&mut process);
     let mut running = Running(process.spawn().map_err(text)?);
+    let mut progress = Progress::default();
     let status = loop {
         if let Some(status) = running.0.try_wait().map_err(text)? {
             break status;
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("canceled".into());
+        }
+        if let Some(now) = read_progress(folder)
+            && now != progress
+        {
+            progress = now;
+            watch(now);
         }
         std::thread::sleep(Duration::from_millis(15));
     };
@@ -229,6 +178,20 @@ fn run_in(
         .then(|| Scene::from_bytes(&after))
         .transpose()?;
     Ok((outcome, after))
+}
+
+/// Three numbers and a dot; without the dot it is still being written.
+fn read_progress(folder: &Path) -> Option<Progress> {
+    let text = std::fs::read_to_string(folder.join("progress")).ok()?;
+    let mut numbers = text
+        .strip_suffix('.')?
+        .split(' ')
+        .map(|number| number.parse().ok());
+    Some(Progress {
+        received: numbers.next()??,
+        current: numbers.next()??,
+        size: numbers.next()?,
+    })
 }
 
 // ---- In the command's process ---------------------------------------------------
@@ -252,6 +215,8 @@ pub(crate) fn main(folder: &Path) -> Result<(), String> {
         options,
         selected,
         temporary: folder.join("files"),
+        progress: folder.join("progress"),
+        finished: 0,
         outcome: Outcome::default(),
     }));
     let result = perform(&job, &edit);
@@ -263,6 +228,14 @@ pub(crate) fn main(folder: &Path) -> Result<(), String> {
     edit.outcome.error = result.err();
     let outcome = serde_json::to_vec(&edit.outcome).map_err(|error| error.to_string())?;
     std::fs::write(folder.join("outcome"), outcome).map_err(|error| error.to_string())
+}
+
+fn library_script<'a>(
+    manifest: &'a super::Manifest,
+    library: usize,
+    function: &'static str,
+) -> Option<(&'a String, &'static str)> {
+    Some((&manifest.libraries.get(library)?.script, function))
 }
 
 fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
@@ -280,14 +253,9 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
             .commands
             .get(*command)
             .map(|command| (&command.script, command.function.as_str())),
-        Task::SearchMaterials { library, .. } => manifest
-            .materials
-            .get(*library)
-            .map(|materials| (&materials.script, "search")),
-        Task::InstallMaterial { library, .. } => manifest
-            .materials
-            .get(*library)
-            .map(|materials| (&materials.script, "install")),
+        Task::Search { library, .. } => library_script(manifest, *library, "search"),
+        Task::Details { library, .. } => library_script(manifest, *library, "details"),
+        Task::Install { library, .. } => library_script(manifest, *library, "install"),
     }
     .ok_or("the plugin has no such command")?;
     // Tests share one process, and with it the current folder.
@@ -305,17 +273,53 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
     install(lua, edit).map_err(|error| error.to_string())?;
     let answer = match &job.task {
         Task::Command { .. } => call(lua, &job.root, plugin, script, function, ()).map(|_| None),
-        Task::SearchMaterials { query, offset, .. } => {
-            let arguments = (query.as_str(), *offset);
-            call(lua, &job.root, plugin, script, function, arguments).map(Some)
+        Task::Search {
+            kind,
+            license,
+            query,
+            offset,
+            ..
+        } => {
+            let options = serde_json::json!({ "type": kind, "license": license });
+            to_lua(lua, &options).and_then(|options| {
+                let arguments = (query.as_str(), *offset, options);
+                call(lua, &job.root, plugin, script, function, arguments).map(Some)
+            })
         }
-        Task::InstallMaterial { material, .. } => to_lua(lua, material)
-            .and_then(|material| call(lua, &job.root, plugin, script, function, material))
+        Task::Details { asset, .. } => to_lua(lua, asset)
+            .and_then(|asset| call(lua, &job.root, plugin, script, function, asset))
             .map(Some),
+        Task::Install { kind, asset, .. } => {
+            // The script fills a folder that becomes the asset's own at the end.
+            let staging = edit.borrow().temporary.join("asset");
+            std::fs::create_dir_all(&staging)
+                .map_err(|error| format!("{}: {error}", staging.display()))?;
+            let mut asset = asset.clone();
+            if let Some(fields) = asset.as_object_mut() {
+                fields.insert("folder".into(), edit.borrow().relative(&staging)?.into());
+                fields.insert("type".into(), serde_json::json!(kind));
+            }
+            to_lua(lua, &asset)
+                .and_then(|asset| call(lua, &job.root, plugin, script, function, asset))
+                .map(Some)
+        }
     };
     let answer = answer.and_then(|answer| answer.map(to_json).transpose());
-    let answer = answer.map_err(|error| crate::lua_error::describe_lua_error(&error))?;
-    edit.borrow_mut().outcome.answer = answer.unwrap_or_default();
+    let mut answer = answer
+        .map_err(|error| crate::lua_error::describe_lua_error(&error))?
+        .unwrap_or_default();
+    if let Task::Install {
+        library,
+        kind,
+        asset,
+    } = &job.task
+    {
+        let title = &manifest.libraries[*library].title;
+        let staging = edit.borrow().temporary.join("asset");
+        answer =
+            libraries::finish(&job.root, &staging, title, *kind, asset.clone(), &answer)?.into();
+    }
+    edit.borrow_mut().outcome.answer = answer;
     Ok(())
 }
 
@@ -357,6 +361,10 @@ struct Edit {
     selected: Vec<u64>,
     /// A folder that is deleted when the command is done.
     temporary: PathBuf,
+    /// Where the editor looks how far the downloads are.
+    progress: PathBuf,
+    /// The bytes of the downloads that are done.
+    finished: u64,
     outcome: Outcome,
 }
 
@@ -570,6 +578,67 @@ impl Edit {
         Ok(target)
     }
 
+    /// The path of a file in the project, as scripts write it.
+    fn relative(&self, path: &Path) -> Result<String, String> {
+        let text = |error: std::io::Error| error.to_string();
+        let path = dunce::canonicalize(path).map_err(text)?;
+        path.strip_prefix(dunce::canonicalize(&self.root).map_err(text)?)
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .map_err(|error| error.to_string())
+    }
+
+    /// Gets what is at `url`, or what was there not longer ago than `cache`
+    /// says.
+    fn fetch(&mut self, url: &str, options: &FetchOptions) -> Result<Vec<u8>, String> {
+        let kept = (options.cache > 0.0).then(|| {
+            let headers: String = options
+                .headers
+                .iter()
+                .map(|(name, value)| format!("\n{name}: {value}"))
+                .collect();
+            libraries::cache_file(&self.root, &format!("{url}{headers}"))
+        });
+        if let Some(kept) = &kept {
+            let age = |file: &Path| file.metadata().ok()?.modified().ok()?.elapsed().ok();
+            if age(kept).is_some_and(|age| age.as_secs_f64() < options.cache)
+                && let Ok(bytes) = std::fs::read(kept)
+            {
+                return Ok(bytes);
+            }
+        }
+        let finished = self.finished;
+        let mut told = std::time::Instant::now() - Duration::from_secs(1);
+        let mut received = 0;
+        let bytes = fetch(url, &options.headers, &mut |now, size| {
+            received = now;
+            let done = size == Some(now);
+            if done || told.elapsed() > Duration::from_millis(80) {
+                told = std::time::Instant::now();
+                let size = size.map_or(String::new(), |size| size.to_string());
+                let _ = std::fs::write(&self.progress, format!("{} {now} {size}.", finished + now));
+            }
+            now <= MAX_DOWNLOAD
+        })?;
+        self.finished += received;
+        if let Some(kept) = kept {
+            if let Some(folder) = kept.parent() {
+                let _ = std::fs::create_dir_all(folder);
+                let week = Duration::from_secs(7 * 24 * 3600);
+                for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                    let age = old
+                        .metadata()
+                        .ok()
+                        .and_then(|file| file.modified().ok()?.elapsed().ok());
+                    if age.is_some_and(|age| age > week) {
+                        let _ = std::fs::remove_file(old.path());
+                    }
+                }
+            }
+            let _ = std::fs::write(kept, &bytes);
+        }
+        Ok(bytes)
+    }
+
     fn describe(&self, lua: &Lua, id: u64) -> mlua::Result<Option<Table>> {
         let Some(entity) = self.scene.entity(id) else {
             return Ok(None);
@@ -597,19 +666,83 @@ impl Edit {
 #[cfg(test)]
 thread_local! {
     /// What addresses answer in tests.
-    static TEST_PAGES: RefCell<std::collections::HashMap<String, Vec<u8>>> = RefCell::default();
+    pub(super) static TEST_PAGES: RefCell<std::collections::HashMap<String, Vec<u8>>> = RefCell::default();
 }
 
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
+/// More than any file that belongs in a game.
+const MAX_DOWNLOAD: u64 = 1 << 30;
+
+/// The last argument of the functions that get something from the internet.
+#[derive(Debug, Default)]
+struct FetchOptions {
+    headers: Vec<(String, String)>,
+    /// For how many seconds an earlier answer will do.
+    cache: f64,
+}
+
+impl FetchOptions {
+    fn read(options: Value) -> Result<Self, String> {
+        let options = to_json(options).map_err(|error| error.to_string())?;
+        let mut read = Self::default();
+        let fields = match &options {
+            Json::Null => return Ok(read),
+            Json::Object(fields) => fields,
+            Json::Array(list) if list.is_empty() => return Ok(read),
+            _ => return Err("options must be a table".into()),
+        };
+        for (name, value) in fields {
+            match (name.as_str(), value) {
+                (_, Json::Null) => {}
+                ("cache", value) => {
+                    read.cache = value
+                        .as_f64()
+                        .filter(|seconds| *seconds >= 0.0)
+                        .ok_or("cache must be a number of seconds")?;
+                }
+                ("headers", Json::Object(headers)) => {
+                    for (name, value) in headers {
+                        let value = match value {
+                            Json::String(value) => value.clone(),
+                            Json::Number(value) => value.to_string(),
+                            _ => return Err(format!("the header {name} must be a text")),
+                        };
+                        read.headers.push((name.clone(), value));
+                    }
+                }
+                ("headers", _) => return Err("headers must be a table of names and texts".into()),
+                _ => return Err(format!("there is no option {name}; use headers or cache")),
+            }
+        }
+        Ok(read)
+    }
+}
+
+fn fetch(
+    url: &str,
+    headers: &[(String, String)],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<Vec<u8>, String> {
     #[cfg(test)]
-    return TEST_PAGES
-        .with_borrow(|pages| pages.get(url).cloned())
-        .ok_or_else(|| format!("{url}: HTTP 404"));
+    let answer: Result<_, String> = {
+        let _ = headers;
+        TEST_PAGES.with_borrow(|pages| match pages.get(url) {
+            Some(page) => {
+                progress(page.len() as u64, Some(page.len() as u64));
+                Ok((200, page.clone()))
+            }
+            None => Ok((404, Vec::new())),
+        })
+    };
     #[cfg(not(test))]
-    match crate::http::fetch_bytes_following_redirects(url) {
+    let answer = crate::http::fetch(url, headers, progress);
+    let site = url.split('/').nth(2).unwrap_or(url);
+    match answer {
         Ok((200, body)) => Ok(body),
+        Ok((404 | 410, _)) => Err(format!("{site} no longer has this (HTTP 404): {url}")),
+        Ok((403 | 429, _)) => Err(format!("{site} does not answer now; try again later")),
+        Ok((status @ 500.., _)) => Err(format!("{site} has a problem (HTTP {status})")),
         Ok((status, _)) => Err(format!("{url}: HTTP {status}")),
-        Err(error) => Err(format!("{url}: {error}")),
+        Err(error) => Err(format!("could not reach {site}: {error}")),
     }
 }
 
@@ -795,19 +928,33 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
         edit.outcome.message = Some(message);
         Ok(())
     });
-    function!("fetchJson", |lua, _edit, url| -> String {
-        let page = fetch(&url)?;
+    function!("fetchJson", |lua,
+                            edit,
+                            (url, options)|
+     -> (String, Value) {
+        let page = edit.fetch(&url, &FetchOptions::read(options)?)?;
         let page = serde_json::from_slice(&page).map_err(|error| format!("{url}: {error}"))?;
         to_lua(lua, &page).map_err(text)
     });
-    function!("download", |_lua, edit, (url, path)| -> (String, String) {
+    function!("fetchText", |_lua,
+                            edit,
+                            (url, options)|
+     -> (String, Value) {
+        let page = edit.fetch(&url, &FetchOptions::read(options)?)?;
+        Ok(String::from_utf8_lossy(&page).into_owned())
+    });
+    function!("download", |_lua,
+                           edit,
+                           (url, path, options)|
+     -> (String, String, Value) {
         let target = edit.target(&path)?;
-        std::fs::write(&target, fetch(&url)?).map_err(|error| format!("{path}: {error}"))
+        let file = edit.fetch(&url, &FetchOptions::read(options)?)?;
+        std::fs::write(&target, file).map_err(|error| format!("{path}: {error}"))
     });
     function!("unzip", |_lua, edit, (path, folder)| -> (String, String) {
         let archive =
             std::fs::read(edit.root.join(&path)).map_err(|error| format!("{path}: {error}"))?;
-        packages::unzip(&archive, &edit.target(&folder)?)
+        libraries::unzip(&archive, &edit.target(&folder)?)
             .map_err(|error| format!("{path}: {error}"))
             .map(|names| {
                 names
@@ -815,6 +962,12 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
                     .map(|name| format!("{}/{name}", folder.trim_end_matches('/')))
                     .collect::<Vec<_>>()
             })
+    });
+    function!("convertImage", |_lua,
+                               edit,
+                               (path, target)|
+     -> (String, String) {
+        libraries::convert_image(&edit.root.join(&path), &edit.target(&target)?)
     });
     function!("packImage", |_lua,
                             edit,
@@ -831,12 +984,7 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
     });
     function!("temporaryFolder", |_lua, edit, ()| -> () {
         std::fs::create_dir_all(&edit.temporary).map_err(|error| error.to_string())?;
-        let folder = dunce::canonicalize(&edit.temporary).map_err(|error| error.to_string())?;
-        let root = dunce::canonicalize(&edit.root).map_err(|error| error.to_string())?;
-        folder
-            .strip_prefix(&root)
-            .map(|folder| folder.to_string_lossy().replace('\\', "/"))
-            .map_err(|error| error.to_string())
+        edit.relative(&edit.temporary)
     });
     lua.globals().set("editor", module)
 }
@@ -844,204 +992,6 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
-
-    struct Project(PathBuf);
-    impl Project {
-        /// With the plugin that is in `examples/plugins/<name>`.
-        fn with_example(name: &str) -> Self {
-            let root =
-                std::env::temp_dir().join(format!("neolove-commands-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&root).expect("a folder");
-            let root = dunce::canonicalize(root).expect("its path");
-            std::fs::write(root.join("neolove.toml"), "[project]\n").expect("settings");
-            let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("examples/plugins")
-                .join(name);
-            packages::add(&root, &example.to_string_lossy(), false).expect("installed");
-            Self(root)
-        }
-        /// Like `ask`, in this process.
-        fn ask(&self, plugin: &str, task: Task) -> Result<Json, String> {
-            let folder = self.0.join(".neolove/plugin-commands/test");
-            std::fs::create_dir_all(&folder).expect("a folder");
-            let job = Job {
-                root: self.0.clone(),
-                plugin: plugin.into(),
-                task,
-            };
-            std::fs::write(folder.join("job"), serde_json::to_vec(&job).expect("a job"))
-                .expect("a file");
-            let scene = Scene::default().to_bytes().expect("a scene");
-            std::fs::write(folder.join("scene"), scene).expect("a file");
-            main(&folder).expect("an outcome");
-            let outcome = std::fs::read(folder.join("outcome")).expect("an outcome");
-            let outcome: Outcome = serde_json::from_slice(&outcome).expect("an outcome");
-            std::fs::remove_dir_all(folder).expect("removed");
-            outcome.error.map_or(Ok(outcome.answer), Err)
-        }
-        fn search(&self, query: &str, offset: usize) -> Result<Vec<Material>, String> {
-            let query = query.to_owned();
-            let task = Task::SearchMaterials {
-                library: 0,
-                query,
-                offset,
-            };
-            materials(self.ask("ambientcg", task)?)
-        }
-        fn install(&self, material: &Material) -> Result<String, String> {
-            let material = material.all.clone();
-            let task = Task::InstallMaterial {
-                library: 0,
-                material,
-            };
-            installed_path(&self.0, &self.ask("ambientcg", task)?)
-        }
-    }
-    impl Drop for Project {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn page(url: &str, body: impl Into<Vec<u8>>) {
-        TEST_PAGES.with_borrow_mut(|pages| pages.insert(url.to_owned(), body.into()));
-    }
-
-    fn jpeg(size: u32, value: u8) -> Vec<u8> {
-        let picture = image::GrayImage::from_pixel(size, size, image::Luma([value]));
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageLuma8(picture)
-            .write_to(&mut out, image::ImageOutputFormat::Jpeg(95))
-            .expect("a picture");
-        out.into_inner()
-    }
-
-    fn archive(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
-        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        for (name, bytes) in files {
-            writer
-                .start_file(*name, zip::write::SimpleFileOptions::default())
-                .expect("an entry");
-            writer.write_all(bytes).expect("a file");
-        }
-        writer.finish().expect("an archive").into_inner()
-    }
-
-    const CATALOGUE: &str = "https://ambientcg.com/api/v2/full_json?type=Material&include=downloadData,previewData,dimensionsData&sort=Popular&limit=30";
-
-    #[test]
-    fn the_ambientcg_plugin_searches_and_installs_materials() {
-        let project = Project::with_example("ambientcg");
-        page(
-            &format!("{CATALOGUE}&offset=30&q=red%20brick%26"),
-            r#"{"foundAssets": [
-                {"assetId": "Bricks105", "displayName": "Bricks \"105\"", "displayCategory": "Bricks",
-                 "dimensionX": 200, "dimensionY": "100", "previewImage": {"128-PNG": "https://x/b.png"},
-                 "downloadFolders": {"default": {"downloadFiletypeCategories": {"zip": {"downloads": [
-                   {"attribute": "2K-JPG", "fullDownloadPath": "https://x/2k.zip", "size": 2},
-                   {"attribute": "1K-JPG", "fullDownloadPath": "https://x/1k.zip", "size": 1048576}]}}}}},
-                {"assetId": "Leaves001", "dimensionX": 0, "previewImage": null,
-                 "downloadFolders": {"default": {"downloadFiletypeCategories": {"zip": {"downloads": [
-                   {"attribute": "1K-JPG", "downloadLink": "https://x/leaves.zip"}]}}}}},
-                {"assetId": "Gone001", "downloadFolders": []},
-                {"assetId": "../.."}]}"#,
-        );
-        let found = project.search("red brick&", 30).expect("materials");
-        assert_eq!(found.len(), 3);
-        let bricks = &found[0];
-        assert_eq!(bricks.details, "Bricks · 1.0 MB download · CC0");
-        assert_eq!(bricks.preview.as_deref(), Some("https://x/b.png"));
-        assert_eq!(
-            (found[1].name.as_str(), &found[1].preview),
-            ("Leaves001", &None)
-        );
-        page(&format!("{CATALOGUE}&offset=0"), r#"{"foundAssets": []}"#);
-        assert!(project.search("", 0).expect("nothing").is_empty());
-        let error = project.search("offline", 0).expect_err("no answer");
-        assert!(error.contains("HTTP 404"), "{error}");
-
-        page(
-            "https://x/1k.zip",
-            archive(&[
-                ("Bricks105_1K-JPG_Color.jpg", jpeg(16, 200)),
-                ("Bricks105_1K-JPG_NormalGL.jpg", jpeg(16, 128)),
-                ("Bricks105_1K-JPG_NormalDX.jpg", jpeg(16, 1)),
-                ("Bricks105_1K-JPG_Roughness.jpg", jpeg(16, 180)),
-                ("Bricks105_1K-JPG.blend", vec![1, 2, 3]),
-            ]),
-        );
-        let path = project.install(bricks).expect("installed");
-        assert_eq!(
-            path,
-            "assets/materials/ambientcg/Bricks105/Bricks105.neomaterial"
-        );
-        assert_eq!(bricks.path.as_ref(), Some(&path));
-        let folder = project.0.join(&path).with_file_name("");
-        let mut names: Vec<_> = std::fs::read_dir(&folder)
-            .expect("a folder")
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        assert_eq!(
-            names,
-            [
-                "Bricks105.neomaterial",
-                "Bricks105_color.jpg",
-                "Bricks105_normal.jpg",
-                "Bricks105_orm.png",
-                "SOURCE.txt"
-            ]
-        );
-        let read = |path: &str| -> crate::assets::Material3DFile {
-            let bytes = std::fs::read(project.0.join(path)).expect("a material");
-            serde_json::from_slice(&bytes).expect("a material")
-        };
-        let material = read(&path);
-        assert_eq!(
-            material.box_mapping.map(|mapping| mapping.tile),
-            Some([2.0, 1.0])
-        );
-        assert!(material.normal_texture.is_some() && material.metallic_roughness_texture.is_some());
-        let packed = image::open(folder.join("Bricks105_orm.png"))
-            .expect("a picture")
-            .to_rgba8();
-        let [r, g, b, a] = packed.get_pixel(3, 3).0;
-        assert_eq!((packed.dimensions(), r, b, a), ((16, 16), 255, 255, 255));
-        assert!(g.abs_diff(180) < 4, "{g}");
-        assert!(!project.0.join(".neolove/plugin-commands/test").exists());
-
-        // Transparency goes into the color texture, also from a smaller picture.
-        page(
-            "https://x/leaves.zip",
-            archive(&[
-                ("Leaves001_1K-JPG_Color.jpg", jpeg(16, 90)),
-                ("Leaves001_1K-JPG_Opacity.jpg", jpeg(8, 30)),
-            ]),
-        );
-        let path = project.install(&found[1]).expect("installed");
-        let bytes = std::fs::read_to_string(project.0.join(&path)).expect("a material");
-        assert!(bytes.contains(r#""alpha_mode": "mask""#) && bytes.contains("Leaves001_color.png"));
-        assert_eq!(
-            read(&path).box_mapping.map(|mapping| mapping.tile),
-            Some([2.0, 2.0])
-        );
-        let color = image::open(project.0.join(&path).with_file_name("Leaves001_color.png"))
-            .expect("a picture")
-            .to_rgba8();
-        let [r, _, _, a] = color.get_pixel(15, 15).0;
-        assert!(r.abs_diff(90) < 4 && a.abs_diff(30) < 4, "{r} {a}");
-
-        let error = project.install(&found[2]).expect_err("no download");
-        assert!(error.contains("no 1K download"), "{error}");
-        page(
-            "https://x/1k.zip",
-            archive(&[("../../outside.jpg", vec![1])]),
-        );
-        let error = project.install(bricks).expect_err("a bad archive");
-        assert!(error.contains("not a path in the archive"), "{error}");
-    }
 
     #[test]
     fn commands_write_only_in_the_project() {
@@ -1051,6 +1001,8 @@ mod tests {
             options: Map::new(),
             selected: Vec::new(),
             temporary: PathBuf::new(),
+            progress: PathBuf::new(),
+            finished: 0,
             outcome: Outcome::default(),
         };
         for path in ["", "../x", "/x", "a/../../x", "C:/x", "a\\x"] {
@@ -1070,22 +1022,75 @@ mod tests {
     }
 
     #[test]
-    fn wrong_answers_of_libraries_are_reported() {
-        assert!(
-            materials(serde_json::json!({}))
-                .expect("nothing")
-                .is_empty()
-        );
-        for answer in [
-            serde_json::json!([{"name": "x"}]),
-            serde_json::json!([3]),
-            serde_json::json!([{"id": 3}]),
+    fn options_of_downloads_are_checked_and_answers_are_kept_for_a_while() {
+        let lua = Lua::new();
+        let read = |code: &str| FetchOptions::read(lua.load(code).eval().expect("a value"));
+        assert!(read("nil").expect("nothing").headers.is_empty());
+        let options = read(r#"{ headers = { Accept = "text/html", Page = 2 }, cache = 60 }"#)
+            .expect("options");
+        assert_eq!((options.headers.len(), options.cache), (2, 60.0));
+        for (code, reason) in [
+            ("3", "must be a table"),
+            ("{ cache = -1 }", "seconds"),
+            ("{ headers = 3 }", "headers must be"),
+            ("{ header = {} }", "no option header"),
         ] {
-            assert!(materials(answer).is_err());
+            let error = read(code).expect_err(reason);
+            assert!(error.contains(reason), "{error}");
         }
-        for answer in ["", "../x", "missing.neomaterial"] {
-            assert!(installed_path(Path::new("."), &answer.into()).is_err());
-        }
-        assert!(installed_path(Path::new("."), &Json::Null).is_err());
+
+        let root = std::env::temp_dir().join(format!("neolove-cache-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("a folder");
+        let mut edit = Edit {
+            root: root.clone(),
+            scene: Scene::default(),
+            options: Map::new(),
+            selected: Vec::new(),
+            temporary: PathBuf::new(),
+            progress: root.join("progress"),
+            finished: 0,
+            outcome: Outcome::default(),
+        };
+        let page = |body: &[u8]| {
+            TEST_PAGES.with_borrow_mut(|pages| pages.insert("https://x/list".into(), body.into()))
+        };
+        page(b"first");
+        let kept = FetchOptions {
+            cache: 60.0,
+            ..Default::default()
+        };
+        assert_eq!(
+            edit.fetch("https://x/list", &kept).expect("a page"),
+            b"first"
+        );
+        assert_eq!(
+            read_progress(&root),
+            Some(Progress {
+                received: 5,
+                current: 5,
+                size: Some(5)
+            })
+        );
+        page(b"second");
+        assert_eq!(
+            edit.fetch("https://x/list", &kept).expect("a page"),
+            b"first"
+        );
+        let fresh = FetchOptions::default();
+        assert_eq!(
+            edit.fetch("https://x/list", &fresh).expect("a page"),
+            b"second"
+        );
+        assert_eq!(
+            read_progress(&root).map(|progress| progress.received),
+            Some(11)
+        );
+        let error = edit
+            .fetch("https://x/gone", &kept)
+            .expect_err("nothing there");
+        assert!(error.contains("404"), "{error}");
+        std::fs::write(root.join("progress"), "12 3").expect("half a line");
+        assert_eq!(read_progress(&root), None);
+        std::fs::remove_dir_all(root).expect("removed");
     }
 }
