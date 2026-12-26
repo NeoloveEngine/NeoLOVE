@@ -333,7 +333,7 @@ impl WebApp {
             )
         };
         if tick_index <= WEB_DEBUG_TICK_LIMIT {
-            let (rects, triangles, circles, images) = summarize_pixel_commands(commands.as_ref());
+            let (rects, triangles, circles, images) = summarize_pixel_commands(&commands);
             let text = commands.iter().filter(|command| matches!(command, DrawCommand::Text(_))).count();
             debug_log(&format!(
                 "tick stage {tick_index}: drained commands text={text} rect={rects} triangle={triangles} circle={circles} image={images}"
@@ -341,7 +341,7 @@ impl WebApp {
         }
         let full_frame_pass = lighting.enabled || postprocess_active;
         let (scene, hud) = crate::renderer::split_hud_commands(
-            commands.as_ref(), if full_frame_pass { hud_start } else { None });
+            &commands, if full_frame_pass { hud_start } else { None });
         self.canvas.begin_frame();
         render_web_commands_in_order(
             &mut self.renderer,
