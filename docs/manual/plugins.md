@@ -1,10 +1,10 @@
 <!-- page: plugins | Plugins -->
 # Plugins
 
-Global: `plugins`. Commands also have `editor`.
+Global: `plugins`. Commands also have `editor`, and windows have `editor` and `panel`.
 
 A plugin adds something to a project: functions for your game, components, commands
-for the editor, or all of them. You can install plugins that others published, and
+and windows for the editor, or all of them. You can install plugins that others published, and
 write and publish your own in any of NeoLOVE's languages.
 
 A plugin works in every project, whatever language the game is written in. A Python
@@ -188,7 +188,8 @@ these files:
 | `neolove` | The oldest version of NeoLOVE that it works with. |
 | `main` | A script that runs before the game. Leave it out if there is nothing to run. |
 | `commands` | What it adds to the editor's Tools menu. |
-| `libraries` | [Libraries of assets](#libraries-of-assets) that it adds to the editor's **Get assets** window. |
+| `windows` | [Windows](#windows-in-the-editor) that it adds to the editor. |
+| `libraries` | [Libraries of assets](#libraries-of-assets) that windows such as **Get Assets** search. |
 | `requires` | Other plugins that it needs, with their repositories. They are installed along with it. |
 | `dependencies` | [Packages](packages.md#versions) that it uses, with their versions. They are added along with it. |
 
@@ -454,6 +455,22 @@ export type EditorModule = {
 	packImage: (path: string, channels: { [string]: any }) -> (),
 	convertImage: (path: string, target: string) -> (),
 	temporaryFolder: () -> string,
+	start: (functionName: string, argument: any?, script: string?) -> number,
+	job: (job: number) -> EditorJob,
+	stop: (job: number) -> (),
+	useLabel: (path: string) -> string?,
+	use: (path: string, entities: { number }?) -> (),
+	showFile: (path: string) -> (),
+	openPage: (address: string) -> (),
+	findPlugins: (query: string?) -> (),
+	place: () -> string,
+	close: () -> (),
+	libraries: () -> { EditorLibrary },
+	searchLibrary: (library: number, search: { [string]: any }) -> number,
+	assetDetails: (library: number, asset: any) -> number,
+	installAsset: (library: number, assetType: string, asset: any, choice: string?) -> number,
+	installedAsset: (library: number, assetType: string, asset: string) -> EditorInstalledAsset,
+	licenseTerms: (license: string) -> EditorLicenseTerms,
 }
 
 export type EditorEntity = {
@@ -479,8 +496,11 @@ export type EditorComponent = {
 Entities are numbers here, not the entities of a running game. `index` is the place of
 a component in the entity, counted from 1 in every language.
 
-The last seven functions get files from the internet and prepare them. They wait until
-they are done, and raise an error if they fail. Paths are in the project. Work on files in
+The functions after `start` are for [windows](#windows-in-the-editor). In a command they raise
+an error.
+
+Those from `fetchJson` to `temporaryFolder` get files from the internet and prepare them.
+They wait until they are done, and raise an error if they fail. Paths are in the project. Work on files in
 `temporaryFolder()`, and copy what you want to keep.
 
 - `fetchJson`, `fetchText` and `download` can have a table of options: `headers`, with
@@ -492,10 +512,505 @@ they are done, and raise an error if they fail. Paths are in the project. Work o
   another in green. Channels that you leave out come from the picture `base`, or are 255.
 - `convertImage` turns a picture into a `.png`, `.jpg` or `.hdr`. It also reads `.exr`.
 
+### Windows in the editor
+
+A plugin can have windows of its own. Name them in `plugin.json`:
+
+```json
+"windows": [
+  {
+    "title": "Row of Things",
+    "script": "window.luau",
+    "icon": "grid",
+    "width": 320,
+    "height": 260
+  }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `title` | The name of the window, and of its item in the **Tools** menu. |
+| `script` | The script that draws it, or `"native"`. |
+| `function` | The function that draws it. It is `draw` unless you name another one. |
+| `description` | A few words that are shown next to its item. |
+| `icon` | One of the icons that are listed below. |
+| `width`, `height` | How large it is at first. 460 by 560 unless you say something else. |
+| `places` | Where else it can be opened: `project` adds it to the Project panel, and `materials` to the [material picker](rendering-3d.md#the-material-picker). |
+
+The script has a function `draw`, which says what is in the window now. NeoLOVE calls it
+when the window opens, and again after every click and every change. There is nothing to
+connect and nothing to update: a button returns `true` when it was clicked, and a field
+returns its new value. This window adds a row of entities:
+
+::: tabs
+== Luau
+
+```luau
+local Window = {}
+
+local name, count = "Crate", 3
+
+function Window.draw()
+	name = panel.input("Name", name)
+	count = panel.slider("How many", count, { min = 1, max = 20, step = 1 })
+	if panel.button("Add them", { icon = "add", primary = true }) then
+		for i = 1, count do
+			editor.create(`{name} {i}`, { x = i * 60, y = 100 })
+		end
+		editor.message("Added them")
+	end
+	panel.text(`{#editor.entities()} entities in the scene`, { color = "dim" })
+end
+
+return Window
+```
+
+== Python
+
+```python
+from neolove import editor, panel
+
+name, count = "Crate", 3
+
+
+def draw():
+    global name, count
+    name = panel.input("Name", name)
+    count = panel.slider("How many", count, {"min": 1, "max": 20, "step": 1})
+    if panel.button("Add them", {"icon": "add", "primary": True}):
+        for i in range(1, int(count) + 1):
+            editor.create(f"{name} {i}", {"x": i * 60, "y": 100})
+        editor.message("Added them")
+    panel.text(f"{len(editor.entities())} entities in the scene", {"color": "dim"})
+```
+
+== C#
+
+```csharp
+// In RowWindow.cs.
+using NeoLOVE;
+
+public class RowWindow
+{
+    readonly GameContext game;
+    string name = "Crate";
+    double count = 3;
+    public RowWindow(GameContext game) { this.game = game; }
+
+    public void Draw()
+    {
+        var (editor, panel) = (game.Editor, game.Panel);
+        name = panel.Input("Name", name);
+        count = panel.Slider("How many", count, new { min = 1, max = 20, step = 1 });
+        if (panel.Button("Add them", new { icon = "add", primary = true }))
+        {
+            for (int i = 1; i <= count; i++)
+                editor.Create($"{name} {i}", new { x = i * 60, y = 100 });
+            editor.Message("Added them");
+        }
+        panel.Text($"{editor.Entities().Length} entities in the scene", new { color = "dim" });
+    }
+}
+```
+
+== JavaScript
+
+```javascript
+let name = "Crate";
+let count = 3;
+
+module.exports = {
+    draw() {
+        name = panel.input("Name", name);
+        count = panel.slider("How many", count, { min: 1, max: 20, step: 1 });
+        if (panel.button("Add them", { icon: "add", primary: true })) {
+            for (let i = 1; i <= count; i++) {
+                editor.create(`${name} ${i}`, { x: i * 60, y: 100 });
+            }
+            editor.message("Added them");
+        }
+        panel.text(`${[...editor.entities()].length} entities in the scene`, { color: "dim" });
+    },
+};
+```
+
+== TypeScript
+
+```typescript
+let name = "Crate";
+let count = 3;
+
+module.exports = {
+    draw() {
+        name = panel.input("Name", name);
+        count = panel.slider("How many", count, { min: 1, max: 20, step: 1 });
+        if (panel.button("Add them", { icon: "add", primary: true })) {
+            for (let i = 1; i <= count; i++) {
+                editor.create(`${name} ${i}`, { x: i * 60, y: 100 });
+            }
+            editor.message("Added them");
+        }
+        panel.text(`${[...editor.entities()].length} entities in the scene`, { color: "dim" });
+    },
+};
+```
+
+== Rust
+
+```rust
+let mut name = String::from("Crate");
+let mut count = 3.0;
+native.export("draw", move |_arguments| {
+    let (editor, panel) = (neolove::api::editor()?, neolove::api::panel()?);
+    let range = [("min", 1.0), ("max", 20.0), ("step", 1.0)];
+    let range = neolove::record(range.map(|(name, value)| (name, Value::from(value))));
+    name = panel.input("Name", &name, None)?;
+    count = panel.slider("How many", count, Some(range))?;
+    if panel.button("Add them", None)? {
+        for i in 1..=count as i64 {
+            let place = neolove::record([("x", Value::from(i * 60)), ("y", Value::from(100))]);
+            editor.create(&format!("{name} {i}"), Some(place), None)?;
+        }
+        editor.message("Added them")?;
+    }
+    let entities = editor.entities()?.len();
+    panel.text(format!("{entities} entities in the scene"), None)?;
+    Ok(Value::Nil)
+});
+```
+
+== C
+
+```c
+static char name[64] = "Crate";
+static double count = 3;
+
+static NeoValue draw(const NeoValue *arguments, size_t argument_count, void *user) {
+    NeoApiEditorModule editor = neo_api_editor();
+    NeoApiPanelModule panel = neo_api_panel();
+    NeoApiOptionalNumber none = {0};
+    NeoValue range[] = {neo_string("min"), neo_number(1), neo_string("max"), neo_number(20), neo_string("step"), neo_number(1)};
+    char text[96];
+    (void)arguments; (void)argument_count; (void)user;
+    snprintf(text, sizeof text, "%s", neo_api_panel_module_input(panel, "Name", name, neo_nil()));
+    snprintf(name, sizeof name, "%.63s", text);
+    count = neo_api_panel_module_slider(panel, "How many", count, neo_record(range, 3));
+    if (neo_api_panel_module_button(panel, "Add them", neo_nil())) {
+        for (int i = 1; i <= count; i++) {
+            NeoValue place[] = {neo_string("x"), neo_number(i * 60), neo_string("y"), neo_number(100)};
+            snprintf(text, sizeof text, "%s %d", name, i);
+            neo_api_editor_module_create(editor, text, neo_record(place, 2), none);
+        }
+        neo_api_editor_module_message(editor, "Added them");
+    }
+    int entities = (int)neo_table_len(neo_api_editor_module_entities(editor).raw);
+    snprintf(text, sizeof text, "%d entities in the scene", entities);
+    neo_api_panel_module_text(panel, neo_string(text), neo_nil());
+    return neo_nil();
+}
+
+NEO_REGISTER {
+    neo_export("draw", draw, NULL);
+}
+```
+
+== C++
+
+```cpp
+static std::string name = "Crate";
+static double count = 3;
+
+NEO_REGISTER {
+    neo::export_fn("draw", [](neo::Args) {
+        auto editor = neo::api::editor();
+        auto panel = neo::api::panel();
+        name = panel.input("Name", name);
+        count = panel.slider("How many", count, neo::Value::record({{"min", 1}, {"max", 20}, {"step", 1}}));
+        if (panel.button("Add them", neo::Value::record({{"icon", "add"}, {"primary", true}}))) {
+            for (int i = 1; i <= count; i++) {
+                auto place = neo::Value::record({{"x", i * 60}, {"y", 100}});
+                editor.create(name + " " + std::to_string(i), place);
+            }
+            editor.message("Added them");
+        }
+        auto text = std::to_string(editor.entities().size()) + " entities in the scene";
+        panel.text(text, neo::Value::record({{"color", "dim"}}));
+    });
+}
+```
+
+:::
+
+A window works on the scene that is open now, with the same functions as a command. What
+it changes in one drawing is undone in one step, and nothing changes if `draw` fails.
+
+While you write a window, leave it open: it starts again when you save one of the plugin's
+files. If the script has an error, the window shows it. The script runs in a process of
+its own, so the editor goes on if it hangs. Its variables stay as they are until the
+window is closed.
+
+**Shared API contract (Luau type notation):**
+
+```luau
+export type PanelModule = {
+	text: (text: any, options: { [string]: any }?) -> (),
+	button: (label: string, options: { [string]: any }?) -> boolean,
+	input: (label: string, value: string, options: { [string]: any }?) -> string,
+	search: (label: string, value: string, options: { [string]: any }?) -> string,
+	number: (label: string, value: number, options: { [string]: any }?) -> number,
+	slider: (label: string, value: number, options: { [string]: any }?) -> number,
+	checkbox: (label: string, value: boolean, options: { [string]: any }?) -> boolean,
+	dropdown: (label: string, value: any, choices: { any }, options: { [string]: any }?) -> any,
+	tabs: (name: string, value: any, choices: { any }, options: { [string]: any }?) -> any,
+	grid: (name: string, items: { any }, options: { [string]: any }?) -> any,
+	list: (name: string, items: { any }, options: { [string]: any }?) -> any,
+	wantsMore: (name: string) -> boolean,
+	image: (source: string, options: { [string]: any }?) -> (),
+	badge: (text: string, options: { [string]: any }?) -> (),
+	link: (label: string, address: string, options: { [string]: any }?) -> (),
+	listen: (source: string, options: { [string]: any }?) -> (),
+	progress: (part: number?, options: { [string]: any }?) -> (),
+	notice: (title: string, text: string?, icon: string?) -> (),
+	separator: () -> (),
+	space: (size: number?) -> (),
+	row: (content: () -> (), options: { [string]: any }?) -> (),
+	column: (content: () -> (), options: { [string]: any }?) -> (),
+	box: (content: () -> (), options: { [string]: any }?) -> (),
+	scroll: (content: () -> (), options: { [string]: any }?) -> (),
+	section: (title: string, content: () -> (), options: { [string]: any }?) -> (),
+	title: (title: string) -> (),
+	width: () -> number,
+	height: () -> number,
+	refresh: (seconds: number) -> (),
+}
+
+export type EditorJob = {
+	running: boolean,
+	stopped: boolean,
+	error: string?,
+	result: any,
+	received: number,
+	part: number?,
+}
+
+export type EditorLibrary = {
+	id: number,
+	title: string,
+	website: string,
+	types: { string },
+}
+
+export type EditorInstalledAsset = {
+	folder: string,
+	installed: boolean,
+	main: string?,
+	files: { string },
+}
+
+export type EditorLicenseTerms = {
+	meaning: string,
+	color: string,
+}
+```
+
+`panel` has the parts of a window. They go below each other, in the order of the calls, and
+those inside `row` next to each other. Grids, `scroll` and `notice` take the height that is
+left. The editor remembers a button or a field by its label. If a label changes or is
+empty, give it an `id` in its options.
+
+| Options of | What they are |
+| --- | --- |
+| All | `id`, and `width` in pixels, for a part in a row |
+| `text` | `size`: `small`, `normal`, `large` or `title`. `color`. `lines`, after which it is cut off. |
+| `button` | `icon`, `tooltip`, `primary` for the most important one, `compact` for only the icon, `active`, and `disabled`: `true`, or a text that says why |
+| `input`, `search`, `number`, `slider`, `checkbox`, `dropdown` | `hint` in an empty field, `tooltip`, `label` instead of the first argument. Numbers have `min`, `max` and `step`. |
+| `tabs` | `vertical`, `compact` |
+| `grid`, `list` | `selected`, the `id` of an item. `more`: `true` if `wantsMore` should tell you when the person scrolls to the end. For `grid` also `size`, the width of a tile. |
+| `image` | `height`, and `icon`, which is shown until the picture is there |
+| `badge`, `progress` | `color`. `progress` also has `text`. |
+| `row`, `column`, `box`, `scroll`, `section` | `height`, and `gap` between the parts. `section` also has `open`. |
+
+Colors are `good`, `info`, `warning`, `bad`, `dim`, `accent`, or `#rrggbb`. A dropdown, tabs, a
+grid and a list have items: texts, or tables with `id` and `name`. Those of a grid and
+a list can also have `icon`, `image`, `tooltip`, `badge`, `badgeColor`, `check` and
+`progress`.
+
+**Work that takes long** must not happen in `draw`, because the window waits for it. Start
+it with `editor.start`, and look at it with `editor.job` in the next drawings, which come by
+themselves when there is news:
+
+::: tabs
+== Luau
+
+```luau
+local Window = {}
+
+local job: number?
+
+function Window.load(address)
+	return editor.fetchText(address)
+end
+
+function Window.draw()
+	if panel.button("Load the news") then
+		job = editor.start("load", "https://stones.example/news")
+	end
+	if not job then
+		return
+	end
+	local now = editor.job(job)
+	if now.running then
+		panel.progress(now.part)
+	elseif now.error then
+		panel.text(now.error, { color = "bad" })
+	else
+		panel.text(now.result)
+	end
+end
+
+return Window
+```
+
+== Python
+
+```python
+from neolove import editor, panel
+
+job = None
+
+
+def load(address):
+    return editor.fetchText(address)
+
+
+def draw():
+    global job
+    if panel.button("Load the news"):
+        job = editor.start("load", "https://stones.example/news")
+    if job is None:
+        return
+    now = editor.job(job)
+    if now.running:
+        panel.progress(now.part)
+    elif now.error:
+        panel.text(now.error, {"color": "bad"})
+    else:
+        panel.text(now.result)
+```
+
+== C#
+
+```csharp
+// In NewsWindow.cs.
+using NeoLOVE;
+
+public class NewsWindow
+{
+    readonly GameContext game;
+    double? job;
+    public NewsWindow(GameContext game) { this.game = game; }
+
+    public string Load(string address) => game.Editor.FetchText(address);
+
+    public void Draw()
+    {
+        var (editor, panel) = (game.Editor, game.Panel);
+        if (panel.Button("Load the news"))
+            job = editor.Start("load", "https://stones.example/news");
+        if (job == null) return;
+        var now = editor.Job(job.Value);
+        if (now.Running) panel.Progress(now.Part);
+        else if (now.Error != null) panel.Text(now.Error, new { color = "bad" });
+        else panel.Text(now.Result);
+    }
+}
+```
+
+== JavaScript
+
+```javascript
+let job = null;
+
+module.exports = {
+    load(address) {
+        return editor.fetchText(address);
+    },
+    draw() {
+        if (panel.button("Load the news")) {
+            job = editor.start("load", "https://stones.example/news");
+        }
+        if (job === null) return;
+        const now = editor.job(job);
+        if (now.running) {
+            panel.progress(now.part);
+        } else if (now.error) {
+            panel.text(now.error, { color: "bad" });
+        } else {
+            panel.text(now.result);
+        }
+    },
+};
+```
+
+== TypeScript
+
+```typescript
+let job: number | null = null;
+
+module.exports = {
+    load(address: string) {
+        return editor.fetchText(address);
+    },
+    draw() {
+        if (panel.button("Load the news")) {
+            job = editor.start("load", "https://stones.example/news");
+        }
+        if (job === null) return;
+        const now = editor.job(job);
+        if (now.running) {
+            panel.progress(now.part);
+        } else if (now.error) {
+            panel.text(now.error, { color: "bad" });
+        } else {
+            panel.text(now.result);
+        }
+    },
+};
+```
+
+:::
+
+`start` runs the function in a process of its own. It gets a copy of the argument, does not
+see the variables of the window, and has no scene to change. What it returns is `result`.
+Both can be numbers, texts, booleans and tables of these. Jobs go on when the window is
+closed, and the window finds their results when it is opened again.
+
+Other functions of `editor` that only windows have:
+
+| Function | What it does |
+| --- | --- |
+| `useLabel(path)`, `use(path)` | Put a file to use where it fits: a material on the selected parts, a picture in the scene, a font in the selected texts. `useLabel` says what `use` would do, or returns nothing if it can do nothing. |
+| `showFile(path)`, `openPage(address)`, `findPlugins(query)` | Open the Project panel, a web page, or the Plugins window. |
+| `place()` | Where the window was opened: `menu`, `project` or `materials`. |
+| `close()` | Closes the window. |
+| `libraries()`, `searchLibrary`, `assetDetails`, `installAsset`, `installedAsset`, `licenseTerms` | Use the [libraries of assets](#libraries-of-assets) of all plugins. `searchLibrary`, `assetDetails` and `installAsset` return a job. |
+
+The plugin in `examples/plugins/assets` is a large example: its window is
+[Get Assets](get-assets.md).
+
+**Icons:** `add`, `back`, `bolt`, `build`, `check`, `close`, `cloud`, `code`, `color`, `copy`,
+`cube`, `delete`, `dice`, `down`, `download`, `edit`, `error`, `extension`, `file`,
+`folder`, `font`, `globe`, `grid`, `help`, `history`, `image`, `light`, `link`, `list`,
+`lock`, `magic`, `music`, `next`, `pause`, `play`, `refresh`, `save`, `search`,
+`settings`, `sound`, `stop`, `sun`, `text`, `texture`, `tree`, `tune`, `up`, `view`,
+`warning`.
+
 ### Libraries of assets
 
-A plugin can add online libraries to the editor's [Get assets](get-assets.md) window.
-Name them in `plugin.json`:
+A plugin can add online libraries of assets. The [Get Assets](get-assets.md) window of the
+plugin **Free Assets** shows those of all plugins, and so can a window of your own. Name them
+in `plugin.json`:
 
 ```json
 "libraries": [
@@ -581,7 +1096,7 @@ exports = {"search": search, "install": install}
 empty list when there are no more. `query` is empty until the person searches.
 `options.type` is one of the library's types. `options.license` is `any`, `credit` for
 licenses that ask for credit at most, or `free` for those that do not ask for that
-either. The editor hides assets with other licenses, so a library only needs this if its
+either. NeoLOVE leaves out assets with other licenses, so a library only needs this if its
 site can search for them.
 
 An asset has these fields, and any others that `install` needs:

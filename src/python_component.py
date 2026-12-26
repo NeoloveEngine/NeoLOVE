@@ -24,8 +24,12 @@ def component_of(namespace, path):
     # Scripts of plugins are not components.
     if isinstance(namespace.get("exports"), dict):
         return namespace["exports"]
-    if callable(namespace.get("run")):
-        return {"run": namespace["run"]}
+    # Commands have a function `run`, and windows `draw` and what they start.
+    if callable(namespace.get("run")) or callable(namespace.get("draw")):
+        return {name: value for name, value in namespace.items()
+                if name in ("run", "draw") and callable(value)
+                or isinstance(value, types.FunctionType) and not name.startswith("_")
+                and value.__module__ == namespace.get("__name__")}
     raise TypeError(f"{path}: a component script needs a @component class or a Behaviour dictionary")
 
 

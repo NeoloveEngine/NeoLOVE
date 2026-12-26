@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::editor::ui::{motion, readable_text_color};
-use crate::plugins::libraries::AssetType;
 
 /// Height of the 3D tool strip under the main toolbar.
 pub(super) const RIBBON_H: f32 = 40.0;
@@ -632,14 +631,19 @@ impl EditorApp {
         let close_clicked =
             interactive && ui.icon_toggle(close, icon::CLOSE, false, self.config.theme.text_dim);
 
-        let more = Rect::new(panel.right() - 122.0, y + 40.0, 110.0, 26.0);
-        if interactive && ui.icon_button(more, icon::CLOUD_DOWNLOAD, "Get more…") {
-            ui.clear_focus();
-            self.open_assets(Some(AssetType::Material));
-            return;
+        // Plugins can have more materials.
+        let mut search_right = panel.right() - 12.0;
+        if let Some(known) = self.plugin_windows_at("materials").first() {
+            let more = Rect::new(panel.right() - 122.0, y + 40.0, 110.0, 26.0);
+            search_right = more.x - 8.0;
+            if interactive && ui.icon_button(more, known.glyph(), "Get more…") {
+                ui.clear_focus();
+                self.open_plugin_window(&known.plugin, known.index, "materials");
+                return;
+            }
+            ui.tooltip(more, &known.window.title);
         }
-        ui.tooltip(more, "Materials from online libraries");
-        let search_rect = Rect::new(x + 12.0, y + 40.0, more.x - x - 20.0, 26.0);
+        let search_rect = Rect::new(x + 12.0, y + 40.0, search_right - x - 12.0, 26.0);
         let search = ui.text_field("material_browser_search", search_rect, &query);
         if search.changed {
             query = search.text;

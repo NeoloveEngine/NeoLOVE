@@ -1,7 +1,8 @@
 use std::io::Write;
 
-use super::super::commands::{Outcome, TEST_PAGES, main};
+use super::super::commands::{Job, Outcome, TEST_PAGES, main};
 use super::*;
+use crate::scene::Scene;
 
 struct Project(PathBuf);
 impl Project {
@@ -153,7 +154,7 @@ fn ambientcg_materials_are_found_and_installed() {
     assert_eq!(found.len(), 3);
     let bricks = &found[0];
     assert_eq!(
-        (bricks.details.as_str(), bricks.terms()),
+        (bricks.details.as_str(), Terms::of(&bricks.license)),
         ("Bricks", Terms::Free)
     );
     assert_eq!(bricks.page, "https://ambientcg.com/a/Bricks105");
@@ -457,7 +458,10 @@ fn opengameart_pages_are_read_with_their_licenses_and_authors() {
         ("cave-tiles", "Cave tiles & more")
     );
     // The list does not tell the license, so nothing is claimed.
-    assert_eq!((cave.license.as_str(), cave.terms()), ("", Terms::Unknown));
+    assert_eq!(
+        (cave.license.as_str(), Terms::of(&cave.license)),
+        ("", Terms::Unknown)
+    );
     assert_eq!(found[1].name, "Héro");
     assert_eq!(
         found[1].preview,
@@ -478,7 +482,7 @@ fn opengameart_pages_are_read_with_their_licenses_and_authors() {
     page("https://opengameart.org/content/cave-tiles", ART_PAGE);
     let cave = project.details("OpenGameArt", cave).expect("details");
     assert_eq!(
-        (cave.license.as_str(), cave.terms()),
+        (cave.license.as_str(), Terms::of(&cave.license)),
         ("CC-BY 3.0, GPL 2.0", Terms::Credit)
     );
     assert_eq!(
@@ -574,7 +578,7 @@ fn openverse_sounds_and_fontsource_fonts_install() {
         .expect("sounds");
     assert_eq!(found.len(), 1);
     assert_eq!(
-        (found[0].license.as_str(), found[0].terms()),
+        (found[0].license.as_str(), Terms::of(&found[0].license)),
         ("CC-BY 4.0", Terms::Credit)
     );
     assert_eq!(found[0].details, "1:05 · mp3 · 39 KB · freesound");

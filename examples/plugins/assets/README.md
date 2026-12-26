@@ -1,7 +1,7 @@
 # Free Assets
 
-Adds free online libraries to the editor's **Get assets** window, in 2D and 3D projects
-of any language. None of them needs an account.
+Adds the window **Get Assets** to the editor, which finds assets in free online libraries,
+in 2D and 3D projects of any language. None of them needs an account.
 
 | Library | What it has | Licenses |
 | --- | --- | --- |
@@ -26,9 +26,15 @@ where they are, and count as downloaded.
 
 ## Use
 
-Open **Get Assets…** in the menu at the top left. The page *Get assets* of the manual
+Open **Get Assets** in the **Tools** menu, or click the cloud in the Project panel. The page *Get assets* of the manual
 says more. Files go in `assets/<type>/<library>/<asset>`, with a `SOURCE.txt` that has
 the author, the license and the credit to give. `assets/CREDITS.txt` lists all of them.
+
+## How it is made
+
+`window.luau` draws the window with the module `panel`. The other scripts are the
+libraries. The page *Plugins* of the manual describes both. Other plugins can add
+libraries, which then are in this window too.
 
 ## Notes on the sites
 

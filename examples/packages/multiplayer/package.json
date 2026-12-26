@@ -1,0 +1,12 @@
+{
+  "name": "multiplayer",
+  "version": "1.0.0",
+  "title": "Multiplayer",
+  "description": "Steam and LAN multiplayer in a few lines: lobbies, invites, synced entities, prediction and lag compensation for 2D and 3D games.",
+  "author": "NeoLOVE",
+  "license": "MIT",
+  "neolove": "0.1.0",
+  "icon": "icon.png",
+  "main": "native",
+  "kinds": ["2d", "3d"]
+}

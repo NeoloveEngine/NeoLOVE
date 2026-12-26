@@ -22,6 +22,7 @@ use serde_json::{Map, Value as Json};
 use super::{
     AssetType, Plugin,
     libraries::{self, LicenseFilter},
+    windows,
 };
 use crate::scene::{Component, Scene, ScriptVar};
 
@@ -56,6 +57,18 @@ pub(crate) enum Task {
         library: usize,
         kind: AssetType,
         asset: Json,
+    },
+    /// A function that a window's script calls in the background.
+    Call {
+        script: String,
+        function: String,
+        argument: Json,
+    },
+    /// Shows a window until it is closed. See [`windows`].
+    Window {
+        window: usize,
+        port: u16,
+        secret: String,
     },
 }
 
@@ -102,15 +115,29 @@ pub(super) fn run_watched(
     cancel: &Arc<AtomicBool>,
     watch: &dyn Fn(Progress),
 ) -> Result<(Outcome, Option<Scene>), String> {
-    let folder = job
-        .root
+    let folder = new_folder(&job.root)?;
+    let result = run_in(&folder, job, scene, cancel, watch);
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+/// A folder for the files of one process.
+pub(super) fn new_folder(root: &Path) -> Result<PathBuf, String> {
+    let folder = root
         .join(".neolove")
         .join("plugin-commands")
         .join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
-    let result = run_in(&folder, job, scene, cancel, watch);
-    let _ = std::fs::remove_dir_all(&folder);
-    result
+    Ok(folder)
+}
+
+/// Writes what the process reads, and returns the file for what it prints.
+pub(super) fn prepare(folder: &Path, job: &Job, scene: &[u8]) -> Result<std::fs::File, String> {
+    let text = |error: std::io::Error| format!("could not run the command: {error}");
+    std::fs::write(folder.join("scene"), scene).map_err(text)?;
+    let job = serde_json::to_vec(job).map_err(|error| error.to_string())?;
+    std::fs::write(folder.join("job"), job).map_err(text)?;
+    std::fs::File::create(folder.join("log")).map_err(text)
 }
 
 /// Never leaves the process behind.
@@ -131,11 +158,8 @@ fn run_in(
 ) -> Result<(Outcome, Option<Scene>), String> {
     let text = |error: std::io::Error| format!("could not run the command: {error}");
     let before = scene.to_bytes()?;
-    std::fs::write(folder.join("scene"), &before).map_err(text)?;
-    let job = serde_json::to_vec(job).map_err(|error| error.to_string())?;
-    std::fs::write(folder.join("job"), job).map_err(text)?;
-    let log = std::fs::File::create(folder.join("log")).map_err(text)?;
-    let mut process = Process::new(std::env::current_exe().map_err(text)?);
+    let log = prepare(folder, job, &before)?;
+    let mut process = Process::new(crate::editor::own_executable().map_err(text)?);
     process
         .arg("plugin-command")
         .arg(folder)
@@ -180,6 +204,18 @@ fn run_in(
     Ok((outcome, after))
 }
 
+/// Runs a job in this process.
+#[cfg(test)]
+pub(super) fn run_here(job: &Job) -> Result<Json, String> {
+    let folder = new_folder(&job.root)?;
+    prepare(&folder, job, &Scene::default().to_bytes()?)?;
+    main(&folder)?;
+    let outcome = std::fs::read(folder.join("outcome")).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_dir_all(folder);
+    let outcome: Outcome = serde_json::from_slice(&outcome).map_err(|error| error.to_string())?;
+    outcome.error.map_or(Ok(outcome.answer), Err)
+}
+
 /// Three numbers and a dot; without the dot it is still being written.
 fn read_progress(folder: &Path) -> Option<Progress> {
     let text = std::fs::read_to_string(folder.join("progress")).ok()?;
@@ -202,7 +238,11 @@ pub(crate) fn main(folder: &Path) -> Result<(), String> {
         std::fs::read(folder.join(name)).map_err(|error| format!("{}: {error}", folder.display()))
     };
     let job: Job = serde_json::from_slice(&read("job")?).map_err(|error| error.to_string())?;
-    let scene = Scene::from_bytes(&read("scene")?)?;
+    let scene = match &job.task {
+        // It asks for the scene of the editor when it wants to know it.
+        Task::Window { .. } => Scene::default(),
+        _ => Scene::from_bytes(&read("scene")?)?,
+    };
     let (options, selected) = match &job.task {
         Task::Command {
             options, selection, ..
@@ -220,6 +260,10 @@ pub(crate) fn main(folder: &Path) -> Result<(), String> {
         outcome: Outcome::default(),
     }));
     let result = perform(&job, &edit);
+    if matches!(job.task, Task::Window { .. }) {
+        let _ = std::fs::remove_dir_all(folder);
+        return result;
+    }
     let mut edit = edit.borrow_mut();
     if result.is_ok() {
         std::fs::write(folder.join("scene"), edit.scene.to_bytes()?)
@@ -256,6 +300,14 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
         Task::Search { library, .. } => library_script(manifest, *library, "search"),
         Task::Details { library, .. } => library_script(manifest, *library, "details"),
         Task::Install { library, .. } => library_script(manifest, *library, "install"),
+        Task::Call {
+            script, function, ..
+        } => (super::script_language(script).is_some() || script == super::NATIVE)
+            .then_some((script, function.as_str())),
+        Task::Window { window, .. } => manifest
+            .windows
+            .get(*window)
+            .map(|window| (&window.script, window.function.as_str())),
     }
     .ok_or("the plugin has no such command")?;
     // Tests share one process, and with it the current folder.
@@ -266,13 +318,39 @@ fn perform(job: &Job, edit: &Rc<RefCell<Edit>>) -> Result<(), String> {
     // The engine's modules, in a world of their own that nobody sees.
     let mut empty = Scene::default();
     empty.kind = kind;
+    let window = match &job.task {
+        Task::Window { port, secret, .. } => Some(windows::connect(
+            &job.root,
+            &job.plugin,
+            script,
+            *port,
+            secret.clone(),
+        )?),
+        _ => None,
+    };
     runtime
         .start_editor_scene(&empty)
         .map_err(|error| error.to_string())?;
     let lua = runtime.lua();
-    install(lua, edit).map_err(|error| error.to_string())?;
+    install(lua, edit, window.as_ref()).map_err(|error| error.to_string())?;
+    if let Some(window) = &window {
+        let function = if function.is_empty() {
+            "draw"
+        } else {
+            function
+        };
+        windows::serve(lua, plugin, window, edit, || {
+            function_of(lua, &job.root, plugin, script, function)
+                .map_err(|error| crate::lua_error::describe_lua_error(&error))
+        });
+        return Ok(());
+    }
     let answer = match &job.task {
         Task::Command { .. } => call(lua, &job.root, plugin, script, function, ()).map(|_| None),
+        Task::Window { .. } => Ok(None),
+        Task::Call { argument, .. } => to_lua(lua, argument)
+            .and_then(|argument| call(lua, &job.root, plugin, script, function, argument))
+            .map(Some),
         Task::Search {
             kind,
             license,
@@ -332,12 +410,24 @@ fn call(
     function: &str,
     arguments: impl IntoLuaMulti,
 ) -> mlua::Result<Value> {
+    let name = if function.is_empty() { "run" } else { function };
+    function_of(lua, root, plugin, path, name)?.call(arguments)
+}
+
+/// A function of a script. A script that is a function itself stands for `run`
+/// and `draw`.
+pub(super) fn function_of(
+    lua: &Lua,
+    root: &Path,
+    plugin: &Plugin,
+    path: &str,
+    name: &str,
+) -> mlua::Result<mlua::Function> {
     let root = dunce::canonicalize(root).map_err(mlua::Error::external)?;
     let script = super::load_script(lua, &root, &plugin.script_path(path))?;
-    let name = if function.is_empty() { "run" } else { function };
     let missing = || mlua::Error::external(format!("{path} has no function {name}"));
-    let function = match script {
-        Value::Function(script) if function.is_empty() => script,
+    Ok(match script {
+        Value::Function(script) if matches!(name, "run" | "draw") => script,
         Value::Table(table) => {
             // `Run` in C#, where methods are capitalized.
             let capitalized = name[..1].to_ascii_uppercase() + &name[1..];
@@ -349,26 +439,25 @@ fn call(
             }
         }
         _ => return Err(missing()),
-    };
-    function.call(arguments)
+    })
 }
 
 /// The scene a command works on.
-struct Edit {
+pub(super) struct Edit {
     root: PathBuf,
-    scene: Scene,
+    pub(super) scene: Scene,
     options: Map<String, Json>,
-    selected: Vec<u64>,
+    pub(super) selected: Vec<u64>,
     /// A folder that is deleted when the command is done.
     temporary: PathBuf,
     /// Where the editor looks how far the downloads are.
     progress: PathBuf,
     /// The bytes of the downloads that are done.
     finished: u64,
-    outcome: Outcome,
+    pub(super) outcome: Outcome,
 }
 
-fn to_json(value: Value) -> mlua::Result<Json> {
+pub(super) fn to_json(value: Value) -> mlua::Result<Json> {
     Ok(match value {
         Value::Nil => Json::Null,
         Value::Boolean(value) => value.into(),
@@ -417,7 +506,7 @@ fn to_json(value: Value) -> mlua::Result<Json> {
     })
 }
 
-fn to_lua(lua: &Lua, value: &Json) -> mlua::Result<Value> {
+pub(super) fn to_lua(lua: &Lua, value: &Json) -> mlua::Result<Value> {
     Ok(match value {
         Json::Null => Value::Nil,
         Json::Bool(value) => Value::Boolean(*value),
@@ -815,8 +904,12 @@ fn pack_image(root: &Path, channels: &Json) -> Result<image::RgbaImage, String> 
     }))
 }
 
-/// Installs the `editor` module.
-fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
+/// Installs the `editor` module, and `panel` for windows.
+pub(super) fn install(
+    lua: &Lua,
+    edit: &Rc<RefCell<Edit>>,
+    window: Option<&windows::Shared>,
+) -> mlua::Result<()> {
     let module = lua.create_table()?;
     macro_rules! function {
         ($name:literal, |$lua:ident, $edit:ident, $arguments:pat_param| -> $types:ty $body:block) => {{
@@ -827,6 +920,26 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
                     #[allow(unused_mut)]
                     let mut $edit = shared.borrow_mut();
                     let result: Result<_, String> = (|| $body)();
+                    result.map_err(|error| {
+                        mlua::Error::external(format!("editor.{}: {error}", $name))
+                    })
+                })?,
+            )?;
+        }};
+    }
+    // The same, for functions that look at the scene.
+    macro_rules! scene_function {
+        ($name:literal, |$lua:ident, $edit:ident, $arguments:pat_param| -> $types:ty $body:block) => {{
+            let (shared, window) = (edit.clone(), window.cloned());
+            module.set(
+                $name,
+                lua.create_function(move |$lua, $arguments: $types| {
+                    let result: Result<_, String> = (|| {
+                        windows::scene_for(window.as_ref(), &shared)?;
+                        #[allow(unused_mut)]
+                        let mut $edit = shared.borrow_mut();
+                        $body
+                    })();
                     result.map_err(|error| {
                         mlua::Error::external(format!("editor.{}: {error}", $name))
                     })
@@ -852,7 +965,7 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
     function!("selection", |_lua, edit, ()| -> () {
         Ok(edit.selected.clone())
     });
-    function!("select", |_lua, edit, ids| -> Vec<u64> {
+    scene_function!("select", |_lua, edit, ids| -> Vec<u64> {
         for id in &ids {
             edit.entity(*id)?;
         }
@@ -860,7 +973,7 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
         edit.outcome.selection = Some(ids);
         Ok(())
     });
-    function!("entities", |lua, edit, ()| -> () {
+    scene_function!("entities", |lua, edit, ()| -> () {
         edit.scene
             .entities
             .iter()
@@ -868,10 +981,10 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
             .collect::<mlua::Result<Vec<_>>>()
             .map_err(text)
     });
-    function!("entity", |lua, edit, id| -> u64 {
+    scene_function!("entity", |lua, edit, id| -> u64 {
         edit.describe(lua, id).map_err(text)
     });
-    function!("find", |_lua, edit, name| -> String {
+    scene_function!("find", |_lua, edit, name| -> String {
         Ok(edit
             .scene
             .entities
@@ -879,22 +992,22 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
             .find(|entity| entity.name == name)
             .map(|entity| entity.id))
     });
-    function!("create", |_lua,
-                         edit,
-                         (name, fields, parent)|
+    scene_function!("create", |_lua,
+                               edit,
+                               (name, fields, parent)|
      -> (String, Value, Option<u64>) {
         edit.create(&name, &to_json(fields).map_err(text)?, parent)
     });
-    function!("change", |_lua, edit, (id, fields)| -> (u64, Value) {
+    scene_function!("change", |_lua, edit, (id, fields)| -> (u64, Value) {
         edit.change(id, &to_json(fields).map_err(text)?)
     });
-    function!("setParent", |_lua,
-                            edit,
-                            (id, parent)|
+    scene_function!("setParent", |_lua,
+                                  edit,
+                                  (id, parent)|
      -> (u64, Option<u64>) {
         edit.set_parent(id, parent)
     });
-    function!("remove", |_lua, edit, id| -> u64 {
+    scene_function!("remove", |_lua, edit, id| -> u64 {
         edit.entity(id)?;
         for entity in edit.scene.subtree(id) {
             edit.scene.remove_entity(entity.id);
@@ -902,22 +1015,22 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
         }
         Ok(())
     });
-    function!("addComponent", |_lua,
-                               edit,
-                               (id, name, properties)|
+    scene_function!("addComponent", |_lua,
+                                     edit,
+                                     (id, name, properties)|
      -> (u64, String, Value) {
         edit.add_component(id, &name, &to_json(properties).map_err(text)?)
     });
-    function!("setComponent", |_lua,
-                               edit,
-                               (id, place, properties)|
+    scene_function!("setComponent", |_lua,
+                                     edit,
+                                     (id, place, properties)|
      -> (u64, usize, Value) {
         let properties = to_json(properties).map_err(text)?;
         set_properties(edit.component(id, place)?, &properties)
     });
-    function!("removeComponent", |_lua,
-                                  edit,
-                                  (id, place)|
+    scene_function!("removeComponent", |_lua,
+                                        edit,
+                                        (id, place)|
      -> (u64, usize) {
         edit.component(id, place)?;
         edit.entity(id)?.components.remove(place - 1);
@@ -986,7 +1099,24 @@ fn install(lua: &Lua, edit: &Rc<RefCell<Edit>>) -> mlua::Result<()> {
         std::fs::create_dir_all(&edit.temporary).map_err(|error| error.to_string())?;
         edit.relative(&edit.temporary)
     });
+    let root = edit.borrow().root.clone();
+    windows::install(lua, &module, window, &root)?;
     lua.globals().set("editor", module)
+}
+
+/// For a script that a test runs.
+#[cfg(test)]
+pub(super) fn test_edit(root: &Path) -> Edit {
+    Edit {
+        root: root.to_owned(),
+        scene: Scene::default(),
+        options: Map::new(),
+        selected: Vec::new(),
+        temporary: root.join(".neolove/files"),
+        progress: root.join(".neolove/progress"),
+        finished: 0,
+        outcome: Outcome::default(),
+    }
 }
 
 #[cfg(test)]

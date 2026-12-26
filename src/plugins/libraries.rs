@@ -9,14 +9,12 @@ use std::{
     collections::HashSet,
     io::{Cursor, Read},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
 };
 
 use serde_json::{Map, Value as Json};
 
 pub(crate) use super::AssetType;
-use super::commands::{Job, Progress, Task, run_watched};
-use crate::scene::Scene;
+use super::commands::Task;
 
 pub(crate) const SOURCE: &str = "SOURCE.txt";
 pub(crate) const CREDITS: &str = "assets/CREDITS.txt";
@@ -26,30 +24,6 @@ const MAX_FILES: usize = 20_000;
 const MAX_UNPACKED: u64 = 1 << 30;
 
 impl AssetType {
-    pub(crate) const ALL: [Self; 8] = [
-        Self::Sprite,
-        Self::Material,
-        Self::Texture,
-        Self::Model,
-        Self::Hdri,
-        Self::Sound,
-        Self::Music,
-        Self::Font,
-    ];
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Self::Material => "Materials",
-            Self::Texture => "Textures",
-            Self::Sprite => "2D art",
-            Self::Model => "3D models",
-            Self::Hdri => "Skies",
-            Self::Sound => "Sounds",
-            Self::Music => "Music",
-            Self::Font => "Fonts",
-        }
-    }
-
     /// In `assets`.
     fn folder(self) -> &'static str {
         match self {
@@ -156,16 +130,6 @@ pub(crate) enum LicenseFilter {
 }
 
 impl LicenseFilter {
-    pub(crate) const ALL: [Self; 3] = [Self::Any, Self::Credit, Self::Free];
-
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Self::Any => "Any license",
-            Self::Credit => "Free, or with credit",
-            Self::Free => "Free, no credit",
-        }
-    }
-
     /// Whether to show an asset. A license that is not known yet passes: the
     /// library was asked to look for the right ones.
     pub(crate) fn allows(self, license: &str) -> bool {
@@ -216,7 +180,7 @@ pub(crate) struct Asset {
 }
 
 impl Asset {
-    fn read(all: Json) -> Result<Self, String> {
+    pub(super) fn read(all: Json) -> Result<Self, String> {
         let mut asset: Self = serde_json::from_value(clean(all.clone()))
             .map_err(|error| format!("the library described an asset wrongly: {error}"))?;
         if asset.id.trim().is_empty() {
@@ -229,8 +193,13 @@ impl Asset {
         Ok(asset)
     }
 
-    pub(crate) fn terms(&self) -> Terms {
-        Terms::of(&self.license)
+    /// All that is known, also what only its library understands.
+    pub(super) fn to_json(&self) -> Json {
+        let mut all = self.all.clone();
+        if let Some(fields) = all.as_object_mut() {
+            fields.insert("name".into(), self.name.as_str().into());
+        }
+        all
     }
 }
 
@@ -388,44 +357,7 @@ pub(crate) fn main_file(kind: AssetType, files: &[String]) -> Option<&String> {
 
 // ---- Asking a library ------------------------------------------------------------
 
-fn ask(
-    root: &Path,
-    library: &Library,
-    task: Task,
-    cancel: &Arc<AtomicBool>,
-    watch: &dyn Fn(Progress),
-) -> Result<Json, String> {
-    let job = Job {
-        root: root.to_owned(),
-        plugin: library.plugin.clone(),
-        task,
-    };
-    let (outcome, _) = run_watched(&job, &Scene::default(), cancel, watch)?;
-    match outcome.error {
-        Some(error) => Err(error),
-        None => Ok(outcome.answer),
-    }
-}
-
-/// The assets that match, after the first `offset` of them.
-pub(crate) fn search(
-    root: &Path,
-    library: &Library,
-    kind: AssetType,
-    license: LicenseFilter,
-    query: &str,
-    offset: usize,
-) -> Result<Vec<Asset>, String> {
-    let task = Task::Search {
-        library: library.index,
-        kind,
-        license,
-        query: query.to_owned(),
-        offset,
-    };
-    read_assets(ask(root, library, task, &Arc::default(), &|_| ())?)
-}
-
+/// The assets that a script's `search` returned.
 pub(super) fn read_assets(answer: Json) -> Result<Vec<Asset>, String> {
     match answer {
         Json::Array(list) => list.into_iter().map(Asset::read).collect(),
@@ -436,15 +368,7 @@ pub(super) fn read_assets(answer: Json) -> Result<Vec<Asset>, String> {
     }
 }
 
-/// What the library knows beyond what its search said.
-pub(crate) fn details(root: &Path, library: &Library, asset: &Asset) -> Result<Asset, String> {
-    let task = Task::Details {
-        library: library.index,
-        asset: asset.all.clone(),
-    };
-    with_details(asset, ask(root, library, task, &Arc::default(), &|_| ())?)
-}
-
+/// An asset with what its library knows beyond what its search said.
 pub(super) fn with_details(asset: &Asset, answer: Json) -> Result<Asset, String> {
     let mut all = asset.all.clone();
     if let (Some(all), Json::Object(more)) = (all.as_object_mut(), answer) {
@@ -452,24 +376,6 @@ pub(super) fn with_details(asset: &Asset, answer: Json) -> Result<Asset, String>
         all.extend(more.into_iter().filter(|(name, _)| name != "id"));
     }
     Asset::read(all)
-}
-
-/// Puts an asset in the project and returns its main file. One that is there
-/// is replaced.
-pub(crate) fn install(
-    root: &Path,
-    library: &Library,
-    kind: AssetType,
-    asset: &Asset,
-    choice: &str,
-    cancel: &Arc<AtomicBool>,
-    watch: &dyn Fn(Progress),
-) -> Result<String, String> {
-    let task = install_task(library.index, kind, asset, choice);
-    ask(root, library, task, cancel, watch)?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "the library installed nothing".into())
 }
 
 pub(super) fn install_task(library: usize, kind: AssetType, asset: &Asset, choice: &str) -> Task {
@@ -683,7 +589,7 @@ fn source_text(asset: &Asset, library: &str) -> String {
             text
         }
     };
-    let terms = asset.terms();
+    let terms = Terms::of(&asset.license);
     let credit = or(&asset.credit, &{
         // A site did not make what it has.
         let author = match line(&asset.author) {

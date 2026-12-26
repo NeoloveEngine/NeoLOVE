@@ -3,13 +3,15 @@
 //!
 //! A plugin is described by its `plugin.json` ([`Manifest`]). Its files are part
 //! of the project like any others, so components, scenes, images and shaders
-//! work without being declared. Four things are declared:
+//! work without being declared. Five things are declared:
 //!
 //! * `main`: a script that runs before the game does. What it returns is what
 //!   `plugins.require(name)` gives to the rest of the game.
 //! * `commands`: functions that the editor lists in its Plugins window. They change
 //!   the open scene through the `editor` module (see [`commands`]).
-//! * `libraries`: online libraries for the editor's asset browser (see [`libraries`]).
+//! * `windows`: windows that the plugin adds to the editor (see [`windows`]).
+//! * `libraries`: online libraries of assets, for windows that look through them
+//!   (see [`libraries`]).
 //! * `requires`: other plugins, installed along with this one.
 //!
 //! `plugins/plugins.json` ([`Record`]) says where each installed plugin came
@@ -70,6 +72,8 @@ pub(crate) mod requirement;
     not(target_os = "android")
 ))]
 mod resolve;
+#[cfg(not(any(neolove_packaged, target_arch = "wasm32", target_os = "android")))]
+pub(crate) mod windows;
 
 /// The two kinds of things that a project installs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -139,6 +143,8 @@ pub(crate) struct Manifest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) commands: Vec<Command>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) windows: Vec<Window>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) libraries: Vec<Library>,
     /// Plugins this one uses: their names, and the repositories they are in.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -188,6 +194,33 @@ pub(crate) struct Command {
     pub(crate) options: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A window that a plugin adds to the editor.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Window {
+    pub(crate) title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) description: String,
+    pub(crate) script: String,
+    /// The function of the script that draws it, if not `draw`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) function: String,
+    /// The name of one of the editor's icons.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub(crate) icon: String,
+    /// How large it is at first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) height: Option<f32>,
+    /// Where the editor has a button for it, besides the menus: [`PLACES`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) places: Vec<String>,
+}
+
+/// In the Project panel, and in the window that chooses a material.
+pub(crate) const PLACES: [&str; 2] = ["project", "materials"];
+
 /// What a library can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -206,7 +239,7 @@ pub(crate) enum AssetType {
     Font,
 }
 
-/// An online library that the editor's asset browser shows. Its script has the
+/// An online library of assets, for windows that look through them. Its script has the
 /// functions `search` and `install`, and may have `details`.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -338,6 +371,7 @@ impl Manifest {
         for script in std::iter::once(&self.main)
             .filter(|main| !main.is_empty())
             .chain(self.commands.iter().map(|command| &command.script))
+            .chain(self.windows.iter().map(|window| &window.script))
             .chain(self.libraries.iter().map(|library| &library.script))
         {
             if script != NATIVE && (!stays_inside(script) || script_language(script).is_none()) {
@@ -353,6 +387,21 @@ impl Manifest {
             .any(|command| command.title.trim().is_empty())
         {
             return Err("every command needs a title".into());
+        }
+        for window in &self.windows {
+            if window.title.trim().is_empty() {
+                return Err("every window needs a title".into());
+            }
+            if let Some(place) = window
+                .places
+                .iter()
+                .find(|place| !PLACES.contains(&place.as_str()))
+            {
+                return Err(format!(
+                    "the window {:?} has the place {place:?}; the places are \"project\" and \"materials\"",
+                    window.title
+                ));
+            }
         }
         for library in &self.libraries {
             if library.title.trim().is_empty() {

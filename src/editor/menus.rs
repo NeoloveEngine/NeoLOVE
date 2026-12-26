@@ -57,7 +57,7 @@ fn group(action: &Action) -> u8 {
         | Action::CollapseAll
         | Action::ExpandAll => 15,
         Action::ResetPanels => 16,
-        Action::RunPluginCommand(..) => 17,
+        Action::RunPluginCommand(..) | Action::OpenPluginWindow(..) => 17,
         Action::ToggleProject | Action::ToggleProjectUndocked => 18,
         Action::ToggleHierarchy | Action::ToggleHierarchyUndocked => 19,
         Action::ToggleInspector | Action::ToggleInspectorUndocked => 20,

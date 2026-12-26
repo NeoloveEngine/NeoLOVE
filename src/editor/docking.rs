@@ -73,7 +73,7 @@ impl Panel {
 impl EditorWidget {
     pub(super) fn panel(self) -> Option<Panel> {
         match self {
-            Self::Docs => None,
+            Self::Docs | Self::Plugin(_) => None,
             Self::Hierarchy => Some(Panel::Hierarchy),
             Self::Inspector => Some(Panel::Inspector),
             Self::Project => Some(Panel::Project),
@@ -416,6 +416,9 @@ impl EditorApp {
 
     /// The size a panel's own window opens with.
     pub(crate) fn widget_window_size(&self, widget: EditorWidget) -> (f32, f32) {
+        if let EditorWidget::Plugin(id) = widget {
+            return self.plugin_panel_size(id);
+        }
         let saved = widget.panel().map(|panel| self.config.layout.place(panel));
         saved.filter(|place| place.window_w >= 1.0 && place.window_h >= 1.0).map_or((420.0, 620.0), |place| {
             (place.window_w.clamp(MIN_WINDOW, 8192.0), place.window_h.clamp(MIN_WINDOW, 8192.0))
@@ -423,6 +426,10 @@ impl EditorApp {
     }
 
     pub(crate) fn widget_window_resized(&mut self, widget: EditorWidget, w: f32, h: f32) {
+        if let EditorWidget::Plugin(id) = widget {
+            self.plugin_panel_resized(id, w, h);
+            return;
+        }
         let Some(panel) = widget.panel() else {
             return;
         };

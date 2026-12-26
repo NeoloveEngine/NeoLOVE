@@ -1314,8 +1314,48 @@ export type EditorEntity = {
 	components: { EditorComponent },
 }
 
--- Changes the scene that is open in the editor. Only commands of plugins have it.
--- All changes of one command are undone together.
+-- Work that a plugin's window started with `editor.start`.
+export type EditorJob = {
+	running: boolean,
+	-- It was stopped with `editor.stop`.
+	stopped: boolean,
+	-- Why it failed.
+	error: string?,
+	-- What its function returned.
+	result: any,
+	-- The bytes that it downloaded so far.
+	received: number,
+	-- How much of the current file is there, from 0 to 1, if that is known.
+	part: number?,
+}
+
+-- An online library of assets that a plugin added.
+export type EditorLibrary = {
+	id: number,
+	title: string,
+	website: string,
+	-- Such as `sprite` and `sound`.
+	types: { string },
+}
+
+-- Where an asset of a library is in the project.
+export type EditorInstalledAsset = {
+	folder: string,
+	installed: boolean,
+	-- The most important file.
+	main: string?,
+	files: { string },
+}
+
+export type EditorLicenseTerms = {
+	-- What it asks for, in a sentence.
+	meaning: string,
+	-- For `panel.badge`.
+	color: string,
+}
+
+-- Changes the scene that is open in the editor. Only commands and windows of plugins have it.
+-- All changes of one command are undone together, as are those of one drawing of a window.
 export type EditorModule = {
 	-- What the person chose for one of the command's options.
 	option: (name: string) -> any,
@@ -1361,6 +1401,39 @@ export type EditorModule = {
 	convertImage: (path: string, target: string) -> (),
 	-- A folder of the project that is deleted when the command is done.
 	temporaryFolder: () -> string,
+	-- Calls a function of the window's script, or of another script, in the background.
+	-- Returns the job's number. Only windows can start jobs.
+	start: (functionName: string, argument: any?, script: string?) -> number,
+	-- How far a job is.
+	job: (job: number) -> EditorJob,
+	stop: (job: number) -> (),
+	-- What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones.
+	useLabel: (path: string) -> string?,
+	-- Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+	-- `entities` stand in for the selection.
+	use: (path: string, entities: { number }?) -> (),
+	-- Shows a file or a folder in the Project panel.
+	showFile: (path: string) -> (),
+	-- Opens a web page.
+	openPage: (address: string) -> (),
+	-- Opens the Plugins window and searches there.
+	findPlugins: (query: string?) -> (),
+	-- Where the window was opened: `menu`, `project` or `materials`.
+	place: () -> string,
+	-- Closes the window.
+	close: () -> (),
+	-- The libraries of assets of all plugins.
+	libraries: () -> { EditorLibrary },
+	-- Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`.
+	searchLibrary: (library: number, search: { [string]: any }) -> number,
+	-- Asks a library for the rest of an asset with `more`. The job's result is the asset.
+	assetDetails: (library: number, asset: any) -> number,
+	-- Downloads an asset into its folder. The job's result is the path of its most important file.
+	installAsset: (library: number, assetType: string, asset: any, choice: string?) -> number,
+	-- Where an asset is, or would be.
+	installedAsset: (library: number, assetType: string, asset: string) -> EditorInstalledAsset,
+	-- What a license such as `CC-BY 4.0` asks for.
+	licenseTerms: (license: string) -> EditorLicenseTerms,
 }
 
 export type TransformModule = {
@@ -3579,6 +3652,7 @@ declare gpu: GpuModule
 declare plugins: PluginsModule
 declare packages: PackagesModule
 declare editor: EditorModule
+declare panel: PanelModule
 declare ecs: EcsModule
 declare prefabs: PrefabsModule
 declare prefab: PrefabsModule
@@ -3886,3 +3960,62 @@ export type FormsModule = {
 }
 -- Native app forms (projects with kind = "native"): OS-native controls.
 declare forms: FormsModule
+
+-- What a plugin's window shows. The parts go below each other, in the order of the calls.
+-- Fields return their new value, and buttons whether they were clicked.
+export type PanelModule = {
+	-- Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`.
+	text: (text: any, options: { [string]: any }?) -> (),
+	-- Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`.
+	button: (label: string, options: { [string]: any }?) -> boolean,
+	-- A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`.
+	input: (label: string, value: string, options: { [string]: any }?) -> string,
+	-- A line of text that counts once Enter is pressed.
+	search: (label: string, value: string, options: { [string]: any }?) -> string,
+	-- Options: `min`, `max`, `step`.
+	number: (label: string, value: number, options: { [string]: any }?) -> number,
+	-- Options: `min`, `max`, `step`.
+	slider: (label: string, value: number, options: { [string]: any }?) -> number,
+	checkbox: (label: string, value: boolean, options: { [string]: any }?) -> boolean,
+	-- `choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one.
+	dropdown: (label: string, value: any, choices: { any }, options: { [string]: any }?) -> any,
+	-- Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`.
+	tabs: (name: string, value: any, choices: { any }, options: { [string]: any }?) -> any,
+	-- Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+	-- Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+	grid: (name: string, items: { any }, options: { [string]: any }?) -> any,
+	-- Like `grid`, with a line for each item.
+	list: (name: string, items: { any }, options: { [string]: any }?) -> any,
+	-- Whether the person scrolled to the end of a grid with the option `more`.
+	wantsMore: (name: string) -> boolean,
+	-- A picture from the internet or the project. Options: `width`, `height`, `icon`.
+	image: (source: string, options: { [string]: any }?) -> (),
+	-- A short text with a dot. Options: `color`.
+	badge: (text: string, options: { [string]: any }?) -> (),
+	-- Opens a web page. Options: `icon`, `tooltip`.
+	link: (label: string, address: string, options: { [string]: any }?) -> (),
+	-- A button that plays a sound from the internet or the project.
+	listen: (source: string, options: { [string]: any }?) -> (),
+	-- A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`.
+	progress: (part: number?, options: { [string]: any }?) -> (),
+	-- Says something in the middle of an empty window.
+	notice: (title: string, text: string?, icon: string?) -> (),
+	separator: () -> (),
+	space: (size: number?) -> (),
+	-- Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`.
+	row: (content: () -> (), options: { [string]: any }?) -> (),
+	-- Below each other, inside a row.
+	column: (content: () -> (), options: { [string]: any }?) -> (),
+	-- With a background of its own.
+	box: (content: () -> (), options: { [string]: any }?) -> (),
+	-- Scrolls when there is too much in it.
+	scroll: (content: () -> (), options: { [string]: any }?) -> (),
+	-- With a title that folds it. Options: `open`.
+	section: (title: string, content: () -> (), options: { [string]: any }?) -> (),
+	-- Changes the window's title.
+	title: (title: string) -> (),
+	width: () -> number,
+	height: () -> number,
+	-- Draws again after so many seconds, also if nothing happens.
+	refresh: (seconds: number) -> (),
+}

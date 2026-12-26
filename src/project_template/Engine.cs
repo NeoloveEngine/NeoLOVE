@@ -36,6 +36,7 @@ public static partial class Engine
     public static dynamic @plugins => Global("plugins");
     public static dynamic @packages => Global("packages");
     public static dynamic @editor => Global("editor");
+    public static dynamic @panel => Global("panel");
     public static dynamic @ecs => Global("ecs");
     public static dynamic @prefabs => Global("prefabs");
     public static dynamic @prefab => Global("prefab");
@@ -100,6 +101,7 @@ public static partial class Engine
     public static PluginsModule Plugins => Engine.ReadGlobal<PluginsModule>("plugins");
     public static PackagesModule Packages => Engine.ReadGlobal<PackagesModule>("packages");
     public static EditorModule Editor => Engine.ReadGlobal<EditorModule>("editor");
+    public static PanelModule Panel => Engine.ReadGlobal<PanelModule>("panel");
     public static EcsModule Ecs => Engine.ReadGlobal<EcsModule>("ecs");
     public static PrefabsModule Prefabs => Engine.ReadGlobal<PrefabsModule>("prefabs");
     public static TweeningModule Tweening => Engine.ReadGlobal<TweeningModule>("tweening");
@@ -155,6 +157,7 @@ public sealed partial class GameContext
     public dynamic @plugins => Global("plugins");
     public dynamic @packages => Global("packages");
     public dynamic @editor => Global("editor");
+    public dynamic @panel => Global("panel");
     public dynamic @ecs => Global("ecs");
     public dynamic @prefabs => Global("prefabs");
     public dynamic @prefab => Global("prefab");
@@ -238,6 +241,8 @@ public sealed partial class GameContext
     public PackagesModule Packages => _packages ??= Engine.ReadGlobal<PackagesModule>("packages");
     private EditorModule _editor;
     public EditorModule Editor => _editor ??= Engine.ReadGlobal<EditorModule>("editor");
+    private PanelModule _panel;
+    public PanelModule Panel => _panel ??= Engine.ReadGlobal<PanelModule>("panel");
     private EcsModule _ecs;
     public EcsModule Ecs => _ecs ??= Engine.ReadGlobal<EcsModule>("ecs");
     private PrefabsModule _prefabs;
@@ -1831,9 +1836,59 @@ public partial class EditorEntity : IEngineRecord
     [EngineField("components")] public EditorComponent[] Components { get; set; }
 }
 
+/// <summary>Work that a plugin's window started with `editor.start`.</summary>
+public partial class EditorJob : IEngineRecord
+{
+    public EditorJob() { }
+    [EngineField("running")] public bool Running { get; set; }
+    /// <summary>It was stopped with `editor.stop`.</summary>
+    [EngineField("stopped")] public bool Stopped { get; set; }
+    /// <summary>Why it failed.</summary>
+    [EngineField("error")] public string Error { get; set; }
+    /// <summary>What its function returned.</summary>
+    [EngineField("result")] public dynamic Result { get; set; }
+    /// <summary>The bytes that it downloaded so far.</summary>
+    [EngineField("received")] public double Received { get; set; }
+    /// <summary>How much of the current file is there, from 0 to 1, if that is known.</summary>
+    [EngineField("part")] public double? Part { get; set; }
+}
+
+/// <summary>An online library of assets that a plugin added.</summary>
+public partial class EditorLibrary : IEngineRecord
+{
+    public EditorLibrary() { }
+    public EditorLibrary(double id, string title, string website, string[] types) { Id = id; Title = title; Website = website; Types = types; }
+    [EngineField("id")] public double Id { get; set; }
+    [EngineField("title")] public string Title { get; set; }
+    [EngineField("website")] public string Website { get; set; }
+    /// <summary>Such as `sprite` and `sound`.</summary>
+    [EngineField("types")] public string[] Types { get; set; }
+}
+
+/// <summary>Where an asset of a library is in the project.</summary>
+public partial class EditorInstalledAsset : IEngineRecord
+{
+    public EditorInstalledAsset() { }
+    [EngineField("folder")] public string Folder { get; set; }
+    [EngineField("installed")] public bool Installed { get; set; }
+    /// <summary>The most important file.</summary>
+    [EngineField("main")] public string Main { get; set; }
+    [EngineField("files")] public string[] Files { get; set; }
+}
+
+public partial class EditorLicenseTerms : IEngineRecord
+{
+    public EditorLicenseTerms() { }
+    public EditorLicenseTerms(string meaning, string color) { Meaning = meaning; Color = color; }
+    /// <summary>What it asks for, in a sentence.</summary>
+    [EngineField("meaning")] public string Meaning { get; set; }
+    /// <summary>For `panel.badge`.</summary>
+    [EngineField("color")] public string Color { get; set; }
+}
+
 /// <summary>
-/// Changes the scene that is open in the editor. Only commands of plugins have it.
-/// All changes of one command are undone together.
+/// Changes the scene that is open in the editor. Only commands and windows of plugins have it.
+/// All changes of one command are undone together, as are those of one drawing of a window.
 /// </summary>
 public partial class EditorModule : EngineObject
 {
@@ -1888,6 +1943,43 @@ public partial class EditorModule : EngineObject
     public void ConvertImage(string path, string target) => CallVoid("convertImage", path, target);
     /// <summary>A folder of the project that is deleted when the command is done.</summary>
     public string TemporaryFolder() => Call<string>("temporaryFolder");
+    /// <summary>
+    /// Calls a function of the window's script, or of another script, in the background.
+    /// Returns the job's number. Only windows can start jobs.
+    /// </summary>
+    public double Start(string functionName, object argument = null, string script = null) => Call<double>("start", functionName, argument, script);
+    /// <summary>How far a job is.</summary>
+    public EditorJob Job(double job) => Call<EditorJob>("job", job);
+    public void Stop(double job) => CallVoid("stop", job);
+    /// <summary>What `editor.use` would do with a file now, such as `Add to scene`, or nothing. Only for windows, like the next ones.</summary>
+    public string UseLabel(string path) => Call<string>("useLabel", path);
+    /// <summary>
+    /// Puts a file of the project to use: applies a material, adds a model, picture or sound, or changes the sky or font.
+    /// `entities` stand in for the selection.
+    /// </summary>
+    public void Use(string path, double[] entities = null) => CallVoid("use", path, entities);
+    /// <summary>Shows a file or a folder in the Project panel.</summary>
+    public void ShowFile(string path) => CallVoid("showFile", path);
+    /// <summary>Opens a web page.</summary>
+    public void OpenPage(string address) => CallVoid("openPage", address);
+    /// <summary>Opens the Plugins window and searches there.</summary>
+    public void FindPlugins(string query = null) => CallVoid("findPlugins", query);
+    /// <summary>Where the window was opened: `menu`, `project` or `materials`.</summary>
+    public string Place() => Call<string>("place");
+    /// <summary>Closes the window.</summary>
+    public void Close() => CallVoid("close");
+    /// <summary>The libraries of assets of all plugins.</summary>
+    public EditorLibrary[] Libraries() => Call<EditorLibrary[]>("libraries");
+    /// <summary>Starts a search. `search` has `type`, `query`, `offset` and `license`. The job's result has `assets` and `count`.</summary>
+    public double SearchLibrary(double library, object search) => Call<double>("searchLibrary", library, search);
+    /// <summary>Asks a library for the rest of an asset with `more`. The job's result is the asset.</summary>
+    public double AssetDetails(double library, object asset) => Call<double>("assetDetails", library, asset);
+    /// <summary>Downloads an asset into its folder. The job's result is the path of its most important file.</summary>
+    public double InstallAsset(double library, string assetType, object asset, string choice = null) => Call<double>("installAsset", library, assetType, asset, choice);
+    /// <summary>Where an asset is, or would be.</summary>
+    public EditorInstalledAsset InstalledAsset(double library, string assetType, string asset) => Call<EditorInstalledAsset>("installedAsset", library, assetType, asset);
+    /// <summary>What a license such as `CC-BY 4.0` asks for.</summary>
+    public EditorLicenseTerms LicenseTerms(string license) => Call<EditorLicenseTerms>("licenseTerms", license);
 }
 
 public partial class TransformModule : EngineObject
@@ -4732,6 +4824,71 @@ public partial class FormsModule : EngineObject
     public void Cancel(double timer) => CallVoid("cancel", timer);
     /// <summary>Close the window and end the app.</summary>
     public void Quit() => CallVoid("quit");
+}
+
+/// <summary>
+/// What a plugin's window shows. The parts go below each other, in the order of the calls.
+/// Fields return their new value, and buttons whether they were clicked.
+/// </summary>
+public partial class PanelModule : EngineObject
+{
+    public PanelModule(EngineValue handle) : base(handle) { }
+    /// <summary>Options: `size` (`small`, `normal`, `large`, `title`), `color`, `lines`, `width`.</summary>
+    public void Text(object text, object options = null) => CallVoid("text", text, options);
+    /// <summary>Options: `icon`, `primary`, `compact`, `active`, `disabled` (`true`, or why), `tooltip`, `width`, `id`.</summary>
+    public bool Button(string label, object options = null) => Call<bool>("button", label, options);
+    /// <summary>A line of text. Options of all fields: `hint`, `tooltip`, `width`, `id`.</summary>
+    public string Input(string label, string value, object options = null) => Call<string>("input", label, value, options);
+    /// <summary>A line of text that counts once Enter is pressed.</summary>
+    public string Search(string label, string value, object options = null) => Call<string>("search", label, value, options);
+    /// <summary>Options: `min`, `max`, `step`.</summary>
+    public double Number(string label, double value, object options = null) => Call<double>("number", label, value, options);
+    /// <summary>Options: `min`, `max`, `step`.</summary>
+    public double Slider(string label, double value, object options = null) => Call<double>("slider", label, value, options);
+    public bool Checkbox(string label, bool value, object options = null) => Call<bool>("checkbox", label, value, options);
+    /// <summary>`choices` are texts, or tables with `id`, `name` and `icon`. Returns the id of the chosen one.</summary>
+    public dynamic Dropdown(string label, object value, object[] choices, object options = null) => Call<dynamic>("dropdown", label, value, choices, options);
+    /// <summary>Like `dropdown`, with all choices next to each other. Options: `vertical`, `compact`, `width`.</summary>
+    public dynamic Tabs(string name, object value, object[] choices, object options = null) => Call<dynamic>("tabs", name, value, choices, options);
+    /// <summary>
+    /// Tiles with pictures. Items have `id`, `name`, `image`, `icon`, `badge`, `badgeColor`, `check`, `progress` and `tooltip`.
+    /// Returns the id of the item that was clicked. Options: `selected`, `size`, `height`, `more`.
+    /// </summary>
+    public dynamic Grid(string name, object[] items, object options = null) => Call<dynamic>("grid", name, items, options);
+    /// <summary>Like `grid`, with a line for each item.</summary>
+    public dynamic List(string name, object[] items, object options = null) => Call<dynamic>("list", name, items, options);
+    /// <summary>Whether the person scrolled to the end of a grid with the option `more`.</summary>
+    public bool WantsMore(string name) => Call<bool>("wantsMore", name);
+    /// <summary>A picture from the internet or the project. Options: `width`, `height`, `icon`.</summary>
+    public void Image(string source, object options = null) => CallVoid("image", source, options);
+    /// <summary>A short text with a dot. Options: `color`.</summary>
+    public void Badge(string text, object options = null) => CallVoid("badge", text, options);
+    /// <summary>Opens a web page. Options: `icon`, `tooltip`.</summary>
+    public void Link(string label, string address, object options = null) => CallVoid("link", label, address, options);
+    /// <summary>A button that plays a sound from the internet or the project.</summary>
+    public void Listen(string source, object options = null) => CallVoid("listen", source, options);
+    /// <summary>A bar, from 0 to 1. Without a number it moves. Options: `text`, `color`.</summary>
+    public void Progress(double? part = null, object options = null) => CallVoid("progress", part, options);
+    /// <summary>Says something in the middle of an empty window.</summary>
+    public void Notice(string title, string text = null, string icon = null) => CallVoid("notice", title, text, icon);
+    public void Separator() => CallVoid("separator");
+    public void Space(double? size = null) => CallVoid("space", size);
+    /// <summary>Puts what `content` draws next to each other. Options of all groups: `width`, `height`, `gap`.</summary>
+    public void Row(Action content, object options = null) => CallVoid("row", content, options);
+    /// <summary>Below each other, inside a row.</summary>
+    public void Column(Action content, object options = null) => CallVoid("column", content, options);
+    /// <summary>With a background of its own.</summary>
+    public void Box(Action content, object options = null) => CallVoid("box", content, options);
+    /// <summary>Scrolls when there is too much in it.</summary>
+    public void Scroll(Action content, object options = null) => CallVoid("scroll", content, options);
+    /// <summary>With a title that folds it. Options: `open`.</summary>
+    public void Section(string title, Action content, object options = null) => CallVoid("section", title, content, options);
+    /// <summary>Changes the window's title.</summary>
+    public void Title(string title) => CallVoid("title", title);
+    public double Width() => Call<double>("width");
+    public double Height() => Call<double>("height");
+    /// <summary>Draws again after so many seconds, also if nothing happens.</summary>
+    public void Refresh(double seconds) => CallVoid("refresh", seconds);
 }
 
 public partial class WindowApi : Vec2
