@@ -151,6 +151,7 @@ impl Shortcut {
 
     /// The character of a one-character key, or of a named sign.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg_attr(windows, allow(dead_code))]
     pub(crate) fn character(&self) -> Option<char> {
         match self.key.as_str() {
             "Plus" => Some('+'),
