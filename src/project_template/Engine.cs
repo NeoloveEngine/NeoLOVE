@@ -4292,10 +4292,53 @@ public static class FormsEvent
 {
     public const string Click = "click";
     public const string Change = "change";
+    public const string Doubleclick = "doubleclick";
+    public const string Rightclick = "rightclick";
     public const string Mousedown = "mousedown";
     public const string Mousemove = "mousemove";
     public const string Mouseup = "mouseup";
+    public const string Mouseenter = "mouseenter";
+    public const string Mouseleave = "mouseleave";
+    public const string Wheel = "wheel";
+    public const string Keydown = "keydown";
+    public const string Keyup = "keyup";
+    public const string Focus = "focus";
+    public const string Blur = "blur";
+    public const string Drop = "drop";
+    public const string Resize = "resize";
+    public const string Columnclick = "columnclick";
+    public const string Edit = "edit";
+    public const string Closing = "closing";
     public const string Close = "close";
+}
+
+/// <summary>
+/// forms.event(): details of the event being handled. Fields that the event has
+/// no value for are 0, "", false or empty.
+/// </summary>
+public partial class FormsEventInfo : IEngineRecord
+{
+    public FormsEventInfo() { }
+    [EngineField("event")] public string Event { get; set; }
+    [EngineField("control")] public string Control { get; set; }
+    /// <summary>The mouse, from the control's top left corner; the new size for resize.</summary>
+    [EngineField("x")] public double X { get; set; }
+    [EngineField("y")] public double Y { get; set; }
+    /// <summary>edit: the new text of the cell.</summary>
+    [EngineField("text")] public string Text { get; set; }
+    /// <summary>edit and columnclick: the cell, from 0.</summary>
+    [EngineField("row")] public double Row { get; set; }
+    [EngineField("column")] public double Column { get; set; }
+    /// <summary>keydown and keyup: like "S", "Enter" or "F5".</summary>
+    [EngineField("key")] public string Key { get; set; }
+    /// <summary>Command on macOS counts as ctrl.</summary>
+    [EngineField("ctrl")] public bool Ctrl { get; set; }
+    [EngineField("shift")] public bool Shift { get; set; }
+    [EngineField("alt")] public bool Alt { get; set; }
+    /// <summary>Notches the wheel turned; up is positive.</summary>
+    [EngineField("wheel")] public double Wheel { get; set; }
+    /// <summary>drop: full paths.</summary>
+    [EngineField("files")] public string[] Files { get; set; }
 }
 
 /// <summary>forms.canvas(name): draw on a Canvas control. Call methods with ':'.</summary>
@@ -4322,11 +4365,52 @@ public partial class FormsCanvas : EngineObject
     public double Height() => Call<double>("height");
     /// <summary>Save the drawing as a PNG (project-relative path).</summary>
     public void Save(string path) => CallVoid("save", path);
+    /// <summary>Put the drawing on the clipboard.</summary>
+    public void Copy() => CallVoid("copy");
+    /// <summary>Draw the clipboard's picture; false when it holds none.</summary>
+    public bool Paste(double? x = null, double? y = null) => Call<bool>("paste", x, y);
+}
+
+/// <summary>One entry of a menu. Entries with a name raise "click".</summary>
+public partial class FormsMenuItem : IEngineRecord
+{
+    public FormsMenuItem() { }
+    [EngineField("name")] public string Name { get; set; }
+    /// <summary>"-" is a line; "&amp;" marks the letter that Alt picks it with.</summary>
+    [EngineField("text")] public string Text { get; set; }
+    /// <summary>Like "Ctrl+Shift+S"; Ctrl is Command on macOS.</summary>
+    [EngineField("shortcut")] public string Shortcut { get; set; }
+    [EngineField("checkable")] public bool? Checkable { get; set; }
+    [EngineField("checked")] public bool? Checked { get; set; }
+    [EngineField("enabled")] public bool? Enabled { get; set; }
+    [EngineField("items")] public FormsMenuItem[] Items { get; set; }
+}
+
+/// <summary>forms.setTray options. menu names a context menu of the main form.</summary>
+public partial class FormsTray : IEngineRecord
+{
+    public FormsTray() { }
+    [EngineField("icon")] public string Icon { get; set; }
+    [EngineField("tooltip")] public string Tooltip { get; set; }
+    [EngineField("menu")] public string Menu { get; set; }
+}
+
+/// <summary>How a program started with forms.run ended.</summary>
+public partial class FormsRunResult : IEngineRecord
+{
+    public FormsRunResult() { }
+    public FormsRunResult(bool ok, double code, string output, string errors) { Ok = ok; Code = code; Output = output; Errors = errors; }
+    [EngineField("ok")] public bool Ok { get; set; }
+    [EngineField("code")] public double Code { get; set; }
+    [EngineField("output")] public string Output { get; set; }
+    [EngineField("errors")] public string Errors { get; set; }
 }
 
 /// <summary>
 /// forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
-/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+/// scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+/// separator, colorbutton, toggle.
 /// </summary>
 public partial class FormsControlSpec : IEngineRecord
 {
@@ -4361,6 +4445,45 @@ public partial class FormsControlSpec : IEngineRecord
     /// </summary>
     [EngineField("mode")] public string Mode { get; set; }
     [EngineField("filter")] public string Filter { get; set; }
+    /// <summary>Edges it keeps its distance to: "left top", "all", "none", ...</summary>
+    [EngineField("anchor")] public string Anchor { get; set; }
+    /// <summary>"none" | "top" | "bottom" | "left" | "right" | "fill"</summary>
+    [EngineField("dock")] public string Dock { get; set; }
+    /// <summary>Containers: space around docked controls.</summary>
+    [EngineField("padding")] public double? Padding { get; set; }
+    /// <summary>Inside tabs and split panes: which page or pane, from 0.</summary>
+    [EngineField("page")] public double? Page { get; set; }
+    [EngineField("tooltip")] public string Tooltip { get; set; }
+    [EngineField("font")] public string Font { get; set; }
+    [EngineField("fontSize")] public double? FontSize { get; set; }
+    [EngineField("bold")] public bool? Bold { get; set; }
+    [EngineField("italic")] public bool? Italic { get; set; }
+    [EngineField("underline")] public bool? Underline { get; set; }
+    /// <summary>"#rrggbb"; empty for the system's.</summary>
+    [EngineField("color")] public string Color { get; set; }
+    [EngineField("background")] public string Background { get; set; }
+    /// <summary>"default" | "left" | "center" | "right"</summary>
+    [EngineField("align")] public string Align { get; set; }
+    /// <summary>"default" | "hand" | "text" | "cross" | "wait" | "move" | "horizontal" | "vertical" | "no"</summary>
+    [EngineField("cursor")] public string Cursor { get; set; }
+    [EngineField("placeholder")] public string Placeholder { get; set; }
+    [EngineField("password")] public bool? Password { get; set; }
+    [EngineField("readOnly")] public bool? ReadOnly { get; set; }
+    [EngineField("maxLength")] public double? MaxLength { get; set; }
+    [EngineField("noWrap")] public bool? NoWrap { get; set; }
+    [EngineField("multi")] public bool? Multi { get; set; }
+    [EngineField("editable")] public bool? Editable { get; set; }
+    [EngineField("sortable")] public bool? Sortable { get; set; }
+    [EngineField("vertical")] public bool? Vertical { get; set; }
+    [EngineField("indeterminate")] public bool? Indeterminate { get; set; }
+    [EngineField("step")] public double? Step { get; set; }
+    [EngineField("decimals")] public double? Decimals { get; set; }
+    [EngineField("url")] public string Url { get; set; }
+    /// <summary>Tables: "Title", "Title:width" or "Title:width:right", and the cells.</summary>
+    [EngineField("columns")] public string[] Columns { get; set; }
+    [EngineField("rows")] public string[][] Rows { get; set; }
+    [EngineField("tabIndex")] public double? TabIndex { get; set; }
+    [EngineField("contextMenu")] public string ContextMenu { get; set; }
 }
 
 /// <summary>
@@ -4389,14 +4512,19 @@ public partial class FormsModule : EngineObject
     /// Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
     /// mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
     /// runs when the user closes a dialog window.
-    /// Controls on dialog forms are named "form.control".
+    /// Controls on dialog forms are named "form.control". Menu items raise
+    /// "click" by their names; "tray" is the icon of forms.setTray.
     /// </summary>
     public void On(string control, string @event, Action<string, double, double> callback) => CallVoid("on", control, @event, callback);
     /// <summary>
     /// Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
     /// selectedItem, items, enabled, visible, x, y, width, height, image, fit,
-    /// group; parent and kind (read only). Hiding or disabling a panel or
-    /// group box hides or disables everything in it.
+    /// group, and everything forms.create takes; selectedIndexes, selectedPath
+    /// (trees), focused; parent and kind (read only). Hiding or disabling a
+    /// container hides or disables everything in it. Forms have title, x, y,
+    /// width, height, minWidth, minHeight, maxWidth, maxHeight, state, visible,
+    /// topmost, resizable, icon, status, padding; menu items have text, enabled,
+    /// checked, items.
     /// </summary>
     public dynamic GetMethod(string control, string property) => Call<dynamic>("get", control, property);
     public void SetMethod(string control, string property, object value) => CallVoid("set", control, property, value);
@@ -4420,6 +4548,46 @@ public partial class FormsModule : EngineObject
     public bool IsOpen(string form) => Call<bool>("isOpen", form);
     /// <summary>Click a button, check box or radio button as the user would.</summary>
     public void Click(string control) => CallVoid("click", control);
+    /// <summary>Details of the event being handled; nil outside handlers.</summary>
+    public FormsEventInfo Event() => Call<FormsEventInfo>("event");
+    /// <summary>
+    /// Keep the control from acting on the event (keydown, wheel, rightclick,
+    /// edit), or the window from closing (closing).
+    /// </summary>
+    public void CancelEvent() => CallVoid("cancelEvent");
+    /// <summary>Give a control the keyboard, and the name of the one that has it.</summary>
+    public void Focus(string control) => CallVoid("focus", control);
+    public string Focused() => Call<string>("focused");
+    /// <summary>
+    /// Rows and columns count from 0. Without an index, rows and items go last.
+    /// Both return where the new one is.
+    /// </summary>
+    public double AddRow(string table, string[] cells, double? index = null) => Call<double>("addRow", table, cells, index);
+    public void RemoveRow(string table, double index) => CallVoid("removeRow", table, index);
+    public string GetCell(string table, double row, double column) => Call<string>("getCell", table, row, column);
+    public void SetCell(string table, double row, double column, string text) => CallVoid("setCell", table, row, column, text);
+    public void Sort(string table, double column, bool? descending = null) => CallVoid("sort", table, column, descending);
+    public double AddItem(string control, string text, double? index = null) => Call<double>("addItem", control, text, index);
+    public void RemoveItem(string control, double index) => CallVoid("removeItem", control, index);
+    /// <summary>Replace a form's menu bar.</summary>
+    public void SetMenu(FormsMenuItem[] menu, string form = null) => CallVoid("setMenu", menu, form);
+    /// <summary>Show one of a form's context menus at the mouse.</summary>
+    public void Popup(string menu, string form = null) => CallVoid("popup", menu, form);
+    public string GetClipboard() => Call<string>("getClipboard");
+    public void SetClipboard(string text) => CallVoid("setClipboard", text);
+    /// <summary>Open a web address, or a file or folder in the app it belongs to.</summary>
+    public void OpenUrl(string target) => CallVoid("openUrl", target);
+    /// <summary>A notification of the OS.</summary>
+    public void Notify(string text, string title = null) => CallVoid("notify", text, title);
+    /// <summary>An icon by the clock (macOS: in the menu bar); nil removes it.</summary>
+    public void SetTray(FormsTray tray = null) => CallVoid("setTray", tray);
+    /// <summary>Run a program without waiting. callback gets its result once it ends.</summary>
+    public double Run(string program, string[] arguments = null, Action<FormsRunResult> callback = null) => Call<double>("run", program, arguments, callback);
+    public void StopRun(double run) => CallVoid("stopRun", run);
+    /// <summary>What the app was started with, such as files to open.</summary>
+    public string[] Arguments() => Call<string[]>("arguments");
+    /// <summary>The OS's choice: "light" or "dark".</summary>
+    public string Theme() => Call<string>("theme");
     public void MessageBox(string text, string title = null) => CallVoid("messageBox", text, title);
     /// <summary>
     /// Native OS dialogs. Each blocks until the user answers and returns nil

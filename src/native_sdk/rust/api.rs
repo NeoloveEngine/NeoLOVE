@@ -7133,11 +7133,62 @@ impl ToValue for NativeOptions { fn to_value(&self) -> Value { Value::from(self)
 pub mod forms_event {
     pub const CLICK: &str = "click";
     pub const CHANGE: &str = "change";
+    pub const DOUBLECLICK: &str = "doubleclick";
+    pub const RIGHTCLICK: &str = "rightclick";
     pub const MOUSEDOWN: &str = "mousedown";
     pub const MOUSEMOVE: &str = "mousemove";
     pub const MOUSEUP: &str = "mouseup";
+    pub const MOUSEENTER: &str = "mouseenter";
+    pub const MOUSELEAVE: &str = "mouseleave";
+    pub const WHEEL: &str = "wheel";
+    pub const KEYDOWN: &str = "keydown";
+    pub const KEYUP: &str = "keyup";
+    pub const FOCUS: &str = "focus";
+    pub const BLUR: &str = "blur";
+    pub const DROP: &str = "drop";
+    pub const RESIZE: &str = "resize";
+    pub const COLUMNCLICK: &str = "columnclick";
+    pub const EDIT: &str = "edit";
+    pub const CLOSING: &str = "closing";
     pub const CLOSE: &str = "close";
 }
+
+/// forms.event(): details of the event being handled. Fields that the event has
+/// no value for are 0, "", false or empty.
+#[derive(Clone, Debug, Default)]
+pub struct FormsEventInfo {
+    pub event: String,
+    pub control: String,
+    /// The mouse, from the control's top left corner; the new size for resize.
+    pub x: f64,
+    pub y: f64,
+    /// edit: the new text of the cell.
+    pub text: String,
+    /// edit and columnclick: the cell, from 0.
+    pub row: f64,
+    pub column: f64,
+    /// keydown and keyup: like "S", "Enter" or "F5".
+    pub key: String,
+    /// Command on macOS counts as ctrl.
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    /// Notches the wheel turned; up is positive.
+    pub wheel: f64,
+    /// drop: full paths.
+    pub files: Vec<String>,
+}
+impl FromValue for FormsEventInfo {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected FormsEventInfo, got nil".into())); }
+        Ok(Self { event: FromValue::from_value(value.get("event")?)?, control: FromValue::from_value(value.get("control")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, text: FromValue::from_value(value.get("text")?)?, row: FromValue::from_value(value.get("row")?)?, column: FromValue::from_value(value.get("column")?)?, key: FromValue::from_value(value.get("key")?)?, ctrl: FromValue::from_value(value.get("ctrl")?)?, shift: FromValue::from_value(value.get("shift")?)?, alt: FromValue::from_value(value.get("alt")?)?, wheel: FromValue::from_value(value.get("wheel")?)?, files: FromValue::from_value(value.get("files")?)?, })
+    }
+}
+impl From<&FormsEventInfo> for Value {
+    fn from(value: &FormsEventInfo) -> Value { let mut fields = Vec::new(); push(&mut fields, "event", value.event.to_value()); push(&mut fields, "control", value.control.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "text", value.text.to_value()); push(&mut fields, "row", value.row.to_value()); push(&mut fields, "column", value.column.to_value()); push(&mut fields, "key", value.key.to_value()); push(&mut fields, "ctrl", value.ctrl.to_value()); push(&mut fields, "shift", value.shift.to_value()); push(&mut fields, "alt", value.alt.to_value()); push(&mut fields, "wheel", value.wheel.to_value()); push(&mut fields, "files", value.files.to_value()); Value::Record(fields) }
+}
+impl From<FormsEventInfo> for Value { fn from(value: FormsEventInfo) -> Value { Value::from(&value) } }
+impl ToValue for FormsEventInfo { fn to_value(&self) -> Value { Value::from(self) } }
 
 handle!(#[doc = "forms.canvas(name): draw on a Canvas control. Call methods with ':'."] FormsCanvas);
 impl FormsCanvas {
@@ -7162,10 +7213,80 @@ impl FormsCanvas {
     pub fn height(&self) -> Result<f64> { FromValue::from_value(self.0.invoke("height", trim(vec![]))?) }
     /// Save the drawing as a PNG (project-relative path).
     pub fn save(&self, path: &str) -> Result<()> { FromValue::from_value(self.0.invoke("save", trim(vec![Value::from(path)]))?) }
+    /// Put the drawing on the clipboard.
+    pub fn copy(&self) -> Result<()> { FromValue::from_value(self.0.invoke("copy", trim(vec![]))?) }
+    /// Draw the clipboard's picture; false when it holds none.
+    pub fn paste(&self, x: Option<f64>, y: Option<f64>) -> Result<bool> { FromValue::from_value(self.0.invoke("paste", trim(vec![x.map(|v| Value::from(v)).unwrap_or_default(), y.map(|v| Value::from(v)).unwrap_or_default()]))?) }
 }
 
+/// One entry of a menu. Entries with a name raise "click".
+#[derive(Clone, Debug, Default)]
+pub struct FormsMenuItem {
+    pub name: Option<String>,
+    /// "-" is a line; "&" marks the letter that Alt picks it with.
+    pub text: Option<String>,
+    /// Like "Ctrl+Shift+S"; Ctrl is Command on macOS.
+    pub shortcut: Option<String>,
+    pub checkable: Option<bool>,
+    pub checked: Option<bool>,
+    pub enabled: Option<bool>,
+    pub items: Option<Vec<FormsMenuItem>>,
+}
+impl FromValue for FormsMenuItem {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected FormsMenuItem, got nil".into())); }
+        Ok(Self { name: FromValue::from_value(value.get("name")?)?, text: FromValue::from_value(value.get("text")?)?, shortcut: FromValue::from_value(value.get("shortcut")?)?, checkable: FromValue::from_value(value.get("checkable")?)?, checked: FromValue::from_value(value.get("checked")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, items: FromValue::from_value(value.get("items")?)?, })
+    }
+}
+impl From<&FormsMenuItem> for Value {
+    fn from(value: &FormsMenuItem) -> Value { let mut fields = Vec::new(); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "text", value.text.to_value()); push(&mut fields, "shortcut", value.shortcut.to_value()); push(&mut fields, "checkable", value.checkable.to_value()); push(&mut fields, "checked", value.checked.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "items", value.items.to_value()); Value::Record(fields) }
+}
+impl From<FormsMenuItem> for Value { fn from(value: FormsMenuItem) -> Value { Value::from(&value) } }
+impl ToValue for FormsMenuItem { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// forms.setTray options. menu names a context menu of the main form.
+#[derive(Clone, Debug, Default)]
+pub struct FormsTray {
+    pub icon: Option<String>,
+    pub tooltip: Option<String>,
+    pub menu: Option<String>,
+}
+impl FromValue for FormsTray {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected FormsTray, got nil".into())); }
+        Ok(Self { icon: FromValue::from_value(value.get("icon")?)?, tooltip: FromValue::from_value(value.get("tooltip")?)?, menu: FromValue::from_value(value.get("menu")?)?, })
+    }
+}
+impl From<&FormsTray> for Value {
+    fn from(value: &FormsTray) -> Value { let mut fields = Vec::new(); push(&mut fields, "icon", value.icon.to_value()); push(&mut fields, "tooltip", value.tooltip.to_value()); push(&mut fields, "menu", value.menu.to_value()); Value::Record(fields) }
+}
+impl From<FormsTray> for Value { fn from(value: FormsTray) -> Value { Value::from(&value) } }
+impl ToValue for FormsTray { fn to_value(&self) -> Value { Value::from(self) } }
+
+/// How a program started with forms.run ended.
+#[derive(Clone, Debug, Default)]
+pub struct FormsRunResult {
+    pub ok: bool,
+    pub code: f64,
+    pub output: String,
+    pub errors: String,
+}
+impl FromValue for FormsRunResult {
+    fn from_value(value: Value) -> Result<Self> {
+        if value.is_nil() { return Err(Error("expected FormsRunResult, got nil".into())); }
+        Ok(Self { ok: FromValue::from_value(value.get("ok")?)?, code: FromValue::from_value(value.get("code")?)?, output: FromValue::from_value(value.get("output")?)?, errors: FromValue::from_value(value.get("errors")?)?, })
+    }
+}
+impl From<&FormsRunResult> for Value {
+    fn from(value: &FormsRunResult) -> Value { let mut fields = Vec::new(); push(&mut fields, "ok", value.ok.to_value()); push(&mut fields, "code", value.code.to_value()); push(&mut fields, "output", value.output.to_value()); push(&mut fields, "errors", value.errors.to_value()); Value::Record(fields) }
+}
+impl From<FormsRunResult> for Value { fn from(value: FormsRunResult) -> Value { Value::from(&value) } }
+impl ToValue for FormsRunResult { fn to_value(&self) -> Value { Value::from(self) } }
+
 /// forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
-/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+/// combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+/// scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+/// separator, colorbutton, toggle.
 #[derive(Clone, Debug, Default)]
 pub struct FormsControlSpec {
     pub kind: String,
@@ -7196,15 +7317,54 @@ pub struct FormsControlSpec {
     /// like "Images: png jpg | All files: *".
     pub mode: Option<String>,
     pub filter: Option<String>,
+    /// Edges it keeps its distance to: "left top", "all", "none", ...
+    pub anchor: Option<String>,
+    /// "none" | "top" | "bottom" | "left" | "right" | "fill"
+    pub dock: Option<String>,
+    /// Containers: space around docked controls.
+    pub padding: Option<f64>,
+    /// Inside tabs and split panes: which page or pane, from 0.
+    pub page: Option<f64>,
+    pub tooltip: Option<String>,
+    pub font: Option<String>,
+    pub font_size: Option<f64>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    /// "#rrggbb"; empty for the system's.
+    pub color: Option<String>,
+    pub background: Option<String>,
+    /// "default" | "left" | "center" | "right"
+    pub align: Option<String>,
+    /// "default" | "hand" | "text" | "cross" | "wait" | "move" | "horizontal" | "vertical" | "no"
+    pub cursor: Option<String>,
+    pub placeholder: Option<String>,
+    pub password: Option<bool>,
+    pub read_only: Option<bool>,
+    pub max_length: Option<f64>,
+    pub no_wrap: Option<bool>,
+    pub multi: Option<bool>,
+    pub editable: Option<bool>,
+    pub sortable: Option<bool>,
+    pub vertical: Option<bool>,
+    pub indeterminate: Option<bool>,
+    pub step: Option<f64>,
+    pub decimals: Option<f64>,
+    pub url: Option<String>,
+    /// Tables: "Title", "Title:width" or "Title:width:right", and the cells.
+    pub columns: Option<Vec<String>>,
+    pub rows: Option<Vec<Vec<String>>>,
+    pub tab_index: Option<f64>,
+    pub context_menu: Option<String>,
 }
 impl FromValue for FormsControlSpec {
     fn from_value(value: Value) -> Result<Self> {
         if value.is_nil() { return Err(Error("expected FormsControlSpec, got nil".into())); }
-        Ok(Self { kind: FromValue::from_value(value.get("kind")?)?, name: FromValue::from_value(value.get("name")?)?, form: FromValue::from_value(value.get("form")?)?, parent: FromValue::from_value(value.get("parent")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, width: FromValue::from_value(value.get("width")?)?, height: FromValue::from_value(value.get("height")?)?, text: FromValue::from_value(value.get("text")?)?, items: FromValue::from_value(value.get("items")?)?, value: FromValue::from_value(value.get("value")?)?, min: FromValue::from_value(value.get("min")?)?, max: FromValue::from_value(value.get("max")?)?, selected_index: FromValue::from_value(value.get("selectedIndex")?)?, checked: FromValue::from_value(value.get("checked")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, visible: FromValue::from_value(value.get("visible")?)?, border: FromValue::from_value(value.get("border")?)?, group: FromValue::from_value(value.get("group")?)?, image: FromValue::from_value(value.get("image")?)?, fit: FromValue::from_value(value.get("fit")?)?, mode: FromValue::from_value(value.get("mode")?)?, filter: FromValue::from_value(value.get("filter")?)?, })
+        Ok(Self { kind: FromValue::from_value(value.get("kind")?)?, name: FromValue::from_value(value.get("name")?)?, form: FromValue::from_value(value.get("form")?)?, parent: FromValue::from_value(value.get("parent")?)?, x: FromValue::from_value(value.get("x")?)?, y: FromValue::from_value(value.get("y")?)?, width: FromValue::from_value(value.get("width")?)?, height: FromValue::from_value(value.get("height")?)?, text: FromValue::from_value(value.get("text")?)?, items: FromValue::from_value(value.get("items")?)?, value: FromValue::from_value(value.get("value")?)?, min: FromValue::from_value(value.get("min")?)?, max: FromValue::from_value(value.get("max")?)?, selected_index: FromValue::from_value(value.get("selectedIndex")?)?, checked: FromValue::from_value(value.get("checked")?)?, enabled: FromValue::from_value(value.get("enabled")?)?, visible: FromValue::from_value(value.get("visible")?)?, border: FromValue::from_value(value.get("border")?)?, group: FromValue::from_value(value.get("group")?)?, image: FromValue::from_value(value.get("image")?)?, fit: FromValue::from_value(value.get("fit")?)?, mode: FromValue::from_value(value.get("mode")?)?, filter: FromValue::from_value(value.get("filter")?)?, anchor: FromValue::from_value(value.get("anchor")?)?, dock: FromValue::from_value(value.get("dock")?)?, padding: FromValue::from_value(value.get("padding")?)?, page: FromValue::from_value(value.get("page")?)?, tooltip: FromValue::from_value(value.get("tooltip")?)?, font: FromValue::from_value(value.get("font")?)?, font_size: FromValue::from_value(value.get("fontSize")?)?, bold: FromValue::from_value(value.get("bold")?)?, italic: FromValue::from_value(value.get("italic")?)?, underline: FromValue::from_value(value.get("underline")?)?, color: FromValue::from_value(value.get("color")?)?, background: FromValue::from_value(value.get("background")?)?, align: FromValue::from_value(value.get("align")?)?, cursor: FromValue::from_value(value.get("cursor")?)?, placeholder: FromValue::from_value(value.get("placeholder")?)?, password: FromValue::from_value(value.get("password")?)?, read_only: FromValue::from_value(value.get("readOnly")?)?, max_length: FromValue::from_value(value.get("maxLength")?)?, no_wrap: FromValue::from_value(value.get("noWrap")?)?, multi: FromValue::from_value(value.get("multi")?)?, editable: FromValue::from_value(value.get("editable")?)?, sortable: FromValue::from_value(value.get("sortable")?)?, vertical: FromValue::from_value(value.get("vertical")?)?, indeterminate: FromValue::from_value(value.get("indeterminate")?)?, step: FromValue::from_value(value.get("step")?)?, decimals: FromValue::from_value(value.get("decimals")?)?, url: FromValue::from_value(value.get("url")?)?, columns: FromValue::from_value(value.get("columns")?)?, rows: FromValue::from_value(value.get("rows")?)?, tab_index: FromValue::from_value(value.get("tabIndex")?)?, context_menu: FromValue::from_value(value.get("contextMenu")?)?, })
     }
 }
 impl From<&FormsControlSpec> for Value {
-    fn from(value: &FormsControlSpec) -> Value { let mut fields = Vec::new(); push(&mut fields, "kind", value.kind.to_value()); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "form", value.form.to_value()); push(&mut fields, "parent", value.parent.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "width", value.width.to_value()); push(&mut fields, "height", value.height.to_value()); push(&mut fields, "text", value.text.to_value()); push(&mut fields, "items", value.items.to_value()); push(&mut fields, "value", value.value.to_value()); push(&mut fields, "min", value.min.to_value()); push(&mut fields, "max", value.max.to_value()); push(&mut fields, "selectedIndex", value.selected_index.to_value()); push(&mut fields, "checked", value.checked.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "visible", value.visible.to_value()); push(&mut fields, "border", value.border.to_value()); push(&mut fields, "group", value.group.to_value()); push(&mut fields, "image", value.image.to_value()); push(&mut fields, "fit", value.fit.to_value()); push(&mut fields, "mode", value.mode.to_value()); push(&mut fields, "filter", value.filter.to_value()); Value::Record(fields) }
+    fn from(value: &FormsControlSpec) -> Value { let mut fields = Vec::new(); push(&mut fields, "kind", value.kind.to_value()); push(&mut fields, "name", value.name.to_value()); push(&mut fields, "form", value.form.to_value()); push(&mut fields, "parent", value.parent.to_value()); push(&mut fields, "x", value.x.to_value()); push(&mut fields, "y", value.y.to_value()); push(&mut fields, "width", value.width.to_value()); push(&mut fields, "height", value.height.to_value()); push(&mut fields, "text", value.text.to_value()); push(&mut fields, "items", value.items.to_value()); push(&mut fields, "value", value.value.to_value()); push(&mut fields, "min", value.min.to_value()); push(&mut fields, "max", value.max.to_value()); push(&mut fields, "selectedIndex", value.selected_index.to_value()); push(&mut fields, "checked", value.checked.to_value()); push(&mut fields, "enabled", value.enabled.to_value()); push(&mut fields, "visible", value.visible.to_value()); push(&mut fields, "border", value.border.to_value()); push(&mut fields, "group", value.group.to_value()); push(&mut fields, "image", value.image.to_value()); push(&mut fields, "fit", value.fit.to_value()); push(&mut fields, "mode", value.mode.to_value()); push(&mut fields, "filter", value.filter.to_value()); push(&mut fields, "anchor", value.anchor.to_value()); push(&mut fields, "dock", value.dock.to_value()); push(&mut fields, "padding", value.padding.to_value()); push(&mut fields, "page", value.page.to_value()); push(&mut fields, "tooltip", value.tooltip.to_value()); push(&mut fields, "font", value.font.to_value()); push(&mut fields, "fontSize", value.font_size.to_value()); push(&mut fields, "bold", value.bold.to_value()); push(&mut fields, "italic", value.italic.to_value()); push(&mut fields, "underline", value.underline.to_value()); push(&mut fields, "color", value.color.to_value()); push(&mut fields, "background", value.background.to_value()); push(&mut fields, "align", value.align.to_value()); push(&mut fields, "cursor", value.cursor.to_value()); push(&mut fields, "placeholder", value.placeholder.to_value()); push(&mut fields, "password", value.password.to_value()); push(&mut fields, "readOnly", value.read_only.to_value()); push(&mut fields, "maxLength", value.max_length.to_value()); push(&mut fields, "noWrap", value.no_wrap.to_value()); push(&mut fields, "multi", value.multi.to_value()); push(&mut fields, "editable", value.editable.to_value()); push(&mut fields, "sortable", value.sortable.to_value()); push(&mut fields, "vertical", value.vertical.to_value()); push(&mut fields, "indeterminate", value.indeterminate.to_value()); push(&mut fields, "step", value.step.to_value()); push(&mut fields, "decimals", value.decimals.to_value()); push(&mut fields, "url", value.url.to_value()); push(&mut fields, "columns", value.columns.to_value()); push(&mut fields, "rows", value.rows.to_value()); push(&mut fields, "tabIndex", value.tab_index.to_value()); push(&mut fields, "contextMenu", value.context_menu.to_value()); Value::Record(fields) }
 }
 impl From<FormsControlSpec> for Value { fn from(value: FormsControlSpec) -> Value { Value::from(&value) } }
 impl ToValue for FormsControlSpec { fn to_value(&self) -> Value { Value::from(self) } }
@@ -7243,12 +7403,17 @@ impl FormsModule {
     /// Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
     /// mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
     /// runs when the user closes a dialog window.
-    /// Controls on dialog forms are named "form.control".
+    /// Controls on dialog forms are named "form.control". Menu items raise
+    /// "click" by their names; "tray" is the icon of forms.setTray.
     pub fn on(&self, control: &str, event: &str, callback: impl FnMut(String, f64, f64) -> Result<()> + 'static) -> Result<()> { FromValue::from_value(self.0.invoke("on", trim(vec![Value::from(control), Value::from(event), { let mut callback = callback; crate::function(move |args: &[Value]| { let a0: String = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; let a1: f64 = FromValue::from_value(args.get(1).cloned().unwrap_or_default())?; let a2: f64 = FromValue::from_value(args.get(2).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0, a1, a2)?)) }) }]))?) }
     /// Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
     /// selectedItem, items, enabled, visible, x, y, width, height, image, fit,
-    /// group; parent and kind (read only). Hiding or disabling a panel or
-    /// group box hides or disables everything in it.
+    /// group, and everything forms.create takes; selectedIndexes, selectedPath
+    /// (trees), focused; parent and kind (read only). Hiding or disabling a
+    /// container hides or disables everything in it. Forms have title, x, y,
+    /// width, height, minWidth, minHeight, maxWidth, maxHeight, state, visible,
+    /// topmost, resizable, icon, status, padding; menu items have text, enabled,
+    /// checked, items.
     pub fn get(&self, control: &str, property: &str) -> Result<Value> { FromValue::from_value(self.0.invoke("get", trim(vec![Value::from(control), Value::from(property)]))?) }
     pub fn set(&self, control: &str, property: &str, value: impl Into<Value>) -> Result<()> { FromValue::from_value(self.0.invoke("set", trim(vec![Value::from(control), Value::from(property), value.into()]))?) }
     /// Names of the controls on a form (default "main").
@@ -7269,6 +7434,42 @@ impl FormsModule {
     pub fn is_open(&self, form: &str) -> Result<bool> { FromValue::from_value(self.0.invoke("isOpen", trim(vec![Value::from(form)]))?) }
     /// Click a button, check box or radio button as the user would.
     pub fn click(&self, control: &str) -> Result<()> { FromValue::from_value(self.0.invoke("click", trim(vec![Value::from(control)]))?) }
+    /// Details of the event being handled; nil outside handlers.
+    pub fn event(&self) -> Result<Option<FormsEventInfo>> { FromValue::from_value(self.0.invoke("event", trim(vec![]))?) }
+    /// Keep the control from acting on the event (keydown, wheel, rightclick,
+    /// edit), or the window from closing (closing).
+    pub fn cancel_event(&self) -> Result<()> { FromValue::from_value(self.0.invoke("cancelEvent", trim(vec![]))?) }
+    /// Give a control the keyboard, and the name of the one that has it.
+    pub fn focus(&self, control: &str) -> Result<()> { FromValue::from_value(self.0.invoke("focus", trim(vec![Value::from(control)]))?) }
+    pub fn focused(&self) -> Result<Option<String>> { FromValue::from_value(self.0.invoke("focused", trim(vec![]))?) }
+    /// Rows and columns count from 0. Without an index, rows and items go last.
+    /// Both return where the new one is.
+    pub fn add_row(&self, table: &str, cells: &[&str], index: Option<f64>) -> Result<f64> { FromValue::from_value(self.0.invoke("addRow", trim(vec![Value::from(table), Value::Array(cells.iter().map(|item| Value::from(*item)).collect()), index.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn remove_row(&self, table: &str, index: f64) -> Result<()> { FromValue::from_value(self.0.invoke("removeRow", trim(vec![Value::from(table), Value::from(index)]))?) }
+    pub fn get_cell(&self, table: &str, row: f64, column: f64) -> Result<String> { FromValue::from_value(self.0.invoke("getCell", trim(vec![Value::from(table), Value::from(row), Value::from(column)]))?) }
+    pub fn set_cell(&self, table: &str, row: f64, column: f64, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("setCell", trim(vec![Value::from(table), Value::from(row), Value::from(column), Value::from(text)]))?) }
+    pub fn sort(&self, table: &str, column: f64, descending: Option<bool>) -> Result<()> { FromValue::from_value(self.0.invoke("sort", trim(vec![Value::from(table), Value::from(column), descending.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn add_item(&self, control: &str, text: &str, index: Option<f64>) -> Result<f64> { FromValue::from_value(self.0.invoke("addItem", trim(vec![Value::from(control), Value::from(text), index.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn remove_item(&self, control: &str, index: f64) -> Result<()> { FromValue::from_value(self.0.invoke("removeItem", trim(vec![Value::from(control), Value::from(index)]))?) }
+    /// Replace a form's menu bar.
+    pub fn set_menu(&self, menu: &[FormsMenuItem], form: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("setMenu", trim(vec![Value::Array(menu.iter().map(|item| item.to_value()).collect()), form.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Show one of a form's context menus at the mouse.
+    pub fn popup(&self, menu: &str, form: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("popup", trim(vec![Value::from(menu), form.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    pub fn get_clipboard(&self) -> Result<String> { FromValue::from_value(self.0.invoke("getClipboard", trim(vec![]))?) }
+    pub fn set_clipboard(&self, text: &str) -> Result<()> { FromValue::from_value(self.0.invoke("setClipboard", trim(vec![Value::from(text)]))?) }
+    /// Open a web address, or a file or folder in the app it belongs to.
+    pub fn open_url(&self, target: &str) -> Result<()> { FromValue::from_value(self.0.invoke("openUrl", trim(vec![Value::from(target)]))?) }
+    /// A notification of the OS.
+    pub fn notify(&self, text: &str, title: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("notify", trim(vec![Value::from(text), title.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// An icon by the clock (macOS: in the menu bar); nil removes it.
+    pub fn set_tray(&self, tray: Option<&FormsTray>) -> Result<()> { FromValue::from_value(self.0.invoke("setTray", trim(vec![tray.map(|v| Value::from(v)).unwrap_or_default()]))?) }
+    /// Run a program without waiting. callback gets its result once it ends.
+    pub fn run(&self, program: &str, arguments: Option<&[&str]>, callback: Option<Box<dyn FnMut(FormsRunResult) -> Result<()> + 'static>>) -> Result<f64> { FromValue::from_value(self.0.invoke("run", trim(vec![Value::from(program), arguments.map(|v| Value::Array(v.iter().map(|item| Value::from(*item)).collect())).unwrap_or_default(), callback.map(|f| { let mut callback = f; crate::function(move |args: &[Value]| { let a0: FormsRunResult = FromValue::from_value(args.get(0).cloned().unwrap_or_default())?; Ok(Value::from(callback(a0)?)) }) }).unwrap_or_default()]))?) }
+    pub fn stop_run(&self, run: f64) -> Result<()> { FromValue::from_value(self.0.invoke("stopRun", trim(vec![Value::from(run)]))?) }
+    /// What the app was started with, such as files to open.
+    pub fn arguments(&self) -> Result<Vec<String>> { FromValue::from_value(self.0.invoke("arguments", trim(vec![]))?) }
+    /// The OS's choice: "light" or "dark".
+    pub fn theme(&self) -> Result<String> { FromValue::from_value(self.0.invoke("theme", trim(vec![]))?) }
     pub fn message_box(&self, text: &str, title: Option<&str>) -> Result<()> { FromValue::from_value(self.0.invoke("messageBox", trim(vec![Value::from(text), title.map(|v| Value::from(v)).unwrap_or_default()]))?) }
     /// Native OS dialogs. Each blocks until the user answers and returns nil
     /// (or an empty list / false) when they cancel. Paths are absolute.

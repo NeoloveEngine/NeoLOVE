@@ -3560,7 +3560,31 @@ declare native: {
 }
 -- Loads a native component module by script path, e.g. "native/src/player.rs".
 declare function requireNative(path: string, options: NativeOptions?): NativeModule
-export type FormsEvent = "click" | "change" | "mousedown" | "mousemove" | "mouseup" | "close"
+export type FormsEvent = "click" | "change" | "doubleclick" | "rightclick" | "mousedown" | "mousemove" | "mouseup" | "mouseenter" | "mouseleave" | "wheel" | "keydown" | "keyup" | "focus" | "blur" | "drop" | "resize" | "columnclick" | "edit" | "closing" | "close"
+-- forms.event(): details of the event being handled. Fields that the event has
+-- no value for are 0, "", false or empty.
+export type FormsEventInfo = {
+    event: string,
+    control: string,
+    -- The mouse, from the control's top left corner; the new size for resize.
+    x: number,
+    y: number,
+    -- edit: the new text of the cell.
+    text: string,
+    -- edit and columnclick: the cell, from 0.
+    row: number,
+    column: number,
+    -- keydown and keyup: like "S", "Enter" or "F5".
+    key: string,
+    -- Command on macOS counts as ctrl.
+    ctrl: boolean,
+    shift: boolean,
+    alt: boolean,
+    -- Notches the wheel turned; up is positive.
+    wheel: number,
+    -- drop: full paths.
+    files: { string },
+}
 -- Pixel color: "#rgb", "#rrggbb", "#rrggbbaa", a name like "red", or {r, g, b, a} (0-255).
 export type FormsColor = string | { r: number, g: number, b: number, a: number? }
 -- forms.canvas(name): draw on a Canvas control. Call methods with ':'.
@@ -3585,9 +3609,40 @@ export type FormsCanvas = {
     height: (self: FormsCanvas) -> number,
     -- Save the drawing as a PNG (project-relative path).
     save: (self: FormsCanvas, path: string) -> (),
+    -- Put the drawing on the clipboard.
+    copy: (self: FormsCanvas) -> (),
+    -- Draw the clipboard's picture; false when it holds none.
+    paste: (self: FormsCanvas, x: number?, y: number?) -> boolean,
+}
+-- One entry of a menu. Entries with a name raise "click".
+export type FormsMenuItem = {
+    name: string?,
+    -- "-" is a line; "&" marks the letter that Alt picks it with.
+    text: string?,
+    -- Like "Ctrl+Shift+S"; Ctrl is Command on macOS.
+    shortcut: string?,
+    checkable: boolean?,
+    checked: boolean?,
+    enabled: boolean?,
+    items: { FormsMenuItem }?,
+}
+-- forms.setTray options. menu names a context menu of the main form.
+export type FormsTray = {
+    icon: string?,
+    tooltip: string?,
+    menu: string?,
+}
+-- How a program started with forms.run ended.
+export type FormsRunResult = {
+    ok: boolean,
+    code: number,
+    output: string,
+    errors: string,
 }
 -- forms.create spec. kind: label, button, textbox, textarea, checkbox, radiobutton,
--- combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel.
+-- combobox, listbox, progressbar, slider, numberbox, groupbox, image, canvas, panel,
+-- scrollbox, filepicker, tabs, split, table, tree, datepicker, timepicker, link,
+-- separator, colorbutton, toggle.
 export type FormsControlSpec = {
     kind: string,
     name: string?,
@@ -3605,6 +3660,31 @@ export type FormsControlSpec = {
     -- like "Images: png jpg | All files: *".
     mode: string?,
     filter: string?,
+    -- Edges it keeps its distance to: "left top", "all", "none", ...
+    anchor: string?,
+    -- "none" | "top" | "bottom" | "left" | "right" | "fill"
+    dock: string?,
+    -- Containers: space around docked controls.
+    padding: number?,
+    -- Inside tabs and split panes: which page or pane, from 0.
+    page: number?,
+    tooltip: string?, font: string?, fontSize: number?,
+    bold: boolean?, italic: boolean?, underline: boolean?,
+    -- "#rrggbb"; empty for the system's.
+    color: string?, background: string?,
+    -- "default" | "left" | "center" | "right"
+    align: string?,
+    -- "default" | "hand" | "text" | "cross" | "wait" | "move" | "horizontal" | "vertical" | "no"
+    cursor: string?,
+    placeholder: string?, password: boolean?, readOnly: boolean?, maxLength: number?, noWrap: boolean?,
+    multi: boolean?, editable: boolean?, sortable: boolean?, vertical: boolean?, indeterminate: boolean?,
+    step: number?, decimals: number?,
+    url: string?,
+    -- Tables: "Title", "Title:width" or "Title:width:right", and the cells.
+    columns: { string }?,
+    rows: { { string } }?,
+    tabIndex: number?,
+    contextMenu: string?,
 }
 -- Options for forms.openFile/openFiles/saveFile/pickFolder. filters is a
 -- list like { {"Images", "png", "jpg"}, {"All files", "*"} }; folder may be
@@ -3624,12 +3704,17 @@ export type FormsModule = {
     -- Image/Canvas events (click, mousedown, mousemove, mouseup) also pass the
     -- mouse position: callback(name, x, y). forms.on("dialog", "close", fn)
     -- runs when the user closes a dialog window.
-    -- Controls on dialog forms are named "form.control".
+    -- Controls on dialog forms are named "form.control". Menu items raise
+    -- "click" by their names; "tray" is the icon of forms.setTray.
     on: (control: string, event: FormsEvent, callback: (control: string, x: number, y: number) -> ()) -> (),
     -- Properties: text, checked, value, min, max, selectedIndex (0-based, -1 = none),
     -- selectedItem, items, enabled, visible, x, y, width, height, image, fit,
-    -- group; parent and kind (read only). Hiding or disabling a panel or
-    -- group box hides or disables everything in it.
+    -- group, and everything forms.create takes; selectedIndexes, selectedPath
+    -- (trees), focused; parent and kind (read only). Hiding or disabling a
+    -- container hides or disables everything in it. Forms have title, x, y,
+    -- width, height, minWidth, minHeight, maxWidth, maxHeight, state, visible,
+    -- topmost, resizable, icon, status, padding; menu items have text, enabled,
+    -- checked, items.
     get: (control: string, property: string) -> any,
     set: (control: string, property: string, value: any) -> (),
     -- Names of the controls on a form (default "main").
@@ -3650,6 +3735,42 @@ export type FormsModule = {
     isOpen: (form: string) -> boolean,
     -- Click a button, check box or radio button as the user would.
     click: (control: string) -> (),
+    -- Details of the event being handled; nil outside handlers.
+    event: () -> FormsEventInfo?,
+    -- Keep the control from acting on the event (keydown, wheel, rightclick,
+    -- edit), or the window from closing (closing).
+    cancelEvent: () -> (),
+    -- Give a control the keyboard, and the name of the one that has it.
+    focus: (control: string) -> (),
+    focused: () -> string?,
+    -- Rows and columns count from 0. Without an index, rows and items go last.
+    -- Both return where the new one is.
+    addRow: (table: string, cells: { string }, index: number?) -> number,
+    removeRow: (table: string, index: number) -> (),
+    getCell: (table: string, row: number, column: number) -> string,
+    setCell: (table: string, row: number, column: number, text: string) -> (),
+    sort: (table: string, column: number, descending: boolean?) -> (),
+    addItem: (control: string, text: string, index: number?) -> number,
+    removeItem: (control: string, index: number) -> (),
+    -- Replace a form's menu bar.
+    setMenu: (menu: { FormsMenuItem }, form: string?) -> (),
+    -- Show one of a form's context menus at the mouse.
+    popup: (menu: string, form: string?) -> (),
+    getClipboard: () -> string,
+    setClipboard: (text: string) -> (),
+    -- Open a web address, or a file or folder in the app it belongs to.
+    openUrl: (target: string) -> (),
+    -- A notification of the OS.
+    notify: (text: string, title: string?) -> (),
+    -- An icon by the clock (macOS: in the menu bar); nil removes it.
+    setTray: (tray: FormsTray?) -> (),
+    -- Run a program without waiting. callback gets its result once it ends.
+    run: (program: string, arguments: { string }?, callback: ((result: FormsRunResult) -> ())?) -> number,
+    stopRun: (run: number) -> (),
+    -- What the app was started with, such as files to open.
+    arguments: () -> { string },
+    -- The OS's choice: "light" or "dark".
+    theme: () -> string,
     messageBox: (text: string, title: string?) -> (),
     -- Native OS dialogs. Each blocks until the user answers and returns nil
     -- (or an empty list / false) when they cancel. Paths are absolute.
