@@ -90,6 +90,9 @@ support if you add their libraries.
 **Packages.** Keep prefabs, scripts and assets in
 [packages](docs/manual/packages.md), and use them in any project, whatever its language.
 
+**VS Code.** `neolove vscode` installs an extension that completes and checks the objects,
+components and properties in your scenes, [in all eight languages](docs/manual/code-editors.md).
+
 **Plugins.** Install functions, components and editor commands that others published, or
 [write and publish your own](docs/manual/plugins.md) in any of the languages.
 

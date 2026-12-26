@@ -136,14 +136,36 @@ pub(crate) fn cargo() -> Command {
 
 #[cfg(unix)]
 fn with_downloaded_linker(mut command: Command) -> Command {
-    if let Some(folder) = downloaded(Tool::C).as_deref().and_then(Path::parent) {
-        let host = format!("{}_{}", std::env::consts::ARCH, rust_system()).to_uppercase();
-        command
-            .env(format!("CARGO_TARGET_{host}_LINKER"), folder.join("cc"))
-            .env("CC", folder.join("cc"))
-            .env("CXX", folder.join("c++"));
-    }
+    command.envs(linker());
     command
+}
+
+/// The variables that make Rust use the downloaded C compiler.
+#[cfg(unix)]
+fn linker() -> Vec<(String, OsString)> {
+    let Some(zig) = downloaded(Tool::C) else { return Vec::new() };
+    let host = format!("{}_{}", std::env::consts::ARCH, rust_system()).to_uppercase();
+    [(format!("CARGO_TARGET_{host}_LINKER"), "cc"), ("CC".into(), "cc"), ("CXX".into(), "c++")]
+        .map(|(variable, program)| (variable, zig.with_file_name(program).into()))
+        .into()
+}
+
+/// The folders of the downloaded programs and the variables they need, for
+/// code editors, whose extensions run these programs themselves.
+#[cfg(not(neolove_packaged))]
+pub(crate) fn editor_environment() -> (Vec<PathBuf>, Vec<(String, OsString)>) {
+    let tools = [Tool::Python, Tool::Node, Tool::DotNet, Tool::Rust, Tool::C];
+    let folders = tools
+        .into_iter()
+        .filter_map(|tool| Some(downloaded(tool)?.parent()?.to_path_buf()))
+        .collect();
+    let mut variables = Vec::new();
+    if let Some(folder) = downloaded(Tool::DotNet).as_deref().and_then(Path::parent) {
+        variables.push(("DOTNET_ROOT".into(), folder.into()));
+    }
+    #[cfg(unix)]
+    variables.extend(linker());
+    (folders, variables)
 }
 
 #[cfg(unix)]

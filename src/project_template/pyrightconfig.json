@@ -1,0 +1,9 @@
+{
+  "extraPaths": ["types"],
+  "exclude": ["**/node_modules", "**/__pycache__", ".venv", ".neolove", "dist"],
+  "typeCheckingMode": "basic",
+  "reportMissingModuleSource": "none",
+  "reportOptionalMemberAccess": "warning",
+  "reportOptionalSubscript": "warning",
+  "reportOptionalIterable": "warning"
+}

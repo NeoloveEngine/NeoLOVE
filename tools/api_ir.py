@@ -517,8 +517,39 @@ class Parser:
         return [node]
 
 
+def read_source(path: Path = SOURCE) -> str:
+    """The declarations as the other languages see them.
+
+    In Luau, attaching or finding a component gives back the type that was passed
+    in, which takes a generic function. The generators write their language's own
+    form of that, starting from the plain signature."""
+    text = path.read_text(encoding="utf-8")
+    # ComponentInstance repeats the fields of Component, which it inherits elsewhere.
+    fields = re.search(r"export type Component = \{\n(.*?)\n\}", text, re.S)[1]
+    kept = "\n".join(line for line in fields.split("\n") if "\tenabled:" not in line and "[string]" not in line)
+    note = re.search(r"-- Has the fields of Component itself.*?(?=export type)", text, re.S)[0]
+    flat = "export type ComponentInstance = {\n" + kept
+    if flat not in text:
+        raise ValueError("ComponentInstance needs the same fields as Component, in the same order")
+    text = text.replace(note + flat, "export type ComponentInstance = Component & {")
+    text = text.replace(
+        "<T>(self: Entity, component: T) -> T & ComponentInstance,",
+        "(self: Entity, component: Component) -> ComponentInstance,",
+    )
+    text = text.replace(
+        "((self: Entity, component: string) -> ComponentInstance?)"
+        " & (<T>(self: Entity, component: T) -> (T & ComponentInstance)?),",
+        "(self: Entity, component: Component | string) -> ComponentInstance?,",
+    )
+    return text.replace(
+        "((self: Entity, component: string?) -> { ComponentInstance })"
+        " & (<T>(self: Entity, component: T) -> { T & ComponentInstance }),",
+        "(self: Entity, component: (Component | string)?) -> { ComponentInstance },",
+    )
+
+
 def load(path: Path = SOURCE) -> Api:
-    api = Parser(path.read_text(encoding="utf-8")).parse()
+    api = Parser(read_source(path)).parse()
     _inline_function_aliases(api)
     return api
 

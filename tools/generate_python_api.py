@@ -146,7 +146,8 @@ class PythonEmitter:
                 args = "..."
             else:
                 args = "[" + ", ".join(self.ty(t) for _, t in params) + "]"
-            return f"Callable[{args}, {self.returns(node[3], callback=True)}]"
+            # The engine ignores what a callback without results returns.
+            return f"Callable[{args}, {self.returns(node[3], callback=True) if node[3] else 'object'}]"
         if kind == "pack":
             return "Any"
         return "Any"
@@ -381,6 +382,12 @@ class PythonEmitter:
 
 def generate() -> str:
     text = PythonEmitter(api_ir.load()).emit()
+    # Only mouse events pass a position, and Python insists on the right number of arguments.
+    handler = "event: FormsEvent, callback: Callable[[str, float, float], object], /) -> None:"
+    if handler not in text:
+        raise ValueError("forms.on changed; update its callback here")
+    text = text.replace(handler, handler.replace("Callable[[str, float, float], object]",
+                                                 "Callable[[str], object] | Callable[[str, float, float], object]"))
     OUT.write_text(text, encoding="utf-8", newline="\n")
     return text
 

@@ -466,7 +466,8 @@ opening. Hover a file to see its full name.
 The Project browser can create folders, component templates in the selected language, fragment
 shader templates, and animation clips. It opens project files through the OS,
 reveals folders in the file manager, refreshes the tree, and can open the
-project in VS Code.
+project in VS Code. **Install VS Code Extension** in the same menu adds
+[completion and checks for NeoLOVE](code-editors.md) to it.
 
 - Drag a Hierarchy entity to the Project browser to save its subtree as
   `.neoprefab`.

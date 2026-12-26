@@ -22,6 +22,7 @@ mod mcp;
 #[cfg(not(neolove_packaged))]
 mod project_changes;
 mod project_language;
+mod project_tooling;
 mod script_handles;
 mod script_runtime;
 mod script_values;
@@ -59,6 +60,10 @@ mod plugins;
 pub mod hierarchy;
 mod hdri;
 mod http;
+#[cfg(not(neolove_packaged))]
+mod language_server;
+#[cfg(not(neolove_packaged))]
+mod vscode;
 mod language_tools;
 mod websocket;
 mod self_update;
@@ -140,7 +145,6 @@ const PAYLOAD_MAGIC: &[u8; 8] = b"NLPKGv1\0";
 const COMPRESSED_PAYLOAD_MAGIC: &[u8; 8] = b"NLPKGv2\0";
 const WRAPPER_MAGIC: &[u8; 16] = b"NEOLOVE_WRAPPED2";
 const TEMPLATE_LUAURC: &str = include_str!("project_template/.luaurc");
-const TEMPLATE_VSCODE_SETTINGS: &str = include_str!("project_template/vscode_settings.json");
 const TEMPLATE_NEOLOVE_ENGINE_API: &str =
     include_str!("project_template/neolove_engine_api.d.luau");
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -1134,6 +1138,8 @@ fn should_skip_in_build(path: &Path) -> bool {
         path.extension().and_then(OsStr::to_str),
         Some("pyi" | "pyc" | "pyo" | "neoplugin" | "neopackage")
     ) || path == Path::new("steam_appid.txt")
+        || path == Path::new("pyrightconfig.json")
+        || path == Path::new("types/neolove_types.luau")
         || file_name == OsStr::new(".gitignore")
         || file_name == OsStr::new(".luaurc")
         || is_lua_declaration_file(path)
@@ -5753,13 +5759,6 @@ resizable = true
         fs::write(&luaurc_path, TEMPLATE_LUAURC)
             .map_err(|error| format!("failed to write {}: {error}", luaurc_path.display()))?;
 
-        let vscode_dir = project_path.join(".vscode");
-        fs::create_dir_all(&vscode_dir)
-            .map_err(|error| format!("failed to create {}: {error}", vscode_dir.display()))?;
-        let vscode_settings = vscode_dir.join("settings.json");
-        fs::write(&vscode_settings, TEMPLATE_VSCODE_SETTINGS)
-            .map_err(|error| format!("failed to write {}: {error}", vscode_settings.display()))?;
-
         let types_dir = project_path.join("types");
         fs::create_dir_all(&types_dir)
             .map_err(|error| format!("failed to create {}: {error}", types_dir.display()))?;
@@ -5767,36 +5766,17 @@ resizable = true
         fs::write(&api_path, TEMPLATE_NEOLOVE_ENGINE_API)
             .map_err(|error| format!("failed to write {}: {error}", api_path.display()))?;
     } else {
-        fs::create_dir_all(project_path.join(".vscode")).map_err(|e| e.to_string())?;
-        fs::write(
-            project_path.join(".vscode/settings.json"),
-            "{\n  \"python.analysis.extraPaths\": [\"types\"]\n}\n",
-        )
-        .map_err(|e| e.to_string())?;
-        if language.is_native() {
-            let settings = if language == ProjectLanguage::Rust {
-                "{\n  \"rust-analyzer.linkedProjects\": [\"native/Cargo.toml\"]\n}\n"
-            } else {
-                // For Microsoft's C/C++ extension; clangd reads compile_flags.txt.
-                "{\n  \"C_Cpp.default.includePath\": [\"${workspaceFolder}/native/sdk\", \"${workspaceFolder}/native/src\"],\n  \"C_Cpp.default.cStandard\": \"c11\",\n  \"C_Cpp.default.cppStandard\": \"c++17\"\n}\n"
-            };
-            fs::write(project_path.join(".vscode/settings.json"), settings)
-                .map_err(|e| e.to_string())?;
-        } else if language == ProjectLanguage::CSharp {
-            fs::write(project_path.join(".vscode/settings.json"), "{}\n")
-                .map_err(|e| e.to_string())?;
-            write_csharp_api(project_path)?;
-        } else if matches!(
-            language,
-            ProjectLanguage::JavaScript | ProjectLanguage::TypeScript
-        ) {
-            fs::write(project_path.join(".vscode/settings.json"), "{}\n")
-                .map_err(|e| e.to_string())?;
-            write_javascript_api(project_path)?;
-        } else {
-            write_python_api(project_path)?;
+        match language {
+            // create_project wrote its SDK.
+            _ if language.is_native() => {}
+            ProjectLanguage::CSharp => write_csharp_api(project_path).map(drop)?,
+            ProjectLanguage::JavaScript | ProjectLanguage::TypeScript => {
+                write_javascript_api(project_path).map(drop)?
+            }
+            _ => write_python_api(project_path).map(drop)?,
         }
     }
+    project_tooling::refresh(project_path)?;
     fs::write(
         project_path.join(".gitignore"),
         "dist/\n.neolove/\nnode_modules/\n__pycache__/\n*.py[cod]\n.venv/\nnative/target/\nnative/lib/\n",
@@ -5924,6 +5904,7 @@ fn handle_api_command(project_dir: Option<&str>) -> Result<Vec<PathBuf>, String>
     if !language.is_native() {
         paths.extend(write_script_api(&project_root, language)?);
     }
+    project_tooling::refresh(&project_root)?;
     Ok(paths)
 }
 
@@ -5942,12 +5923,12 @@ fn write_script_api(project_root: &Path, language: ProjectLanguage) -> Result<Ve
         .map_err(|error| format!("failed to create {}: {error}", types_dir.display()))?;
 
     let api_path = types_dir.join("neolove_engine_api.d.luau");
-    fs::write(&api_path, TEMPLATE_NEOLOVE_ENGINE_API)
+    write_text_if_changed(&api_path, TEMPLATE_NEOLOVE_ENGINE_API)
         .map_err(|error| format!("failed to write {}: {error}", api_path.display()))?;
 
     let root_api_path = project_root.join("neolove_engine_api.d.luau");
     if root_api_path.exists() {
-        fs::write(&root_api_path, TEMPLATE_NEOLOVE_ENGINE_API)
+        write_text_if_changed(&root_api_path, TEMPLATE_NEOLOVE_ENGINE_API)
             .map_err(|error| format!("failed to write {}: {error}", root_api_path.display()))?;
         Ok(vec![api_path, root_api_path])
     } else {
@@ -5980,6 +5961,8 @@ fn print_usage() {
     println!("  neolove --help");
     println!("  neolove --version");
     println!("  neolove mcp [--project PROJECT_DIRECTORY]");
+    println!("  neolove vscode");
+    println!("  neolove lsp");
 }
 
 fn validate_project_root(project_root: &Path) -> Result<(), String> {
@@ -6628,13 +6611,15 @@ fn run_cli() -> Result<(), String> {
 
         if matches!(
             args[1].as_str(),
-            "mcp" | "mcp-render" | "native-test" | "native-snapshot" | "validate-3d"
+            "mcp" | "mcp-render" | "lsp" | "native-test" | "native-snapshot" | "validate-3d"
         ) {
             // Headless commands never make sound.
             audio_system::mute_process();
         }
         match args[1].as_str() {
             "mcp" => mcp::command(&args[2..])?,
+            "lsp" => language_server::command(&args[2..])?,
+            "vscode" => vscode::command(&args[2..])?,
             "language" => language_tools::command(&args[2..])?,
             "plugin" => plugins::packages::command(plugins::Family::Plugin, &args[2..])?,
             "package" => plugins::packages::command(plugins::Family::Package, &args[2..])?,
@@ -6904,7 +6889,7 @@ fn run_cli() -> Result<(), String> {
 fn main() -> ExitCode {
     install_desktop_panic_hook();
     let report_to_stderr = env::args().nth(1).is_some_and(|command| {
-        matches!(command.as_str(), "mcp" | "mcp-render" | "language" | "plugin" | "package" | "plugin-command")
+        matches!(command.as_str(), "mcp" | "mcp-render" | "lsp" | "vscode" | "language" | "plugin" | "package" | "plugin-command")
             || (command == "build" && env::var_os("NEOLOVE_EDITOR_BUILD").is_some())
     });
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run_cli)) {
@@ -7176,6 +7161,8 @@ width = 800 # pixels
             ".gitignore",
             ".luaurc",
             "types/neolove_engine_api.d.luau",
+            "types/neolove_types.luau",
+            "pyrightconfig.json",
             "steam_appid.txt",
             "my-kit.neopackage",
         ] {
@@ -7580,7 +7567,7 @@ fn write_python_api(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("types");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("neolove.pyi");
-    fs::write(&path, include_str!("project_template/neolove.pyi")).map_err(|e| e.to_string())?;
+    write_text_if_changed(&path, include_str!("project_template/neolove.pyi")).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -7730,13 +7717,13 @@ fn write_csharp_api(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join("types");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("Engine.cs");
-    fs::write(&path, include_str!("project_template/Engine.cs")).map_err(|e| e.to_string())?;
-    fs::write(dir.join("Bridge.cs"), include_str!("csharp/Bridge.cs"))
+    write_text_if_changed(&path, include_str!("project_template/Engine.cs")).map_err(|e| e.to_string())?;
+    write_text_if_changed(&dir.join("Bridge.cs"), include_str!("csharp/Bridge.cs"))
         .map_err(|e| e.to_string())?;
-    fs::write(dir.join("Native.cs"), include_str!("csharp/Native.cs")).map_err(|e| e.to_string())?;
+    write_text_if_changed(&dir.join("Native.cs"), include_str!("csharp/Native.cs")).map_err(|e| e.to_string())?;
     // What the installed SDK can target offline, or else what NeoLOVE downloads.
     let framework = csharp_runtime::framework().unwrap_or_else(|_| "net10.0".into());
-    fs::write(root.join("NeoLOVE.csproj"), format!("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n")).map_err(|e| e.to_string())?;
+    write_text_if_changed(&root.join("NeoLOVE.csproj"), &format!("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{framework}</TargetFramework><ImplicitUsings>enable</ImplicitUsings><AllowUnsafeBlocks>true</AllowUnsafeBlocks><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup><ItemGroup><Compile Include=\"**/*.cs\" Exclude=\".neolove/**;dist/**;obj/**;bin/**\" /></ItemGroup></Project>\n")).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -7744,7 +7731,7 @@ fn write_javascript_api(root: &Path) -> Result<PathBuf, String> {
     let types = root.join("types");
     fs::create_dir_all(&types).map_err(|e| e.to_string())?;
     let path = types.join("neolove.d.ts");
-    fs::write(&path, include_str!("project_template/neolove.d.ts")).map_err(|e| e.to_string())?;
+    write_text_if_changed(&path, include_str!("project_template/neolove.d.ts")).map_err(|e| e.to_string())?;
     let config = root.join("tsconfig.json");
     if !config.exists() {
         fs::write(config, include_str!("project_template/tsconfig.json"))

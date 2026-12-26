@@ -1,0 +1,71 @@
+{
+  "name": "neolove",
+  "displayName": "NeoLOVE",
+  "description": "Completes and checks scenes, prefabs, assets, tags and input actions of NeoLOVE games in every project language.",
+  "version": "0.1.0",
+  "publisher": "neolove",
+  "license": "AGPL-3.0-only",
+  "repository": { "type": "git", "url": "https://github.com/NeoloveEngine/NeoLOVE" },
+  "icon": "icon.png",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Linters", "Other"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": [
+    "workspaceContains:neolove.toml",
+    "workspaceContains:*/neolove.toml",
+    "workspaceContains:*/*/neolove.toml"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "NeoLOVE reads the project and updates its declarations."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      { "command": "neolove.play", "category": "NeoLOVE", "title": "Play Game", "icon": "$(play)" },
+      { "command": "neolove.openEditor", "category": "NeoLOVE", "title": "Open in NeoLOVE Editor", "icon": "$(link-external)" },
+      { "command": "neolove.refresh", "category": "NeoLOVE", "title": "Restart Language Server", "icon": "$(refresh)" }
+    ],
+    "configuration": {
+      "title": "NeoLOVE",
+      "properties": {
+        "neolove.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "markdownDescription": "The `neolove` program. Leave this empty to use the one that installed this extension."
+        },
+        "neolove.setUpProjects": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Bring the engine's declarations in `types/` and `native/sdk`, and missing settings in `.vscode`, up to date when a project is opened."
+        }
+      }
+    },
+    "customEditors": [
+      {
+        "viewType": "neolove.document",
+        "displayName": "NeoLOVE Contents",
+        "selector": [{ "filenamePattern": "*.neoscene" }, { "filenamePattern": "*.neoprefab" }],
+        "priority": "default"
+      }
+    ],
+    "views": {
+      "explorer": [{ "id": "neolove.scenes", "name": "Scenes and Prefabs", "when": "neolove.hasProject" }]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "neolove.play", "when": "view == neolove.scenes", "group": "navigation@1" },
+        { "command": "neolove.openEditor", "when": "view == neolove.scenes", "group": "navigation@2" },
+        { "command": "neolove.refresh", "when": "view == neolove.scenes", "group": "navigation@3" }
+      ],
+      "commandPalette": [
+        { "command": "neolove.play", "when": "neolove.hasProject" },
+        { "command": "neolove.openEditor", "when": "neolove.hasProject" }
+      ]
+    }
+  }
+}

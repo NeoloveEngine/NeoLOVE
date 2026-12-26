@@ -437,7 +437,8 @@ hosting does not isolate game crashes or arbitrary process-wide changes.
 Every language's engine API is generated from the canonical Luau declarations
 (`types/neolove_engine_api.d.luau`), so names, argument order, optional
 parameters and documentation comments match everywhere. `neolove api` and every
-build refresh them.
+build refresh them. See [VS Code and other code editors](manual/code-editors.md) for completion and
+error checking while you write.
 
 | Language | Generated file | What you get |
 | --- | --- | --- |

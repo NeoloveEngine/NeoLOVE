@@ -38,7 +38,7 @@ fn group(action: &Action) -> u8 {
         | Action::NewAnimation
         | Action::NewMaterial
         | Action::NewPhysicsMaterial => 8,
-        Action::OpenProjectInVscode | Action::RevealInExplorer => 9,
+        Action::OpenProjectInVscode | Action::InstallVscodeExtension | Action::RevealInExplorer => 9,
         Action::Delete(_) => 10,
         Action::SelectAll | Action::InvertSelection => 11,
         Action::SelectVisible
